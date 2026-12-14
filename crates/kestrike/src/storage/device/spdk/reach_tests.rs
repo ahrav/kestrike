@@ -3123,6 +3123,7 @@ fn relock(release: bool, read: StepA, bdf: &str) {
     );
 }
 
+/// The clock readings 20 and 30 fall within `[NAMED_AT, NAMED_AT + RELOCK_WINDOW)`, so the volume's close causes each `Closed` refusal. After detach, the same process reacquires the device lock using the same host root and address.
 #[test]
 fn a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution()
  {

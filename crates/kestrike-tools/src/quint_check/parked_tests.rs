@@ -1,4 +1,6 @@
-//! The tests compare parked cases with the rows of `parked_recorded.json`.
+//! The tests compare parked cases with the rows of `parked_recorded.json`. The document holds the
+//! blob of `quint/parked_check.py`, `2e99ab978e186ff357621563a5a03cf0e8d15b7a`, which the tests
+//! compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

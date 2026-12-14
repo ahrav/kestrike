@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::inputs::Launch;
 use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
@@ -45,7 +46,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -59,7 +60,11 @@ impl Opening {
         let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
         let word = |key: &str| object.get(key).and_then(|value| value.as_str());
         let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
-        if !made || object.len() != MEMBERS {
+        let launch = match object.get("launch") {
+            None => Some(0),
+            Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
+        };
+        if !made || launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
             return None;
         }
         object
@@ -193,15 +198,67 @@ pub(crate) struct Peer<'c> {
     pub(crate) base: u64,
 }
 
+/// `Cell` is the name of one of the two cells of a takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cell<'c>(pub(crate) &'c str);
+
+/// `Tenure` is one cell's open at the exclusion: the cell and its open record's `session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tenure<'c> {
+    pub(crate) cell: Cell<'c>,
+    pub(crate) session: u64,
+}
+
+/// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Takeover<'t> {
+    pub(crate) former: Tenure<'t>,
+    pub(crate) successor: Tenure<'t>,
+    pub(crate) last_seq: Option<u64>,
+    pub(crate) replies: &'t [(Op, Outcome)],
+}
+
+impl<'t> Takeover<'t> {
+    /// `boundary` returns the boundary for the case whose own cell is `cell`.
+    ///
+    /// # Errors
+    ///
+    /// `boundary` returns `Err` if both tenures name one cell or neither tenure names `cell`.
+    pub(crate) fn boundary(&self, cell: Cell<'_>) -> Result<Boundary<'t>, String> {
+        if self.former.cell == self.successor.cell {
+            return Err("the takeover names one cell as its former and its successor".to_owned());
+        }
+        let here = if cell == self.former.cell {
+            true
+        } else if cell == self.successor.cell {
+            false
+        } else {
+            return Err(
+                "the takeover names another pair of cells than the judged cell's".to_owned(),
+            );
+        };
+        Ok(Boundary {
+            here,
+            former: self.former.session,
+            successor: self.successor.session,
+            last_seq: self.last_seq,
+            replies: self.replies,
+        })
+    }
+}
+
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `former` and `successor` are the open sessions of the two tenures at the exclusion, each an open record's `session`. The pair names the former owner by its open, so one boundary serves the check from either cell. Each cell draws its session numbers from its own store, so the other cell's open can carry `former`; `histories` then checks `last_seq` against that cell's ledger. `histories` requires `former` below `successor` in every case with a boundary. Where the case has a peer and both opens are accepted under distinct sessions, `histories` requires `(former, successor)` to equal the open sessions in ascending order before it checks `last_seq` or `replies`. `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `histories` checks `last_seq` against that ledger if exactly one of two open sessions equals `former`. For a lone participant, equal open sessions, two open sessions that both differ from `former`, or an open with no session beside an open whose session differs from `former`, `histories` permits `last_seq` to exceed every ledger. `replies` records the former owner's reply outcomes after the boundary; `histories` checks `replies` in each of these states.
+/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` and `successor` record the two tenures' open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
+///
+/// `Some(last_seq)` requires the case to hold the former owner's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
-    pub(crate) former: u64,
-    pub(crate) successor: u64,
-    pub(crate) last_seq: Option<u64>,
-    pub(crate) replies: &'b [(Op, Outcome)],
+    here: bool,
+    former: u64,
+    successor: u64,
+    last_seq: Option<u64>,
+    replies: &'b [(Op, Outcome)],
 }
 
 impl Boundary<'_> {
@@ -209,9 +266,10 @@ impl Boundary<'_> {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
 
-    /// Each line's `seq` equals its index in an admitted ledger.
-    fn held(&self, former: &Ledger) -> bool {
-        (self.last_seq).is_none_or(|last| last < former.lines.len() as u64)
+    /// Each line's `seq` equals its index in an admitted ledger. With `former` of `None`, `held` accepts a `last_seq` of `None` alone.
+    fn held(&self, former: Option<&Ledger>) -> bool {
+        let lines = former.map_or(0, |former| former.lines.len() as u64);
+        self.last_seq.is_none_or(|last| last < lines)
     }
 
     fn produced(&self) -> bool {
@@ -369,10 +427,15 @@ impl Case<'_> {
             return Some(pair);
         }
         let (own, other) = self.partners()?;
-        ((pair.former, pair.successor) != (own.min(other), own.max(other))).then_some(pair)
+        let opens = if pair.here {
+            (own, other)
+        } else {
+            (other, own)
+        };
+        ((pair.former, pair.successor) != opens).then_some(pair)
     }
 
-    /// Before calling `roles`, `histories` requires `boundary.former < boundary.successor`. For two accepted opens with distinct sessions, `histories` requires `(boundary.former, boundary.successor)` to match the open sessions in ascending order before checking `last_seq` or `replies`. When `histories` reaches `roles`, it checks `last_seq` against the matching participant's ledger if exactly one of two open sessions equals `boundary.former`. For a lone participant, equal open sessions, two sessions that both differ from `boundary.former`, or an open with no session beside an open whose session differs from `boundary.former`, `roles` returns `None`; `histories` permits `last_seq` to exceed every ledger and still checks `replies`. With no boundary, `roles` returns the participant with the lower open `session` as the former when both opens name a session.
+    /// `boundary.here` identifies the former participant: `true` selects the local participant; `false` selects the peer.
     fn roles(&self) -> Option<Roles<'_>> {
         let Peer { open, ledger, .. } = self.peer?;
         let (own, other) = (self.open.session, open.session);
@@ -380,9 +443,7 @@ impl Case<'_> {
             return None;
         }
         let here = match self.boundary {
-            Some(boundary) if own == Some(boundary.former) => true,
-            Some(boundary) if other == Some(boundary.former) => false,
-            Some(_) => return None,
+            Some(boundary) => boundary.here,
             None => own? < other?,
         };
         let (formers, successors) = if here {
@@ -523,17 +584,34 @@ impl Case<'_> {
             }
             unwritten = past.next();
         }
+        let untenured = |boundary: Boundary<'_>| {
+            !Session::is_activated(boundary.former) || !Session::is_activated(boundary.successor)
+        };
+        if self.boundary.is_some_and(untenured) {
+            return Err("the takeover boundary names a session no tenure activated".to_owned());
+        }
         if let Some(pair) = self.mismatched() {
             return Err(format!(
                 "the takeover boundary's pair, former {} and successor {}, is not the two opens' sessions with the former's below",
                 pair.former, pair.successor
             ));
         }
-        let former = self.roles().map(|roles| roles.formers);
-        if (former.zip(self.boundary)).is_some_and(|(former, boundary)| !boundary.held(former)) {
-            return Err(
-                "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
-            );
+        if let Some(boundary) = self.boundary {
+            let former = match boundary.here {
+                true => Some(self.ledger),
+                false => self.peer.map(|peer| peer.ledger),
+            };
+            if !boundary.held(former) {
+                return Err(match former {
+                    Some(_) => {
+                        "the takeover boundary marks a line the former's ledger does not hold"
+                    }
+                    None => {
+                        "the takeover boundary marks a line, and the case holds no former's ledger"
+                    }
+                }
+                .to_owned());
+            }
         }
         if self.boundary.is_some_and(|boundary| !boundary.produced()) {
             return Err("the takeover boundary holds a reply no operation produces".to_owned());

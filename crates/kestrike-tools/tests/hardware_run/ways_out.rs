@@ -101,6 +101,58 @@ fn a_failed_build_ends_the_role_with_exit_2_and_runs_no_case() {
     assert_eq!(member(&section, "credited"), Value::Bool(false));
 }
 
+/// The role's two Cargo starts, `metadata` and the build, each carry `--locked`. A Cargo that refuses
+/// the tree's lock at `metadata` ends the role with exit 2 ahead of the build and of every case.
+#[test]
+fn the_role_s_cargo_starts_are_locked_and_a_refused_lock_ends_the_role_at_metadata() {
+    let (mut state, profile) = runnable();
+    let cargo = fs::read_to_string(state.at("cargo")).expect("the stand-in reads");
+    let log = state.at("cargo.log");
+    let logged = format!(
+        "[ \"$1\" = -V ] || echo \"$*\" >> '{}'\ncase \"$1\" in\n",
+        log.to_str().expect("UTF-8")
+    );
+    let logging = cargo.replacen("case \"$1\" in\n", &logged, 1);
+    assert_ne!(logging, cargo, "the stand-in gains its log");
+    fs::remove_file(state.at("cargo")).expect("the stand-in goes");
+    executable(&state.at("cargo"), &logging);
+    let ran = state.lane(profile, &[]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let starts = fs::read_to_string(&log).expect("the log reads");
+    let starts: Vec<Vec<&str>> = starts
+        .lines()
+        .map(|line| line.split(' ').collect())
+        .collect();
+    let firsts: Vec<&str> = starts.iter().map(|words| words[0]).collect();
+    assert_eq!(firsts, ["metadata", "test"]);
+    for words in &starts {
+        assert!(words.contains(&"--locked"), "{words:?}");
+    }
+
+    let refusing = logging.replacen(
+        "metadata) ",
+        "metadata) case \" $* \" in *' --locked '*) exit 101 ;; esac; ",
+        1,
+    );
+    assert_ne!(refusing, logging, "the stand-in gains its refusal");
+    fs::remove_file(state.at("cargo")).expect("the stand-in goes");
+    executable(&state.at("cargo"), &refusing);
+    fs::remove_file(&log).expect("the log goes");
+    let ran = state.lane(profile, &[]);
+    let line = format!("{profile}/owner: not credited: cargo metadata exited 101\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (2, line.as_str()),
+        "{}",
+        ran.err
+    );
+    let starts = fs::read_to_string(&log).expect("the log reads");
+    assert_eq!(starts.lines().count(), 1, "{starts}");
+    let section = ran.section();
+    assert_eq!(member(&section, "cases"), Value::Array(Vec::new()));
+    assert_eq!(member(&section, "credited"), Value::Bool(false));
+}
+
 /// `channel_state` returns a state whose containment profile runs on [`ROW`]. Its test executable
 /// prints a census line, writes one request that names its mappings file to the requests FIFO,
 /// reads the acknowledgement and prints the case's witnesses; its controller answers

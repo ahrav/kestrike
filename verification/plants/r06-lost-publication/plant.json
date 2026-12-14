@@ -2,7 +2,6 @@
   "id": "r06-lost-publication",
   "row": 6,
   "fix": {
-    "pull_request": 1607,
     "commit": "ca4f74e3b5f7428b914caa4ef4577340e7d6bd85"
   },
   "files": [
@@ -11,6 +10,7 @@
   ],
   "restores": "`WritableFill::publish` no longer refuses a ready fill's publication on a lost volume, and the put service no longer records the loss from a `Lost` refusal.",
   "proof": "storage::hit_tests::a_lost_volume_refuses_a_ready_fills_publication",
+  "target": "storage_unit",
   "expected": [
     "upload",
     "faulted",

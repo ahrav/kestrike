@@ -15,7 +15,6 @@ use super::{FAMILY, read, read_closing};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 pub(in crate::quint_check) struct Recorded {
@@ -48,13 +47,13 @@ fn copied_unmutated(cases: &[Value], name: &str, tree: &[u8]) -> bool {
     })
 }
 
-pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
+pub(in crate::quint_check) fn recorded(document: &str, module: &str, models: &[&str]) -> Recorded {
     recorded_from(document, module, models, &source())
 }
 
 pub(in crate::quint_check) fn recorded_from(
     document: &str,
-    module: &[u8],
+    module: &str,
     models: &[&str],
     source: &Path,
 ) -> Recorded {
@@ -65,7 +64,7 @@ pub(in crate::quint_check) fn recorded_from(
     let head = object(doc.get("recorded").unwrap());
     assert_eq!(
         text(head.get("module").unwrap()),
-        blob_id::<sha1::Sha1>(module),
+        module,
         "the recording names another blob of the family's module"
     );
     let pins = rows("models");
@@ -377,7 +376,7 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("coverage_recorded.json"),
-        include_bytes!("../../../../quint/coverage_check.py"),
+        crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
         &["coverage.qnt"],
     )
 });
@@ -522,7 +521,7 @@ fn a_recording_that_pins_no_model_fails_the_family() {
     let emptied = document.replacen(pin, "],", 1);
     recorded(
         &emptied,
-        include_bytes!("../../../../quint/coverage_check.py"),
+        crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
         &["coverage.qnt"],
     );
 }
@@ -543,7 +542,7 @@ fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
     let refused = std::panic::catch_unwind(|| {
         recorded(
             &shortened,
-            include_bytes!("../../../../quint/coverage_check.py"),
+            crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py"),
             &["coverage.qnt"],
         );
     })
@@ -568,7 +567,7 @@ fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_
     let root = Scratch::new("coverage-pin");
     let model = "module coverage {}\n";
     std::fs::write(root.0.join("coverage.qnt"), model).unwrap();
-    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let module = crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py");
     let document = recording_of(model);
     let held = recorded_from(&document, module, &["coverage.qnt"], &root.0);
     assert!(held.held.contains("coverage.qnt") && held.passed.is_empty());
@@ -594,7 +593,7 @@ fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_
 fn a_model_that_differs_from_the_recorded_one_in_line_ends_alone_is_passed_over() {
     let root = Scratch::new("coverage-line-ends");
     std::fs::write(root.0.join("coverage.qnt"), "module coverage {}\r\n").unwrap();
-    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let module = crate::quint_check::sweep_tests::frozen_blob("quint/coverage_check.py");
     let document = recording_of("module coverage {}\n");
     let passed = recorded_from(&document, module, &["coverage.qnt"], &root.0);
     assert!(passed.held.is_empty());

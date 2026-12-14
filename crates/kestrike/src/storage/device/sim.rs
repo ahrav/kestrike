@@ -202,6 +202,8 @@ pub(crate) struct Damage {
 pub(crate) enum Unwind {
     Submit,
     Pick,
+    /// [`Disk::lost`]. The device counts the query, then unwinds.
+    LossQuery,
 }
 
 /// How the device answers a quiesce request.
@@ -610,6 +612,7 @@ struct Core {
     gone: bool,
     latch: bool,
     latch_pick: bool,
+    latch_read: Option<usize>,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -620,6 +623,8 @@ struct Core {
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
     calls: usize,
+    /// Loss queries the disk half received, an unwinding one included.
+    loss_queries: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
@@ -899,6 +904,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         gone: false,
         latch: false,
         latch_pick: false,
+        latch_read: None,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -911,6 +917,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
+        loss_queries: 0,
         accepted: [0; 2],
         delivered: [0; 2],
         delivered_injections: 0,
@@ -1925,6 +1932,11 @@ unsafe impl Disk for SimDisk {
             match posted.provenance {
                 Provenance::Device { op, .. } => {
                     core.delivered[slot(op)] += 1;
+                    let reads = core.delivered[slot(Operation::Read)];
+                    let latched = |nth: &mut usize| op == Operation::Read && *nth == reads;
+                    if core.latch_read.take_if(latched).is_some() {
+                        core.gone = true;
+                    }
                     core.capture(Captured::Delivered {
                         token: posted.completion.token,
                         status: posted.completion.status,
@@ -1945,7 +1957,10 @@ unsafe impl Disk for SimDisk {
     }
 
     fn lost(&self) -> bool {
-        self.0.borrow().gone
+        let mut core = self.0.borrow_mut();
+        core.loss_queries += 1;
+        core.unwind_at(Unwind::LossQuery);
+        core.gone
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
@@ -2051,6 +2066,7 @@ impl SimControl {
         core.capture.overflow = false;
         core.evicted = 0;
         core.calls = 0;
+        core.loss_queries = 0;
         core.accepted = [0; 2];
         core.delivered = [0; 2];
         core.refused = [0; 2];
@@ -2188,6 +2204,11 @@ impl SimControl {
     /// Submits, picks, services, medium admissions and quiesces the disk half has received.
     pub(crate) fn driver_calls(&self) -> usize {
         self.0.borrow().calls
+    }
+
+    /// [`Disk::lost`] calls the disk half has received.
+    pub(crate) fn loss_queries(&self) -> usize {
+        self.0.borrow().loss_queries
     }
 
     /// Keeps pending `token` out of every tick and ready set until [`release`](Self::release).
@@ -2581,6 +2602,10 @@ impl SimControl {
         self.0.borrow_mut().gone = true;
     }
 
+    pub(crate) fn gone(&self) -> bool {
+        self.0.borrow().gone
+    }
+
     /// The next submit the device accepts also marks it gone; its command stays outstanding.
     pub(crate) fn latch_gone_at_accept(&self) {
         self.0.borrow_mut().latch = true;
@@ -2588,6 +2613,11 @@ impl SimControl {
 
     pub(crate) fn latch_gone_at_pick(&self) {
         self.0.borrow_mut().latch_pick = true;
+    }
+
+    /// The device latches loss while delivering the `nth` read completion.
+    pub(crate) fn latch_gone_at_read(&self, nth: usize) {
+        self.0.borrow_mut().latch_read = Some(nth);
     }
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes

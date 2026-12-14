@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::installation::{check_identity, trees, trees_by};
+use super::models::{JUDGE, with_judge};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::Error;
 use crate::install_digest::DigestError;
@@ -311,6 +312,15 @@ fn argument<'a>(arguments: &'a Object, key: &str) -> &'a str {
     spelled
 }
 
+fn bound_record(record: &Value) -> Value {
+    let mut record = object(record).clone();
+    if let Some(Value::Object(models)) = record.get("models") {
+        let models = with_judge(models);
+        record.insert("models", Value::Object(models));
+    }
+    Value::Object(record)
+}
+
 fn outcome(row: &Object) -> Value {
     match string(get(row, "function")) {
         "check_identity" => {
@@ -323,7 +333,8 @@ fn outcome(row: &Object) -> Value {
                 },
             };
             let registry = object(get(row, "registry"));
-            match check_identity(registry, object(get(row, "record")), listing) {
+            let record = bound_record(get(row, "record"));
+            match check_identity(registry, object(&record), listing) {
                 Ok(()) => members(vec![("returned", Value::Null)]),
                 Err(error) => raised(&error, None),
             }
@@ -483,6 +494,37 @@ fn a_registry_without_an_object_install_declaration_is_refused_by_trees() {
 #[test]
 fn a_record_that_matches_the_registry_passes() {
     replayed("pass");
+}
+
+#[test]
+fn a_passing_record_without_the_judges_digest_or_with_another_is_refused() {
+    let mut ran = 0;
+    for row in ruled("pass") {
+        if string(get(row, "function")) != "check_identity" {
+            continue;
+        }
+        let Some(listing) = object(get(row, "models")).get("listing") else {
+            continue;
+        };
+        let (registry, listing) = (object(get(row, "registry")), object(listing));
+        let bound = bound_record(get(row, "record"));
+        assert!(check_identity(registry, object(&bound), Ok(listing)).is_ok());
+        let mut other = object(&bound).clone();
+        let mut models = object(get(&other, "models")).clone();
+        models.insert(JUDGE, Value::String("0".repeat(64).into()));
+        other.insert("models", Value::Object(models));
+        for record in [object(get(row, "record")), &other] {
+            match check_identity(registry, record, Ok(listing)) {
+                Err(Error::Refusal(refusal)) => assert_eq!(
+                    refusal.reason(),
+                    "the model, runner or replay source changed since the identity was taken"
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        ran += 1;
+    }
+    assert!(ran > 0, "no passing row of check_identity ran");
 }
 
 #[test]

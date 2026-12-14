@@ -2,8 +2,9 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RAN, JUDGES_TEST};
-use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
+use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
+use super::exits::WHERE;
+use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
 
@@ -289,7 +290,7 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
 
 #[test]
 fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_worktree() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let planted = fx.tmp.join(".cargo/config.toml");
     directory(&fx.tmp.join(".cargo"), 0o755);
     put(&planted, "[alias]\nplanted = \"version\"\n");
@@ -299,12 +300,11 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
     let dirs = fx.cargo_dirs();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     assert!(!above(Path::new(&dirs[0]), &planted), "{dirs:?}");
-    let plain = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
-    ]);
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let directory = logged.lines().next().expect("the directory is logged");
     assert!(above(Path::new(directory), &planted), "{directory}");
@@ -312,13 +312,12 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
 
 #[test]
 fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
-    let fx = Fixture::new();
-    let plain = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
-    ]);
+    let fx = Fixture::checking();
+    fx.wrap_git_around(WHERE);
+    let plain = fx.commit(&[(VERUS_PACKAGE, "// plain\n")]);
     let run = fx.push(&[(&plain, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.reconciled(&plain), "{}", run.stderr);
     assert_eq!(entries(&fx.top), ["Cargo.lock"]);
     let (held, head) = row(&fx);
     fx.clear();
@@ -337,33 +336,17 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// This case requires Linux because the judges' Cargo row runs only on Linux.
+#[cfg(target_os = "linux")]
 #[test]
-fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
-    let fx = Fixture::new();
-    let script = "scripts/verify-receipts.py";
-    let plain = fx.commit(&[(script, &format!("# env\n{STUB}"))]);
-    let tlc = fx.commit(&[(
-        script,
-        &format!("# env\n# KESTRIKE_ADMIT_TOOLS_TARGET\n{STUB}"),
-    )]);
-    for (head, lock) in [(&plain, "no"), (&tlc, "yes")] {
-        fx.clear();
-        let run = fx.push(&[(head, &fx.base)]);
-        assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(fx.lines(".fds"), [lock], "{}", run.stderr);
-        assert_eq!(fx.worktrees(), 1);
-    }
-}
-
-#[test]
-fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
-    let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
+fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
+    let fx = Fixture::checking();
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         (INPUT, "{}\n"),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("chaos/notes.md", "n\n"),
         (CONTROLS, "edited\n"),
-        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
+        (VALIDATOR, &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
         "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
@@ -372,27 +355,43 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(
         fx.ran(),
-        ["verify-receipts.py admit", JUDGES_RAN, HOST_STOP_RUN]
+        [
+            CONTRACT_CHECK,
+            CONTRACT_CHECK,
+            JUDGES_RUN,
+            JUDGES_RUN,
+            HOST_STOP_RUN
+        ]
     );
     assert_eq!(
         fx.lines(".lock"),
-        ["yes"],
-        "the row's cargo holds the lock's descriptor"
+        ["yes", "no", "yes"],
+        "only shared-target cargo processes inherit the descriptor"
     );
     assert_eq!(
         fx.lines(".fds"),
         ["no"],
-        "a check of another row holds no descriptor of the lock"
+        "the contract uses a private target"
     );
     assert_eq!(
         fx.lines(".git"),
-        ["add no", "remove no"],
+        [
+            "add no",
+            "add no",
+            "remove no",
+            "add no",
+            "remove no",
+            "remove no"
+        ],
         "Git's children hold no descriptor of the lock"
     );
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let mut lines = logged.lines();
     let directory = lines.next().expect("the directory is logged");
-    assert_eq!(fx.cargo_dirs(), [directory]);
+    let dirs = fx.cargo_dirs();
+    assert_eq!(dirs.len(), 3);
+    assert_eq!([dirs[0].as_str(), dirs[2].as_str()], [directory; 2]);
+    assert_ne!(dirs[1], directory);
     in_own(&fx, directory);
     assert_eq!(lines.next(), Some("drwx------"), "{logged}");
     assert!(fx.left().is_empty(), "{:?}", fx.left());

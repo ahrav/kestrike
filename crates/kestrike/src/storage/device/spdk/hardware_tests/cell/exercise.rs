@@ -29,7 +29,10 @@ whose session is below the ledger's last row's gets no refill, and a check with 
 replace then exits 1.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end.
+limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
+starts once the driver has stopped, whatever that timeout leaves. An owner that fails ahead of its serve
+hands the device back by the same release. A release the owner left undone is the stop case's,
+storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -38,36 +41,55 @@ Required variables:
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory: mode 0700 under root-only ancestors, outside /run and
                              /var/run as spelled and as resolved;
-                             its path spelled as its components, with no parent step, no final link
-                             and no white space;
+                             its path spelled as its components, with no parent step, no final link,
+                             no white space;
                              its path with /owner.sock fits a Unix socket address, 107 bytes at most;
                              for start, on a file system that gives an unnamed file (O_TMPFILE), with
                              /proc mounted: start links the identity record from such a file and takes
-                             its lifecycle lock through /proc/self/fd;
+                             its lifecycle lock through /proc/thread-self/fd;
                              a scan of its records counts each of its entries but its two lock files,
                              cell-lifecycle.lock and bind.lock, and refuses past 16384:
                              start, fill and check then exit 2, and stop exits 1 behind the unit's end
                              and the release, a refused release included; start, fill and check also
                              exit 2, leaving no record, where
                              the entries and the command's reserve (64 for start, 8 for fill, 8 for
-                             check) pass 16384, and start's refusal may leave its lifecycle lock
+                             check) pass 16384, and each refusal may leave the lifecycle lock
                              file; the owner refuses its entry with the code history
-                             where the entries and its reserve of 12 (the tenure, took, open, ready
+                             where the entries and its reserve of 13 (the tenure, took, open, ready
                              and end records, the custody mark, the owner socket, the owner file,
-                             its scope record and the release's handoff directory, with a staging
-                             name for the tenure record and one for the publishes behind it) pass
-                             16384, and refuses behind its attach where the entries and the 10 of
+                             its scope record, the release's handoff directory and the soak-store
+                             directory of its authority's draw, with a staging name for the tenure
+                             record and one for the publishes behind it) pass 16384, and refuses
+                             behind its attach where the entries and the 11 of
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
                              records with no such bound, so that an owner that stopped cleanly past
-                             the bound still clears its custody mark and hands the device back
+                             the bound still clears its custody mark and hands the device back.
+                             stop accepts control characters that are not white space in the state path
+                             for recovery; other commands refuse them.
+                             Commands other than stop refuse Unicode noncharacters in the state path, and
+                             start refuses one in any value that it passes to its unit.
+                             start opens the state directory once and, from its lifecycle lock on, reads
+                             and writes its records in that directory, whatever the path names later.
+                             It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
+                             digits drawn for this start, and KESTRIKE_CELL_STATE_ID, the device and
+                             inode of that directory. The owner refuses its entry unless the directory
+                             at its state path has that identity, reads and writes its records in the
+                             directory it opened there, and states the identifier as the member launch
+                             of its open record and its ready record. start's wait refuses a ready or
+                             an open record of another launch or of none; fill, check and stop read the
+                             records of any launch.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
-                             The owner records the SHA-256 of the file it loaded, and fill and check
+                             Keep the file unchanged from start's read through the owner's open: an owner
+                             that reads a file of another digest than start read refuses ahead of its entry.
+                             The owner records the SHA-256 of the file it loaded in its ready record, which
+                             stays pending until the owner confirms it. start's wait fails on a confirmed
+                             record of another digest than the file start read, and fill and check
                              refuse a file of another digest than the last start's owner recorded
   KESTRIKE_CELL_SEED         the pattern's seed
 Optional:
@@ -84,11 +106,23 @@ Optional:
                              host before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
+  KESTRIKE_CELL_WORKLOAD_SHA256
+                             the SHA-256 of the workload file as start read it and chose the owner by, 64
+                             lowercase hexadecimal digits. The owner exits 2 where the variable is unset, is
+                             not 64 lowercase hexadecimal digits or differs from the SHA-256 of the workload
+                             file the owner read. It refuses ahead of its entry, so it writes no record of
+                             the start, binds and attaches nothing, opens nothing and leaves the owner file
+                             as it stood; start's wait then ends on a unit with no open record or at its limit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
-SHA-256 of the owner line, ahead of the owner file cell-owner. A shape has a warm guard where the bitmaps a warm
+SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop:
+a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws
+are equal. A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the
+checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still
+runs the volume's shutdown.
+A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
 is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. For an owner file
@@ -98,14 +132,68 @@ it. An open refuses a canonical owner file naming this device whose cell-owner-s
 with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
-start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
-too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
+A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
+the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
+serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
+names it; any other owner file that passes those checks and fits the shape's layout opens cold as the fallback with
+the reason Unauthorized, and an unreadable line, or a device directory that is no directory of mode 0700 of the
+cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
+refused (state-directory), by its spelling or by its resolved path, or by its device and inode where a bind mount
+gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
+command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
+ancestors alone: a mount of the device directory below the state directory is read by none of them, and the host's
+layout must not make one. Where a check cannot read the device directory or /var/lib, for a cause other than an
+absent entry, each command but stop exits 2 (`device-directory view <kind>`). stop goes on there to end the unit
+and release the device, unless the checks that need no such read show such a KESTRIKE_CELL_STATE.
+Every tenure must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root,
+/var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
+/var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
+(device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
+1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
+directory, is refused the same
+way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
+ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
+authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
+directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
+checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
+the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
+only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
+or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization). A creator
+tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the
+hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`. A
+staging directory a process left when it ended stays until the
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
+removes it at a first creation of its own, while it stands empty.
+A cold open, a tenure's first fill or invalidation, a clean stop and a zeroing
+revoke the line durably ahead of their first write. The state directory's owner lock holds one user of the device
+from the line's read through each revocation inside that directory; no lock spans two state directories, so the
+claim covers tenures of one device that run one after another and none that overlap. A tenure on another host
+revokes nothing here, and a medium and line rolled back together, or a line restored from a copy, lie outside
+the claim.
+start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
+with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
+ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
+add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
+lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill or a check holds
+the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
+opened or locked for another reason, an open that would block included. check reads the ledger's absence again
+under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
+may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
+created the lock file.
+start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
 directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
 standing identity record is a refused state directory, exit 2, and so is
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
+start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
+SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
@@ -126,16 +214,33 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. A record that stop reads and
+writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
+stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
+second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
+unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
+nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
+timeout, which is a killed owner. The owner's queue holds each Rust
+line sent through `said` until the mark stands. A native library that writes to standard error itself
+bypasses the queue, and a stalled write there can hold the mark. The owner installs the mark by a
+link of a file it wrote with no name and holds that file open. A file that another writer puts at
+cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
+the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
+holds this boot's id as the mark and fails on any other. One file is excepted: a stale mark, the well-formed
+id of another boot, is removed ahead of an owner's install and ahead of the write behind an unproven stop,
+whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
-runs, stop ends the cycle's units
-and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
-nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+end failed, and 2 where it ended none and no custody mark holds it at 1.
+Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
+records an ENI, another original driver than nvme or a device of another kind than ebs,
+or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
+standing custody mark included.
+While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
+retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
+releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
@@ -298,10 +403,16 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
 }
 
 /// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
-/// in `dir`, if present, names the same NVMe serial.
+/// in `dir`, if present, names the same NVMe serial. The mappings record is one the binding file's
+/// `exercise_serial` admits, of whichever device kind `start` bound. With no mappings record, the serial is one
+/// the binding file's `serial_admitted` accepts, the form `start` takes a device's serial in, or one of the
+/// bytes A-Z a-z 0-9 - alone; that read holds the serial's form and names no live device.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let serial = identity_serial(dir, base)?;
-    serial_named(serial, super::binding::recorded_serial(dir)?)
+    match super::binding::exercise_serial(dir)? {
+        None if super::binding::serial_admitted(&serial) => Ok(serial),
+        recorded => serial_named(serial, recorded),
+    }
 }
 
 pub(crate) fn serial_named(serial: String, recorded: Option<String>) -> Result<String, String> {
@@ -332,16 +443,21 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
-/// `START_RESERVE` budgets 64 state-directory entries for `start`.
+/// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
+/// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
+/// `FILL_RESERVE` and one `CHECK_RESERVE`.
 pub(crate) const START_RESERVE: usize = 64;
-/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`.
+/// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
+/// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
-/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`.
+/// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
+/// stands.
 pub(crate) const CHECK_RESERVE: usize = 8;
-/// `OWNER_RESERVE` budgets 12 state-directory entries for an owner's tenure: ten names (the tenure, took, open,
-/// ready and end records, the custody mark, the owner socket, the owner file, its scope record and the release's
-/// handoff directory) and two staging names.
-pub(crate) const OWNER_RESERVE: usize = 12;
+/// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
+/// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
+/// handoff directory and the `soak-store` directory that the authority's draw creates) and two staging names, one
+/// for the tenure record and one for the publishes behind it.
+pub(crate) const OWNER_RESERVE: usize = 13;
 /// `OWNER_REMAINDER` budgets the entries of `OWNER_RESERVE` that an owner has yet to write behind its attach:
 /// the reserve less the tenure record and its staging name.
 pub(crate) const OWNER_REMAINDER: usize = OWNER_RESERVE - 2;
@@ -507,6 +623,9 @@ pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> Str
     value["run"] = base.run.clone().into();
     value["cycle"] = base.cycle.into();
     value["ordinal"] = ordinal.into();
+    if let Some(launch) = &base.launch {
+        value["launch"] = launch.id.clone().into();
+    }
     format!("{value}\n")
 }
 
@@ -607,6 +726,12 @@ pub(crate) fn opening(
     let Some(value) = held(dir, "open", ordinal, base)? else {
         return Ok(None);
     };
+    if let Some(launch) = &base.launch
+        && value.get("launch").and_then(Value::as_str) != Some(&launch.id)
+    {
+        let name = record_name("open", ordinal);
+        return Err(format!("{name} is no open record of this launch"));
+    }
     let line = format!("{value}\n");
     let opening = Opening::parse(&line)
         .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;

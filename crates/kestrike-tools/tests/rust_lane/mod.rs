@@ -25,7 +25,6 @@
 
 pub(crate) mod cancel;
 pub(crate) mod fixture;
-mod group_number;
 pub(crate) mod lock;
 pub(crate) mod peak_attempt;
 mod quarantine;
@@ -80,7 +79,11 @@ if [ -n "${STUB_ENV:-}" ]; then
   fi >> "$STUB_ENV"
 fi
 case " $* " in
-  *" config get "*) echo "${STUB_CARGO_CONFIG:-{\}}"; exit 0 ;;
+  *" config get "*)
+    [ -z "${STUB_CARGO_NOTE:-}" ] || printf '%s\n' "$STUB_CARGO_NOTE" >&2
+    [ -z "${STUB_CARGO_CONFIG_EXIT:-}" ] || exit "$STUB_CARGO_CONFIG_EXIT"
+    [ ! -f "${STUB_CARGO_CONFIG_FILE:-}" ] || { cat "$STUB_CARGO_CONFIG_FILE"; exit 0; }
+    echo "${STUB_CARGO_CONFIG:-{\}}"; exit 0 ;;
   *" kani list "*) [ -z "${STUB_LISTING:-}" ] || { cp "$STUB_LISTING" kani-list.json; exit 0; } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
@@ -156,8 +159,12 @@ impl Lane {
         Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
     }
 
-    /// `prefix` must leave the scratch directory's name one normal component.
+    /// `prefix` must leave the scratch directory's name one normal component. The lane script
+    /// reads its declarations through tools the launcher builds, so `try_named` first waits for
+    /// [`tool::warmed`]: the launcher's build of the tools' binary stands ahead of the case's own
+    /// limits.
     pub(crate) fn try_named(prefix: &str) -> io::Result<Self> {
+        tool::warmed();
         let marker = marker();
         let parent = Tree::hold(scratch_root())?;
         let (name, tree) = parent.fresh(prefix)?;

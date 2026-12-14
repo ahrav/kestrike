@@ -1,0 +1,81 @@
+{
+ "schema": 1,
+ "system": "kestrike-simulated",
+ "fences": [
+  {
+   "id": "ks-fleet-object-storage-is-unreachable",
+   "text": "The campaign's AWS role is refused s3:ListAllMyBuckets in its own account, so it cannot enumerate the account's S3 buckets; no bucket of a live fleet was probed.",
+   "enforced_by": "S3 refuses s3:ListAllMyBuckets for the instance role bsw-ct1-worker-host, which the worker's AWS profile worker assumes, because no identity-based policy of the role allows it. The probe reads the role's own account: the worker's configuration names no bucket of a live fleet, so a grant of a named fleet bucket to this role, by an identity-based policy or by a bucket policy, stays unprobed, and trusted_base lists that limit",
+   "probe": {
+    "identity": "python3 -I chaos/harness/reach.py identity",
+    "command": "python3 -I chaos/harness/reach.py aws s3api list-buckets",
+    "expect": "is not authorized to perform: s3:ListAllMyBuckets"
+   }
+  }
+ ],
+ "invariants": [
+  {
+   "id": "ks-bound-record-passes-its-checks",
+   "property": {
+    "text": "Every bound slot's record passes its header and chunk checks at each stopped boundary and at teardown: no run of a scenario that lists this row ends in the observer's violation \"a bound slot's record fails its header or chunk checks\", of the obligation Bytes.",
+    "agreed": "owner",
+    "source": {
+     "kind": "owner",
+     "ref": "crates/kestrike/src/net/world_tests/narrate/rules.rs, array OBSERVER, the rule text every single-owner and cluster run judges at its stopped boundaries (docs/agents/simulation.md, An agreed property, place 2); #31, Acceptance: credited activation requires applicable healthy and faulty controls; chaos/interview.md, A6, answer 2"
+    }
+   },
+   "kind": "state",
+   "judge": "chaos/judges/core/invariant.py ks-bound-record-passes-its-checks",
+   "oracle": "The stopped-boundary and teardown observer of the simulation harness (crates/kestrike/src/net/observe.rs, a cfg(test) module). It reads each bound slot's record from the simulated device's raw media itself, outside the cache's serving path. The record's expected session, version and allocation come from the storage's own slot facts and index bindings, read through test-only lenses, and its key from the record's own framing. It checks the header with the cache's verify_header of crates/kestrike/src/storage/record/header.rs, which the serving read shares, and each chunk with the test-only VerifiedHeader::verify_chunk of the same file, which compares the chunk against the header's CRC table with the cache's Crc32c and record layout; trusted_base lists the slot facts, the bindings and the verifier as shared with the code under test. The control corrupted changes one payload byte, so it shows only that the chunk check rejects that corruption, and it credits this row only when caught_rules records the row's rule. A verifier that accepted it would leave the changed payload to the registry comparison, which rejects it under \"a bound slot's bytes match no registered content\": the sweep keeps that as a violation suspect, with no missed control and no alarm, and the control run has no caught run under the row's rule. A verifier defect of another kind, or one in the header check, would pass both.",
+   "witness": {
+    "check": "a valid run of each scenario: at least the witness minimum of passes of each of its profiles, and a pass ends only after its stopped boundaries and its teardown passed the observer's checks of every bound slot's record",
+    "obligation": 1,
+    "expect": "no violation under the row's rule"
+   },
+   "control": {
+    "kind": "seeded-defect",
+    "defect": "corrupted",
+    "how": "the control profile corrupted runs upload's scenario over a resident record whose payload byte changed before the run, and the sweep counts a caught run under the row's rule in caught_rules",
+    "scenario": "ks-upload-no-fault",
+    "expect": "a bound slot's record fails its header or chunk checks"
+   }
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "ks-upload-no-fault",
+   "text": "One sweep of the profile upload at default counts, with no fault drawn, runs 28 workers in batches of 30 s for 120 s on a new root, and runs beside it the controls of upload that its control batches reach in that time, in the control table's order.",
+   "source": {
+    "kind": "survey",
+    "ref": "chaos/interview.md, A8, answer 1: the merged profile upload and its controls (crates/campaign-supervisor/README.md, Controls in a sweep), accepted as a scenario by the owner's request as #297 quotes it"
+   },
+   "load": {
+    "reference": "upload; no production figure applies: a sweep runs seeds in virtual time at the rate the worker's cores allow, so its load is a count of runs and not a rate of requests",
+    "multiple": 1,
+    "workers": 28,
+    "batch_s": 30,
+    "for_s": 120
+   },
+   "fault": {
+    "kind": "none"
+   },
+   "load_delivery": {
+    "min_passes_per_profile": 64
+   },
+   "restoration": "Each run sweeps a new root under its own campaign name with the archive the harness is given, so no state of an earlier run reaches it. The harness records in run.json left_a_process 0, the count of processes in every cgroup under the cgroup root it gave the run's campaign sweep and campaign confirm, read at the run's end after every command exited, with that root present, so a missing or unreadable root stops the record; and archive_verified true, which restates the sweep's own closing verification of the archive, read as campaign sweep's return by itself with exit 0, or with its verdict exit 1 for alarm, no_pass or unreached, both of which follow that verification, with its checkpoint unmarked for a changed archive. The validity judge requires both.",
+   "stop_conditions": [
+    "the campaign process passes the run deadline deadline_s",
+    "campaign sweep exits 2, 3 or 4",
+    "the sweep is killed or receives SIGINT or SIGTERM"
+   ],
+   "deadline_s": 3600,
+   "judge": "chaos/judges/core/validity.py ks-upload-no-fault",
+   "invariants": [
+    "ks-bound-record-passes-its-checks"
+   ],
+   "runs_required": 2,
+   "status": "open"
+  }
+ ],
+ "excluded": []
+}

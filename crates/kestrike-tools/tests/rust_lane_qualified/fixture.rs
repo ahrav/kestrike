@@ -212,7 +212,7 @@ impl<'a> Fixture<'a> {
             .env("STUB_ENV", lane.path("cargo-calls.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"));
         let step = lane.run_within(command, Duration::from_secs(120));
-        (step, credit(lane, lane.dir(), self.job))
+        (step, credit(lane, self.job))
     }
 
     pub(super) fn summary(&self) -> String {

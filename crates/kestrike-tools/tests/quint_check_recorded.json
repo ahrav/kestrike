@@ -1,0 +1,104 @@
+{
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "blob": "8747df080ea10438b2836b802fe1524cc37038d0",
+    "python": "3.9.25"
+  },
+  "pass": {
+    "code": 0,
+    "stdout": "Evidence: {dir}/out\nRUN  typecheck\nPASS typecheck\nAll 1 expected outcomes verified.\n",
+    "stderr": "",
+    "made": true,
+    "files": {
+      "out/results.json": {
+        "revision": "1111111111111111111111111111111111111111",
+        "dirty": [
+          " M quint/model.qnt"
+        ],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "typecheck",
+            "command": [
+              "typecheck",
+              "session.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "out/typecheck/": "",
+      "out/typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+      "out/typecheck/quint.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "out/typecheck/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+      "out/typecheck/tlc.json": "911c09545603218e39ae95542299e6752e8593f495b8d0e1cb5d8ee21f1a3e3c"
+    }
+  },
+  "refusal": {
+    "code": 2,
+    "stdout": "",
+    "stderr": "usage: check.py [-h] --quint QUINT [--workers WORKERS] [--case SELECTED]\n                [--output OUTPUT]\ncheck.py: error: --workers must be positive\n",
+    "made": false,
+    "files": {}
+  },
+  "sigterm": {
+    "code": 143,
+    "stdout": "Evidence: {dir}/out\nRUN  typecheck\n",
+    "stderr": "",
+    "made": true,
+    "files": {
+      "out/results.json": {
+        "revision": "1111111111111111111111111111111111111111",
+        "dirty": [
+          " M quint/model.qnt"
+        ],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "typecheck",
+          "reason": "typecheck: the runner stopped on a signal (exit 143)"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "out/typecheck/": "",
+      "out/typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+      "out/typecheck/quint.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "out/typecheck/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+      "out/typecheck/tlc.json": "911c09545603218e39ae95542299e6752e8593f495b8d0e1cb5d8ee21f1a3e3c"
+    }
+  }
+}

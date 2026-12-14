@@ -1,45 +1,25 @@
-//! Each recorded case row stores the case's fields, the Git blob ID of each input, the full text of
-//! `case.qnt` and the argument vector; each scan row stores the model edits and the expected
-//! `check_model` result (`ok` or the error text).
+//! `overlap_recorded.json` records the overlap family's cases from its Python module and, for each case,
+//! its argv and each input text's file name and SHA-256 digest.
+//! Each scan row stores the model edits and the expected `check_model` result (`ok` or the error text).
 #![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::super::case_tests::{array, fields, object, text};
-use super::super::{Command, DISPATCH, Dispatch, mint, recorded_tests};
+use super::super::case_tests::{array, object, text};
+use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
+use super::super::recorded_tests::{self, control};
+use super::super::{Command, DISPATCH, Dispatch, mint};
 use super::*;
 use crate::json::Value;
 use crate::red_green::tree::blob_id;
 
 const RECORD: &str = "overlap-former-owner-window-bounds-admission-model";
-
-fn blob(bytes: &[u8]) -> String {
-    blob_id::<sha1::Sha1>(bytes)
-}
+const DOCUMENT: &str = include_str!("overlap_recorded.json");
 
 fn rows(member: &str) -> Vec<Value> {
-    let document = include_str!("overlap_recorded.json");
-    let blobs = [
-        (
-            "quint/overlap_check.py",
-            blob(include_bytes!("../../../../quint/overlap_check.py")),
-        ),
-        (
-            "quint/overlap.qnt",
-            blob(include_bytes!("../../../../quint/overlap.qnt")),
-        ),
-    ];
-    let head = crate::json::parse_unique(document).unwrap();
-    let recorded = object(object(&head).get("recorded").unwrap())
-        .get("blobs")
-        .unwrap();
-    for (path, id) in blobs {
-        assert_eq!(text(object(recorded).get(path).unwrap()), id, "{path}");
-    }
-    recorded_tests::rows(document, member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
 fn source() -> PathBuf {
@@ -67,42 +47,46 @@ fn named(name: &str) -> &'static Case {
 }
 
 #[test]
-fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
-    let rows = rows("cases");
-    assert_eq!(CASES.len(), 61);
-    assert_eq!(rows.len(), CASES.len());
-    for (case, row) in CASES.iter().zip(&rows) {
-        let row = object(row);
-        let recorded = row.get("fields").unwrap();
-        assert_eq!(object(recorded).len(), 16);
-        assert_eq!(case.fields(), &fields(recorded));
-        let inputs = DISPATCH.inputs(case, &source()).unwrap();
-        let named: Vec<_> = inputs
-            .iter()
-            .map(|(name, contents)| vec![name.clone(), blob(contents.as_bytes())])
-            .collect();
-        let want: Vec<Vec<String>> = array(row.get("inputs").unwrap())
-            .iter()
-            .map(|pair| array(pair).iter().map(|v| text(v).to_owned()).collect())
-            .collect();
-        assert_eq!(named, want, "{}", case.fields().name);
-        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()));
-        let argv = DISPATCH
-            .command(
-                case,
-                OsStr::new("quint"),
-                Path::new("/evidence"),
-                Some(9999),
-                None,
-            )
-            .unwrap();
-        let want: Vec<_> = array(row.get("argv").unwrap()).iter().map(text).collect();
-        assert_eq!(argv, want, "{}", case.fields().name);
-    }
+fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
+ {
+    control(DOCUMENT, "overlap", 61);
 }
 
+#[test]
+fn each_argv_takes_the_given_executable_directory_and_port() {
+    probe_unbound_argv(DOCUMENT, "overlap");
+}
+
+#[test]
+fn an_ordinary_replay_reads_the_model() {
+    probe_unbound_replay("overlap");
+}
+
+/// `quint/overlap.qnt` at the blob the recording names: the model each scan row edits.
+const SCANNED: &str = include_str!("overlap_scanned.qnt");
+
+const SCANNED_BOTH: &[(&str, Expected)] = &[
+    ("H1", Expected::Ok),
+    ("H2", Expected::Ok),
+    ("H3", Expected::Violation),
+    ("H4", Expected::Violation),
+];
+
+/// The tables the scan rows were recorded under.
+#[rustfmt::skip]
+const SCANNED_TABLES: Tables<'static> = Tables {
+    configs: &["L", "D", "U"],
+    targets: &[("L", &[("H1", Expected::Ok)]), ("D", SCANNED_BOTH), ("U", SCANNED_BOTH)],
+    shortest: &[("D-H3", 8), ("D-H4", 9), ("U-H3", 6), ("U-H4", 7)],
+    controls: &["witnessHitInWindow", "witnessClosedByFailedRead", "witnessAnswerAfterCommit", "witnessLandedAfterEnd",
+                "witnessLateDelivery", "witnessPastNaming", "witnessPastCommit"],
+    owed: &[("L", &["witnessAckAfterRelease", "witnessLockBarsN"]),
+            ("D", &["witnessAckAfterRelease", "witnessLockBarsN", "witnessNamingAfterCommit"]),
+            ("U", &["witnessAck", "witnessLiveStall", "witnessNamingAfterCommit"])],
+};
+
 fn edited(edits: &[(&str, &str)]) -> String {
-    let mut text = model();
+    let mut text = crate::text::newlines(SCANNED.into());
     for (old, new) in edits {
         assert_eq!(text.matches(old).count(), 1, "{old}");
         text = text.replace(old, new);
@@ -124,10 +108,19 @@ fn scan_rows(range: std::ops::Range<usize>) {
                 (text(old), text(new))
             })
             .collect();
-        let result =
-            check_model(&edited(&edits), &TABLES).map_or_else(|e| e.to_string(), |()| "ok".into());
+        let result = check_model(&edited(&edits), &SCANNED_TABLES)
+            .map_or_else(|e| e.to_string(), |()| "ok".into());
         assert_eq!(result, text(row.get("result").unwrap()), "{edits:?}");
     }
+}
+
+#[test]
+fn the_scan_rows_edit_the_model_of_the_recorded_blob_whatever_the_tree_s_model_holds() {
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
+    let (path, id) = &blobs[1];
+    assert_eq!(path, "quint/overlap.qnt");
+    assert_eq!(&blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
+    assert_eq!(check_model(&edited(&[]), &SCANNED_TABLES), Ok(()));
 }
 
 #[test]
@@ -171,7 +164,7 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
         .iter()
         .map(|(key, v)| (key.to_str().unwrap(), python::repr(v).parse().unwrap()))
         .collect();
-    let less: BTreeMap<&str, u64> = TABLES
+    let less: BTreeMap<&str, u64> = SCANNED_TABLES
         .shortest
         .iter()
         .copied()
@@ -180,11 +173,11 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
     assert_eq!(made.iter().copied().collect::<BTreeMap<_, _>>(), less);
     let tables = Tables {
         shortest: &made,
-        ..TABLES
+        ..SCANNED_TABLES
     };
-    let result = check_model(&model(), &tables).unwrap_err().to_string();
+    let result = check_model(&edited(&[]), &tables).unwrap_err().to_string();
     assert_eq!(result, text(row.get("result").unwrap()));
-    let more: Vec<(&str, u64)> = TABLES
+    let more: Vec<(&str, u64)> = SCANNED_TABLES
         .shortest
         .iter()
         .copied()
@@ -192,11 +185,18 @@ fn a_shortest_table_whose_keys_differ_from_the_reached_targets_refuses_the_model
         .collect();
     let tables = Tables {
         shortest: &more,
-        ..TABLES
+        ..SCANNED_TABLES
     };
+    let mut keys: Vec<&str> = more.iter().map(|&(key, _)| key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys.len(), SCANNED_TABLES.shortest.len() + 1);
+    let listed: Vec<String> = keys.iter().map(|key| format!("'{key}'")).collect();
     assert_eq!(
-        check_model(&model(), &tables).unwrap_err().to_string(),
-        "overlap: the shortest traces ['D-H3', 'D-H4', 'L-H1', 'U-H3', 'U-H4'] differ from the reached targets"
+        check_model(&edited(&[]), &tables).unwrap_err().to_string(),
+        format!(
+            "overlap: the shortest traces [{}] differ from the reached targets",
+            listed.join(", ")
+        )
     );
     check_model(&model(), &TABLES).unwrap();
 }
@@ -259,6 +259,33 @@ fn the_scan_reads_each_form_of_a_recorder_and_a_witness_and_refuses_the_others()
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_recipe_steps_an_overlap_case_under_the_recipe_and_a_verify_needs_an_invariant() {
+    let quint = std::ffi::OsStr::new("quint");
+    let directory = Path::new("/evidence");
+    let directed = edit(named("overlap-L-H1"), |f| f.recipe = vec!["tick".into()]);
+    let argv = DISPATCH
+        .command(&directed, quint, directory, Some(9999), None)
+        .unwrap();
+    assert_eq!(argv[argv.len() - 2..], ["--step", "recipe"]);
+    let instance = &DISPATCH.inputs(&directed, &source()).unwrap()[1].1;
+    assert!(
+        instance.ends_with("  action recipe = any {\n    all { turn == 0, tick },\n  }\n}\n"),
+        "{instance}"
+    );
+    let bare = edit(named("overlap-L-H1"), |f| {
+        f.invariant = None;
+        f.temporal = Some("live".into());
+    });
+    assert_eq!(
+        DISPATCH
+            .command(&bare, quint, directory, Some(9999), None)
+            .unwrap_err()
+            .to_string(),
+        "overlap-L-H1: the overlap command needs an invariant"
+    );
 }
 
 #[test]

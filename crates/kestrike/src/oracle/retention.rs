@@ -59,7 +59,7 @@ use super::candidates::landings;
 use super::coverage::Cover;
 use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
-use super::ledger::REVIVED;
+use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::row::Row;
@@ -760,7 +760,7 @@ fn revived(
                 member.names_hit(hit) && !member.held(activation, &later, hit.interval().1)
             })
     })?;
-    Some(fail(hit.op, REVIVED))
+    Some(fail(hit.op, EXCLUSION_REVIVED))
 }
 
 /// `judge_revived` fails `activation` with the first [`revived`] violation

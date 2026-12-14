@@ -30,12 +30,20 @@ mod replayed {
                 install_handlers().map_err(|error| format!("the signal handlers: {error}"))
             })
             .and_then(|()| {
-                refuse_ignored_sigchld().map(|()| {
+                refuse_ignored_sigchld().and_then(|()| {
+                    let program = started_as()
+                        .map_err(|error| format!("this program cannot be named: {error}"))?;
                     let under = std::env::var_os("TMPDIR")
                         .filter(|value| !value.is_empty())
                         .unwrap_or_else(|| OsString::from("/tmp"));
                     let environ: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-                    replay(Path::new("."), Path::new(&under), &environ, &INTERRUPT)
+                    Ok(replay(
+                        Path::new("."),
+                        Path::new(&under),
+                        &environ,
+                        &INTERRUPT,
+                        &program,
+                    ))
                 })
             });
         if let Some(signal) = INTERRUPT.recorded() {
@@ -61,6 +69,25 @@ mod replayed {
             None if written => code,
             None => 1,
         }
+    }
+
+    /// `started_as` names the program each judge starts as: the running image, `/proc/self/exe`,
+    /// where this process's first argument holds no slash or names the running image's file, and
+    /// otherwise that argument made absolute against the working directory.
+    fn started_as() -> io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let image = std::path::PathBuf::from("/proc/self/exe");
+        let Some(first) = std::env::args_os()
+            .next()
+            .filter(|first| first.as_bytes().contains(&b'/'))
+        else {
+            return Ok(image);
+        };
+        let named = std::path::absolute(first)?;
+        let (running, given) = (std::fs::metadata(&image)?, std::fs::metadata(&named));
+        let same =
+            given.is_ok_and(|given| (given.dev(), given.ino()) == (running.dev(), running.ino()));
+        Ok(if same { image } else { named })
     }
 
     fn written(stream: BorrowedFd<'_>, text: &str) -> bool {

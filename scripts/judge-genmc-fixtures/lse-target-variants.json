@@ -1,0 +1,19 @@
+[
+ ["a second target key", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}, "x86_64-unknown-linux-gnu": {"rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["a linker", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"], "linker": "/usr/bin/ld"}}}, "target"],
+ ["a changed flag", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse,+rcpc"]}}}, "target"],
+ ["a changed rustdoc flag", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse,+rcpc"], "rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["an added flag", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse", "-C", "opt-level=3"], "rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["an added rustc flag", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse", "-C", "opt-level=3"]}}}, "target"],
+ ["target-cpu", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-cpu=neoverse-v2"]}}}, "target"],
+ ["rustflags missing", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["rustdocflags missing", {"target": {"cfg(target_arch = \"aarch64\")": {"rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["the admitted value under another key", {"target": {"cfg(all())": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["the admitted value under two keys", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}, "cfg(all())": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}}, "target"],
+ ["a reversed flag list", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["target-feature=+lse", "-C"]}}}, "target"],
+ ["beside a profile", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}, "profile": {"dev": {"opt-level": 3}}}, "profile"],
+ ["beside a debug-assertions profile", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}, "profile": {"dev": {"debug-assertions": false}}}, "profile"],
+ ["beside a build flag", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}, "build": {"rustflags": ["--cfg", "loom"]}}, "build.rustflags"],
+ ["beside an env entry", {"target": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}, "env": {"RUSTFLAGS": "--cfg loom"}}, "env.RUSTFLAGS"],
+ ["the admitted value under unstable", {"unstable": {"cfg(target_arch = \"aarch64\")": {"rustdocflags": ["-C", "target-feature=+lse"], "rustflags": ["-C", "target-feature=+lse"]}}}, "unstable"]
+]

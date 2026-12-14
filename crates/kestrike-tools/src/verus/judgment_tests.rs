@@ -10,9 +10,7 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-use crate::verus::command::tests::{
-    CUT, at, committed_blob, count, items, members, script_blob, utf8,
-};
+use crate::verus::command::tests::{at, committed_blob, count, items, members, utf8};
 use crate::verus::inventory::{Given, check_held, read_document};
 
 /// The files the recorder takes from the commit its document names, in the order its head names them.
@@ -513,25 +511,14 @@ fn a_row_altered_in_one_observation_fails() {
     assert!(checked(&altered(&refused, ["code", ""], code)).is_err());
 }
 
-/// Each recorded blob is the blob of its path at the commit the head names. When the checkout holds
-/// `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, whose blob matches the document's
-/// head.
+/// Each recorded blob is the blob of its path at the commit the head names.
 #[test]
-fn the_recorded_rc11_blob_is_the_checkout_s_while_the_cut_script_stands() {
+fn each_recorded_script_is_the_recorded_commit_s_script() {
     let scripts = members(at(head(), "scripts"));
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(top.join("scripts").is_dir());
-    let mut present = Vec::new();
     for script in SCRIPTS {
         let committed = committed_blob(utf8(at(head(), "commit")), script);
         assert_eq!(committed, utf8(at(scripts, script)), "{script}");
-        let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
-            assert_eq!(blob, utf8(at(scripts, script)), "{script}");
-        }
-        present.push(blob.is_some());
     }
-    assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
 }
 
 /// The rows were recorded under Python 3.9.23 or a later 3.9 release, whose path resolution

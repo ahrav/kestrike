@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -13,14 +13,21 @@ use crate::classes;
 use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
+use crate::quint_check::dispatch::read_opened;
+use crate::quint_check::forms::mutated;
 use crate::quint_check::{Case, Command, Refusal};
-use crate::text::{newlines, strip_str};
+use crate::text::strip_str;
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
         r"\A  (pure val|pure def|action|def|val|type|var|const) ({}+)",
         *python::WORD
     ))
+});
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(
+        r"\b(?:pure[ \t]+(?:val|def)|action|def|val|type|var|const|run|temporal|assume|import|export)\b",
+    )
 });
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("[A-Za-z_]{}*", *python::WORD)));
@@ -74,8 +81,8 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
     names
 }
 
-/// `bare` blanks each brace inside a string or a comment. It returns a `Refusal` for an unterminated
-/// string or block comment, or for one whose nonblank continuation line lacks a three-space prefix.
+/// `bare` blanks strings and comments while preserving byte offsets and line breaks. It refuses an
+/// unterminated span or a nonblank continuation line that starts with fewer than three spaces.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     let mut out = String::with_capacity(text.len());
     let (mut end, mut counted, mut at) = (0, 0, 0);
@@ -99,8 +106,8 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
         }
         out.push_str(&text[end..m.start()]);
         out.extend(
-            span.chars()
-                .map(|c| if matches!(c, '{' | '}') { ' ' } else { c }),
+            span.bytes()
+                .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
         );
         end = m.end();
     }
@@ -123,6 +130,7 @@ pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Ite
     let (mut found, mut block) = (Vec::new(), Vec::new());
     let mut opened: Option<(&str, &str)> = None;
     let (mut closed, mut depth) = (false, 0usize);
+    let (mut parens, mut brackets) = (0usize, 0usize);
     let paired = lines.iter().zip(bared.split('\n')).take(last).skip(first);
     for (&line, plain) in paired {
         let level = line.starts_with("  ") && !line.starts_with("   ");
@@ -168,14 +176,38 @@ pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Ite
             opened = opening;
             closed = false;
         }
-        for brace in plain.chars().filter(|c| matches!(c, '{' | '}')) {
-            if brace == '{' {
-                depth += 1;
-            } else if depth == 0 {
-                let reason = "a line that closes a brace its item does not hold open";
-                return Err(refused(case, reason, line));
-            } else {
-                depth -= 1;
+        let mut declarations = DECLARATION.find_iter(plain).peekable();
+        for (offset, byte) in plain.bytes().enumerate() {
+            let starts_declaration = declarations
+                .next_if(|item| item.start() == offset)
+                .is_some();
+            if starts_declaration
+                && depth == 0
+                && parens == 0
+                && brackets == 0
+                && !(opening.is_some() && offset == 2)
+            {
+                let before = plain[..offset].trim();
+                if !(before.is_empty() || before.ends_with('=') || before.ends_with("=>")) {
+                    return Err(refused(
+                        case,
+                        "a second declaration on an item's line",
+                        line,
+                    ));
+                }
+            }
+            match byte {
+                b'{' => depth += 1,
+                b'}' if depth == 0 => {
+                    let reason = "a line that closes a brace its item does not hold open";
+                    return Err(refused(case, reason, line));
+                }
+                b'}' => depth -= 1,
+                b'(' => parens += 1,
+                b')' => parens = parens.saturating_sub(1),
+                b'[' => brackets += 1,
+                b']' => brackets = brackets.saturating_sub(1),
+                _ => {}
             }
         }
         closed |= closing;
@@ -274,43 +306,31 @@ pub(in crate::quint_check) fn prune(
         .join("\n"))
 }
 
-pub(in crate::quint_check) fn mutated<'m>(
-    text: &str,
-    mutations: impl IntoIterator<Item = &'m (String, String)>,
-    case: &str,
-) -> Result<String, Refusal> {
-    let mut text = text.to_owned();
-    for (old, new) in mutations {
-        if text.matches(old.as_str()).count() != 1 {
-            return Err(Refusal(format!("{case}: mutation target is not unique")));
-        }
-        text = text.replace(old.as_str(), new);
-    }
-    Ok(text)
-}
-
 /// `model` reports a close error in preference to a read error when both occur.
 pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String, Refusal> {
     let whole = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)));
     let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut opened = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(&path)
         .map_err(failed)?;
-    let mut text = String::new();
-    let read = opened.metadata().and_then(|status| {
-        if !status.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
+    let regular = opened.metadata().and_then(|status| {
+        if status.is_file() {
+            Ok(())
+        } else {
+            let kind = io::ErrorKind::InvalidInput;
+            Err(io::Error::new(kind, "not a regular file"))
         }
-        opened.read_to_string(&mut text).map(|_| ())
     });
-    crate::fixtures::close(opened).map_err(failed)?;
-    read.map(|()| newlines(text)).map_err(failed)
+    match regular {
+        Ok(()) => read_opened(opened, crate::fixtures::close).map_err(failed),
+        Err(error) => {
+            crate::fixtures::close(opened).map_err(failed)?;
+            Err(failed(error))
+        }
+    }
 }
 
 /// `instance` returns the whole mutated text for `Command::Typecheck` and `Command::Replay`, and otherwise the
@@ -323,7 +343,7 @@ pub(in crate::quint_check) fn instance(
     names: Names,
 ) -> Result<String, Refusal> {
     let f = case.fields();
-    let mut text = mutated(original, &f.mutations, &f.name)?;
+    let mut text = mutated(&f.name, original.to_owned(), &f.mutations)?;
     if matches!(f.command, Command::Typecheck | Command::Replay) {
         return Ok(text);
     }
@@ -331,7 +351,7 @@ pub(in crate::quint_check) fn instance(
     text = prune(&text, &keep, &f.name, names)?;
     for at in 0..f.mutations.len() {
         let others = f.mutations.iter().take(at).chain(&f.mutations[at + 1..]);
-        let others = mutated(original, others, &f.name).map_err(|_| {
+        let others = mutated(&f.name, original.to_owned(), others).map_err(|_| {
             Refusal(format!(
                 "{}: mutation {} cannot be left out: a later mutation needs it",
                 f.name,

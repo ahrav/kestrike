@@ -1009,7 +1009,7 @@ fn the_committed_patterns_take_at_most_the_recorded_steps() {
 }
 
 /// The head's `recorded.loaded` names a blob for `scripts/select-tests.py`, the one the rows were
-/// recorded from; the file at that path holds the cut library, so the rows stand for the recorded blob.
+/// recorded from.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let recorded = script_blob(array(at(at(&RECORDED, "recorded"), "loaded")));

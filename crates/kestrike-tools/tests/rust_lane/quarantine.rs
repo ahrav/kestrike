@@ -1,9 +1,9 @@
 //! Each case runs `bash scripts/rust-lane.sh quarantine` from the directory `work` of its [`Lane`],
-//! which holds copies of the selector, the inventory and the obligation catalog, the test registry
+//! which holds copies of the inventory and the obligation catalog, the test registry
 //! the case writes, and a launcher `scripts/tool.sh`. The stand-ins [`CARGO`] and [`RUSTC`] play
 //! Cargo and `rustc`, and [`EXECUTABLE`] plays each test executable. [`CARGO`] logs its build
 //! arguments and [`EXECUTABLE`] its attempts in the state directory that `FAKE_STATE`
-//! names. The lane's inline program runs under the host's `python3` and loads the copied selector.
+//! names.
 
 use std::fs;
 use std::io;
@@ -131,7 +131,6 @@ impl Quarantine {
             made(directory);
         }
         for name in [
-            "scripts/select-tests.py",
             "scripts/test-inventory.json",
             "verification/obligations.json",
         ] {
@@ -665,14 +664,22 @@ fn a_reproduction_is_reported_and_an_unreported_exit_is_red() {
         "{}",
         laned.output
     );
-    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    assert!(
+        !laned.output.contains("lane-quarantine: "),
+        "{}",
+        laned.output
+    );
     assert!(!laned.last().contains("executable `"), "{}", laned.summary);
     let (laned, sent) = killed(&quarantine, None, libc::SIGKILL, false);
     assert!(sent.is_ok(), "the reproducer is signalled: {sent:?}");
     assert_eq!(laned.code, Some(1), "kill: {}", laned.shown());
     let line = format!("::error::{HISTORY}: exit -9 (exit -9)");
     assert!(laned.output.contains(&line), "{}", laned.output);
-    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    assert!(
+        !laned.output.contains("lane-quarantine: "),
+        "{}",
+        laned.output
+    );
 }
 
 #[test]
@@ -737,7 +744,7 @@ fn other_environment_prefixes_are_unusable_without_running_a_build() {
         let line = format!("::error::{HISTORY}: unusable recipe");
         assert!(laned.output.contains(&line), "{prefix}: {}", laned.output);
         assert!(
-            !laned.output.contains("Traceback"),
+            !laned.output.contains("lane-quarantine: "),
             "{prefix}: {}",
             laned.output
         );
@@ -774,7 +781,11 @@ fn a_malformed_recipe_is_unusable_and_later_rows_still_run() {
         &[],
     );
     assert_eq!(laned.code, Some(1), "{}", laned.shown());
-    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    assert!(
+        !laned.output.contains("lane-quarantine: "),
+        "{}",
+        laned.output
+    );
     let line = format!("::error::{CHURN}: unusable recipe");
     assert!(laned.output.contains(&line), "{}", laned.output);
     let digest = quarantine.digest("store_history");
@@ -802,7 +813,11 @@ fn a_recipe_whose_key_query_cannot_start_is_unusable_and_later_rows_still_run() 
         &[],
     );
     assert_eq!(laned.code, Some(1), "{}", laned.shown());
-    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    assert!(
+        !laned.output.contains("lane-quarantine: "),
+        "{}",
+        laned.output
+    );
     let line = format!("::error::{CHURN}: unusable recipe");
     assert!(laned.output.contains(&line), "{}", laned.output);
     let refused = format!(
@@ -853,7 +868,7 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
         let line = format!("::error::{HISTORY}: unusable recipe");
         assert!(laned.output.contains(&line), "{fragment}: {}", laned.output);
         assert!(
-            !laned.output.contains("Traceback"),
+            !laned.output.contains("lane-quarantine: "),
             "{fragment}: {}",
             laned.output
         );
@@ -937,7 +952,11 @@ fn a_launcher_failure_names_no_artifact_and_later_rows_still_run() {
         &[],
     );
     assert_eq!(laned.code, Some(1), "{}", laned.shown());
-    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    assert!(
+        !laned.output.contains("lane-quarantine: "),
+        "{}",
+        laned.output
+    );
     let line = format!("::error::{CHURN}: exit 127 (exit 127)");
     assert!(laned.output.contains(&line), "{}", laned.output);
     for line in [

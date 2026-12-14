@@ -56,6 +56,12 @@ fn field<'a>(record: &'a Object, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a checked record holds {name}"))
 }
 
+fn fields(record: &Object) -> bool {
+    let held = record.get(TARGET).map(|_| TARGET);
+    let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
+    keys(record, &wanted)
+}
+
 fn string<'a>(record: &'a Object, name: &str) -> &'a Text {
     match field(record, name) {
         Value::String(text) => text,
@@ -89,7 +95,7 @@ impl Plant {
         }
     }
 
-    /// The fix: `pull_request`, a positive integer, and `commit`, text, in the record's order.
+    /// The fix: `commit`, text.
     pub fn fix(&self) -> &Object {
         match field(&self.record, "fix") {
             Value::Object(fix) => fix,
@@ -245,10 +251,9 @@ fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
         ),
         (count(field(record, "row")), "row is a positive integer".to_owned()),
         (
-            matches!(fix, Value::Object(fix) if keys(fix, &["commit", "pull_request"])
-                && fix.get("pull_request").is_some_and(count)
+            matches!(fix, Value::Object(fix) if keys(fix, &["commit"])
                 && fix.get("commit").is_some_and(text)),
-            "fix holds a positive pull_request and a commit".to_owned(),
+            "fix holds a commit".to_owned(),
         ),
         (
             strings(files) && matches!(files, Value::Array(items) if !items.is_empty()),
@@ -402,11 +407,6 @@ pub(super) fn load_plant(
     let name = Text::from_os(directory.file_name().unwrap_or_default());
     let (record_path, patch_path) = (directory.join("plant.json"), directory.join("plant.patch"));
     let (data, patch, value) = files_and_record(&name, &record_path, &patch_path)?;
-    let fields = |record: &Object| {
-        let held = record.get(TARGET).map(|_| TARGET);
-        let wanted: Vec<&str> = FIELDS.iter().copied().chain(held).collect();
-        keys(record, &wanted)
-    };
     let record = match value {
         Value::Object(record) if fields(&record) => record,
         _ => {
@@ -438,7 +438,7 @@ pub(super) fn load_plant(
 mod tests {
     use std::path::Path;
 
-    use super::{FIELDS, field, files_and_record, keys, rules};
+    use super::{field, fields, files_and_record, rules};
     use crate::json::{self, Value};
     use crate::text::Text;
 
@@ -448,10 +448,7 @@ mod tests {
         let Ok(Value::Object(record)) = json::parse_unique(document) else {
             panic!("a plant record is one JSON object with no repeated member");
         };
-        assert!(
-            keys(&record, &FIELDS),
-            "the record holds exactly its fields"
-        );
+        assert!(fields(&record), "the record holds exactly its fields");
         for (holds, rule) in rules(&Text::from(ID), &record) {
             assert!(holds, "{rule}");
         }

@@ -4,6 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -14,10 +15,12 @@ use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
 use super::{
-    borrowed, checkout, cleared, commands, digest, env_dump, exists, lane_run, made, member, names,
-    object, parsed, private_top, read_file, run_file, string, text, written,
+    PLANTED_RECORD, WORD, archive_kept, assert_one_home, assert_unresolved_start_refused, borrowed,
+    checkout, cleared, commands, digest, env_dump, exists, holding, home_rows, lane_run,
+    linked_start, made, member, names, object, parsed, planted_config, planted_note, private_top,
+    read_file, record_cargo, record_launcher, run_file, string, text, token, written,
 };
-use crate::pre_push_checks::push::{Run, top, which};
+use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
@@ -62,11 +65,16 @@ fn recipe() -> PathBuf {
     checkout("verification/genmc/provision.sh")
 }
 
-/// `key` is the cache key the lane derives: the first 16 digits of the digest of the nightly's name
-/// and `sha256sum`'s lines for the recipe and each patch.
 fn key() -> String {
-    let listing: String = std::iter::once(recipe())
-        .chain(patches())
+    keyed(
+        std::iter::once(recipe())
+            .chain(patches())
+            .chain([checkout(super::GENMC_RECORD)]),
+    )
+}
+
+fn keyed(files: impl Iterator<Item = PathBuf>) -> String {
+    let listing: String = files
         .map(|path| {
             let relative = path
                 .strip_prefix(top())
@@ -79,10 +87,28 @@ fn key() -> String {
 
 /// The entry `key` of the cache under the `Lane`'s home holds a `genmc` that exits 0, a `genmc-std`
 /// of one source file, a `libLLVM` that the stand-in `ldd` names and an `identity.json` that binds
-/// them with the stand-in `rustc` of the nightly's sysroot.
+/// them with the stand-in `rustc` of the nightly's sysroot. The private top's `scripts/tool.sh` is a
+/// link to the checkout's, which resolves its top through the link, so the lane's starts of
+/// `judge-genmc` run the checkout's tool; one start of `judge-genmc options` builds it ahead of the
+/// lane runs, whose [`LIMIT`] would otherwise also bound a cold build.
 fn genmc_toolchain(key: &str) -> Toolchain {
+    genmc_toolchain_running(key, "#!/usr/bin/env bash\nexit 0\n")
+}
+
+/// `genmc_toolchain_running` is [`genmc_toolchain`] with `genmc` as the text of the cached `genmc`,
+/// which the identity binds by its digest.
+fn genmc_toolchain_running(key: &str, genmc: &str) -> Toolchain {
     let lane = Lane::new();
+    let mut build = lane.command("bash");
+    build
+        .args(["scripts/tool.sh", "judge-genmc", "options"])
+        .current_dir(top());
+    let built = bounded(build, Duration::from_secs(1800));
+    assert!(built.status.success(), "{built:?}");
     let top = private_top(&lane);
+    let launcher = top.join("scripts/tool.sh");
+    fs::remove_file(&launcher).expect("the copied launcher is removed");
+    symlink(checkout("scripts/tool.sh"), &launcher).expect("the launcher link is made");
     executable(
         &lane.bin().join("ldd"),
         "#!/usr/bin/env bash\nprintf '\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n",
@@ -91,7 +117,7 @@ fn genmc_toolchain(key: &str) -> Toolchain {
     let prefix = home.join(".cache/kestrike-genmc").join(key);
     made(&prefix.join("build/bin"));
     let binary = prefix.join("build/bin/genmc");
-    executable(&binary, "#!/usr/bin/env bash\nexit 0\n");
+    executable(&binary, genmc);
     let std = prefix.join("genmc-std");
     made(&std.join("src"));
     written(&std.join("src/lib.rs"), "pub use std::*;\n");
@@ -199,7 +225,16 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
         contents
             .extend(fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())));
     }
-    let chain = genmc_toolchain(&hexdigest(&contents)[..16]);
+    missed(&hexdigest(&contents)[..16]);
+}
+
+#[test]
+fn a_cache_keyed_by_the_recipe_and_the_patches_alone_is_provisioned_afresh() {
+    missed(&keyed(std::iter::once(recipe()).chain(patches())));
+}
+
+fn missed(key: &str) {
+    let chain = genmc_toolchain(key);
     executable(
         &chain.lane.bin().join("llvm-config-22"),
         "#!/usr/bin/env bash\necho 'the stand-in llvm-config-22 ran' >&2\nexit 1\n",
@@ -361,10 +396,10 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
     }
     let full = chain.lane.path("full");
     chain.run(&["genmc", "pr"], &[stub, ("EVIDENCE", full.as_os_str())]);
-    let mut cases = chain.lane.command(which("python3"));
+    let mut cases = chain.lane.command("bash");
     cases
-        .args(["scripts/judge-genmc.py", "cases", "--profile", "pr"])
-        .current_dir(&chain.top);
+        .args(["scripts/tool.sh", "judge-genmc", "cases", "--profile", "pr"])
+        .current_dir(top());
     let cases = bounded(cases, LIMIT);
     assert!(cases.status.success(), "{cases:?}");
     let mut profile: Vec<String> = String::from_utf8(cases.stdout)
@@ -412,7 +447,10 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
 #[test]
 fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     let chain = genmc_toolchain(&key());
-    let ambient: [(&str, &str); 14] = [
+    // The launcher builds the tools ahead of the lane's clearing, so the variable names the lock
+    // file that build resolves from without it.
+    let lock = top().join("Cargo.lock").display().to_string();
+    let ambient: [(&str, &str); 15] = [
         ("RUSTC", "/elsewhere/rustc"),
         ("RUSTC_WRAPPER", "sccache"),
         ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
@@ -430,6 +468,7 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ),
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", &lock),
     ];
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let dump = chain.lane.path("cargo-env-dump.txt");
@@ -444,12 +483,8 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     ]);
     let step = chain.run(&["genmc", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    assert!(
-        chain
-            .lane
-            .read("evidence/failure.txt")
-            .contains("the GenMC judgment refused")
-    );
+    let failure = chain.lane.read("evidence/failure.txt");
+    assert!(failure.contains("the GenMC judgment refused"), "{failure}");
     let received = env_dump(&dump);
     let rustc = chain.rustc.display().to_string();
     let pinned: [(&str, &str); 5] = [
@@ -498,4 +533,123 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ];
         assert_eq!(recorded.lines().collect::<Vec<_>>(), expected, "{name}");
     }
+}
+
+#[test]
+fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_genmc_evidence() {
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
+    let (config, note) = (planted_config(), planted_note());
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_CARGO_CONFIG", OsStr::new(&config)),
+            ("STUB_CARGO_NOTE", OsStr::new(&note)),
+        ],
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        read_file(&evidence.join("cargo-config.json")),
+        PLANTED_RECORD
+    );
+    assert_eq!(names(&evidence, "genmc-", ".argv"), ["genmc-sb_sc.argv"]);
+    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+}
+
+#[test]
+fn a_configuration_read_that_fails_leaves_no_record_of_an_earlier_run_in_the_evidence() {
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    made(&evidence);
+    written(
+        &evidence.join("cargo-config.json"),
+        format!("{{\"registry\":{{\"token\":\"{}\"}}}}\n", token("earlier")),
+    );
+    let note = planted_note();
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[
+            ("STUB_CARGO_CONFIG_EXIT", OsStr::new("101")),
+            ("STUB_CARGO_NOTE", OsStr::new(&note)),
+        ],
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let failure = read_file(&evidence.join("failure.txt"));
+    assert!(
+        failure.contains("cargo-config record") && failure.contains(" exited 101; "),
+        "{failure}"
+    );
+    assert!(!exists(&evidence.join("cargo-config.json")));
+    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+}
+
+#[test]
+fn the_genmc_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+    let chain = genmc_toolchain(&key());
+    archive_kept(&chain.lane, "genmc", |evidence| {
+        chain.run(&["genmc", "pr", "sb_sc"], &[("EVIDENCE", evidence)])
+    });
+}
+
+/// GenMC builds the package its manifest names in that package's directory. This `genmc` starts
+/// Cargo there, so each case's run directory is a place the lane's Cargo starts in.
+const BUILDING: &str =
+    "#!/usr/bin/env bash\ncd -- \"$(dirname -- \"${@: -1}\")\" && exec cargo build\n";
+
+/// The lane starts the launcher and each case's `cargo check` in its starting directory, reads
+/// the Cargo configuration in `kernels` and has GenMC build in each run directory. The lane
+/// starts in a link, so the home a relative `CARGO_HOME` is anchored to is the physical one.
+#[test]
+fn the_genmc_lane_gives_every_start_of_the_launcher_and_of_cargo_one_cargo_home() {
+    let chain = genmc_toolchain_running(&key(), BUILDING);
+    let log = chain.lane.path("starts.txt");
+    record_launcher(&chain.top, top(), &log);
+    record_cargo(&chain.lane, &log);
+    let (link, physical) = linked_start(&chain.lane, &chain.top);
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
+    let package = physical.join(PACKAGE);
+    let places = [
+        ("launcher", physical.clone()),
+        ("cargo", physical.clone()),
+        ("cargo", package.join("kernels")),
+        ("cargo", package.join("run-join-production")),
+        ("cargo", package.join("run-sb_sc")),
+    ];
+    for (given, read) in home_rows(&chain.lane, &physical) {
+        let row = format!("CARGO_HOME={given:?}");
+        cleared(&log);
+        let mut env = borrowed(&chain.env);
+        env.extend([
+            ("STUB_RUN", run.as_os_str()),
+            ("CARGO_HOME", OsStr::new(&given)),
+            ("PWD", link.as_os_str()),
+        ]);
+        let step = lane_run(
+            &chain.lane,
+            &link,
+            &["genmc", "pr", "sb_sc", "join-production"],
+            &env,
+            LIMIT,
+        );
+        assert_eq!(step.code, Some(0), "{row}: {}", step.stderr);
+        for case in ["sb_sc", "join-production"] {
+            assert_eq!(
+                chain.lane.read(&format!("evidence/genmc-{case}.exit")),
+                "0\n",
+                "{row}: the build of {case} in its run directory"
+            );
+        }
+        assert_one_home(&log, &places, &read, &row);
+    }
+}
+
+#[test]
+fn the_genmc_lane_refuses_a_relative_cargo_home_where_its_starting_directory_does_not_resolve() {
+    assert_unresolved_start_refused(&Lane::new(), &["genmc", "pr"]);
 }

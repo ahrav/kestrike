@@ -538,7 +538,8 @@ fn decoded_fields(path: &Path, bytes: Vec<u8>) -> Result<Vec<Text>, CustodyError
 }
 
 /// Whether a state field is a substring of `ZX`: a zombie or a dead task, read as holding no memory. The
-/// leader of a thread group whose other threads still run reads `Z` too, and counts as ended.
+/// leader of a thread group whose other threads still run reads `Z` too, so [`holds_memory`] reads the
+/// state of each task of a process.
 pub(super) fn ended(state: &Text) -> bool {
     state.to_str().is_some_and(|state| "ZX".contains(state))
 }

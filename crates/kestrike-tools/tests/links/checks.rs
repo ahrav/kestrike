@@ -1,7 +1,9 @@
 use kestrike_tools::json::Value;
 use kestrike_tools::links::Outcome;
 
-use super::support::{MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
+use super::support::{
+    MODEL, MODEL_PROBES, OUTSIDE, Tree, ended, lines, models_of, object, rows, string,
+};
 
 #[test]
 fn sandbox_passes() {
@@ -186,7 +188,7 @@ fn row_for_an_unknown_action() {
 #[test]
 fn row_of_a_model_that_is_not_enrolled() {
     for model in [
-        "tla/NotEnrolled.tla",
+        "tla/NotEnrolled.fixture",
         "tla//Lifecycle.tla",
         "./tla/Lifecycle.tla",
     ] {
@@ -298,34 +300,71 @@ fn runner_coverage_that_names_no_action() {
 
 #[test]
 fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
-    let mut tree = Tree::new("unknown-status");
-    let case = tree
-        .runner_cases
-        .iter_mut()
-        .find(|case| case.target == "Lifecycle.tla")
-        .expect("a lifecycle case");
-    case.expected = "unrecognized outcome".into();
-    assert_eq!(
-        tree.check(),
-        ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
-        )
-    );
+    for target in ["Lifecycle.tla", "Identity.tla"] {
+        let mut tree = Tree::new("unknown-status");
+        let case = tree
+            .runner_cases
+            .iter_mut()
+            .find(|case| case.target == target)
+            .unwrap();
+        case.expected = "unrecognized outcome".into();
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "'tla/{target}': TLC runner case 'made-0': no exit status opens the outcome 'unrecognized outcome'"
+            ))
+        );
+        let model = tree.path(&format!("tla/{target}"));
+        std::fs::write(model, b"Next == A\n").unwrap();
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "'tla/{target}': the TLC runner refuses the model: module line 'Next == A' precedes the module header"
+            ))
+        );
+    }
 }
 
 #[test]
-fn coverage_of_a_violation_case_is_outside_the_union() {
-    for completes in [false, true] {
-        let mut tree = Tree::new("violation-coverage");
-        let mut case = tree.runner_cases[0].clone();
-        case.coverage = vec!["Ghost".into()];
-        if !completes {
-            case.expected = kestrike_tools::tla_check::violation("Planted");
-        }
+fn only_completed_safety_and_liveness_cases_contribute_coverage() {
+    for (liveness, expected, completes) in [
+        (false, "Error: Invariant Planted is violated.", false),
+        (true, "Error: Temporal property Live was violated.", false),
+        (false, "Model checking completed.", true),
+        (true, "Model checking completed.", true),
+    ] {
+        let mut tree = Tree::new("completion-coverage");
+        tree.cases("runner-omits", "Lifecycle.tla");
+        let mut case = tree
+            .runner_cases
+            .iter()
+            .find(|case| case.target == "Lifecycle.tla")
+            .unwrap()
+            .clone();
+        case.name = "made-sole-coverage".into();
+        case.coverage = vec!["CNicReturn".into()];
+        case.expected = expected.into();
+        case.liveness = liveness;
         tree.runner_cases.push(case);
-        let extra =
-            ["tla/Lifecycle.tla: coverage name Ghost in the TLC runner is no action of Next"];
-        assert_eq!(tree.check(), lines(if completes { &extra } else { &[] }));
+        let missing = [
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+        ];
+        assert_eq!(
+            tree.check(),
+            lines(if completes { &[] } else { &missing }),
+            "{liveness}: {expected}"
+        );
+        if !completes {
+            let mut later = tree.runner_cases.last().unwrap().clone();
+            later.name = "made-later-coverage".into();
+            later.expected = "Model checking completed.".into();
+            tree.runner_cases.push(later);
+            assert_eq!(
+                tree.check(),
+                lines(&[]),
+                "the scan continues after {expected}"
+            );
+        }
     }
 }
 
@@ -339,6 +378,7 @@ fn only_a_completing_unmodified_case_covers_an_action() {
         .find(|case| case.target == "Lifecycle.tla")
         .unwrap()
         .clone();
+    case.name = "made-mutated-coverage".into();
     case.coverage = vec!["CNicReturn".into()];
     let at = tree.runner_cases.len();
     tree.runner_cases.push(case);
@@ -355,7 +395,7 @@ fn only_a_completing_unmodified_case_covers_an_action() {
     assert_eq!(
         tree.check(),
         ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'unknown mutation outcome'"
+            "'tla/Lifecycle.tla': TLC runner case 'made-mutated-coverage': no exit status opens the outcome 'unknown mutation outcome'"
         )
     );
 }
@@ -365,7 +405,7 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     let foreign = |label| {
         let mut tree = Tree::new(label);
         let mut case = tree.runner_cases[0].clone();
-        case.target = "Unenrolled.tla".into();
+        case.target = "Unenrolled.fixture".into();
         case.expected = "unknown foreign status".into();
         tree.runner_cases.insert(0, case);
         tree
@@ -374,16 +414,18 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     let matching = |label| {
         let mut tree = foreign(label);
         let mut case = tree.runner_cases[1].clone();
-        case.expected = "first unknown status".into();
+        case.name = "z-invalid".into();
+        case.expected = "z unknown status".into();
         let mut later = case.clone();
-        later.expected = "later unknown status".into();
+        later.name = "a-invalid".into();
+        later.expected = "a unknown status".into();
         tree.runner_cases.splice(1..1, [case, later]);
         tree
     };
     assert_eq!(
         matching("status-order").check(),
         ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'first unknown status'"
+            "'tla/Lifecycle.tla': TLC runner case 'z-invalid': no exit status opens the outcome 'z unknown status'"
         )
     );
     let mut probes = 0;
@@ -408,7 +450,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
             Outcome::Stopped
         } else {
             ended(
-                "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
+                "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
             )
         };
         assert_eq!(outcome, expected);
@@ -424,7 +466,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
         outcome,
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     );
-    assert_eq!(probes, 8);
+    assert_eq!(probes, MODEL_PROBES - 2);
 }
 
 #[test]
@@ -728,11 +770,20 @@ fn a_model_behind_a_looping_link_is_outside_the_tree() {
 /// leading slashes compare as one, and the tree passes under that root as under its resolved root.
 #[test]
 fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside() {
-    for spelling in ["//", "..", "///"] {
+    for spelling in ["//", "..", "///", "ancestor", "leaf"] {
         let mut tree = Tree::new("root-spelling");
         let resolved = tree.root.clone();
         tree.root = if spelling == ".." {
             resolved.join("../root")
+        } else if spelling == "ancestor" {
+            let parent = resolved.parent().unwrap();
+            let alias = parent.join("branch-alias");
+            std::os::unix::fs::symlink(parent, &alias).unwrap();
+            alias.join(resolved.file_name().unwrap())
+        } else if spelling == "leaf" {
+            let alias = resolved.with_extension("alias");
+            std::os::unix::fs::symlink(&resolved, &alias).unwrap();
+            alias
         } else {
             let mut spelled = std::ffi::OsString::from(&spelling[1..]);
             spelled.push(&resolved);
@@ -787,4 +838,72 @@ fn a_model_that_links_to_itself_is_outside_the_tree() {
     std::os::unix::fs::symlink("Loop.tla", tree.path("tla/Loop.tla")).expect("the link is made");
     tree.enroll(string("tla/Loop.tla"), true);
     assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
+}
+
+/// An absolute target of a model link counts as inside the tree only where its leading components
+/// are the root's own, compared whole and in order, and no `..` component of it steps above the
+/// root. The cases put the link at the model's name and behind one relative hop. `alias` is a link
+/// beside the root that names the root, so its target reaches the tree's own file by another
+/// spelling. `beside` is a directory whose path starts with the root's bytes and whose last
+/// component is longer than the root's. `apart` shares the scratch directory alone. `parent`
+/// spells the root, steps above it and comes back. Read by name, every target gives the model's
+/// bytes, so the spelling alone decides each refusal.
+#[test]
+fn an_absolute_model_alias_spelled_outside_the_root_is_outside_the_tree() {
+    use std::os::unix::fs::symlink;
+
+    for (spelling, passes) in [
+        ("root", true),
+        ("alias", false),
+        ("beside", false),
+        ("apart", false),
+        ("parent", false),
+    ] {
+        for hop in [false, true] {
+            let tree = Tree::new("model-absolute-spelling");
+            let real = tree.path("tla/Real.tla");
+            std::fs::rename(tree.path(MODEL), &real).expect("the model moves");
+            let model = std::fs::read(&real).expect("the model reads");
+            let base = if spelling == "beside" {
+                let mut longer = tree.root.clone().into_os_string();
+                longer.push("-beside");
+                assert!(!std::path::Path::new(&longer).starts_with(&tree.root));
+                assert!(
+                    longer
+                        .as_encoded_bytes()
+                        .starts_with(tree.root.as_os_str().as_encoded_bytes())
+                );
+                longer.into()
+            } else {
+                tree.scratch.0.join(spelling)
+            };
+            let target = match spelling {
+                "root" => real,
+                "parent" => tree.path("../root/tla/Real.tla"),
+                "alias" => {
+                    symlink(&tree.root, &base).expect("the alias of the root is made");
+                    base.join("tla/Real.tla")
+                }
+                _ => {
+                    std::fs::create_dir_all(base.join("tla")).expect("the directory is made");
+                    std::fs::write(base.join("tla/Real.tla"), &model).expect("the copy is written");
+                    base.join("tla/Real.tla")
+                }
+            };
+            assert_eq!(
+                std::fs::read(&target).expect("the target reads by name"),
+                model,
+                "{spelling}"
+            );
+            if hop {
+                symlink(&target, tree.path("tla/Hop.tla")).expect("the absolute hop is made");
+                symlink("Hop.tla", tree.path(MODEL)).expect("the relative hop is made");
+            } else {
+                symlink(&target, tree.path(MODEL)).expect("the link is made");
+            }
+            let refusal = format!("{MODEL}{OUTSIDE}");
+            let expected: &[&str] = if passes { &[] } else { &[&refusal] };
+            assert_eq!(tree.check(), lines(expected), "{spelling}, hop {hop}");
+        }
+    }
 }

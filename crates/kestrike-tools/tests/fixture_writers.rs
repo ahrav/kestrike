@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use kestrike_tools::json::{self, Object, Value};
 
 use crate::pre_push_checks::file_size::started;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 struct Writer {
     tool: &'static str,
@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 21] = [
+const WRITERS: [Writer; 23] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -534,6 +534,30 @@ const WRITERS: [Writer; 21] = [
         extra: None,
     },
     Writer {
+        tool: "keyops_fixtures",
+        style: Style::RecipeWithTraceCount,
+        count: 8,
+        recipes: &[
+            "expiry", "replace", "revoke", "refuse", "abandon", "evict", "close", "shut",
+        ],
+        model: "keyops",
+        fixtures: "crates/kestrike/src/storage/keyops_fixtures",
+        directed: (
+            "shut",
+            concat!(
+                "module keyopsCase {\n  import keyops(BOUND = 8, UNITS = 2).* from \"./keyops\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), begin },\n",
+                "    all { Set(1).contains(turn), reserve(1) },\n    all { Set(2).contains(turn), receive(1) },\n",
+                "    all { Set(3).contains(turn), writeDone(0, true) },\n    all { Set(4).contains(turn), lookup },\n",
+                "    all { Set(5).contains(turn), close },\n    all { Set(6).contains(turn), publish(1, 2) },\n",
+                "    all { Set(7).contains(turn), closeService },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: Some("0x1169"),
+        extra: None,
+    },
+    Writer {
         tool: "detect_route_fixtures",
         style: KEPT,
         count: 2,
@@ -717,6 +741,42 @@ const WRITERS: [Writer; 21] = [
         seed: None,
         extra: None,
     },
+    Writer {
+        tool: "creation_fixtures",
+        style: Style::Format,
+        model: "creation",
+        fixtures: "crates/kestrike/src/failover/creation_replay_fixtures",
+        count: 26,
+        recipes: &[
+            "create_then_replay",
+            "racing_creations",
+            "attach_once",
+            "racing_creations_of_one_record",
+            "fenced_page_under_a_retry",
+            "unknown_outcomes_and_retries",
+            "held_create_after_the_winner",
+            "volume_unknown_outcomes",
+            "racing_attaches",
+            "held_attach_lands",
+        ],
+        directed: (
+            "create_then_replay",
+            concat!(
+                "module creationCase {\n  import creation(BOUND = 9).* from \"./creation\"\n  action recipe = any {\n",
+                "    all { Set(0).contains(turn), begin(0, \"createShard\", 1) },\n",
+                "    all { Set(1, 2, 3, 4).contains(turn), request(0) },\n",
+                "    all { Set(5).contains(turn), begin(1, \"createShard\", 1) },\n",
+                "    all { Set(6, 8).contains(turn), request(1) },\n",
+                "    all { Set(7).contains(turn), begin(1, \"createShard\", 2) },\n  }\n}\n",
+            ),
+        ),
+        seeded: Some((
+            "step_2185",
+            "module creationCase {\n  import creation(BOUND = 24).* from \"./creation\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
 ];
 
 const KEY: &str = "cores";
@@ -729,14 +789,22 @@ const KEPT: Style = Style::Kept {
 fn record_key(writer: &Writer) -> &'static str {
     match writer.style {
         Style::Kept { key, .. } => key,
-        Style::Format | Style::Record | Style::FormatRecord | Style::Recipe => writer.model,
+        Style::Format
+        | Style::Record
+        | Style::FormatRecord
+        | Style::Recipe
+        | Style::RecipeWithTraceCount => writer.model,
     }
 }
 
 fn main_module(writer: &Writer) -> String {
     match writer.style {
         Style::Kept { main, .. } => main.to_owned(),
-        Style::Format | Style::Record | Style::FormatRecord | Style::Recipe => {
+        Style::Format
+        | Style::Record
+        | Style::FormatRecord
+        | Style::Recipe
+        | Style::RecipeWithTraceCount => {
             format!("{}Case", writer.model)
         }
     }
@@ -744,7 +812,7 @@ fn main_module(writer: &Writer) -> String {
 
 const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
 
-fn top() -> PathBuf {
+pub(super) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -754,16 +822,20 @@ fn top() -> PathBuf {
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried. The path is the resolved temporary
 /// directory and the new name, as the writers resolve `--output`.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::beneath(&std::env::temp_dir())
+    }
+
+    pub(super) fn beneath(base: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = base
+            .canonicalize()
+            .expect("the temporary directory resolves");
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let parent = std::env::temp_dir()
-                .canonicalize()
-                .expect("the temporary directory resolves");
             let path = parent.join(format!("kestrike-tools-test-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Self(path),
@@ -908,7 +980,10 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         .map_or(steps, |&(_, bound)| bound.to_owned());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
-        (false, Style::Record | Style::Recipe | Style::Kept { .. }) => {
+        (
+            false,
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. },
+        ) => {
             call.extend(["--step".to_owned(), writer.step().to_owned()]);
         }
         (false, Style::Format | Style::FormatRecord) => {}
@@ -965,26 +1040,7 @@ echo "stand-in: writing $name"
 cat "$replies/$name.reply" > "$out"
 "#;
 
-/// Writes the executable script at `path` through a child process, the one process that holds the file open
-/// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
-/// that another test thread forks inherits every descriptor of this process until its own `execve`. No
-/// descriptor of the script is open here, so the script starts whatever the other threads fork.
-fn write_script(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the script's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the script's text reaches the writer");
-    let status = writer.wait().expect("the script's writer is reaped");
-    assert!(status.success(), "the script is written: {status}");
-}
+pub(super) use crate::stand_in::executable as write_script;
 
 fn stand_in(
     scratch: &Path,
@@ -1013,7 +1069,7 @@ fn stand_in(
     script
 }
 
-fn run(tool: &str, args: &[&OsStr]) -> Output {
+pub(super) fn run(tool: &str, args: &[&OsStr]) -> Output {
     Command::new(BINARY)
         .arg(top())
         .arg(tool)
@@ -1167,10 +1223,12 @@ exec "${0%/*}/quint" "$@"
         );
         let printed: String = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record | Style::Recipe | Style::Kept { .. } => order
-                .iter()
-                .map(|name| format!("stand-in: writing {name}\n"))
-                .collect(),
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                order
+                    .iter()
+                    .map(|name| format!("stand-in: writing {name}\n"))
+                    .collect()
+            }
         };
         assert_eq!(
             std::str::from_utf8(&result.stdout).expect("standard output is UTF-8"),
@@ -1178,6 +1236,270 @@ exec "${0%/*}/quint" "$@"
             "{}: Quint's standard output",
             writer.tool
         );
+    }
+}
+
+const CREATION_RECORDING: &str = include_str!("../src/quint_check/creation_fixtures_recorded.json");
+
+fn creation_writer() -> &'static Writer {
+    WRITERS
+        .iter()
+        .find(|writer| writer.tool == "creation_fixtures")
+        .unwrap()
+}
+
+const CREATION_INPUTS: [&str; 2] = ["creation.qnt", "case.qnt"];
+
+/// On success, `recorded_traces_hold` returns trace names in row order. `model_same` enables the trace
+/// and model-copy digest checks.
+fn recorded_traces_hold(
+    rows: &[Value],
+    output: &Path,
+    model_same: bool,
+) -> Result<Vec<String>, String> {
+    let digest = |path: PathBuf| {
+        fs::read(&path)
+            .map(|bytes| kestrike_tools::python::hexdigest(&bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut names = Vec::new();
+    for value in rows {
+        let row = object(Some(value), "trace row");
+        let name = text(row.get("name"), "trace name");
+        let inputs = object(row.get("inputs"), "trace inputs");
+        if inputs.len() != CREATION_INPUTS.len() {
+            return Err(format!("{name}: the row names other inputs than the two"));
+        }
+        for file in CREATION_INPUTS {
+            let Some(Value::String(recorded)) = inputs.get(file) else {
+                return Err(format!("{name}: the row holds no digest of {file}"));
+            };
+            let model_bound = file == "creation.qnt";
+            if (model_same || !model_bound)
+                && digest(output.join(name).join(file))? != recorded.to_str().unwrap()
+            {
+                return Err(format!("{name}/{file} differs from its recorded digest"));
+            }
+        }
+        if model_same
+            && digest(output.join(format!("{name}.itf.json")))?
+                != text(row.get("output"), "trace digest")
+        {
+            return Err(format!(
+                "{name}: the trace differs from its recorded digest"
+            ));
+        }
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
+    let recorded = parsed(CREATION_RECORDING);
+    let Some(Value::Array(rows)) = recorded.get("traces") else {
+        panic!("recorded trace rows must be an array");
+    };
+    let writer = creation_writer();
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, writer, &output, reply);
+    let result = write_traces(writer, &quint, &output);
+    let success = object(recorded.get("success"), "success");
+    let Some(Value::Integer(code)) = success.get("exit") else {
+        panic!("the recorded success has an exit code");
+    };
+    assert_eq!(
+        result.status.code().unwrap().to_string(),
+        code.to_string(),
+        "{}",
+        stderr(&result)
+    );
+    assert_eq!(
+        result.stdout,
+        text(success.get("stdout"), "stdout").as_bytes()
+    );
+    assert_eq!(stderr(&result), text(success.get("stderr"), "stderr"));
+    assert_eq!(rows.len(), writer.count);
+    let blobs = object(
+        object(recorded.get("recorded"), "recorded").get("blobs"),
+        "blobs",
+    );
+    let model = fs::read(top().join("quint/creation.qnt")).unwrap();
+    let model_same = kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&model)
+        == text(blobs.get("quint/creation.qnt"), "model blob");
+    if !model_same {
+        eprintln!(
+            "creation: the model's blob differs; passed over the trace and model copy digests"
+        );
+    }
+    let names = recorded_traces_hold(rows, &output, model_same).unwrap();
+    let calls = fs::read_to_string(scratch.0.join("replies/calls")).unwrap();
+    assert_eq!(calls.lines().collect::<Vec<_>>(), names);
+
+    let altered = |change: &dyn Fn(&mut Object)| {
+        let mut rows = rows.clone();
+        let Value::Object(row) = &mut rows[25] else {
+            panic!("a trace row is an object");
+        };
+        change(row);
+        rows
+    };
+    let input = |file: &'static str| {
+        move |row: &mut Object| {
+            let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+                panic!("a trace row holds inputs");
+            };
+            inputs.insert(file, Value::String("0".repeat(64).into()));
+        }
+    };
+    let refusal = |rows: &[Value], same| recorded_traces_hold(rows, &output, same).unwrap_err();
+    let case = altered(&input("case.qnt"));
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&case, same),
+            "step_2194/case.qnt differs from its recorded digest"
+        );
+    }
+    let copy = altered(&input("creation.qnt"));
+    let trace = altered(&|row| row.insert("output", Value::String("0".repeat(64).into())));
+    if model_same {
+        assert_eq!(
+            refusal(&copy, true),
+            "step_2194/creation.qnt differs from its recorded digest"
+        );
+        assert_eq!(
+            refusal(&trace, true),
+            "step_2194: the trace differs from its recorded digest"
+        );
+    }
+    assert_eq!(recorded_traces_hold(&copy, &output, false).unwrap(), names);
+    assert_eq!(recorded_traces_hold(&trace, &output, false).unwrap(), names);
+    let extra = altered(&input("other.qnt"));
+    let missing = altered(&|row| {
+        let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+            panic!("a trace row holds inputs");
+        };
+        inputs.remove("case.qnt").unwrap();
+        inputs.insert("other.qnt", Value::String("0".repeat(64).into()));
+    });
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&extra, same),
+            "step_2194: the row names other inputs than the two"
+        );
+        assert_eq!(
+            refusal(&missing, same),
+            "step_2194: the row holds no digest of case.qnt"
+        );
+    }
+}
+
+#[test]
+fn creation_fixture_writer_matches_the_recorded_refusals() {
+    let recorded = parsed(CREATION_RECORDING);
+    let rows = object(recorded.get("refusals"), "refusals");
+    let writer = creation_writer();
+    let names = [
+        "missing",
+        "short",
+        "no_format",
+        "bad_json",
+        "missing_output",
+        "child_failed",
+    ];
+    assert_eq!(rows.len(), names.len());
+    for case in names {
+        let row = object(rows.get(case), case);
+        let scratch = Scratch::new();
+        let out = scratch.0.join("out");
+        let raw = row
+            .get("raw")
+            .filter(|value| **value != Value::Null)
+            .map(|value| text(Some(value), "raw trace"));
+        let actual = match (case, raw) {
+            ("missing", _) => run(writer.tool, &[]),
+            (_, Some(raw)) => {
+                let quint = stand_in(&scratch.0, writer, &out, |_| raw.into());
+                write_traces(writer, &quint, &out)
+            }
+            _ => {
+                let quint = scratch.0.join("quint");
+                let script = if case == "child_failed" {
+                    "#!/bin/sh\necho 'child refused' >&2\nexit 7\n"
+                } else {
+                    "#!/bin/sh\nexit 0\n"
+                };
+                write_script(&quint, script);
+                write_traces(writer, &quint, &out)
+            }
+        };
+        let Some(Value::Integer(code)) = row.get("exit") else {
+            panic!("exit code is an integer");
+        };
+        assert_eq!(
+            actual.status.code().unwrap().to_string(),
+            code.to_string(),
+            "{case}"
+        );
+        assert_eq!(
+            actual.stdout,
+            text(row.get("stdout"), "stdout").as_bytes(),
+            "{case}"
+        );
+        let reason = text(row.get("reason"), "reason");
+        let diagnostic = |reason: &str| {
+            match case {
+            "missing" => format!("usage: creation_fixtures [-h] --quint QUINT --output OUTPUT\ncreation_fixtures: {reason}\n"),
+            "short" => format!("creation_fixtures: {reason}\n"),
+            "no_format" if reason == "KeyError: 'format'" => "creation_fixtures: <output>/create_then_replay.itf.json: the trace has no '#meta' record with a 'format'\n".into(),
+            "bad_json" if reason.starts_with("json.decoder.JSONDecodeError: Expecting value:") => "creation_fixtures: <output>/create_then_replay.itf.json: expected a value at byte 0\n".into(),
+            "missing_output" if reason.starts_with("FileNotFoundError: [Errno 2] ") => format!("creation_fixtures: <output>/create_then_replay.itf.json: {}\n", io::Error::from_raw_os_error(libc::ENOENT)),
+            "child_failed" if reason.starts_with("subprocess.CalledProcessError: ") => {
+                let status = reason.split_once(" returned non-zero exit status ").unwrap().1.trim_end_matches('.');
+                format!("creation_fixtures: create_then_replay: Quint ended with exit status: {status}\n")
+            }
+            _ => panic!("{case}: unrecognized Python refusal {reason}"),
+        }
+        };
+        let expected = |reason| {
+            format!(
+                "{}{}",
+                text(row.get("child_stderr"), "child stderr"),
+                diagnostic(reason)
+            )
+        };
+        let observed = stderr(&actual).replace(out.to_str().unwrap(), "<output>");
+        assert_eq!(observed, expected(reason), "{case}");
+        if case == "short" {
+            assert_ne!(observed, expected("altered short-trace refusal"));
+        }
+        let Some(Value::Array(entries)) = row.get("entries") else {
+            panic!("entries must be an array");
+        };
+        if case == "missing" {
+            assert!(!out.exists());
+            assert!(entries.is_empty());
+            continue;
+        }
+        let mut actual: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual,
+            entries
+                .iter()
+                .map(|value| text(Some(value), "entry"))
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+        let file = out.join("create_then_replay.itf.json");
+        match raw {
+            Some(raw) => assert_eq!(fs::read_to_string(file).unwrap(), raw, "{case}"),
+            None => assert!(!file.exists(), "{case}"),
+        }
     }
 }
 
@@ -1255,7 +1577,7 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_tha
                     )
                 );
             }
-            Style::Record | Style::Recipe => {
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount => {
                 assert_eq!(
                     result.status.code(),
                     Some(0),
@@ -1425,7 +1747,9 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => "",
-            Style::Record | Style::Recipe | Style::Kept { .. } => "quint: on standard output\n",
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                "quint: on standard output\n"
+            }
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert!(!output.join(format!("{first}.itf.json")).exists());
@@ -1448,7 +1772,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record | Style::Recipe | Style::Kept { .. } => {
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
                 format!("stand-in: writing {first}\nquint: on standard output\n")
             }
         };
@@ -2086,7 +2410,7 @@ fn committed_trace(writer: &Writer, name: &str) -> Committed {
         .unwrap_or_else(|| panic!("{name} is committed"))
 }
 
-fn parsed(text: &str) -> Object {
+pub(super) fn parsed(text: &str) -> Object {
     match json::parse(text) {
         Ok(Value::Object(data)) => data,
         other => panic!("a reply parses as an object: {other:?}"),
@@ -2998,4 +3322,271 @@ fn a_read_trace_one_state_short_or_long_exits_1_at_that_trace_and_keeps_the_repl
             assert!(!output.join(writer.recipes[2]).exists());
         }
     }
+}
+
+const KEYOPS_STAND_IN: &str = r#"#!/bin/sh
+set -eu
+name=${PWD##*/}
+for out do :; done
+printf '%s\0' "$@" > "$KEYOPS_CALLS/$name"
+echo "stand-in: writing $name"
+case $KEYOPS_MODE:$name in
+  short:replace) printf '{"states":[]}\n' > "$out" ;;
+  malformed:replace) printf 'broken JSON\n' > "$out" ;;
+  missing:replace) ;;
+  nonzero:replace) exit 7 ;;
+  deadline:replace) exec sleep 75 ;;
+  *) cat "$KEYOPS_TRACES/$name.itf.json" > "$out" ;;
+esac
+"#;
+
+fn keyops_writer_rows(record: &Value) -> Result<&[Value], &'static str> {
+    let doc = object(Some(record), "recording");
+    let header = object(doc.get("recorded"), "recording header");
+    for (field, expected) in [
+        ("commit", "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"),
+        ("blob", "af881482c7dc6110d238c06469f39a79ceaf4c50"),
+        ("python", "3.9.25"),
+        (
+            "command",
+            "LC_ALL=C.UTF-8 python3 -I -B -c \"$WRITER_RECORDER\"",
+        ),
+    ] {
+        if header.get(field) != Some(&Value::String(expected.into())) {
+            return Err("writer recording provenance differs");
+        }
+    }
+    let Some(Value::Array(rows)) = doc.get("runs") else {
+        return Err("writer rows missing");
+    };
+    let names = rows
+        .iter()
+        .map(|row| text(object(Some(row), "run").get("mode"), "mode"));
+    if !names.eq([
+        "success",
+        "no-output-argument",
+        "short",
+        "malformed",
+        "missing",
+        "taken-directory",
+        "nonzero",
+        "deadline",
+    ]) {
+        return Err("writer modes differ from the recorded corpus");
+    }
+    Ok(rows)
+}
+
+fn keyops_exit(result: &Output, wanted: &Value) -> Result<(), &'static str> {
+    let code = json::parse(
+        &result
+            .status
+            .code()
+            .ok_or("writer ended on a signal")?
+            .to_string(),
+    )
+    .unwrap();
+    if &code != wanted {
+        return Err("writer exit differs");
+    }
+    Ok(())
+}
+
+fn keyops_written(output: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut result = std::collections::BTreeMap::new();
+    let dirs = match fs::read_dir(output) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return result,
+        Err(error) => panic!("{}: {error}", output.display()),
+    };
+    let mut record = |file: PathBuf| {
+        let path = file.strip_prefix(output).unwrap().to_str().unwrap();
+        let contents = fs::read(&file).unwrap();
+        result.insert(
+            path.to_owned(),
+            kestrike_tools::python::hexdigest(&contents),
+        );
+    };
+    for entry in dirs {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            for file in fs::read_dir(entry.path()).unwrap() {
+                record(file.unwrap().path());
+            }
+        } else {
+            record(entry.path());
+        }
+    }
+    result
+}
+
+fn keyops_refusal(mode: &str, recorded: &str) -> String {
+    let os = |number| io::Error::from_raw_os_error(number);
+    match mode {
+        "success" => recorded.into(),
+        "no-output-argument" => format!(
+            "usage: keyops_fixtures [-h] --quint QUINT --output OUTPUT\nkeyops_fixtures: error: {recorded}\n"
+        ),
+        "short" => format!("keyops_fixtures: {recorded}\n"),
+        "malformed" => format!(
+            "keyops_fixtures: {}: {}\n",
+            recorded.split_once(": Expecting value").unwrap().0,
+            json::parse("broken JSON\n").unwrap_err()
+        ),
+        "missing" => format!(
+            "keyops_fixtures: {}<output>/replace.itf.json: {}\n",
+            recorded.split_once("[Errno 2]").unwrap().0,
+            os(libc::ENOENT)
+        ),
+        "taken-directory" => format!("keyops_fixtures: <output>/replace: {}\n", os(libc::EEXIST)),
+        "nonzero" => {
+            assert!(recorded.ends_with("returned non-zero exit status 7."));
+            "keyops_fixtures: replace: Quint ended with exit status: 7\n".into()
+        }
+        "deadline" => {
+            let (_, seconds) = recorded.rsplit_once("timed out after ").unwrap();
+            let seconds: f64 = seconds.strip_suffix(" seconds").unwrap().parse().unwrap();
+            assert!((59.9..=60.0).contains(&seconds));
+            "keyops_fixtures: replace: Quint ran past 60 seconds and was sent SIGKILL\n".into()
+        }
+        _ => panic!("unknown mode {mode}"),
+    }
+}
+
+#[test]
+fn keyops_writer_replays_all_recorded_exits_calls_and_files() {
+    let doc = json::parse_unique(include_str!(
+        "../src/quint_check/keyops_writer_recorded.json"
+    ))
+    .unwrap();
+    let rows = keyops_writer_rows(&doc).unwrap();
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "keyops_fixtures")
+        .unwrap();
+    let mut executed = 0;
+    for row in rows {
+        let row = object(Some(row), "run row");
+        let mode = text(row.get("mode"), "mode");
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let calls = scratch.0.join("calls");
+        fs::create_dir(&calls).unwrap();
+        if mode == "taken-directory" {
+            fs::create_dir_all(output.join("replace")).unwrap();
+        }
+        let quint = scratch.0.join("quint");
+        write_script(&quint, KEYOPS_STAND_IN);
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .arg(writer.tool)
+            .arg("--quint")
+            .arg(quint)
+            .env("KEYOPS_TRACES", top().join(writer.fixtures))
+            .env("KEYOPS_CALLS", &calls)
+            .env("KEYOPS_MODE", mode);
+        if mode != "no-output-argument" {
+            command.arg("--output").arg(&output);
+        }
+        let result = command.output().unwrap();
+        executed += 1;
+        let wanted_exit = row.get("exit").unwrap();
+        keyops_exit(&result, wanted_exit)
+            .unwrap_or_else(|error| panic!("{mode}: {error}: {}", stderr(&result)));
+        let plant = json::parse(if mode == "success" { "1" } else { "0" }).unwrap();
+        assert_eq!(
+            keyops_exit(&result, &plant),
+            Err("writer exit differs"),
+            "{mode}"
+        );
+        assert_eq!(
+            result.stdout,
+            text(row.get("stdout"), "stdout").as_bytes(),
+            "{mode}"
+        );
+        let wanted = keyops_refusal(mode, text(row.get("stderr_last"), "refusal"));
+        assert_eq!(
+            stderr(&result).replace(output.to_str().unwrap(), "<output>"),
+            wanted,
+            "{mode}"
+        );
+        let Some(Value::Array(wanted_calls)) = row.get("calls") else {
+            panic!("expected calls")
+        };
+        assert_eq!(
+            fs::read_dir(&calls).unwrap().count(),
+            wanted_calls.len(),
+            "{mode}"
+        );
+        for call in wanted_calls {
+            let Value::Array(pair) = call else {
+                panic!("expected call pair")
+            };
+            let [name, Value::Array(args)] = pair.as_slice() else {
+                panic!("expected name and argv")
+            };
+            let name = text(Some(name), "trace name");
+            let got = fs::read_to_string(calls.join(name)).unwrap();
+            let wanted: String = args
+                .iter()
+                .map(|arg| {
+                    format!(
+                        "{}\0",
+                        text(Some(arg), "argument").replace("<output>/", "../")
+                    )
+                })
+                .collect();
+            assert_eq!(got, wanted, "{mode}/{name}");
+        }
+        let files: std::collections::BTreeMap<_, _> = object(row.get("files"), "written files")
+            .iter()
+            .map(|(path, digest)| {
+                (
+                    path.to_str().unwrap().to_owned(),
+                    text(Some(digest), "digest").to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(keyops_written(&output), files, "{mode}");
+        if mode == "no-output-argument" {
+            assert!(!output.exists());
+        } else if mode == "taken-directory" {
+            assert!(output.join("replace").is_dir());
+        }
+    }
+    assert_eq!(executed, 8);
+}
+
+#[test]
+fn keyops_writer_replay_rejects_missing_rows_and_a_changed_source_blob() {
+    let recorded = include_str!("../src/quint_check/keyops_writer_recorded.json");
+    let wrong_blob = recorded.replacen(
+        "af881482c7dc6110d238c06469f39a79ceaf4c50",
+        "0f881482c7dc6110d238c06469f39a79ceaf4c50",
+        1,
+    );
+    let doc = json::parse_unique(&wrong_blob).unwrap();
+    assert_eq!(
+        keyops_writer_rows(&doc),
+        Err("writer recording provenance differs")
+    );
+    let Value::Object(mut doc) = json::parse_unique(recorded).unwrap() else {
+        panic!("expected record")
+    };
+    let Some(Value::Array(rows)) = doc.get_mut("runs") else {
+        panic!("expected runs")
+    };
+    let mut zero = rows.clone();
+    zero.clear();
+    rows.pop().unwrap();
+    assert_eq!(
+        keyops_writer_rows(&Value::Object(doc.clone())),
+        Err("writer modes differ from the recorded corpus")
+    );
+    doc.insert("runs", Value::Array(zero));
+    assert_eq!(
+        keyops_writer_rows(&Value::Object(doc)),
+        Err("writer modes differ from the recorded corpus")
+    );
 }

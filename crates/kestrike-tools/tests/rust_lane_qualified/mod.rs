@@ -260,7 +260,7 @@ fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() 
         let pins = lane.read("evidence/pins.txt");
         assert!(pins.contains("rustc 1.99.0"), "{job}: {pins}");
         assert!(pins.contains("SPDK 25.5.1 at spdk-commit"), "{job}: {pins}");
-        let credit = credit(lane, lane.dir(), job);
+        let credit = credit(lane, job);
         assert!(refusals(&credit).contains("timeout"), "{job}: {credit:?}");
     }
 }

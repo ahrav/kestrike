@@ -318,7 +318,11 @@ pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
     from_text(case, read_under(source, &case.base)?)
 }
 
-pub(super) fn from_text(case: &Case, mut text: String) -> Result<String, Error> {
+pub(crate) fn configuration_from_text(case: &Case, base: String) -> Result<String, Error> {
+    from_text(case, text::newlines(base))
+}
+
+fn from_text(case: &Case, mut text: String) -> Result<String, Error> {
     for (name, value) in &case.settings {
         plain(case, "setting's name", name)?;
         let found = bindings(&text, name);

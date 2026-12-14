@@ -12,6 +12,7 @@ use regex::Regex;
 use crate::pre_push_checks::push::{top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::fixture::{INIT, git, git_env, stop_at};
+use crate::rust_lane::tool::supervising;
 use crate::rust_lane::{Lane, STUB_CARGO};
 use crate::rust_lane_hosts::{lane_copy, new_dir, new_file};
 use crate::rust_lane_workflows::workflow::{self, HARDWARE_WORKFLOW, MARGIN_MINUTES};
@@ -375,6 +376,9 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
         kill_after,
         toolchains_kill,
         toolchains.checked_mul(60).unwrap(),
+        crate::rust_lane_workflows::revision_bound(job)
+            .checked_mul(60)
+            .unwrap(),
         MARGIN_MINUTES * 60,
     ]
     .into_iter()
@@ -437,21 +441,22 @@ fn the_platform_check_and_both_builds_share_the_builds_allowance() {
     let [least] = numbers(r"(?m)^FIS_LEAST_BUDGET_SECONDS=(\d+)$", &script);
     let allowance = step_seconds - 120 - least;
     let sleep = shell_word(&which("sleep"));
-    let timer = format!(
-        "#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" >> \"$STUB_LIMITS\"\nexec {sleep} \"$@\"\n"
+    let supervised = format!(
+        "if [ \"$1\" = lane-supervise ]; then\n  printf '%s\\n' \"$2\" >> \"$STUB_LIMITS\"\n  \
+         exec {} . \"$@\"\nfi\n",
+        shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
     );
     let timed = format!(
         "timed() {{\n  until [ \"$(grep -c 's$' \"$STUB_LIMITS\" 2>/dev/null)\" -ge \"$1\" ]; do\n    {sleep} 0.05\n  done\n}}\n"
     );
     let tool = format!(
-        "{timed}case \"$1 $2\" in\n'hardware-lane platform')\n  timed 1\n  sleep \"$STUB_PLATFORM_SECONDS\"\n  : > \"$STUB_PLATFORM_ENDED\" ;;\n'fis-controller --help') timed 3 ;;\nesac\nexit 0\n"
+        "{supervised}{timed}case \"$1 $2\" in\n'hardware-lane platform')\n  timed 1\n  sleep \"$STUB_PLATFORM_SECONDS\"\n  : > \"$STUB_PLATFORM_ENDED\" ;;\n'fis-controller --help') timed 3 ;;\nesac\nexit 0\n"
     );
     let (_, cargo) = STUB_CARGO.split_once('\n').unwrap();
     let slow = format!(
         "#!/usr/bin/env bash\n{timed}case \" $* \" in\n*' --no-run '*)\n  timed 2\n  sleep 2 ;;\nesac\n{cargo}"
     );
     let started = |fis: &Fis, platform: &str| {
-        executable(&fis.lane.bin().join("sleep"), &timer);
         executable(&fis.lane.bin().join("cargo"), &slow);
         let mut command = fis.command(&fis.root);
         command
@@ -489,10 +494,9 @@ fn the_platform_check_and_both_builds_share_the_builds_allowance() {
     let fis = Fis::with_swaps(&tool, &[(&step_line, &short)]);
     let step = started(&fis, "30");
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(
-        fis.lane
-            .read("evidence/failure.txt")
-            .contains("the platform check reached the builds' deadline of 2 s"),
+    assert_eq!(
+        fis.lane.read("evidence/failure.txt"),
+        "the platform check reached the builds' deadline of 2 s\n",
         "{step:?}"
     );
     assert!(fis.lane.read("summary.md").contains("### FIS: unrun"));
@@ -521,7 +525,7 @@ impl Fis {
         } else {
             format!("[ \"$1 $2\" != 'hardware-lane platform' ] || exit 0\n{tool}")
         };
-        new_file(&root.join("scripts/tool.sh"), tool.as_bytes());
+        new_file(&root.join("scripts/tool.sh"), supervising(&tool).as_bytes());
         new_file(&lane.path("run"), BUILD.as_bytes());
         Self { lane, root }
     }

@@ -18,6 +18,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{self, Object, Value};
+use regex::Regex;
 
 use super::replay::{
     BASE, DECLARATION, SCRIPT, SCRIPT_BLOB, SOURCES, list, outputs, ran, spelled, staged,
@@ -58,6 +59,31 @@ fn texted(value: &str) -> Value {
     Value::String(value.into())
 }
 
+fn portable_inputs(row: &mut Object, kernel: &Regex) {
+    let Some(Value::Object(files)) = row.get_mut("files") else {
+        panic!("a case holds its files");
+    };
+    for path in [
+        "evidence/build.json",
+        "evidence/extents.json",
+        "evidence/identity.json",
+        "evidence/pins.txt",
+    ] {
+        if let Some(Value::Object(file)) = files.get_mut(path)
+            && let Some(Value::String(text)) = file.get_mut("text")
+        {
+            let portable = text
+                .to_str()
+                .expect("recorded text is UTF-8")
+                .replace("/build/home/", "/build/<build-home>/");
+            *text = kernel
+                .replace_all(&portable, "${1}<kernel>")
+                .as_ref()
+                .into();
+        }
+    }
+}
+
 #[test]
 #[ignore = "the recorder of replay_recorded.json, which starts python3 on the script's blob at the base: run it with --ignored and SCAN_TAG_COMPARE_CORPUS and SCAN_TAG_COMPARE_RECORD set"]
 fn the_script_s_runs_are_recorded() {
@@ -85,17 +111,19 @@ fn the_script_s_runs_are_recorded() {
         .map(|source| ((*source).to_owned(), 0))
         .collect();
     let mut recorded = Vec::new();
+    let kernel = Regex::new(r"(host Linux )[0-9][A-Za-z0-9_.+-]*").expect("the regex compiles");
     for case in list(&document, "cases") {
         let Value::Object(case) = case else {
             panic!("a case is an object")
         };
-        let top = staged(&root, case);
+        let mut row = case.clone();
+        portable_inputs(&mut row, &kernel);
+        let top = staged(&root, &row);
         let leading = [
             OsString::from("-B"),
             top.0.join("root").join(SCRIPT).into_os_string(),
         ];
-        let run = ran(PYTHON, &leading, case, &top.0);
-        let mut row = case.clone();
+        let run = ran(PYTHON, &leading, &row, &top.0);
         row.insert("stdout", spelled(&run.stdout));
         row.insert("stderr", spelled(&run.stderr));
         row.insert("exit", texted(&run.exit));

@@ -74,8 +74,8 @@ pub(crate) fn volume_record() -> VolumeRecord {
 
 pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
     let store = Shared::new();
+    crate::storage::store_tests::seed_shard(&store, shard);
     let mut seed = client(&store);
-    seed.create_shard(shard).unwrap();
     seed.create(Key::Volume(volume.volume), volume).unwrap();
     let spare = VolumeRecord {
         volume: spare_id(),
@@ -2933,9 +2933,10 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let key = Key::Shard(shard());
     let mut owner = client(&store);
     let read = owner.read::<ShardRecord>(key).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
-    let target = Target::of(committed.value());
-    let dropped = owner.drop_checkpoint(&committed, target, named).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let committed = bumped.committed().clone();
+    let session = crate::storage::Session::activate(bumped).unwrap();
+    let dropped = owner.drop_checkpoint(&committed, &session, named).unwrap();
     owner.flip(&dropped).unwrap();
     let unnamed = ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(4).unwrap(),

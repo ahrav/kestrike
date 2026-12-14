@@ -845,12 +845,16 @@ fn relaunch_over_a_cleared_record(world: &mut Mixed<'_, '_, '_>, now: u64) -> u6
         let Some(read) = warm.read.take() else {
             return false;
         };
-        let later = (warm.host.bump(&read).ok()).map(|bumped| bumped.committed().clone());
-        let cleared = later.as_ref().and_then(|later| {
-            let record = later.value();
-            let named = record.checkpoint?;
-            (warm.host.drop_checkpoint(later, Own::of(record), named)).ok()
-        });
+        let bumped = warm.host.bump(&read).ok();
+        let later = bumped.as_ref().map(|bumped| bumped.committed().clone());
+        let session = bumped.and_then(|bumped| crate::storage::Session::activate(bumped).ok());
+        let cleared = later
+            .as_ref()
+            .zip(session.as_ref())
+            .and_then(|(later, session)| {
+                let named = later.value().checkpoint?;
+                warm.host.drop_checkpoint(later, session, named).ok()
+            });
         let planted = cleared.is_some();
         warm.read = cleared.or(later).or(Some(read));
         planted

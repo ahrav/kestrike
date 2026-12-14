@@ -1,20 +1,20 @@
 //! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
 
-use std::collections::VecDeque;
-use std::io::Write;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned, drawn_behind_zero,
-    state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -31,6 +31,125 @@ use crate::storage::{
 
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
+pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
+const HOST_ROOT: &str = "/proc/1/root";
+
+/// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
+pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
+
+/// `viewed` follows symbolic links and reads the device number, inode number, and mount ID through one `O_PATH` descriptor.
+pub(crate) fn viewed(path: &Path) -> std::io::Result<(u64, u64, u64)> {
+    viewed_by(path, &identified)
+}
+
+/// `Identified` reads the device number, the inode number and the mount id of an open descriptor.
+pub(crate) type Identified<'i> = &'i dyn Fn(&std::fs::File) -> std::io::Result<(u64, u64, u64)>;
+
+pub(crate) fn viewed_by(path: &Path, read: Identified<'_>) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = (std::fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    read(&file).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => std::io::ErrorKind::InvalidData.into(),
+        _ => error,
+    })
+}
+
+/// `identified` returns `(device number, inode number, mount ID)` for `file`.
+pub(crate) fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino(), mount_id(file)?))
+}
+
+/// `mount_id` requests `STATX_MNT_ID` for `file`'s descriptor and returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask. Zero-initialization keeps `stx_mask` at zero if `statx` returns zero and leaves the record untouched.
+pub(crate) fn mount_id(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::io::AsRawFd;
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+    let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & mask == 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(found.stx_mnt_id)
+}
+
+/// `admitted_device_dir` refuses with `parent` unless `dir` has a file name and an absolute parent whose join with that name exactly matches `dir`. A trailing separator fails this check. The parent must pass [`private_state_dir`] for `owner`. The function refuses a symbolic link with `view <kind>`, using the error kind from `viewed(dir)` or `InvalidData` on success. The caller and process 1 must see matching device numbers, inode numbers, and mount IDs for the mount namespace, root, parent, and `dir`. Paired `NotFound` results match only when the pair permits absence. If `dir` exists, the function refuses an immediate subdirectory with `entry directory` and reports listing or file-type errors as `view <kind>`. Failed checks produce a `device-directory` refusal.
+pub(crate) fn admitted_device_dir<'d>(
+    dir: &'d Path,
+    owner: u32,
+    viewed: Viewed<'_>,
+) -> Result<&'d Path, Refused> {
+    let refused = |reason: String| Refused {
+        reason: Some(reason),
+        ..Refused::new("device-directory")
+    };
+    let (parent, name) = (dir.parent())
+        .filter(|parent| parent.is_absolute())
+        .zip(dir.file_name())
+        .filter(|(parent, name)| parent.join(name).as_os_str() == dir.as_os_str())
+        .ok_or_else(|| refused("parent".to_owned()))?;
+    private_state_dir(parent, owner)
+        .map_err(|shared| refused(format!("parent {}", shared.display())))?;
+    let view = |kind: std::io::ErrorKind| refused(format!("view {kind:?}"));
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_symlink() => {
+            let followed = viewed(dir).err().map(|error| error.kind());
+            return Err(view(followed.unwrap_or(std::io::ErrorKind::InvalidData)));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(view(error.kind()));
+        }
+        _ => {}
+    }
+    let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
+    let pairs = [
+        (
+            Path::new("/proc/thread-self/ns/mnt"),
+            Path::new("/proc/1/ns/mnt").to_owned(),
+            false,
+        ),
+        (
+            Path::new("/proc/thread-self/root"),
+            Path::new(HOST_ROOT).to_owned(),
+            false,
+        ),
+        (parent, host.clone(), false),
+        (dir, host.join(name), true),
+    ];
+    let standing = |path: &Path, absent: bool| match viewed(path) {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.kind()),
+    };
+    let mut stands = false;
+    for (caller, host, absent) in &pairs {
+        let seen = standing(caller, *absent).map_err(view)?;
+        let hosted = standing(host, *absent);
+        let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
+        if seen != hosted {
+            return Err(refused("mount view".to_owned()));
+        }
+        stands = seen.is_some();
+    }
+    if stands {
+        for entry in std::fs::read_dir(dir).map_err(|error| view(error.kind()))? {
+            let kind = entry.and_then(|entry| entry.file_type());
+            if kind.map_err(|error| view(error.kind()))?.is_dir() {
+                return Err(refused("entry directory".to_owned()));
+            }
+        }
+    }
+    Ok(dir)
+}
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
@@ -61,9 +180,8 @@ pub(crate) fn io_shape(
     })
 }
 
-fn noted(step: &str, detail: &dyn std::fmt::Debug) {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
+    super::said::said(format_args!("measure: {step}: {detail:?}"));
 }
 
 pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
@@ -82,12 +200,49 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     Ok(taken(lock, drawn)?.session().get())
 }
 
-/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker.
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. `authorities` passes `drawable` ahead of its draws and `taken` ahead of its take, so [`condemned_at_draw`] removes a marker that names no standing directory before either makes a store. The read and the removal go through [`held_state`](super::binding::held_state): in the binding file's head form every name resolves in the directory `lock` holds, whatever the lock's state path names by then, and in its start form the names resolve by that path.
 fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
-    match condemned(lock.0.state_dir()) {
+    let held = super::binding::held_state(lock);
+    let read = match held == lock.0.state_dir() {
+        true => condemned_at_named_draw(&held),
+        false => condemned_at_draw(&held),
+    };
+    match read {
         Ok(false) => Ok(()),
         Ok(true) => {
-            noted("store", &"the retirement marker names the soak store");
+            noted("store", &MARKED);
+            Err(Refused::store(MARKED))
+        }
+        Err(cut) => {
+            noted("store", &cut.what);
+            Err(Refused::store(&cut.what))
+        }
+    }
+}
+
+/// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
+fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuthority, Refused> {
+    let drawn = drawn.map_err(|_| Refused::new("store"))?;
+    Ok(tenancy(lock, drawn)?.authority)
+}
+
+/// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
+///
+/// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
+fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, Refused> {
+    if latest(lock) != Some(queued.of) {
+        noted("store", &"a later draw ended the session's queue");
+        return Err(Refused::new("store"));
+    }
+    drawable(lock).map_err(|_| Refused::new("store"))?;
+    let taken = queued.take(lock).map_err(|error| {
+        noted("store", &error);
+        Refused::new("store")
+    })?;
+    match store_absent(&super::binding::held_state(lock)) {
+        Ok(false) => Ok(taken),
+        Ok(true) => {
+            noted("store", &"the session's store left the live name");
             Err(Refused::new("store"))
         }
         Err(cut) => {
@@ -95,20 +250,6 @@ fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
             Err(Refused::new("store"))
         }
     }
-}
-
-/// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
-fn taken(
-    lock: &OwnerLock,
-    drawn: Result<super::binding::Draw, Refused>,
-) -> Result<ServingAuthority, Refused> {
-    let drawn = drawn?;
-    drawable(lock)?;
-    let drawn = drawn.take(&lock.0).map_err(|error| {
-        noted("store", &error);
-        Refused::new("store")
-    })?;
-    Ok(drawn.authority)
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
@@ -205,19 +346,88 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
         .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
-pub(crate) fn authorities(
-    lock: &mut OwnerLock,
-    count: usize,
-) -> VecDeque<Result<super::binding::Draw, Refused>> {
-    let admitted = drawable(lock);
+/// Sessions from the same `authorities` call share the ordinal `of`.
+pub(crate) struct Queued {
+    drawn: super::binding::Draw,
+    of: u64,
+}
+
+impl Queued {
+    pub(crate) fn take(self, lock: &OwnerLock) -> Result<super::binding::Tenancy, String> {
+        self.drawn.take(&lock.0)
+    }
+}
+
+/// The count of this process's draws, and the ordinal of the latest draw under each state directory, keyed by the directory's device and inode.
+static DRAWS: Mutex<Draws> = Mutex::new(Draws {
+    count: 0,
+    latest: BTreeMap::new(),
+});
+
+struct Draws {
+    count: u64,
+    latest: BTreeMap<(u64, u64), u64>,
+}
+
+fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let state = std::fs::metadata(super::binding::held_state(lock))?;
+    Ok((state.dev(), state.ino()))
+}
+
+/// Once `begun` succeeds, `tenancy` refuses sessions queued by earlier draws for the same state directory, even if every subsequent `binding::draw` in the batch panics.
+fn begun(lock: &OwnerLock) -> Result<u64, Refused> {
+    let state = state_of(lock).map_err(|error| {
+        let read = format!("soak-store {:?}", error.kind());
+        noted("store", &read);
+        Refused::store(&read)
+    })?;
+    let mut draws = DRAWS.lock().unwrap_or_else(PoisonError::into_inner);
+    let of = draws
+        .count
+        .checked_add(1)
+        .ok_or_else(|| Refused::new("store"))?;
+    draws.count = of;
+    draws.latest.insert(state, of);
+    Ok(of)
+}
+
+fn latest(lock: &OwnerLock) -> Option<u64> {
+    let state = state_of(lock).ok()?;
+    let draws = DRAWS.lock().unwrap_or_else(PoisonError::into_inner);
+    draws.latest.get(&state).copied()
+}
+
+pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
+    if count == 0 {
+        return VecDeque::new();
+    }
+    let admitted = drawable(lock).and_then(|()| begun(lock));
     (0..count)
         .map(|_| {
-            admitted.clone()?;
+            let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
-                .map_err(|_| Refused::new("store"))
+                .map(|drawn| Queued { drawn, of })
+                .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
+}
+
+/// The store's opener panics with the text of its state-directory rule where the directory at the lock's state path fails that rule.
+const STATE_RULE: &str = "soak store: the state directory must be";
+
+/// The head form's `binding::records_refused` recognizes the soak's `RecordsRefused` payload by type. The start binding classifies every payload through the text and fallback branches.
+pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+    if super::binding::records_refused(panic) {
+        return Refused::store(RECORDS_REFUSED);
+    }
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    match text {
+        Some(text) if text.contains(STATE_RULE) => Refused::store(STATE_REFUSED),
+        _ => Refused::new("store"),
+    }
 }
 
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
@@ -244,7 +454,7 @@ pub(crate) fn held_dir_with(
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
-    pub(crate) drawn: VecDeque<Result<super::binding::Draw, Refused>>,
+    pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
 impl<'b> Sessions<'b> {
@@ -260,13 +470,21 @@ impl<'b> Sessions<'b> {
         held_dir(self.lock, dir)
     }
 
-    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
+    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if every refusal of the first draw has reason [`MARKED`] or [`RECORDS_REFUSED`].
+    ///
+    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself. A first draw whose store opener refuses the state directory returns `Cut::new(STATE_REFUSED)` ahead of the removal, and a second draw so refused returns the same `Cut`.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
-        let dir = lock.0.state_dir().to_owned();
-        self.drawn = drawn_behind_zero(&dir, || authorities(lock, count))?;
+        super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
+        let held = super::binding::held_state(lock);
+        let named = held == lock.0.state_dir();
+        let draw = || authorities(lock, count);
+        self.drawn = match named {
+            true => drawn_behind_zero(&held, draw)?,
+            false => drawn_behind_held_zero(&held, draw)?,
+        };
         Ok(())
     }
 
@@ -321,6 +539,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
+            closed: 0,
             serial: self.serial.clone(),
             run: self.run.clone(),
             cycle: self.cycle,
@@ -378,11 +597,13 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
-    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` attaches under the pair it compared: `admitted` reads `pair` once and returns that value where `binding::authority_pair(&authority)` equals it, `Refused::new("pair")` otherwise, and `try_attach` passes the returned value to `start`, which reads the field nowhere.
+    pub(crate) authorities: VecDeque<Result<Queued, Refused>>,
+    /// The reservation pair the rig passes to `binding::attach`. Rigs whose `authorities` field holds sessions from `device::authorities` set `pair` to `gate_fixture::own()`. `try_attach` admits an authority whose `binding::authority_pair` equals `pair` and attaches under that value; a mismatch returns `Refused::new("pair")`.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
+    /// The consecutive due reads that found the record window closed, which `binding::read_step` counts.
+    pub(crate) closed: u32,
     pub(crate) serial: String,
     pub(crate) run: String,
     pub(crate) cycle: u64,
@@ -391,6 +612,15 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
+}
+
+/// What admits a started driver's reads and writes. Under `Canary` the start reads the canary from the device.
+/// Under `Gate` the start sends no medium command, and the driver refuses each read and write until
+/// `Disk::admit_medium` receives a gate value for the driver's own pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Medium {
+    Canary,
+    Gate,
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
@@ -434,12 +664,33 @@ impl<'a, 'l> Spdk<'a, 'l> {
     }
 
     fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        self.start_by(pair, ArenaRegistration::register, attach)
+        self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
+    }
+
+    pub(super) fn start_under(
+        &mut self,
+        authority: &ServingAuthority,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'a>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        let pair = self.admitted(authority)?;
+        self.start_by((pair, Medium::Gate), register, bind)
     }
 
     pub(super) fn start_by(
         &mut self,
-        pair: Pair,
+        (pair, medium): (Pair, Medium),
         register: impl FnOnce(
             &'a Environment,
             &'a BufferArena<TestPlatform>,
@@ -460,6 +711,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let limits = limits()?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
+            .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
         let attached = bind(
             &self.host,
@@ -495,6 +747,9 @@ impl<'a, 'l> Spdk<'a, 'l> {
                     .map_err(|_| "reservations")
             })
             .and_then(|()| {
+                if medium == Medium::Gate {
+                    return Ok(());
+                }
                 let canary = (self.arena.acquire(PoolKind::ReadResponse))
                     .inspect_err(|error| noted("canary", error))
                     .map_err(|_| "canary")?;
@@ -535,7 +790,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         if self.failed.is_none()
             && let Some(records) = &mut self.records
-            && let Err(failure) = super::binding::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
         {
             noted("read-step", &failure);
             self.failed = Some(format!("{failure:?}"));
@@ -584,13 +839,11 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
-        let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&self.lock.0)))
-            .map_err(|_| Refused::new("store"))?
-            .map_err(|error| {
-                noted("store", &error);
-                Refused::new("store")
-            })?;
+        let lock = self.lock;
+        let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
+            .map_err(|_| Refused::new("store"))??;
         self.records = drawn.records;
+        self.closed = 0;
         Ok(drawn.authority)
     }
 
@@ -603,8 +856,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let pair = self.admitted(&authority)?;
-        let disk = self.start(pair)?;
+        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -627,6 +879,11 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
                 Err(Refused::new(variant(&error)))
             }
         }
+    }
+
+    /// During and between device tenures, including across reboots, the operator must keep `DEVICE_DIR` and its parent visible at their original paths and ensure each path continues to resolve to its original directory.
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {

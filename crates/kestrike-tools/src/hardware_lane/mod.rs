@@ -27,7 +27,12 @@
 //!
 //! The module's I/O acts on the paths and streams its caller supplies. [`read_manifest`],
 //! [`judge_launch`] and [`judge()`] read the manifest. [`judge()`] also reads receipts and writes to the
-//! streams its caller passes.
+//! streams its caller passes. [`registry_rows`] reads the inventory, the registry and the catalog of
+//! the checkout its caller names.
+//!
+//! [`registry_rows`] is the registry check that a caller hands [`judge_launch`] and the lane's
+//! roles. Its rule stands in this module so that the module's build-time digest, which a readiness
+//! receipt records for the hardware lane, changes with it.
 
 mod arguments;
 mod artifact;
@@ -42,6 +47,7 @@ mod record;
 #[cfg(test)]
 #[path = "recorded_tests.rs"]
 pub(crate) mod recorded;
+mod registry;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
@@ -67,3 +73,6 @@ pub use record::{
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,
     platform_defect, recorded_row, stray_untracked,
 };
+pub use registry::registry_rows;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use registry::rows_through;

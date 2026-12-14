@@ -189,6 +189,7 @@ fn a_deep_value_that_a_repeated_name_replaces_is_refused() {
     assert_eq!(sentence(read_json(&path)), refusal);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
     let scratch = Scratch::new("read-limit");

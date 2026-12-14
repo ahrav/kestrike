@@ -24,6 +24,7 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::readiness_access::scans::text_at as read_text;
 use crate::restart::{executable, shell_word};
+use crate::rust_lane::tool::supervising;
 use crate::rust_lane::{Lane, led_by};
 
 /// The limit of a litmus lane and of the ASan lane, on the monotonic clock from a reading taken
@@ -236,6 +237,10 @@ fn litmus_lane(lane: &Lane, options: &Litmus<'_>) -> (Run, String) {
         None => {}
     }
     lane_copy(&root, &swaps);
+    new_file(
+        &root.join("scripts/tool.sh"),
+        supervising("exit 97\n").as_bytes(),
+    );
     let output = options
         .run
         .map_or_else(|| litmus_output(&[]).into_bytes(), <[u8]>::to_vec);
@@ -743,7 +748,9 @@ fn the_uname_stand_in_prints_its_machine_for_dash_m_and_runs_its_host_otherwise(
 /// `isa_lane` starts `bash scripts/rust-lane.sh <name>` in `root` of `lane`'s scratch directory,
 /// which serves one run, under a `uname -m` of `machine` in the support's `bin/`. The copy
 /// of the script reads the run's `cpuinfo`, and its `qualified` writes `qualified <name>` to the
-/// evidence's `qualified.txt`, so the step's verdict rests on the host check alone.
+/// evidence's `qualified.txt`, so the step's verdict rests on the host check alone. `root` links
+/// the checkout's inventory and its launcher, through which the lane reads the declared
+/// architecture and features with the tool `lane-read`.
 fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> Run {
     let root = lane.path("root");
     new_file(&lane.path("cpuinfo"), cpuinfo.as_bytes());
@@ -755,8 +762,9 @@ fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> Run {
         &root,
         &[("/proc/cpuinfo", "../cpuinfo"), (dispatch, &stood_in)],
     );
-    let inventory = "scripts/test-inventory.json";
-    symlink(top().join(inventory), root.join(inventory)).expect("the link is made");
+    for linked in ["scripts/test-inventory.json", "scripts/tool.sh"] {
+        symlink(top().join(linked), root.join(linked)).expect("the link is made");
+    }
     uname(&lane.bin(), machine);
     let command = lane.lane(&root, Path::new(SCRIPT), &[name]);
     lane.run_within(command, ISA_LIMIT)

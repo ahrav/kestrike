@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-next-generation-load-restores-nothing-of-a-superseded-record",
+  "kind": "contract-change",
+  "changed": "The warm-load history family gains three scripted histories, wl6-next-generation-load-refused, its sibling wl6-same-generation-probe-restored and its control wl6-next-generation-judged-restored, and the simulation worker gains the ignored case histories::a_next_generation_load_is_refused_on_the_pinned_roots, which runs them on the family's three pinned roots for the long-run lane. verification/obligations.json gains the record a-next-generation-load-restores-nothing-of-a-superseded-record, the lane registers gain the case's rows, and the plant record of i5-record-generation lists the case and its sibling among the histories its sweep runs. No line that a production build compiles, no existing invariant and no rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-next-generation-load-restores-nothing-of-a-superseded-record",
+    "reason": "Its invariant states the new contract of the I5 simulation row: a reader of the next generation that is handed a superseded tenure's committed record over a copy of its media has its warm load refused, the judgment of that load holds no restore row, and the same record and media load Open under their own generation and serve every published key. Its test is the long-run worker case; its control is the case's own third history, which must end in the rule a recorded restore from a checkpoint the store did not name, and the plant i5-record-generation is its failing form. The limit stands in the invariant word for word: the pairing is made by the case's own code, and no restart, takeover, flip or fresh start forms it."
+  }
+}

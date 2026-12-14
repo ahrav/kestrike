@@ -1,7 +1,5 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use kestrike_tools::json::Value;
 
@@ -10,31 +8,7 @@ use crate::fis_support::role_aws::{get, object, string};
 use crate::fis_support::value;
 
 pub(crate) fn script(path: &Path, text: &str) -> PathBuf {
-    let mut writer = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"set -C; umask 077; /bin/cat > "$1" && /bin/chmod 700 "$1""#,
-            "sh",
-        ])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    let sent = writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes());
-    let written = writer.wait_with_output().expect("the writer ends");
-    let shown = String::from_utf8_lossy(&written.stderr);
-    assert!(
-        sent.is_ok() && written.status.success(),
-        "{} is written: {sent:?}, {:?}: {shown}",
-        path.display(),
-        written.status
-    );
+    crate::stand_in::executable_private(path, text);
     path.to_path_buf()
 }
 

@@ -25,7 +25,7 @@ const MODELS: [&str; 7] = [
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("join_recorded.json"),
-        include_bytes!("../../../../quint/join_check.py"),
+        crate::quint_check::sweep_tests::frozen_blob("quint/join_check.py"),
         &MODELS,
     )
 });
@@ -100,7 +100,7 @@ fn a_tree_model_that_equals_a_reduced_copy_is_passed_over() {
         .unwrap();
     let document =
         include_str!("join_recorded.json").replace(text(&copy[1]), &hex(reduced.as_bytes()));
-    let module = include_bytes!("../../../../quint/join_check.py");
+    let module = crate::quint_check::sweep_tests::frozen_blob("quint/join_check.py");
     let passed = recorded_from(&document, module, &MODELS, &root.0);
     assert!(passed.passed.iter().any(|name| name == "capture.qnt"));
     assert!(!passed.held.contains("capture.qnt"));

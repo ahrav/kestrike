@@ -22,7 +22,7 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::Pending,
+    binds_traces: Traces::Bound(|_| super::declaration()),
 };
 
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {

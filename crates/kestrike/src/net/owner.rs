@@ -2401,6 +2401,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Whether a turn unwound, which ends admission while every read keeps its custody.
+    /// An unwind during the volume-loss check in [`Owner::drain`] or [`Owner::resume`] poisons the owner.
     pub fn poisoned(&self) -> bool {
         self.poisoned || self.armed
     }
@@ -2414,7 +2415,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     pub(crate) fn observe_loss(&mut self) -> bool {
-        self.volume.observe_loss()
+        self.volume.observe_loss_between_ticks()
+    }
+
+    /// `volume_lost` reads the volume's loss with the owner armed, so a read that unwinds poisons the owner.
+    fn volume_lost(&mut self) -> bool {
+        let armed = std::mem::replace(&mut self.armed, true);
+        let lost = self.volume.is_lost();
+        self.armed = armed;
+        lost
     }
 
     pub(crate) fn closing(&self) -> bool {
@@ -4751,9 +4760,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
+    /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         #[cfg(test)]
@@ -4804,10 +4814,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// neither withdrawn nor closed, a live volume and an unpoisoned owner; otherwise `resume` returns false. Returns
     /// whether admission reopened: an open owner returns false and records `reason` if an exit tracker exists.
     /// Uploads and held INVALIDATEs the drain ended stay ended.
+    /// An unwind during the resume's volume-loss check poisons the owner.
     pub fn resume(&mut self, reason: crate::failover::report::Resume) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         let withdrawn = matches!(
@@ -4990,6 +5001,7 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub cache: Cache<'s, P>,
     pub registration: Registration<'s, P>,
     pub proof: Quiesced,
+    /// `Volume::release_driver` returns this driver.
     /// `Quiesced::AllReturned` proves that every command in the table has returned.
     /// The driver may still run after `Quiesced::AllReturned`. Before detaching the driver, the caller must prove the driver has stopped and undo the native [`ArenaRegistration`](crate::native::ArenaRegistration) through which the driver reached the arena.
     pub disk: D,

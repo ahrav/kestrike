@@ -2,7 +2,8 @@
 //! region, the store table, the listing page bound, the status writer and its key file) beside the fields of
 //! `zone_loop::config::ZoneConfig`. Each `ZoneConfig` timer and limit is optional: an absent one takes its owner
 //! default, a present one must hold a value of its type (`null` is refused), and the census cap defaults to the
-//! directory's shard count at load. [`load`] rejects unknown fields, reads the
+//! directory's shard count at load. An absent `debt_max_us` is `debt_max_default` of the `detach_settle_us` in
+//! force. [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
 //! and value passed. The service reads this file and the status key file once, at its start.
@@ -15,7 +16,7 @@ use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Fraction, OwnerBounds, ZoneBounds, ZoneConfig,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
 };
 use serde::Deserialize;
 
@@ -161,6 +162,7 @@ macro_rules! config_file {
                     owner: _,
                     replacement: _,
                     directory: _,
+                    controller: _,
                     report_period_us: _,
                     $($field,)+
                     host_hold,
@@ -190,6 +192,7 @@ config_file! {
     attach_settle_us: u64,
     attach_stuck_us: u64,
     detach_settle_us: u64,
+    debt_max_us: u64,
     enroll_stuck_us: u64,
     create_settle_us: u64,
     standby_target_us: u64,
@@ -282,8 +285,13 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         replacement,
         parsed.directory.clone(),
         parsed.report_period_us,
+        // The service opens no deploy phase and no deploy controller calls its loop.
+        Controller::Absent,
     );
     parsed.limits(&mut config);
+    if parsed.debt_max_us.is_none() {
+        config.debt_max_us = debt_max_default(config.detach_settle_us);
+    }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
     let status_key = status_key(&parsed.status_key)?;
     let service = Service {

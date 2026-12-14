@@ -9,21 +9,21 @@
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
 use std::io;
-use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
 pub(crate) use kept_threads::child::{
     DRAINS, Outcome, credited, entered, is_child, report, signals_sent,
 };
+use kept_threads::child::{Launch, Launched};
 
 use crate::bind::fixture::spawn_quiet;
 
-/// Spawns `command` while no fixture or lock-holding test membership
+/// Spawns `launch` while no fixture or lock-holding test membership
 /// lives.
-fn quiet(command: &mut Command) -> io::Result<Child> {
+fn quiet(launch: &mut Launch) -> io::Result<Launched> {
     let quiet = spawn_quiet();
-    let child = command.spawn();
+    let child = launch.spawn();
     drop(quiet);
     child
 }
@@ -97,4 +97,34 @@ impl ExactChild {
     pub(crate) fn kill(self) -> Outcome {
         self.0.kill()
     }
+}
+
+/// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
+/// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
+/// swap or restore makes `on_standard_error` panic. The caller must reserve descriptor 2 for the redirection because
+/// descriptor 2 is process-wide.
+pub(crate) fn on_standard_error<R>(
+    target: std::os::fd::BorrowedFd<'_>,
+    body: impl FnOnce() -> R,
+) -> std::thread::Result<R> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("descriptor 2 is saved");
+    // SAFETY: `target` supplies a live source descriptor, and the caller reserves process-wide standard error for the
+    // redirection.
+    assert_eq!(
+        unsafe { libc::dup2(target.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 points at the target"
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `saved` is a live descriptor this function owns, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(
+        unsafe { libc::dup2(saved.as_raw_fd(), 2) },
+        2,
+        "descriptor 2 is restored"
+    );
+    result
 }

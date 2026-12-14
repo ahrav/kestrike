@@ -1458,6 +1458,54 @@ fn configured_cpu_bytes_and_inodes_stop_over_budget_trees() {
     }
 }
 
+/// The filter fails the open of `/proc` on the thread that installs it.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_refused_proc_check_fails_a_start_before_it_mints_or_charges_the_attempt() {
+    let _processes = processes();
+    let host = Host::new("proc-preflight-start");
+    let store = Store::open(&host.case.state).unwrap();
+    host.config(&store, &[("wall", 10)]);
+    let job = host.job(&store, 0, "upload", Purpose::Campaign, 1);
+    let options = host.options();
+    fs::write(&options.launcher, "#!/bin/sh\nprintf ran\n").unwrap();
+    drop(store);
+    let attempt = attempt_path(&host, &job);
+    let group = host.root.join(format!("{}-0001", job.job().id()));
+    let refused = std::thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            let store = Store::open(&host.case.state).unwrap();
+            let mut custody = host.custody();
+            crate::sys::tests::proc_root_open_is_refused();
+            dispatch(&store, &mut custody, &options)
+        });
+        filtered.join().unwrap().unwrap()
+    });
+    assert_eq!(refused.started, 0, "{refused:?}");
+    assert!(refused.completed.is_empty(), "{refused:?}");
+    assert!(
+        refused.refusals.len() == 1
+            && refused.refusals[0].contains("check `/proc`: open `/proc`: "),
+        "{refused:?}"
+    );
+    assert!(
+        !attempt.exists(),
+        "the refused start minted the attempt's directory"
+    );
+    assert!(!group.exists(), "the refused start created the cgroup");
+
+    let store = Store::open(&host.case.state).unwrap();
+    let report = dispatch(&store, &mut host.custody(), &options).unwrap();
+    assert_eq!(report.started, 1, "{report:?}");
+    assert_eq!(report.completed.len(), 1, "{report:?}");
+    assert_eq!(
+        fs::read(attempt.join("launcher.stdout")).unwrap(),
+        b"ran",
+        "the start behind the refused one runs the job's first attempt"
+    );
+    assert!(!attempt.with_file_name("0002").exists());
+}
+
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn live_capture_census_fault_stops_admission_before_the_next_job() {

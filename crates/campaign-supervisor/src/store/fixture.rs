@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File};
 use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -140,6 +140,60 @@ impl Drop for Processes {
     }
 }
 
+/// Returns whether the libtest arguments select `id` alone: `id` once,
+/// `--exact` and `--test-threads=1` each at least once, and any remaining
+/// arguments drawn from `--nocapture` and `--include-ignored`.
+pub(crate) fn selects_alone(id: &str, arguments: &[String]) -> bool {
+    let own = |word: &str| {
+        arguments
+            .iter()
+            .filter(|argument| *argument == word)
+            .count()
+    };
+    let known = [
+        "--exact",
+        "--test-threads=1",
+        "--nocapture",
+        "--include-ignored",
+    ];
+    own(id) == 1
+        && own("--exact") > 0
+        && own("--test-threads=1") > 0
+        && arguments
+            .iter()
+            .all(|argument| argument == id || known.contains(&argument.as_str()))
+}
+
+/// As [`kept_threads::child::enters`], for a case whose body changes its
+/// whole process, such as its descriptor 0 or its seccomp filter.
+///
+/// # Panics
+///
+/// [`kept_threads::child::enters`] can propagate a panic. If it returns
+/// `true`, [`selects_alone`] must also return `true`.
+pub(crate) fn enters_alone(id: &str, deadline: std::time::Duration) -> bool {
+    alone(id, kept_threads::child::enters(id, deadline))
+}
+
+/// As [`kept_threads::child::is_child`], for a case that branches into
+/// a child body that changes or replaces its whole process.
+///
+/// # Panics
+///
+/// If the marker names `id`, [`selects_alone`] must return `true`.
+pub(crate) fn is_child_alone(id: &str) -> bool {
+    alone(id, kept_threads::child::is_child(id))
+}
+
+fn alone(id: &str, child: bool) -> bool {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    assert!(
+        !child || selects_alone(id, &arguments),
+        "the marker names {id} in a process that runs other cases: {arguments:?}"
+    );
+    child
+}
+
 /// A test's own directory, removed on drop, and its mode-0700 `state`
 /// directory inside it. A case stays on the thread that made it, whose
 /// count of live cases it keeps, and other threads may borrow it.
@@ -236,6 +290,21 @@ pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce()
     under(script, op).0
 }
 
+/// [`observed`] with `changed` as the status-change time every identity
+/// reports, as under [`stamped`].
+pub(crate) fn observed_stamped<T>(
+    changed: (i64, i64),
+    observe: impl FnMut(Step) + 'static,
+    op: impl FnOnce() -> T,
+) -> T {
+    let script = Script {
+        changed: Some(changed),
+        observe: Some(Box::new(observe)),
+        ..Script::default()
+    };
+    under(script, op).0
+}
+
 /// Moves the state directory at `state` to `old` and makes an empty
 /// mode-0700 replacement at `state`.
 pub(crate) fn replace(state: &Path, old: &Path) {
@@ -254,6 +323,16 @@ pub(crate) fn recovered(state: &Path, context: &str) -> Snapshot {
     drop(super::Store::open(state).expect("a second recovery opens"));
     assert_eq!(snapshot(state), once, "{context}");
     once
+}
+
+/// `file` identifies its target by device and inode, so the target's open
+/// descriptors still match after a rename or an unlink.
+pub(crate) fn descriptors_of(file: (u64, u64)) -> usize {
+    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    descriptors
+        .filter_map(|entry| fs::metadata(entry.expect("the entry reads").path()).ok())
+        .filter(|status| (status.dev(), status.ino()) == file)
+        .count()
 }
 
 /// Every entry under `path` by relative path: a file's bytes, or `None`

@@ -14,7 +14,13 @@
 //!   ([`Reason::Receipts`]) and a replay still answers its first action.
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
-//!   action log before it takes commands.
+//!   action log and the controller's standing moves before it takes commands.
+//! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
+//!   and accepts a [`Command::HostMove`] only for a host that owns no shard, on a view that lists every shard
+//!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of its `HostMove`, and only a
+//!   `HostMoved` of that identity ends it. Until then the host counts in the flight and the gate admits, retries
+//!   and delivers no action on it, whatever the ticks read of it meanwhile; a reading against the move lapses its
+//!   evidence alone ([`Moving::read_us`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -120,6 +126,25 @@ impl Action {
     }
 }
 
+/// The identity of one move outside the gate. The controller mints one per move, above every identity it minted
+/// for that host before, and names it in the move's [`Command::HostMove`] and [`Command::HostMoved`], so a copy of
+/// either command acts on that move alone. Identities order as their bytes do, the first byte most significant,
+/// and the gate compares the identities of one host alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MoveId([u8; 16]);
+
+impl MoveId {
+    pub const MAX: Self = Self([u8::MAX; 16]);
+
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// A controller or operator command. A repeated command returns the decision of its first effect; a `Start` or
 /// `Rollback` of an earlier color of the installed release returns `Accepted` and leaves the installed wave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +176,16 @@ pub enum Command {
     /// action of the release stays in flight while it owns the shard. An abandoned canary stays its release's canary,
     /// so the release admits no further action in the zone; a `Start` or `Rollback` of another release id proceeds.
     Abandon { id: ExitOperation },
+    /// Records the controller's move of `host` outside the gate under the identity `id` ([`Gate::host_moves`]). A
+    /// copy while that move stands returns `Accepted`. The gate returns [`Reason::Unknown`] when `id` is at or below
+    /// the last identity a `HostMoved` ended for `host`, and the gate preserves the host's move state. While a move
+    /// of `host` stands, the gate refuses a `HostMove` under another identity with [`Reason::HostMove`].
+    HostMove { host: Host, id: MoveId },
+    /// Ends the move of `host` that stands under `id` and returns `Accepted`, as does a copy while `host` stays
+    /// idle. The gate answers any other identity with [`Reason::Unknown`] and preserves the host's move state.
+    /// Before its first rebuild the gate answers an idle host's other identities with [`Reason::Rebuilding`]: the
+    /// rebuild may restore the move `id` names.
+    HostMoved { host: Host, id: MoveId },
 }
 
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
@@ -215,7 +250,9 @@ impl State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     /// The gate has not rebuilt its accounting since its start, the loop is in its warm-up, or the loop has not yet
-    /// accepted a report of every zone host since its start.
+    /// accepted a report of every zone host since its start. For a `HostMoved`: before its first rebuild, the gate
+    /// holds the host idle and the `HostMoved` identity differs from the identity of the host's last ended move; the
+    /// rebuild may restore the reported move.
     Rebuilding,
     /// No wave is installed.
     NoWave,
@@ -226,8 +263,9 @@ pub enum Reason {
     /// An earlier color of the release lacks full evidence.
     Order,
     /// Another release has actions in flight, or the host has an unverified action or reports an exit or roll in
-    /// progress. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's target, another
-    /// unreleased action of the gate holds ([`Gate::retry`]).
+    /// progress, or the host of a wave action, a retry or a delivery, or the target of its transfer, stands under a
+    /// move outside the gate. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's
+    /// target, another unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
     /// The flight holds as many hosts as the host cap, or more.
     HostCap,
@@ -253,14 +291,17 @@ pub enum Reason {
     /// A shard the host stands by for has its owner's host in flight, the flight already holds an owner and its
     /// standby together, or the transfer's target stands by for another owner in flight.
     OwnerInFlight,
-    /// The owner of a shard the action touches has no serving entry at its recorded tenure.
+    /// The owner of a shard the action touches has no serving entry at its recorded tenure. For a `HostMove`: the
+    /// owner of a shard the host stands by for has none.
     OwnerNotServing,
-    /// The owner of a shard the host stands by for reports a roll due or active. The gate reads the owner's report
-    /// alone, so the refusal stands while that entry reads `roll_due` set, whether or not the owner's duties start the
-    /// due roll: duties with no capture policy or no roll cap keep the flag set for the rest of their tenure.
+    /// The owner of a shard the host stands by for reports a roll due or active, where the host is an action's or a
+    /// `HostMove`'s. The gate reads the owner's report alone, so the refusal stands while that entry reads `roll_due`
+    /// set, whether or not the owner's duties start the due roll: duties with no capture policy or no roll cap keep
+    /// the flag set for the rest of their tenure.
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
-    /// the host of the restart a delivery names.
+    /// the host of the restart a delivery names. For a `HostMove`: the owner of a shard the host stands by for has
+    /// no fresh report.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
     /// because its directory or the directory's succession failed.
@@ -278,6 +319,9 @@ pub enum Reason {
     /// `Store` ahead of every check ([`Gate::advance`]).
     Moved,
     /// The command names no action of the gate, or a `Handoff` reuses the id of an action of another kind or tenure.
+    /// For a `HostMove`: the view omits the host, or the identity is at or below the last one a `HostMoved` ended
+    /// for that host. For a `HostMoved`: the host's standing move has another identity, or the host is idle on a
+    /// rebuilt gate and the identity differs from the last one ended.
     Unknown,
     /// A reported digest has no format set in the release.
     Digest,
@@ -307,10 +351,18 @@ pub enum Reason {
     Halted,
     /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a rebuilt gate.
     Receipts,
+    /// A `Handoff`'s target is under a move outside the gate ([`Command::HostMove`]), or a `HostMove` names a host
+    /// that stands under a move of another identity.
+    HostMove,
+    /// The host named in a `HostMove` owns a shard.
+    Owns,
+    /// The view holds no verified inventory of the zone's shard records ([`Inputs::inventory`]), so a record
+    /// outside the view's shards may name the host of a `HostMove` owner.
+    Inventory,
 }
 
 impl Reason {
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 39;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -348,6 +400,9 @@ impl Reason {
         Self::ResumedTwice,
         Self::Halted,
         Self::Receipts,
+        Self::HostMove,
+        Self::Owns,
+        Self::Inventory,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -390,6 +445,9 @@ impl Reason {
             resumed_twice,
             halted,
             receipts,
+            host_move,
+            owns,
+            inventory,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -428,6 +486,9 @@ impl Reason {
             Self::ResumedTwice => resumed_twice,
             Self::Halted => halted,
             Self::Receipts => receipts,
+            Self::HostMove => host_move,
+            Self::Owns => owns,
+            Self::Inventory => inventory,
         }
     }
 
@@ -569,6 +630,10 @@ pub struct Inputs {
     pub warming: bool,
     /// The loop wrote or attempted a standby designation this tick, so the tick's records may name an old standby.
     pub designating: bool,
+    /// The survey holds a verified inventory of the zone's shard records and the view lists the shard of each.
+    /// Without it the view lists the shards of the directory alone, and a shard record the directory omits can name
+    /// any host owner unseen. The gate accepts a `HostMove` and stamps a standing move only with it.
+    pub inventory: bool,
 }
 
 /// One tick's view, with hosts and shards ascending by number.
@@ -795,8 +860,11 @@ pub enum RebuildError {
     /// Two unreleased rows of one shard name different predecessors: another owner host or another `(g, E)`.
     Predecessor(Shard),
     /// The log holds more rows than [`MAX_HOSTS`], or its new rows would leave the gate more unverified actions than
-    /// that: one per zone host, which no gate's flight reaches.
+    /// that: one per zone host, which no gate's flight reaches. The same bound holds for the listed moves.
     Length,
+    /// The controller's moves name the host under two identities, or under another identity than the move of the
+    /// host that stands in the gate.
+    Move(Host),
 }
 
 /// A staged rebuild: the accounting, and the shard of each row restored unverified with its admitted owner and
@@ -827,8 +895,8 @@ pub struct TickOutcome {
 
 /// The gate of one zone.
 ///
-/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log. The module's CAPS, APART,
-/// POSITIVE-RELEASE, PER-TICK and SERIAL rules hold for it.
+/// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
+/// The module's CAPS, APART, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -838,6 +906,27 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
+    /// The standing move of each host under a move outside the gate.
+    moves: BTreeMap<Host, Move>,
+    ended: BTreeMap<Host, MoveId>,
+}
+
+/// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
+#[derive(Debug, Clone, Copy)]
+struct Move {
+    id: MoveId,
+    read_us: Option<u64>,
+}
+
+/// One standing move outside the gate as [`Gate::host_moves`] lists it: the host and the identity its `HostMoved`
+/// must name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moving {
+    pub host: Host,
+    pub id: MoveId,
+    /// A tick sets a move's `read_us` to the tick time when `read_us` is `Some` and every shard record in
+    /// [`Inputs::inventory`] names an owner other than the move's host.
+    pub read_us: Option<u64>,
 }
 
 impl Gate {
@@ -850,6 +939,8 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
+            moves: BTreeMap::new(),
+            ended: BTreeMap::new(),
         }
     }
 
@@ -866,20 +957,39 @@ impl Gate {
     /// observation window, the progress bound and the spacing restart on this gate's clock; across repeated restarts
     /// on clocks that read ahead, the progress halt can come later than one bound after the first admission.
     ///
+    /// `moves` holds each move outside the gate that the controller counts as standing, by host and identity. The
+    /// controller's record is the one source of the moves a new gate holds, so the gate decides every command behind
+    /// them: a `Handoff` queued ahead of the rebuild meets the restored move. A restored move stands lapsed
+    /// ([`Moving::read_us`]), since this gate read no ownership for it. A listed move that stands in the gate under
+    /// the same identity keeps its evidence, and one at or below the last identity a `HostMoved` of this gate ended
+    /// for its host stays ended. A rebuild that restores an unreleased row or a move lapses each move the gate held.
+    ///
     /// # Errors
     ///
     /// The first malformed or conflicting row, a row without its admission report, two rows of one shard with
-    /// different predecessors, or a new row past one unverified action per zone host; the gate then admits nothing
-    /// until a rebuild succeeds.
+    /// different predecessors, a new row past one unverified action per zone host, or a listed move that conflicts
+    /// with another listed move or with the standing move of its host; the gate then admits nothing until a rebuild
+    /// succeeds.
     pub fn rebuild(
         &mut self,
         log: impl IntoIterator<Item = Action>,
+        moves: impl IntoIterator<Item = (Host, MoveId)>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
-        match self.staged(log, now_us) {
-            Ok((actions, restored)) => {
+        let staged = (self.staged(log, now_us))
+            .and_then(|rows| self.staged_moves(moves).map(|moves| (rows, moves)));
+        match staged {
+            Ok(((actions, restored), moves)) => {
+                if !restored.is_empty() || !moves.is_empty() {
+                    for held in self.moves.values_mut() {
+                        held.read_us = None;
+                    }
+                }
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
+                }
+                for (host, id) in moves {
+                    self.moves.insert(host, Move { id, read_us: None });
                 }
                 self.actions = actions;
                 self.rebuilt = true;
@@ -890,6 +1000,35 @@ impl Gate {
                 Err(error)
             }
         }
+    }
+
+    /// The gate records new listed moves as lapsed. The gate skips a listed move that repeats the standing move of
+    /// its host or an earlier listed one, and one at or below the host's last ended identity.
+    fn staged_moves(
+        &self,
+        moves: impl IntoIterator<Item = (Host, MoveId)>,
+    ) -> Result<BTreeMap<Host, MoveId>, RebuildError> {
+        let mut listed = BTreeMap::new();
+        for (row, (host, id)) in moves.into_iter().enumerate() {
+            if row >= MAX_HOSTS {
+                return Err(RebuildError::Length);
+            }
+            let named = (self.moves.get(&host).map(|held| held.id)).or(listed.get(&host).copied());
+            if named.is_some_and(|held| held != id) {
+                return Err(RebuildError::Move(host));
+            }
+            listed.insert(host, id);
+        }
+        listed.retain(|host, id| {
+            !self.moves.contains_key(host) && self.ended.get(host).is_none_or(|last| *id > *last)
+        });
+        let added = (listed.keys())
+            .filter(|host| !self.ended.contains_key(host))
+            .count();
+        if added > MAX_HOSTS.saturating_sub(self.moved()) {
+            return Err(RebuildError::Length);
+        }
+        Ok(listed)
     }
 
     fn staged(
@@ -1022,11 +1161,25 @@ impl Gate {
         self.halt
     }
 
+    pub fn rebuilt(&self) -> bool {
+        self.rebuilt
+    }
+
+    /// The standing moves outside the gate, ascending by host.
+    pub fn host_moves(&self) -> impl Iterator<Item = Moving> + '_ {
+        (self.moves.iter()).map(|(&host, held)| Moving {
+            host,
+            id: held.id,
+            read_us: held.read_us.filter(|_| self.rebuilt),
+        })
+    }
+
     /// Grades the actions, latches a halt input, takes `commands` in order, latches again when it took any (a halt
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let mut admitted = Vec::new();
+        self.read_moves(observation);
         self.grade_all(observation);
         self.latch(observation);
         let commanded = !commands.is_empty();
@@ -1081,8 +1234,27 @@ impl Gate {
         }
     }
 
-    /// Keeps each listed shard's last read owner and tenure: a tick that reads the record replaces it, an unread
-    /// record keeps it, and a shard the observation no longer lists drops it.
+    /// Lapses the move of each host that the view reads as a shard's owner or does not list, and leaves the move
+    /// standing.
+    fn read_moves(&mut self, observation: &Observation<'_>) {
+        if self.moves.is_empty() {
+            return;
+        }
+        for record in observation.records() {
+            if let Some(held) = self.moves.get_mut(&record.owner) {
+                held.read_us = None;
+            }
+        }
+        let whole = self.rebuilt && observation.inputs.store && observation.inputs.inventory;
+        for (&host, held) in &mut self.moves {
+            if observation.host(host).is_none() {
+                held.read_us = None;
+            } else if whole && held.read_us.is_some() {
+                held.read_us = Some(observation.now_us);
+            }
+        }
+    }
+
     fn remember(&mut self, observation: &Observation<'_>) {
         (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
         for fact in &observation.shards {
@@ -1382,7 +1554,106 @@ impl Gate {
                 }
                 Decision::Accepted
             }
+            Command::HostMove { host, id } => self.host_move(host, id, observation),
+            Command::HostMoved { host, id } => self.host_moved(host, id),
         }
+    }
+
+    /// Ends the move of `host` that stands under `id` and keeps `id` as the host's receipt. While no move of the
+    /// host stands, a copy that names the receipt returns `Accepted`. Any other identity is refused and leaves the
+    /// standing move as it is, so a later move outlasts a copy of an earlier move's `HostMoved`. For an idle host,
+    /// the gate accepts a `HostMoved` whose `id` matches the last ended move. For any other `id` of an idle host, a
+    /// gate ahead of its first rebuild returns `Rebuilding`, because the rebuild may restore the move.
+    fn host_moved(&mut self, host: Host, id: MoveId) -> Decision {
+        let standing = self.moves.get(&host).map(|held| held.id);
+        match standing {
+            Some(held) if held == id => {
+                self.moves.remove(&host);
+                self.ended.insert(host, id);
+                Decision::Accepted
+            }
+            None if self.ended.get(&host) == Some(&id) => Decision::Accepted,
+            None if !self.rebuilt => Decision::Refused(Reason::Rebuilding),
+            _ => Decision::Refused(Reason::Unknown),
+        }
+    }
+
+    /// A repeat under the identity of the host's standing move returns `Accepted` before `open` runs, so a halt or
+    /// a hold that began after the move was recorded leaves the repeat's answer equal to the first. The gate refuses
+    /// a `HostMove` when the host has a standing move under another identity, or the command's identity is at or
+    /// below the host's last ended identity, so the host's move state survives a late copy of an ended move's
+    /// `HostMove`.
+    fn host_move(&mut self, host: Host, id: MoveId, observation: &Observation<'_>) -> Decision {
+        match self.moves.get(&host) {
+            Some(held) if held.id == id => return Decision::Accepted,
+            Some(_) => return Decision::Refused(Reason::HostMove),
+            None => {}
+        }
+        if self.ended.get(&host) == Some(&MoveId::MAX) {
+            return Decision::Refused(Reason::Receipts);
+        }
+        if self.ended.get(&host).is_some_and(|last| id <= *last) {
+            return Decision::Refused(Reason::Unknown);
+        }
+        if !self.ended.contains_key(&host) && self.moved() >= MAX_HOSTS {
+            return Decision::Refused(Reason::Receipts);
+        }
+        if let Err(reason) = self.open(observation) {
+            return Decision::Refused(reason);
+        }
+        let Some(fact) = observation.host(host) else {
+            return Decision::Refused(Reason::Unknown);
+        };
+        if observation.owned(host).next().is_some() {
+            return Decision::Refused(Reason::Owns);
+        }
+        if !observation.inputs.inventory {
+            return Decision::Refused(Reason::Inventory);
+        }
+        let occupied =
+            (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
+        if occupied || fact.report.is_some_and(exiting) {
+            return Decision::Refused(Reason::Busy);
+        }
+        let flight = self.flight(observation);
+        let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
+        let pairs = observation.pairs();
+        if let Err(reason) = room(&pairs, (&flight.hosts, flight.transfers), host, false, caps) {
+            return Decision::Refused(reason);
+        }
+        // The move takes the host down as a restart of the gate does, so each owner the host stands by for passes
+        // the check that restart's admission runs for it.
+        let guarded = (observation.records()).filter(|record| record.standby == Some(host));
+        for record in guarded {
+            if let Err(reason) = owner_ready(record, observation) {
+                return Decision::Refused(reason);
+            }
+        }
+        let read_us = Some(observation.now_us);
+        self.moves.insert(host, Move { id, read_us });
+        Decision::Accepted
+    }
+
+    /// `moved` counts hosts with a standing move or a move receipt.
+    fn moved(&self) -> usize {
+        let standing = (self.moves.keys()).filter(|host| !self.ended.contains_key(host));
+        self.ended.len() + standing.count()
+    }
+
+    fn open(&self, observation: &Observation<'_>) -> Result<(), Reason> {
+        if !self.rebuilt {
+            return Err(Reason::Rebuilding);
+        }
+        if self.halt.is_some() {
+            return Err(Reason::Halted);
+        }
+        if let Some(reason) = self.hold(observation) {
+            return Err(reason);
+        }
+        let standing = self
+            .action_halt(observation)
+            .or_else(|| self.halt_input(observation));
+        standing.map_or(Ok(()), Err)
     }
 
     fn start(
@@ -1548,21 +1819,7 @@ impl Gate {
         (shard, generation, attempts): (Shard, ShardGeneration, u32),
         observation: &Observation<'_>,
     ) -> Result<Action, Reason> {
-        if !self.rebuilt {
-            return Err(Reason::Rebuilding);
-        }
-        if self.halt.is_some() {
-            return Err(Reason::Halted);
-        }
-        if let Some(reason) = self.hold(observation) {
-            return Err(reason);
-        }
-        if let Some(reason) = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation))
-        {
-            return Err(reason);
-        }
+        self.open(observation)?;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let Some(record) =
             record.filter(|record| record.generation == generation && record.attempts == attempts)
@@ -1572,6 +1829,9 @@ impl Gate {
         let Some(target) = record.standby else {
             return Err(Reason::NoStandby);
         };
+        if self.moves.contains_key(&target) {
+            return Err(Reason::HostMove);
+        }
         let action = Action {
             id,
             host: record.owner,
@@ -2042,7 +2302,8 @@ impl Gate {
             })
     }
 
-    /// The hosts in flight: each host of an unreleased action, each host whose report shows an exit in progress or an
+    /// The hosts in flight: each host of an unreleased action, each host of `self.moves`, each host whose report
+    /// shows an exit in progress or an
     /// active roll, and each host of the wave's color that both holds a verified action of the wave's release and owns
     /// a shard holding the host's slot. A shard holds its owner's slot while no evidence of the release counts for its
     /// record and the release has either verified no restart of the shard on that host or admitted an action for the
@@ -2062,6 +2323,7 @@ impl Gate {
     ) -> Flight {
         let others = || (self.unreleased()).filter(move |action| Some(action.id) != except);
         let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
+        hosts.extend(self.moves.keys());
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
         // an action of the gate accounts only for the exit its own host reports for its own shard.
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
@@ -2147,10 +2409,11 @@ impl Gate {
         None
     }
 
-    /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, the
-    /// host's unverified action or reported exit, the spacing, the caps and the owner and standby exclusion, the
-    /// exclusion of unreleased transfers' targets, the host's own report and the owner entry at the record's tenure,
-    /// then each shard the host owns and each shard it stands by for.
+    /// The admission checks of `action` against the tick's `flight` and record `pairs`, in order: the canary, a
+    /// standing move of the host or of its transfer's target, the host's unverified action or reported exit, the
+    /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
+    /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
+    /// stands by for.
     fn check(
         &self,
         action: &Action,
@@ -2210,6 +2473,12 @@ impl Gate {
                 admitted.id != action.id && (admitted.host == at || target(admitted) == Some(at))
             })
         };
+        // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
+        // until the move's `HostMoved`: the controller may be restarting it.
+        let moving = |at: Host| self.moves.contains_key(&at);
+        if moving(host) || target(action).is_some_and(moving) {
+            return Err(Reason::Busy);
+        }
         if reporting || occupied(host) || target(action).is_some_and(occupied) {
             return Err(Reason::Busy);
         }

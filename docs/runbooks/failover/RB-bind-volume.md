@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -11,7 +11,7 @@
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
 | Decision authority | `{oncall}` |
-| Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check misses it: what that process loses does not return); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
+| Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
@@ -22,7 +22,12 @@
 
 Ahead of a bind, 0 processes hold the volume's namespace open. The operator establishes that, by stopping what
 uses the volume, and shows it, by step 2's read. The tool's own check is a second guard and no proof: it can
-answer that the namespace is unused while a process holds it.
+answer that the namespace is unused while a process holds it. Behind the check the tool has the kernel count
+the namespace's open files and refuses where one stands. That count judges one instant: a process that opens
+the namespace afresh in the tool's last calls is not counted. It does not read the namespace's two character
+devices, and a set of the block size by another process in that instant hides an open file from it. Nor is the
+count free for a holder it finds: its
+set of the block size can drop a store that holder makes meanwhile (What the count costs a holder).
 
 ## What the code does
 
@@ -36,12 +41,56 @@ block device or used by one of the kernel-side users that function lists. It the
 - the files registered with each io_uring instance that some task holds as a descriptor
   (`Host::registered_through` in `bind/rings.rs`). A registered file counts by the last part of its name.
 
-The check ends with an exclusive open of the namespace, which the tool holds until the controller has left `nvme`.
-That open keeps out a later mount, swap area or exclusive open. It does not keep out a plain open.
+The check ends with an exclusive open of the namespace. From that open until the controller has left `nvme` the
+tool holds an exclusive open of the namespace, but for one instant: the count, below, closes the check's open
+and takes the exclusive open again. While it stands, an exclusive open keeps out a later mount, swap area or
+exclusive open. It does not keep out a plain open. In the instant between the two, nothing keeps out a mount, a
+swap area or an exclusive open.
 
-Once the second check has answered, the tool writes `vfio-pci` to the controller's `driver_override` and the
-controller's address to the `unbind` file of `nvme` (`Binder::move_to_vfio` in `bind/binder.rs`). Nothing between
-that answer and that write reads a process again. The check answers without a holder in these cases:
+Once the second check has answered, the tool has the kernel count the namespace's open files (`recount` in
+`bind/count.rs`, which `Binder::move_recorded` in `bind/binder.rs` calls). The kernel counts the open files of
+the namespace's block device and of its partitions on the device, and sets the device's soft block size at an
+open that finds that count at 0, and at no other open. The tool sets another size through its exclusive open
+(512 bytes on a volume of 512-byte blocks), reads that size back through a second open, closes both, takes the
+exclusive open again and reads the size. The size a first open sets shows that no open file stood at that open,
+unless a process opened the namespace afresh, or another process set that size, in the instant between the two
+exclusive opens (below).
+The size the tool had set shows that one did: the tool sets the size it found again, refuses with
+`Identity(OpenFile(...))` and writes no driver attribute. An open file counts wherever its references stand: in a
+descriptor table, in a table the kernel copied for a task the host has yet to enter, among a ring's registered
+files, in a socket's queue or in a mapping. The set of the size takes `CAP_SYS_ADMIN`, and it makes the kernel
+write the device's dirty pages back and drop its page cache, once at the set and once more where the tool sets
+the size it found again. A process that holds the namespace open through a set can lose a store to it (What
+the count costs a holder).
+
+A mount, a swap area or an exclusive open that came in the count's instant without an exclusive open and still
+stands at the second one refuses the bind: the kernel refuses the tool's second exclusive open, and the tool
+answers `Identity(InUse(...))` and writes no driver attribute. It holds no open of the device then and sets no
+size again: where another open file stood beside that use, the device can keep the size the tool set until an
+open finds no open file. One that came and ended inside the instant is the open afresh that the count does not
+judge, below.
+
+Behind a count that read the size a first open sets the tool syncs the device, and then writes `vfio-pci` to the
+controller's `driver_override` and the controller's address to the `unbind` file of `nvme`
+(`Binder::move_to_vfio` in `bind/binder.rs`). Nothing between the count's last open and that write reads a
+process or the count again.
+
+The count does not judge:
+
+- a process that opens the namespace afresh behind the tool's close of its first exclusive open. Between that
+  close and the second exclusive open such an open is the device's first: the kernel sets the size for it, and
+  the tool reads the size of an unused device. Behind the second exclusive open nothing reads again;
+- the character devices of the controller and of the namespace, which are no open files of the block device.
+  The check's readings are their only guard;
+- an open file that stood throughout, where another process sets the device's block size in the instant
+  between the tool's two exclusive opens to the size a first open sets, as a privileged set of the block size
+  can and as a mount's attempt can that ends before the second exclusive open. The tool then reads the size
+  of an unused device beside that open file.
+
+The check alone answers without a holder in the cases below. Where what the holder holds is one of the two
+character devices, the count refuses none of them. Where it is an open file of the block device or of a
+partition, the count refuses each of them but the first while the holder's open file stands at the count's
+last open, unless another process set the block size in the instant between the two exclusive opens:
 
 - a process opens the namespace, or is passed a descriptor on it, behind the check's last read of its table;
 - one thread closes the descriptor while another thread on the same table forks, and the host enters the child
@@ -55,8 +104,12 @@ that answer and that write reads a process again. The check answers without a ho
 
 ## What a miss costs
 
-A miss is a bind whose check answers while a process still holds the namespace open. The kernel then sets the
-namespace's size to zero and deletes its disk under the open descriptor. For the process that holds it:
+A miss is a bind that writes `unbind` while a process still holds the namespace open: the check answered, and
+the count did not judge that holder. Either the process opened the namespace afresh behind the count's reach,
+or it holds one of the two character devices, which the count does not read, or another process set the block
+size in the count's instant between its two exclusive opens. The kernel then sets the
+namespace's size to zero and deletes its disk under the open descriptor. For the process that holds the block
+device or a partition:
 
 - every buffered write that had returned success and that the kernel had not yet written to the volume is
   dropped. The `write` reported no error. A later `fsync` on the same descriptor reports an I/O error; a process
@@ -65,9 +118,38 @@ namespace's size to zero and deletes its disk under the open descriptor. For the
 - the volume, with all that the process wrote to it earlier, passes to the process that drives the controller
   through `vfio-pci`, which writes the volume as its own.
 
+For a process that holds one of the two character devices the last point holds as well. What its own commands
+to the controller answer behind the removal was not read in the kernel's source.
+
 This is by a reading of the kernel's source, Linux v6.18: the removal of an NVMe namespace sets its capacity to
 zero before it deletes the disk, so the write-back that the removal attempts fails for every unwritten page. No run
 on a controller has shown it, and a kernel that orders those two steps the other way writes the pages back.
+
+## What the count costs a holder
+
+The count is not free for a process that holds the namespace open while it runs. At each set that changes the
+block size the kernel first writes the device's dirty pages back and then drops every page of the device's page
+cache. The
+tool sets the size once in every bind that reaches the count, and once more where it then refuses with a
+descriptor of the device in hand, as it does for `Identity(OpenFile(...))`. For a process that holds the
+namespace open through a set:
+
+- a store through a shared mapping that lands behind the write-back of its page and ahead of that page's drop
+  is dropped with the page. Nothing reports it: a later `msync` or `fsync` returns no error, and the mapping
+  then reads what the volume holds, without the store;
+- a buffered `write` is kept on Linux v6.18, where the kernel holds the device's inode lock around the write
+  and around the set: the write is whole ahead of the write-back or whole behind the drop. A kernel before
+  v6.15 takes that lock in neither, and there a buffered `write` that returned success in that span can be
+  dropped the same way.
+
+So a holder that the operator did not stop and the check did not show can lose a store to the count, whether
+the tool then refuses or, where that holder closed before the count's last open, binds. A release returns
+nothing of it.
+
+This is by a reading of the kernel's source: Linux v6.18 for the set (`set_blocksize` and `kill_bdev` in
+`block/bdev.c`), the drop (`truncate_cleanup_folio` in `mm/truncate.c`), the store (`filemap_page_mkwrite` in
+`mm/filemap.c`) and the write (`blkdev_write_iter` in `block/fops.c`), and v6.12 and v6.14 for the kernels
+before v6.15. No stable branch was read for a backport of that lock. No run has shown a dropped store.
 
 ## What has been run
 
@@ -75,10 +157,25 @@ No bind has been made by this runbook, and nobody other than its author has exec
 statements, and what does not:
 
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
+- What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
+  one run as root, below, was on a device attached read-only, which takes no store.
 - That the check reads no mapping: the check's code, which reads descriptor tables and ring listings and no
   mapping, and one run of the walk a bind makes ahead of the driver move, over a fixture file. Beside a process
   that held the file by a shared mapping and no descriptor the walk answered that no process holds it, after it
   had reported the same file held by a descriptor. 0 cases ran on a block device.
+- The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
+  ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
+  aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
+  Alone it answered and left the size a first open sets, 4,096 bytes. Beside an open file held by a fork
+  child's descriptor, by a socket's queue, by a ring's registered file, by a mapping after its close and by an
+  open partition it refused with `OpenFile` and left the size as found. Once the holder had ended it answered
+  at the first try, and behind the ring's holder at the third try, the tries 100 ms apart: the kernel releases
+  a ring's registered files from a worker of its own, behind the end of the ring's process. Killed before each
+  of its eight device calls, it left a device the next count answered for. Killed behind its set of the size
+  beside another process's open file, it left 512 bytes on the device while that file stood, each later count
+  refused and left 512 bytes, and the first open behind the file's release read 4,096 bytes again. No step
+  wrote `unbind`. 0 runs of the count on an NVMe namespace, on a device of 4,096-byte blocks or ahead of a
+  controller's move.
 - Step 2's read: its scans ran on one aarch64 host (Linux 6.18.62) as an unprivileged user, against three scratch
   holders of `/dev/zero`, by descriptor, by mapping alone and by registered file alone, and printed all three;
   step 1 ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
@@ -247,8 +344,9 @@ What the read does not see:
 
 ### Step 3: Bind
 
-- **Effect:** IRREVERSIBLE where a process holds the namespace open and the tool's check misses it; otherwise
-  REVERSIBLE by a release
+- **Effect:** IRREVERSIBLE where a process holds the namespace open and the tool's check and its count both miss
+  it, and where a process that holds the namespace open stores to it through a mapping while the tool's count
+  sets the block size; otherwise REVERSIBLE by a release
 - **Precondition:** step 2, made by the operator who binds, right before this step, printed no line behind its
   two headings and exited 0; no service that opens the namespace has started since.
 - **Target proof:** `{volume_id}`, as in step 1.
@@ -266,9 +364,27 @@ What the read does not see:
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
 - **Timeout:** `{bind_wait}`.
 - **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
-  use and left the controller on `nvme`; run step 2
+  use, in its check or at the count's second exclusive open, and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
-  see: escalate to `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
+  see: escalate to `{escalation_owner}` with the output. `kestrike-bind: Identity(OpenFile("<namespace>"))`,
+  with the words that the kernel counts an open file the check's readings did not show: the kernel counted an
+  open file of the namespace or of one of its partitions at the tool's last open, which the tool's check did
+  not show. The controller is still on `nvme`, no driver attribute was written, the tool's record is removed
+  and the device has the block size the tool found. The refusal is not without effect on that holder: the
+  tool set the block size twice, and a store the holder made through a mapping meanwhile can be lost with no
+  error (What the count costs a holder). Run step 2 again and stop what it prints, and have the data of each
+  holder it names checked by the procedure of the service that holder belongs to before the service uses the
+  volume again; for a holder whose service has no such procedure, escalate to `{escalation_owner}` with the
+  output. Where it prints no
+  line behind its headings, the open file is one the read does not see, a program that opened the device
+  for that moment, as a probe of the device manager does, or a file the kernel has yet to release behind a
+  process that ended a moment ago, as it releases a ring's registered files: run step 2 and this step again,
+  and where the refusal stays, escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: identity: unverifiable what=canary`: the kernel refused the tool's set of the block size,
+  as it does without `CAP_SYS_ADMIN`, and as a kernel that takes no block size above a page does for a
+  namespace whose logical block size is the page size; nothing was set. Take the required access and run
+  step 2 and this step again; where the refusal stays, escalate to
+  `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
   the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
   on `nvme`; run step 2 and this step again once the starts have stopped. Any other refusal, or a failed driver
@@ -277,5 +393,6 @@ What the read does not see:
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
-  nothing that a process lost to a miss.
+  nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
+  dropped.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.

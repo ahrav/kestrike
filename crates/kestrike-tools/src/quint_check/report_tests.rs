@@ -1,4 +1,6 @@
 //! The tests compare report cases with the rows of `report_recorded.json`.
+//! The document holds the blob of `quint/report_check.py`,
+//! `3a02d84b5afc92809444e4e069be7bdbc6a828f0`, which the tests compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

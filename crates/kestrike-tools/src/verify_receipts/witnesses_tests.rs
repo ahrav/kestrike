@@ -1,0 +1,233 @@
+//! A name that leaves its directory, a manifest or source outside UTF-8 and a crate with no root
+//! are faults. A required witness that matches zero source tests also raises a problem.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+
+use super::fault::Fault;
+use super::lane::Arch;
+use super::witnesses::{compiled_ignores, libtest_root, tree_targets, witness_sources};
+use crate::paths::tests::Scratch;
+use crate::selector::parse_listing;
+use crate::text::Text;
+
+fn written(top: &Path, files: &[(&str, &[u8])]) {
+    for (name, bytes) in files {
+        let path = top.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create_new(path).unwrap().write_all(bytes).unwrap();
+    }
+}
+
+fn told(fault: &Fault) -> (&str, &str) {
+    (fault.class(), fault.reason().to_str().unwrap())
+}
+
+const MANIFEST: &[u8] = b"[package]
+name = \"demo\"
+path = \"src/lib.rs\"
+
+[[test]]
+name = \"unit\"
+path = \"src/unit.rs\"
+
+[[test]]
+name = \"spaced\"
+harness = false
+path = \"src/spaced.rs\"
+
+[[test]]
+name = \"outside\"
+path = \"tests/outside.rs\"
+
+[[bin]]
+name = \"tool\"\r\npath = \"src/tool.rs\"\r\n";
+
+#[test]
+fn the_tree_targets_are_the_name_and_path_lines_of_any_table() {
+    let scratch = Scratch::new("witness-targets");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            ("crates/demo-crate/Cargo.toml", MANIFEST),
+            (
+                "crates/binary/Cargo.toml",
+                b"name = \"x\"\npath = \"src/x.rs\"\n\xff",
+            ),
+        ],
+    );
+    let targets = tree_targets(top, "demo-crate").unwrap();
+    let names: Vec<&str> = targets.iter().map(String::as_str).collect();
+    assert_eq!(names, ["demo", "tool", "unit"]);
+    for name in ["", ".", "..", "../demo-crate", "demo-crate/", "a\0b"] {
+        let fault = tree_targets(top, name).unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{name:?}");
+        assert!(told(&fault).1.ends_with(" names no entry of its directory"));
+    }
+    assert_eq!(
+        tree_targets(top, "absent").unwrap_err().class(),
+        "FileNotFoundError"
+    );
+    assert_eq!(
+        tree_targets(top, "binary").unwrap_err().class(),
+        "UnicodeDecodeError"
+    );
+}
+
+#[test]
+fn a_libtest_target_roots_in_the_library_or_under_tests() {
+    let scratch = Scratch::new("witness-roots");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            ("crates/demo-crate/Cargo.toml", MANIFEST),
+            ("crates/demo-crate/src/lib.rs", b"mod a;\r\n"),
+            ("crates/demo-crate/src/main.rs", b"fn main() {}\n"),
+            (
+                "crates/demo-crate/tests/service.rs",
+                b"mod helper;\r\n#[test]\rfn runs() {}\n",
+            ),
+            ("crates/rootless/Cargo.toml", b"[package]\n"),
+            ("crates/rootless/src/other.rs", b""),
+        ],
+    );
+    let package = top.join("crates/demo-crate");
+    let header = |root: &str| format!("     Running {root} (target/debug/deps/");
+    for (target, text, directory, listed) in [
+        ("demo_crate", "mod a;\n", "src", "unittests src/lib.rs"),
+        ("unit", "mod a;\n", "src", "src/unit.rs"),
+        (
+            "service",
+            "mod helper;\n#[test]\nfn runs() {}\n",
+            "tests",
+            "tests/service.rs",
+        ),
+    ] {
+        let root = libtest_root(top, "demo-crate", target).unwrap();
+        assert_eq!(root.text(), text, "{target}");
+        assert_eq!(root.directory(), package.join(directory), "{target}");
+        let names = ["a::one".to_owned()];
+        let ignored = ["a::two".to_owned()];
+        let (all, ignores) = root.listings(&names, &ignored);
+        assert_eq!(
+            all,
+            format!(
+                "{}{target}-0123abcd)\na::one: test\na::two: test\n\n2 tests, 0 benchmarks\n",
+                header(listed)
+            )
+        );
+        assert_eq!(
+            ignores,
+            format!(
+                "{}{target}-0123abcd)\na::two: test\n\n1 test, 0 benchmarks\n",
+                header(listed)
+            )
+        );
+        let parsed = parse_listing(&Text::from(all), "--list").unwrap();
+        let expected = vec![(
+            target.to_owned(),
+            vec!["a::one".to_owned(), "a::two".to_owned()],
+        )];
+        assert_eq!(parsed, expected, "{target}");
+    }
+    for (krate, target, class) in [
+        ("demo-crate", "../service", "ValueError"),
+        ("demo-crate", "", "ValueError"),
+        ("..", "service", "ValueError"),
+        ("demo-crate", "absent", "FileNotFoundError"),
+        ("rootless", "rootless", "IndexError"),
+    ] {
+        let fault = libtest_root(top, krate, target).err().unwrap();
+        assert_eq!(fault.class(), class, "{krate} {target}: {fault}");
+    }
+}
+
+#[test]
+fn a_required_witness_that_names_no_source_test_is_a_problem() {
+    let scratch = Scratch::new("witness-sources");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/kestrike/src/lib.rs",
+                b"mod net;\nmod storage;\nmod flat;\n",
+            ),
+            ("crates/kestrike/src/net/mod.rs", b"mod put_tests;\n"),
+            (
+                "crates/kestrike/src/net/put_tests.rs",
+                b"#[test]\nfn put() {}\n",
+            ),
+            ("crates/kestrike/src/storage/mod.rs", b"mod device;\n"),
+            (
+                "crates/kestrike/src/storage/device/arena.rs",
+                b"fn a() {}\n",
+            ),
+            ("crates/kestrike/src/storage/notes.txt", b"#[test]\n"),
+            (
+                "crates/kestrike/src/flat.rs",
+                b"#[test]\nfn flat_test() {}\nfn helper_fn () {}\nmacro_fn edge() {}\n",
+            ),
+            ("crates/kestrike/src/early/a.rs", b"\xff"),
+            ("crates/kestrike/src/early/b.rs", b"#[test]\n"),
+            ("crates/kestrike/src/late/a.rs", b"#[test]\n"),
+            ("crates/kestrike/src/late/b/c.rs", b"\xff"),
+        ],
+    );
+    let modules = ["net", "storage", "flat", "absent", "net::put_tests", "late"];
+    let tests = [
+        "net::put_tests::put",
+        "flat::flat_test",
+        "flat::helper_fn",
+        "flat::edge",
+        "flat::test",
+        "ghost::held",
+    ];
+    let problems = witness_sources(top, "kestrike", "kestrike", &modules, &tests).unwrap();
+    assert_eq!(
+        problems,
+        [
+            "kestrike/kestrike: required module storage holds no #[test] in its sources",
+            "kestrike/kestrike: required module absent holds no #[test] in its sources",
+            "kestrike/kestrike: required test flat::helper_fn names no fn of its module's scope",
+            "kestrike/kestrike: required test flat::edge names no fn of its module's scope",
+            "kestrike/kestrike: required test flat::test names no fn of its module's scope",
+            "kestrike/kestrike: required test ghost::held names no fn of its module's scope",
+        ]
+    );
+    let clean = witness_sources(top, "kestrike", "kestrike", &["net"], &tests[..2]).unwrap();
+    assert!(clean.is_empty());
+    let fault = witness_sources(top, "kestrike", "kestrike", &["early"], &[]).unwrap_err();
+    assert_eq!(fault.class(), "UnicodeDecodeError");
+    assert!(told(&fault).1.contains("early/a.rs"), "{fault}");
+    for module in ["..", "net::..::flat", "net/put_tests", "::net", "net::"] {
+        let fault = witness_sources(top, "kestrike", "kestrike", &[module], &[]).unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{module}");
+    }
+    let fault = witness_sources(top, "../kestrike", "kestrike", &["net"], &[]).unwrap_err();
+    assert_eq!(fault.class(), "ValueError");
+}
+
+#[test]
+fn the_compiled_ignores_are_the_declared_ones_in_their_order() {
+    let compiled = ["a::x".to_owned(), "b::y".to_owned()];
+    let problem = |declared: &[&str]| {
+        compiled_ignores("kestrike", "unit", Arch::Aarch64, &compiled, declared)
+    };
+    assert_eq!(problem(&["a::x", "b::y"]), None);
+    assert_eq!(
+        problem(&["b::y", "a::x"]).unwrap(),
+        "kestrike/unit on aarch64: the sources compile the ignores ['a::x', 'b::y'], and the inventory declares ['b::y', 'a::x']"
+    );
+    assert_eq!(
+        problem(&["a::x"]).unwrap(),
+        "kestrike/unit on aarch64: the sources compile the ignores ['a::x', 'b::y'], and the inventory declares ['a::x']"
+    );
+    assert_eq!(
+        compiled_ignores("kestrike", "unit", Arch::X86_64, &[], &["it's"]).unwrap(),
+        "kestrike/unit on x86_64: the sources compile the ignores [], and the inventory declares [\"it's\"]"
+    );
+}

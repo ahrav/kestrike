@@ -439,7 +439,7 @@ pub(crate) const DECLINED: [Candidate; 41] = [
         ),
     },
     Candidate {
-        function: "lock_file",
+        function: "locked",
         file: "bind/lock.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` while another process holds the file lock",

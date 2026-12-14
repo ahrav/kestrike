@@ -346,6 +346,38 @@ fn concurrent_entrants_elect_one_native_initializer() {
     }
 }
 
+/// An entrant released while `ahead_of` runs its argument swaps the latch after the argument returns, and `ahead_of` skips its argument once the latch is set.
+#[test]
+fn an_entrant_swaps_the_latch_behind_a_run_that_read_it_clear() {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+    let config = config(&[]);
+    let latch = Arc::new(AtomicBool::new(false));
+    let entering = std::sync::Barrier::new(2);
+    let mut during = None;
+    let (ran, entered) = std::thread::scope(|scope| {
+        let entrant = scope.spawn(|| {
+            let mut script = Script::healthy(CORE);
+            entering.wait();
+            attempt(&config, &latch, &mut script)
+        });
+        let ran = super::ahead_of(&latch, || {
+            entering.wait();
+            std::thread::sleep(PAUSE);
+            during = Some(latch.load(Ordering::Acquire));
+        });
+        (ran, entrant.join().unwrap())
+    });
+    assert_eq!((ran, during), (true, Some(false)));
+    assert_eq!(entered.result, Ok(()));
+    assert_eq!(
+        (entered.steps.as_slice(), entered.latched),
+        (THROUGH_CORE, true)
+    );
+    let mut late = false;
+    assert!(!super::ahead_of(&latch, || late = true));
+    assert!(!late, "the argument ran behind the set latch");
+}
+
 #[test]
 fn an_invalid_configuration_calls_no_step_and_leaves_the_latch_clear() {
     let nul = OsStr::from_bytes(b"/dev/huge\0pages");

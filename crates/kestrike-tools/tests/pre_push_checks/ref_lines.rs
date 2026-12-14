@@ -5,9 +5,10 @@
 
 use std::fs;
 
+use super::chaos_checks::{CONTRACT_CHECK, contract_command};
 use super::push::{
-    BINARY, Fixture, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VERUS_SOURCE, ZERO, finished,
-    spawn_with_input, top,
+    BINARY, Fixture, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VALIDATOR, VERUS_SOURCE, ZERO,
+    finished, spawn_with_input, top,
 };
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
@@ -20,21 +21,23 @@ fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
 /// copy passes, and the worktree is removed.
 #[test]
 fn checks_run_on_the_pushed_commit_not_the_working_tree() {
-    let fx = Fixture::new();
-    let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("scripts/verify-receipts.py", "import sys\nsys.exit(4)\n"),
-    ]);
-    fs::write(fx.repo.join("scripts/verify-receipts.py"), STUB)
-        .expect("the working copy is written");
-    let run = fx.push(&[(&head, &fx.base)]);
+    let fx = Fixture::checking();
+    let held = fx.commit(&[(VALIDATOR, "import sys\nsys.exit(4)\n")]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fs::write(fx.repo.join(VALIDATOR), STUB).expect("the working copy is written");
+    let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("failed: python3 scripts/verify-receipts.py admit"),
+    assert_eq!(
+        run.failures(),
+        [format!(
+            "{}: tip {}: incomplete validator output or unexpected exit Some(4)",
+            contract_command(),
+            &head[..12]
+        )],
         "{}",
         run.stderr
     );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -79,8 +82,8 @@ fn a_malformed_ref_line_fails() {
 /// commands and runs its checks.
 #[test]
 fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
-    let mut fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let mut fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     let valid = Fixture::input(&[(&head, &fx.base)]);
@@ -103,7 +106,7 @@ fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let run = finished(fx.start(&valid));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
-    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
     fx.unset("GIT_TRACE");
     assert_eq!(fx.worktrees(), 1);
 }

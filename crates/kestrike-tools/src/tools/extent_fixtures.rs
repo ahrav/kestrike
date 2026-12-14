@@ -1,3 +1,8 @@
+//! The replay checks `ExtentAllocator` against traces from `quint/extent.qnt`.
+//!
+//! A directed trace follows one recipe of `extent::recipes` under the seed `RECIPE_SEED`.
+//! Each named seed in [`SEEDS`] drives [`STEPS`] executions of the model's `step`.
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

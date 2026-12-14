@@ -1,15 +1,9 @@
-//! These tests check the rules of `shapes` against rows from `shapes_recorded.json`, and the
-//! script's texts against the digests in the header of those rows.
-
-use std::fs;
-use std::io;
-use std::path::Path;
+//! These tests check the rules of `shapes` against rows from `shapes_recorded.json`, and the names
+//! of the texts its header pins against the header's walk.
 
 use super::shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 use super::test_support::{SHAPES, args, ascii_or_utf8, case, field, items, object, recorded_rows};
-use crate::control_text::recorded_tests::{Pinned, pinned_text};
 use crate::json::{Text, Value};
-use crate::paths::tests::Scratch;
 use crate::python;
 
 fn recorded(name: &str) -> &'static Value {
@@ -96,38 +90,10 @@ fn a_lane_credits_only_under_the_complete_expected_identity() {
     }
 }
 
-/// `held_texts_agree` returns `Ok(())` when reading `script` yields `io::ErrorKind::NotFound`.
-fn held_texts_agree(script: &Path) -> Result<(), String> {
-    let source = match fs::read_to_string(script) {
-        Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("{}: {error}", script.display())),
-    };
-    let kinds = [
-        ("functions", Pinned::Function),
-        ("assignments", Pinned::Assignment),
-        ("classes", Pinned::Class),
-    ];
-    for (member, kind) in kinds {
-        for (name, digest) in object(field(recorded("texts"), member)).iter() {
-            let name = name.to_str().expect("an ASCII name");
-            let text = pinned_text(&source, kind, name);
-            if python::hexdigest(text.as_bytes()) != ascii_or_utf8(digest) {
-                return Err(format!(
-                    "the text of {name} differs from the one the rows ran through"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn checkout_script() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify-receipts.py")
-}
-
+/// The header of the recorded document pins one text of the recorded script for each name of its
+/// walk, 17 in all, so each name the rows ran through has its digest in the document.
 #[test]
-fn the_checkout_holds_the_texts_the_shape_rows_ran_through() {
+fn the_recorded_header_pins_a_text_for_each_name_of_its_walk() {
     let mut names: Vec<_> = ["functions", "assignments", "classes"]
         .iter()
         .flat_map(|member| object(field(recorded("texts"), member)).iter())
@@ -141,26 +107,4 @@ fn the_checkout_holds_the_texts_the_shape_rows_ran_through() {
     walk.sort();
     assert_eq!(names, walk);
     assert_eq!(names.len(), 17);
-    held_texts_agree(&checkout_script()).unwrap();
-}
-
-#[test]
-fn a_tree_without_the_script_passes_the_digests_and_a_changed_text_fails_them() {
-    let scratch = Scratch::new("pinned-texts");
-    let script = scratch.0.join("verify-receipts.py");
-    assert_eq!(held_texts_agree(&script), Ok(()));
-    let source = match fs::read_to_string(checkout_script()) {
-        Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", checkout_script().display()),
-    };
-    fs::write(&script, &source).unwrap();
-    assert_eq!(held_texts_agree(&script), Ok(()));
-    let planted = source.replacen("FIELDS = (\"id\", ", "FIELDS = (\"ID\", ", 1);
-    assert_ne!(planted, source);
-    fs::write(&script, planted).unwrap();
-    assert_eq!(
-        held_texts_agree(&script),
-        Err("the text of FIELDS differs from the one the rows ran through".into())
-    );
 }

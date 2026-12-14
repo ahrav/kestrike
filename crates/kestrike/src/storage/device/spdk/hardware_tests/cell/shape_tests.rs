@@ -413,6 +413,10 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
     let charge = |ops: u64| charged(&with(&built, &record(ops))).unwrap() as u64;
     let each = (charge(2000) - charge(1000)) / 1000;
+    // The arrays that `read_ops` alone sizes are a part of every charge, and of the growth between two counts.
+    let arrays = |ops: u32| crate::storage::warm_cycle::read_arrays(ops) as u64;
+    assert!(arrays(1000) > 0 && charge(1000) >= arrays(1000));
+    assert!(charge(2000) - charge(1000) >= arrays(2000) - arrays(1000));
     let edge = 1 << 28;
     let (under, over) = (edge / each / 2, edge / each * 3 / 2);
     assert!(charge(under) < edge && charge(over) > edge, "{each}");
@@ -454,6 +458,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let order = [
         "    if bookkeeping > ENGINE_BUDGET {\n        return Err(",
         "    if backing > DRY_BACKING {\n        return Err(",
+        "    budgeted(&shape.pools()?)?;\n",
         "    let storage = shape.storage(warm)?;\n",
         "    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;\n",
     ];
@@ -768,7 +773,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "a shape those checks refuse (a table_depth below 8",
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
-        "Zeroing checks the live driver for its own four-command table, uses the device transfer limit for its\nwrites, and checks the persistence profile and prefix area. It does not check the grant against the shape's\ntable depth before writing. Each volume attach checks that depth against the live grant and checks the plan\nagainst the device's transfer and atomic-write geometry, starting with the load's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
+        "Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a\ngrant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for\nits writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live\ngrant again and checks the plan against the device's transfer and atomic-write geometry, starting with the\nload's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
         "a dry\ncharge above the 2^28 bytes of a tenure's attach budget (Envelope)",
     ];
     for word in words {
@@ -837,7 +842,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         (measure, "        depth: of.shape.values().table_depth,\n"),
         (
             measure,
-            "        shape,\n        cpus,\n    };\n    let mut now",
+            "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let mut now",
         ),
         (device, "            depth: self.depth,\n"),
         (

@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -225,7 +225,7 @@ fn placed(value: &Value, tree: &Tree) -> Value {
     swapped(value, &Text::from("{root}"), &tree.spelled())
 }
 
-/// `kernel` converts each recorded `memlock` limit of `-1` to `RLIM_INFINITY`.
+/// The recorded `memlock` value `-1` encodes the all-ones 64-bit limit.
 fn kernel(row: &Value) -> Kernel {
     let words = items(field(row, "uname"));
     let processor = match field(row, "processor") {
@@ -882,10 +882,162 @@ fn a_tree_changes_nothing_behind_a_link_entry() {
 }
 
 #[test]
+fn the_receipt_preserves_a_wide_finite_memlock_limit_beside_infinity() {
+    let tree = Scratch::new("host-wide-memlock");
+    let kernel = Kernel::new(
+        ["Linux", "stand-in", "6.12.0", "#1 SMP", "i686"].map(Text::from),
+        Text::from("i686"),
+        4096,
+        [8 * 1024 * 1024 * 1024 + 4096, u64::MAX],
+    );
+    let facts = host_facts(
+        &tree.0.join("proc"),
+        &tree.0.join("sys"),
+        &kernel,
+        &Value::Null,
+    )
+    .expect("the stand-in facts are read");
+    let expected = json::parse("[8589938688,-1]").expect("the receipt's memlock array");
+    assert_eq!(facts.get("memlock"), Some(&expected));
+}
+
+#[test]
 fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
+    const ROLE: &str = "KESTRIKE_HARDWARE_KNOWN_MEMLOCK";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_words_of_uname_alone_are_the_words_the_kernel_read_joins",
+            ROLE,
+        );
+        return;
+    }
+    let mut limits = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The getter and setter use the live `rlimit64` object for this process's limits.
+    unsafe {
+        assert_eq!(libc::getrlimit64(libc::RLIMIT_MEMLOCK, &raw mut limits), 0);
+        limits.rlim_max = limits.rlim_max.min(8192);
+        limits.rlim_cur = limits.rlim_max.min(4096);
+        assert_eq!(
+            libc::setrlimit64(libc::RLIMIT_MEMLOCK, &raw const limits),
+            0
+        );
+    }
     let words = Kernel::words().expect("uname answers");
     let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(
+        kernel.memlock,
+        [limits.rlim_cur, limits.rlim_max].map(u64::cast_signed)
+    );
     assert_eq!(Text::join(" ", &words), kernel.uname());
     assert_eq!(&words[4], kernel.machine());
     assert_eq!(&words[5], kernel.processor());
+}
+
+/// A soft limit of 2^32 bytes is the smallest past the range of a 32-bit `rlim_t`, whose getter
+/// gives `0xffff_ffff` for it and for infinity. [`Kernel::read`] keeps that soft limit beside the
+/// hard limit as read, -1 where it is infinite. On a target whose `rlim_t` has 64 bits the two
+/// getters agree, and the case shows that the read keeps a limit past 32 bits.
+///
+/// The case reaches [`Kernel::read`] only if the hard limit is at least 2^32 bytes and
+/// `getrlimit64` reports a soft limit of 2^32 bytes. Under
+/// a hard limit below 2^32 bytes the soft limit cannot be set, since a process without
+/// `CAP_SYS_RESOURCE` cannot raise the hard limit. On a kernel whose `long` has 32 bits the
+/// kernel stores a soft limit past that range as infinity, which the case reads back through
+/// `getrlimit64` ahead of [`Kernel::read`].
+#[test]
+fn the_kernel_read_keeps_a_memlock_limit_past_32_bits_beside_the_hard_limit() {
+    const ROLE: &str = "KESTRIKE_HARDWARE_WIDE_MEMLOCK";
+    const WIDE: u64 = 1 << 32;
+    let limits = || {
+        let mut limits = libc::rlimit64 {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: The getter writes the live `rlimit64` object, which outlives the call.
+        let read = unsafe { libc::getrlimit64(libc::RLIMIT_MEMLOCK, &raw mut limits) };
+        assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+        limits
+    };
+    let inherited = limits();
+    if inherited.rlim_max < WIDE {
+        eprintln!(
+            "skipped: the hard memlock limit of {} bytes is below the {WIDE} bytes the case sets",
+            inherited.rlim_max
+        );
+        return;
+    }
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_kernel_read_keeps_a_memlock_limit_past_32_bits_beside_the_hard_limit",
+            ROLE,
+        );
+        return;
+    }
+    let wanted = libc::rlimit64 {
+        rlim_cur: WIDE,
+        rlim_max: inherited.rlim_max,
+    };
+    // SAFETY: The setter reads the live `rlimit64` object, which outlives the call.
+    let set = unsafe { libc::setrlimit64(libc::RLIMIT_MEMLOCK, &raw const wanted) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let stored = limits();
+    assert_eq!(stored.rlim_max, inherited.rlim_max);
+    if stored.rlim_cur == libc::RLIM64_INFINITY && inherited.rlim_max == libc::RLIM64_INFINITY {
+        eprintln!("skipped: the kernel stores a soft memlock limit of {WIDE} bytes as infinity");
+        return;
+    }
+    assert_eq!(stored.rlim_cur, WIDE);
+    let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(
+        kernel.memlock,
+        [WIDE, inherited.rlim_max].map(u64::cast_signed)
+    );
+}
+
+/// On a target whose `rlim_t` has 64 bits the C library's `getrlimit` and `getrlimit64` are one
+/// function, so no run there tells which of them `memlock` calls. The names `memlock` takes from
+/// `libc` are therefore held to the 64-bit getter, its record and the memlock resource: a getter
+/// of the native width, or a record of it, fails the case on every target.
+#[test]
+fn memlock_reads_through_the_64_bit_getter_into_the_64_bit_record() {
+    use syn::visit::Visit;
+
+    struct Names(std::collections::BTreeSet<String>);
+    impl Visit<'_> for Names {
+        fn visit_path(&mut self, path: &syn::Path) {
+            let parts: Vec<String> = path
+                .segments
+                .iter()
+                .map(|part| part.ident.to_string())
+                .collect();
+            if parts.first().is_some_and(|first| first == "libc") {
+                self.0.insert(parts.join("::"));
+            }
+            syn::visit::visit_path(self, path);
+        }
+    }
+    let module = syn::parse_file(include_str!("facts.rs")).expect("the module parses");
+    let mut found = module.items.iter().filter_map(|item| match item {
+        syn::Item::Fn(function) if function.sig.ident == "memlock" => Some(function),
+        _ => None,
+    });
+    let memlock = found.next().expect("the module holds memlock");
+    assert!(found.next().is_none(), "the module holds one memlock");
+    let mut names = Names(std::collections::BTreeSet::new());
+    names.visit_item_fn(memlock);
+    assert_eq!(
+        names.0.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "libc::RLIMIT_MEMLOCK",
+            "libc::getrlimit64",
+            "libc::rlimit64"
+        ]
+    );
 }

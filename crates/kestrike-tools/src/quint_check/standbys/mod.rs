@@ -4,10 +4,13 @@
 
 mod cases;
 mod family;
+mod fixtures;
 pub(super) mod reduce;
 pub mod roots;
 mod tables;
 
+#[cfg(test)]
+mod fixtures_tests;
 #[cfg(test)]
 mod roots_tests;
 #[cfg(test)]
@@ -16,3 +19,6 @@ mod standbys_tests;
 mod tables_tests;
 
 pub(super) use family::FAMILY;
+pub use fixtures::{declaration, traces};
+#[cfg(test)]
+pub(super) use fixtures_tests::recorded_family_blob;

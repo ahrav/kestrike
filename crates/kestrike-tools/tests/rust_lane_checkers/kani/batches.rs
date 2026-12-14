@@ -1,6 +1,8 @@
 //! The batch cases check the lane's judge calls, evidence, deadlines and stops.
 
+use std::fs;
 use std::io;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::thread;
@@ -14,6 +16,7 @@ use super::super::{
     checkout, count, exists, items, made, member, names, object, read_file,
     refuse_evidence_aliases, string, text, written,
 };
+use super::KANI;
 use super::fixture::{BatchLane, HANG};
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -27,20 +30,21 @@ use crate::rust_lane_text::{function, measured_comment, measured_run};
 const RECORD: &str = "kani-run.json";
 
 fn intercept_judge(fixture: &BatchLane) {
-    let real = super::super::quoted(&which("python3"));
+    let real = which("bash");
     executable(
-        &fixture.lane.bin().join("python3"),
+        &fixture.lane.bin().join("bash"),
         &format!(
             concat!(
-                "#!/usr/bin/env bash\n",
-                "if [ \"${{1:-}}\" = scripts/judge-kani.py ]; then\n",
-                "  if [ -n \"${{STUB_REFUSE:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_REFUSE \"* ]]; then\n",
+                "#!{}\n",
+                "if [ \"${{1:-}} ${{2:-}}\" = \"scripts/tool.sh judge-kani\" ]; then\n",
+                "  if [ -n \"${{STUB_REFUSE:-}}\" ] && [[ \" ${{*:3}} \" == *\" $STUB_REFUSE \"* ]]; then\n",
                 "    echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2; exit 2\n  fi\n",
-                "  if [ -n \"${{STUB_ANSWER:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_ANSWER \"* ]]; then\n",
+                "  if [ -n \"${{STUB_ANSWER:-}}\" ] && [[ \" ${{*:3}} \" == *\" $STUB_ANSWER \"* ]]; then\n",
                 "    [ -z \"${{STUB_LINE:-}}\" ] || echo \"$STUB_LINE\"; exit 0\n  fi\nfi\n",
                 "exec {} \"$@\"\n",
             ),
-            real
+            real.display(),
+            super::super::quoted(&real)
         ),
     );
 }
@@ -57,7 +61,7 @@ fn a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason() {
         "{failure}"
     );
     assert!(
-        failure.contains("scripts/judge-kani.py batches --profile schedule refused: "),
+        failure.contains("bash scripts/tool.sh judge-kani batches --profile schedule refused: "),
         "{failure}"
     );
     assert!(
@@ -80,7 +84,9 @@ fn a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason() {
             "{failure}"
         );
         assert!(
-            failure.contains(&format!("scripts/judge-kani.py {words} refused: ")),
+            failure.contains(&format!(
+                "bash scripts/tool.sh judge-kani {words} refused: "
+            )),
             "{failure}"
         );
         assert!(
@@ -554,6 +560,44 @@ fn no_survivors(fixture: &BatchLane) {
     );
 }
 
+#[test]
+fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
+    let fixture = BatchLane::new();
+    let planned = &fixture.scheduled;
+    assert!(planned.len() > 1, "the scheduled profile plans two batches");
+    let step = fixture.run("scheduled", &[("STUB_UNREAD", &planned[0][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(fixture.ran(), planned[..1], "{step:?}");
+    no_survivors(&fixture);
+    assert_eq!(
+        listed_batches(&fixture),
+        expected_files(planned.len(), 1..=1)
+    );
+    assert_eq!(fixture.lane.read("evidence/kani-1.exit"), "125\n");
+    let run = fixture.record(RECORD);
+    assert_eq!(
+        (
+            items(member(&run, "runs")).len(),
+            member(&run, "timeout"),
+            member(&run, "complete")
+        ),
+        (1, &Value::Null, &Value::Bool(false))
+    );
+    assert_eq!(
+        (
+            step.code,
+            member(&report, "credited"),
+            member(&report, "harnesses")
+        ),
+        (Some(1), &Value::Bool(false), &object(vec![])),
+        "{report:?}"
+    );
+    assert!(
+        string(member(&report, "reason")).contains("run record is not marked complete"),
+        "{report:?}"
+    );
+}
+
 fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
     let begun = Instant::now();
     while !child.ended() {
@@ -712,4 +756,139 @@ fn stop_during_drain(stop: libc::c_int, ignored: bool) {
         !exists(&fixture.evidence.join("kani-1.exit"))
             && !exists(&fixture.evidence.join("report.json"))
     );
+}
+
+const LOGS: [&str; 6] = [
+    "config.txt",
+    "identity.txt",
+    "inventory.txt",
+    "judged.txt",
+    "list.txt",
+    "provision.txt",
+];
+
+const KEPT: &str = "token-of-the-link-s-target";
+
+const UNSHOWN: &str = "list: list.txt in the evidence is a link or a file this step did not create; \
+                       the lane prints none of its lines\n";
+
+#[test]
+fn a_link_left_at_a_log_name_of_the_kani_lane_keeps_its_target_s_bytes() {
+    for hard in [false, true] {
+        let fixture = BatchLane::new();
+        let outside = fixture.lane.path("outside");
+        made(&fixture.evidence);
+        made(&outside);
+        for name in LOGS {
+            let (kept, planted) = (outside.join(name), fixture.evidence.join(name));
+            written(&kept, format!("kept {name}\n"));
+            if hard {
+                fs::hard_link(&kept, &planted)
+            } else {
+                symlink(&kept, &planted)
+            }
+            .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
+        }
+        let step = fixture.run("pr", &[]);
+        assert_eq!(step.code, Some(0), "hard={hard}: {step:?}");
+        for name in LOGS {
+            assert_eq!(
+                read_file(&outside.join(name)),
+                format!("kept {name}\n"),
+                "hard={hard}: the lane wrote through the link at {name}"
+            );
+            match fs::symlink_metadata(fixture.evidence.join(name)) {
+                Ok(entry) => assert!(
+                    entry.file_type().is_file() && entry.nlink() == 1,
+                    "hard={hard}: {name} is no file of the lane's own"
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    assert_eq!(name, "judged.txt", "hard={hard}: the lane wrote no {name}");
+                }
+                Err(error) => panic!("{name}: {error}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fifo_left_at_a_log_name_of_the_kani_lane_is_replaced_by_a_file() {
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in LOGS {
+        let planted = Command::new("mkfifo")
+            .arg(fixture.evidence.join(name))
+            .status()
+            .expect("mkfifo starts");
+        assert!(planted.success(), "{name}: {planted}");
+    }
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    for name in LOGS {
+        match fs::symlink_metadata(fixture.evidence.join(name)) {
+            Ok(entry) => assert!(entry.file_type().is_file(), "{name} is no regular file"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                assert_eq!(name, "judged.txt", "the lane wrote no {name}");
+            }
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+}
+
+/// The `cargo-kani` stand-in plants the symlink on its first invocation.
+#[test]
+fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
+    for (name, failure) in [
+        ("config.txt", "the Kani judgment refused: "),
+        ("list.txt", "list failed; see list.txt in the evidence"),
+        ("inventory.txt", "the Kani judgment refused: "),
+    ] {
+        let fixture = BatchLane::new();
+        let (kept, planted) = (
+            fixture.lane.path("outside.txt"),
+            fixture.evidence.join(name),
+        );
+        let done = fixture.lane.path("planted");
+        written(&kept, format!("{KEPT}\n"));
+        executable(
+            &fixture
+                .lane
+                .path(&format!("home/.cache/kestrike-kani/{KANI}/bin/cargo-kani")),
+            "#!/usr/bin/env bash\n\
+             [ -e \"$STUB_DONE\" ] || { : > \"$STUB_DONE\"; ln -s \"$STUB_KEPT\" \"$STUB_LINK\"; }\n\
+             echo 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
+        );
+        let path =
+            |path: &std::path::Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+        let step = fixture.run(
+            "pr",
+            &[
+                ("STUB_KEPT", &path(&kept)),
+                ("STUB_LINK", &path(&planted)),
+                ("STUB_DONE", &path(&done)),
+            ],
+        );
+        assert!(exists(&done), "{name}: the stand-in made no link: {step:?}");
+        assert_eq!(step.code, Some(1), "{name}: {step:?}");
+        let reason = fixture.lane.read("evidence/failure.txt");
+        assert!(reason.starts_with(failure), "{name}: {reason}");
+        assert!(
+            !exists(&fixture.evidence.join("kani-1.argv")),
+            "{name}: a batch started"
+        );
+        assert!(
+            !step.stdout.contains(KEPT) && !step.stderr.contains(KEPT),
+            "{name}: the lane printed the link's target: {step:?}"
+        );
+        assert_eq!(
+            step.stdout.contains(UNSHOWN),
+            name == "list.txt",
+            "{name}: {step:?}"
+        );
+        assert_eq!(
+            read_file(&kept),
+            format!("{KEPT}\n"),
+            "{name}: the lane wrote through the link"
+        );
+    }
 }

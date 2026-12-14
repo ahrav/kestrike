@@ -1,40 +1,22 @@
-//! Each recorded case row stores the case's fields, the Git blob ID of each input, the full text of
-//! `case.qnt` and the argument vector.
+//! `mint_recorded.json` records the mint family's cases from its Python module and, for each case, its
+//! argv and each input text's file name and SHA-256 digest.
+//! Each `strays` row stores a mutant row outside its form and the refusal it gets.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use super::super::case_tests::{array, fields, object, text};
-use super::super::{DISPATCH, Dispatch, recorded_tests};
+use super::super::case_tests::{array, object, text};
+use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
+use super::super::recorded_tests::{self, control};
+use super::super::{Command, DISPATCH, Dispatch};
 use super::*;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 
-fn blob(bytes: &[u8]) -> String {
-    blob_id::<sha1::Sha1>(bytes)
-}
+const DOCUMENT: &str = include_str!("mint_recorded.json");
 
 fn rows(member: &str) -> Vec<Value> {
-    let document = include_str!("mint_recorded.json");
-    let blobs = [
-        (
-            "quint/mint_check.py",
-            blob(include_bytes!("../../../../quint/mint_check.py")),
-        ),
-        (
-            "quint/mint.qnt",
-            blob(include_bytes!("../../../../quint/mint.qnt")),
-        ),
-    ];
-    let head = crate::json::parse_unique(document).unwrap();
-    let recorded = object(object(&head).get("recorded").unwrap())
-        .get("blobs")
-        .unwrap();
-    for (path, id) in blobs {
-        assert_eq!(text(object(recorded).get(path).unwrap()), id, "{path}");
-    }
-    recorded_tests::rows(document, member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
 fn source() -> PathBuf {
@@ -42,7 +24,7 @@ fn source() -> PathBuf {
 }
 
 fn model() -> String {
-    newlines(include_str!("../../../../quint/mint.qnt").into())
+    crate::text::newlines(include_str!("../../../../quint/mint.qnt").into())
 }
 
 fn generated() -> Vec<Case> {
@@ -56,47 +38,25 @@ fn generated() -> Vec<Case> {
     cases
 }
 
+fn named(name: &str) -> Case {
+    let found = generated().into_iter().find(|c| c.fields().name == name);
+    found.unwrap_or_else(|| panic!("the mint family lists {name}"))
+}
+
 fn mint_dispatch() -> Dispatch {
     let entry = DISPATCH.0.iter().find(|(name, _)| *name == "mint").unwrap();
     Dispatch(std::slice::from_ref(entry))
 }
 
 #[test]
-fn every_case_with_its_input_texts_and_argv_is_the_recorded_one() {
-    let rows = rows("cases");
-    let cases = generated();
-    assert_eq!(cases.len(), 41);
-    assert_eq!(rows.len(), cases.len());
-    for (case, row) in cases.iter().zip(&rows) {
-        let row = object(row);
-        let recorded = row.get("fields").unwrap();
-        assert_eq!(object(recorded).len(), 16);
-        assert_eq!(case.fields(), &fields(recorded));
-        let inputs = DISPATCH.inputs(case, &source()).unwrap();
-        let name = &case.fields().name;
-        assert_eq!(inputs[1].0, "case.qnt", "{name}");
-        assert_eq!(inputs[1].1, text(row.get("instance").unwrap()), "{name}");
-        let named: Vec<_> = inputs
-            .iter()
-            .map(|(name, contents)| vec![name.clone(), blob(contents.as_bytes())])
-            .collect();
-        let want: Vec<Vec<String>> = array(row.get("inputs").unwrap())
-            .iter()
-            .map(|pair| array(pair).iter().map(|v| text(v).to_owned()).collect())
-            .collect();
-        assert_eq!(named, want, "{}", case.fields().name);
-        let argv = DISPATCH
-            .command(
-                case,
-                OsStr::new("quint"),
-                Path::new("/evidence"),
-                Some(9999),
-                None,
-            )
-            .unwrap();
-        let want: Vec<_> = array(row.get("argv").unwrap()).iter().map(text).collect();
-        assert_eq!(argv, want, "{}", case.fields().name);
-    }
+fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
+ {
+    control(DOCUMENT, "mint", 41);
+}
+
+#[test]
+fn each_argv_takes_the_given_executable_directory_and_port() {
+    probe_unbound_argv(DOCUMENT, "mint");
 }
 
 #[test]
@@ -117,7 +77,6 @@ fn a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_t
         assert_eq!(named(run.name).trace, None);
     }
     let witnesses: Vec<_> = forms::witnesses(&model()).map(str::to_owned).collect();
-    assert_eq!(witnesses.len(), 9);
     for witness in witnesses {
         let reach = cases
             .iter()
@@ -237,15 +196,16 @@ fn a_mutant_row_outside_its_form_refuses_by_name() {
         },
     ] {
         let cases = with_stray(stray("InDomain", BINDS, search)).unwrap();
-        assert_eq!(cases.len(), 42);
-        assert_eq!(cases[41].fields().name, "mint-mutant-stray");
+        assert_eq!(cases.len(), generated().len() + 1);
+        assert_eq!(cases.last().unwrap().fields().name, "mint-mutant-stray");
     }
 }
 
 #[test]
 fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
     let root = Scratch::new("mint-inputs");
-    let mut f = generated()[40].fields().clone();
+    let last = MUTANTS.last().unwrap().name;
+    let mut f = named(last).fields().clone();
     f.mutations = vec![("X".into(), "Y".into())];
     let case = Case::try_from(f).unwrap();
     let missing = DISPATCH.inputs(&case, &root.0).unwrap_err().to_string();
@@ -295,7 +255,7 @@ fn the_model_copy_takes_each_mutation_target_once_and_reads_strict_utf8() {
 
 #[test]
 fn a_verify_argv_requires_the_cases_invariant() {
-    let mut f = generated()[1].fields().clone();
+    let mut f = named("mint-safety").fields().clone();
     f.command = Command::Simulate;
     let quint = OsStr::new("quint");
     let dir = Path::new("/evidence");
@@ -309,7 +269,7 @@ fn a_verify_argv_requires_the_cases_invariant() {
             .command(&case, quint, dir, None, None)
             .unwrap_err()
             .to_string(),
-        "mint-safety: the mint command names no invariant"
+        "mint-safety: the mint command needs an invariant"
     );
 }
 
@@ -353,29 +313,5 @@ fn the_witnesses_are_the_model_lines_of_the_pattern_in_file_order() {
 
 #[test]
 fn a_replay_of_a_mint_case_takes_the_input_texts_of_its_tlc_twin() {
-    let tlc = generated()[1].clone();
-    let mut f = tlc.fields().clone();
-    f.command = Command::Replay;
-    let replay = Case::try_from(f).unwrap();
-    assert_eq!(
-        DISPATCH.inputs(&replay, &source()).unwrap(),
-        DISPATCH.inputs(&tlc, &source()).unwrap()
-    );
-}
-
-#[test]
-fn a_failed_close_of_the_model_stands_in_place_of_its_read() {
-    let root = Scratch::new("mint-close");
-    let path = root.0.join("mint.qnt");
-    let failing = |file: File| {
-        drop(file);
-        Err(io::Error::other("close failed"))
-    };
-    let closed = format!("{}: close failed", path.display());
-    for model in [&b"a\r\nb"[..], b"X\xff"] {
-        std::fs::write(&path, model).unwrap();
-        assert_eq!(read_model(&path, failing).unwrap_err().to_string(), closed);
-    }
-    std::fs::write(&path, b"a\r\nb").unwrap();
-    assert_eq!(read_model(&path, crate::fixtures::close).unwrap(), "a\nb");
+    probe_unbound_replay("mint");
 }

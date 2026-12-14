@@ -121,6 +121,26 @@ pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
     })
 }
 
+/// `fenced_pair` returns `None` when `pending_fence` and the held token name different pairs, because the attach gate
+/// rejects that mismatch as `Unfenced(NotHolder)`.
+pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
+    let pending = (authority.pending_fence.as_ref()).map(super::fence::Fenced::own);
+    match (pending, token_pair(authority)) {
+        (Some(pending), Some(token)) => (pending == token).then_some(pending),
+        (pending, token) => pending.or(token),
+    }
+}
+
+pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
+    let mut authority = super::ServingAuthority::fixture_standby();
+    pend(&mut authority, own);
+    authority
+}
+
+pub(crate) fn pend(authority: &mut super::ServingAuthority, own: Pair) {
+    authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
+}
+
 pub(crate) struct ZeroClock;
 
 impl super::super::ServingClock for ZeroClock {
@@ -348,6 +368,7 @@ pub(crate) struct Registry {
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
+    pub(crate) report_check_unwinds: bool,
     /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
     pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
@@ -355,6 +376,8 @@ pub(crate) struct Registry {
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
     pub(crate) lost_unwinds: bool,
+    pub(crate) lost_queries: usize,
+    pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
 }
 
@@ -416,7 +439,10 @@ impl Default for Registry {
             gone_at_service: None,
             gone_at_refusal: None,
             refusals: 0,
+            report_check_unwinds: false,
             lost_unwinds: false,
+            lost_queries: 0,
+            lost_unwinds_at: None,
             held: 0,
         }
     }
@@ -445,6 +471,10 @@ impl Reserving {
     /// The double checks Reports against the same `limits` it advertises.
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
         Self { limits, ..self }
+    }
+
+    pub(crate) fn into_disk(self) -> SimDisk {
+        self.inner
     }
 }
 
@@ -624,8 +654,12 @@ unsafe impl Disk for Reserving {
     }
 
     fn lost(&self) -> bool {
-        let unwinds = (self.registry.try_borrow_mut())
-            .is_ok_and(|mut registry| std::mem::take(&mut registry.lost_unwinds));
+        let unwinds = (self.registry.try_borrow_mut()).is_ok_and(|mut registry| {
+            registry.lost_queries += 1;
+            let query = registry.lost_queries;
+            let counted = registry.lost_unwinds_at.take_if(|at| *at == query);
+            std::mem::take(&mut registry.lost_unwinds) || counted.is_some()
+        });
         if unwinds {
             std::panic::panic_any("the loss query unwinds");
         }
@@ -636,6 +670,11 @@ unsafe impl Disk for Reserving {
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::device::ReportError> {
+        let unwinds = (self.registry.try_borrow_mut())
+            .is_ok_and(|mut registry| std::mem::take(&mut registry.report_check_unwinds));
+        if unwinds {
+            std::panic::resume_unwind(Box::new("the Report check unwinds"));
+        }
         if let Some(error) = self.registry.borrow().report_check {
             return Err(error);
         }

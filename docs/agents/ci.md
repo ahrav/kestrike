@@ -41,11 +41,11 @@ Pull requests and pushes to `main` run, in dependency order:
    lane's bound again in the bytes it binds, so a completed receipt whose
    record does not show that process within the bound is refused. The
    lane fails when the
-   library's test process, `kestrike-<hash>`, or `net_unit-<hash>` or
-   `failover_unit-<hash>`, which run the library's unit tests of `net` and
-   of `failover`, peaked above
+   library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
+   `failover_unit-<hash>` or `storage_unit-<hash>`, which run the library's
+   unit tests of `net`, of `failover` and of `storage`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), or when the record holds no row of one of the three, and the
+   threads), or when the record holds no row of one of the four, and the
    message names that process's figure; credit refuses the same records.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
@@ -58,29 +58,55 @@ Pull requests and pushes to `main` run, in dependency order:
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
-   `select-tests` among them. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the kernel
-   crate's suite that
-   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The six cases of
-   `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
-   PID namespace with a `/proc` of its own print `not run` under the
-   hold and pass without their bodies too; no step runs them outside it.
+   `select-tests` among them. A held process cannot mount, even in its
+   own user namespace, so the five cases of the kernel crate's suite
+   that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
+   `not run` path held and pass without their bodies.
+   The same holds for seven cases of
+   `crates/kept-threads/src/descriptor_tests.rs`,
+   `a_thread_names_itself_under_a_read_only_proc`,
+   `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
+   `a_record_on_another_mount_is_refused`,
+   `a_refused_root_or_record_leaves_no_descriptor_open`,
+   `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
+   `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
+   the namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
+   `unshare --user --map-root-user --mount`, prints `not run` under the
+   hold and passes without its body, and no step runs it outside the
+   hold. So does
+   `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
+   of `crates/campaign-supervisor/src/store/publish_tests.rs`; the case
+   `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
+   of that file starts it in a process of its own, which takes the same
+   `not run` path held. The case
+   `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
+   of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
+   prints `skipped:` and passes the same way. These are the cases this
+   guide names; a further case that mounts passes held without its body
+   as well. Where the suite runs held, the lane therefore does not show
+   what these bodies assert, among it that a record or a root behind a
+   mount is refused and that a tree removal stops at a mount.
    The test harness keeps the output of a passing case, so `run.txt`
-   shows each of the six as `ok` with no `not run` line.
+   shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
    suite print `skipped:` and pass without their bodies as well.
-   The lane therefore runs `MOUNT_CASE` outside the hold in every
-   run, held or not, ahead of the suite and so ahead of the suite's
-   evidence, fails where that run changed, removed or replaced a file
-   that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
-   step's output and the listings among them, and requires the case's
-   passing line in
-   `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `scripts/verify-receipts.py credit` reads the
-   line again. Where the probe does not exit 0 in that time, the suite
+   Before the suite, whether it will run held or not, the workspace lane
+   runs every mount case listed in `scripts/rust-lane.sh` outside the
+   hold and fails unless each runs its body and passes. The run sets
+   `KESTRIKE_REQUIRE_BODY`, under which a case's `not run` path fails,
+   and writes a new `unheld.txt`, in which the lane requires, once for
+   each listed case, the case's passing line and its `body ran` line,
+   and no further line of either kind.
+   The lane also fails where that run changed, removed or replaced a
+   file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
+   step's output and the listings among them. A completed workspace
+   receipt binds `unheld.txt`, and credit requires one exact passing
+   line there for each listed case and no line of another case. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
    `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
@@ -91,14 +117,26 @@ Pull requests and pushes to `main` run, in dependency order:
    and soak tests keep their state, and, where no entry stands under
    that name, `target` at the checkout's top, below which the tools'
    launcher builds.
-   Kestrike's unit tests build as three test targets from one module
+   Kestrike's unit tests build as four test targets from one module
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
    above its `unit_test!` and those of `client` and `owner`, which define
    their own; and `failover_unit`, which holds the tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
-   which those lanes run in the library's target by name.
+   which those lanes run in the library's target by name; and
+   `storage_unit`, which holds the tests of `storage` but those of the 34
+   modules that define their own `unit_test!`: the SPDK hardware tests with
+   the measurement cell and `warm_cycle`, which the hardware lane runs and
+   whose release build is the executable each measurement runs, and the
+   modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
+   ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
+   the registry's `ordinary` rows and the inventory's `loom` entries name
+   in the library's target. `bash scripts/tool.sh select-tests check` holds
+   that list, `STORAGE_LIBRARY` of
+   `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
+   those lanes and records, the `id` of each case of
+   `scripts/hardware-profiles.json` among them.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -106,50 +144,79 @@ Pull requests and pushes to `main` run, in dependency order:
    the listings, the inventory and the
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
-   `kestrike::net::`, and a test of `failover_unit` reads
-   `failover_unit::failover::`, so a search of a log for a frame of such a
-   test takes `net_unit::` or `failover_unit::`. Those three
+   `kestrike::net::`, a test of `failover_unit` reads
+   `failover_unit::failover::` and a test of `storage_unit` reads
+   `storage_unit::storage::`, so a search of a log for a frame of such a
+   test takes `net_unit::`, `failover_unit::` or `storage_unit::`. Those four
    and the simulation worker's target each compile the whole tree, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
-   `failover_unit` in `build-failover`, the library's test target in
-   `build-library` and
-   the rest of the selection in `build`, one of the four compilers at a
+   `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
+   the library's test target in `build-library`, the tools crate's
+   library test target, which holds that crate's unit tests and whose
+   compiler is the lane's third largest, in `build-tools-library` and
+   the rest of the selection in `build`, one of the six compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
-   the tools crate's two test targets and the workspace's other units.
+   the tools crate's `tools` test executable and the workspace's other
+   units.
+   A host of `cargo test -p kestrike-tools --test tools` needs a user
+   service manager that gives `systemd-run --user --scope -p Delegate=yes`:
+   the case
+   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+   starts the built harness through a copy of the launcher with stand-ins for
+   `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
+   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   pinned toolchain. The Linux pre-push judges row runs the library cases
+   (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
+   A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
+   library test executable's close-on-exec marking, Linux 6.9 for its
+   watcher's group signal, and a user namespace that its user can make for
+   one run of the in-flight case and for the quarantine tool's case of a node
+   named `unknown`: on an older kernel the cases of
+   `restart::watcher::tests` that end a role and require its stand-ins' end
+   fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the five figures. On two Cargo
+   lane's output and its summary state the seven figures. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
    another count it states the figure and goes on.
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    what the bound is for. The listing judge refuses a listing in which
-   two of the library's target, `net_unit` and `failover_unit`, the crate's
+   two of the library's target, `net_unit`, `failover_unit` and `storage_unit`, the crate's
    `unit_tests` in the inventory, hold one test name, which a test compiled
    into both leaves.
    A test of
-   `net_unit` or of `failover_unit` that the catalog's `workspace` job cites
+   `net_unit`, of `failover_unit` or of `storage_unit` that the catalog's `workspace` job cites
    stands in that target's entry of `scripts/test-inventory.json` by name,
    since the
    listing judge requires a job's cited tests of the one target that names
    the job, less those another target of the crate lists. A change that
-   has a record of that job cite a test of one of the two adds the test's
-   name to the entry, and `bash scripts/tool.sh select-tests check` fails for a name
-   that is missing.
+   has a record of that job cite a test of one of the three adds the test's
+   name to the entry. `bash scripts/tool.sh select-tests check` fails for a
+   missing name of each of the three.
 
-   Check and clippy link no test binary, so the lane's five build steps,
+   Check and clippy link no test binary, so the lane's seven build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
-   `--test net_unit`, with `--test failover_unit`, with `--lib` and eight
-   `--exclude` options, and with none, are its
+   `--test net_unit`, with `--test failover_unit`, with `--test
+   storage_unit`, with `--lib` and eight `--exclude` options, with
+   `--lib` and six, and with
+   none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7, 22
-   and 28
+   target directory holds none. The steps have deadlines of 8, 15, 7, 11,
+   18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
-   `build-failover.txt`, `build-library.txt` and `build.txt`
-   in the evidence. The two listings behind them name
+   `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
+   `build-tools-library.txt` and
+   `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
+   the 325 s that step took behind the steps ahead of it in one target
+   directory, rounded up to whole minutes, and the 18 minutes of each of
+   `build-library`, `build-tools-library` and `build` are twice the 532,
+   534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
+   deadlines sum to
+   298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -162,13 +229,47 @@ Pull requests and pushes to `main` run, in dependency order:
    `kestrike-reconciler` stay in the selection, since without either the
    units the kernel library depends on take other features and another
    hash; the step builds their library test targets too, under 1 GiB each
-   and in its first 70 seconds. The list holds for the manifests as they
+   and in its first 70 seconds. The tools crate's tests enable `process`
+   of `rustix`, and the kernel library's tests reach `rustix` through
+   `quint-connect`; the dev-dependencies of `campaign-monitor` name that
+   feature, so `build-library`'s selection gives `rustix` the features
+   `test --workspace` gives it. `build-tools-library` names `--lib` with
+   six of those members excluded and with `kestrike-tools` and
+   `source-anchors` in its selection, since their dependencies give the
+   packages of the tools crate's tests their features. It finds the
+   kernel library's test target built and compiles the tools library's,
+   alone. Both lists hold for the manifests as they
    stand. A manifest change that makes an excluded member the only one
-   to enable a feature of a dependency the kernel library shares gives
-   the step's units other hashes, and `build` then compiles the library's
-   test target again, beside the tools crate's. On a runner with an empty
-   target directory `build.txt` shows it: the artifact message of the
-   library's test target then reads `"fresh":false`.
+   to enable a feature of a package one of the two selections holds gives
+   that step's units other hashes, and a later step would then compile
+   the step's target again beside its own compilers: the kernel library's
+   test compiler beside the tools library's is more than a runner's
+   memory. So the lane lists, ahead of the build steps, the packages and
+   features of `test --workspace` and of each of the two selections with
+   `cargo tree`, each selection twice: over every edge into
+   `<name>-features.txt` in the evidence, and over the normal and dev
+   edges alone (`-e no-build,no-proc-macro`) into
+   `<name>-target-features.txt`, under the names `workspace`,
+   `build-library` and `build-tools-library` (`same_features`). The tool
+   `lane-read other-features` compares each listing of a step with the
+   whole selection's listing of the same edges, and the lane fails where
+   a package line of the step's listing is absent from the whole
+   selection's, with the package and its features.
+   The fix names the feature in the dev-dependencies of a member the
+   step keeps, as `crates/campaign-monitor/Cargo.toml` does, or changes
+   the members the step excludes. The comparison reads what `cargo tree`
+   resolves for the host's target, line by line: a line names a package,
+   its version and its features and carries no mark of the copy it
+   lists, so a step's line passes where any copy of that package in the
+   whole selection's listing of the same edges has those features. The
+   listing over every edge holds the copies that build scripts and
+   procedural macros use beside the target's, and the listing over normal
+   and dev edges holds the tree of a member that is a procedural macro.
+   No check compares the hashes
+   themselves: on a runner with an empty target directory `build.txt`
+   shows a unit a step built under another hash, since the artifact
+   message of the kernel library's or the tools library's test target
+   then reads `"fresh":false`.
    The lane exports `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG` at the value
    of `CARGO_PROFILE_DEV_DEBUG`. Under Cargo's default a unit that only
    build scripts and procedural macros depend on takes the ordinary debug
@@ -179,7 +280,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `build` compiled `sim_worker`, `net_unit` and `failover_unit` a second
    time. With one level in every selection `build` finds them built.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
-   kernel crate's four whole-tree targets at once, and the two checks
+   kernel crate's five whole-tree targets at once, and the two checks
    together pass a runner's memory, 12,443 MiB in a cgroup of 12,288 MiB
    that the kernel then killed and 13,066 MiB outside one. A check
    generates no code, so one job costs the step the seconds of checking
@@ -191,30 +292,68 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 6 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
    no swap, check took 37 seconds, clippy on its one job 451, and the
-   five build steps
-   200, 427, 200, 639 and 618 seconds: each build step's deadline holds
+   five build steps the lane then had
+   200, 427, 200, 639 and 618 seconds, and in a later run in such a
+   cgroup `build-storage` took 325 seconds behind the steps ahead of it.
+   In a run of the seven build steps on 2026-12-11, on such a host and
+   in such a cgroup, from an empty target directory, they took 226, 444,
+   218, 281, 532, 534 and 530 seconds, and the largest process of each
+   read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB; the two
+   largest compilers of `build`, the `tools` test executable's and the
+   supervisor library's test compiler, together read 5,304 MiB. That
+   run started each step's Cargo with `--timings` and ran outside the
+   lane, with no lint ahead of the steps.
+   Each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The step `tool`, between
+   and clippy hold above four times theirs. Each of the six listings
+   of `same_features` has 5 seconds: in the lane's frame the three over
+   every edge took at most one second each, and on an aarch64 host of 32
+   CPUs outside that frame each of the six took under 0.1 second in three
+   runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
-   device, so the launcher's build of the tools fails in a step of its
-   own and each later start of the tool finds the binary built; its
-   exit 0 says that the tool was built, registered and started and that
-   its child ended with 0. Three cold builds of the tools from an empty
+   device; its exit 0 says that the tool is registered and started and
+   that its child ended with 0. The launcher builds the tools at the
+   lane's first `deadline`, which starts its command through the tool
+   `lane-supervise`: that build runs ahead of the step's limit and under
+   no limit of the lane, and a build that fails there fails that step
+   with the launcher's 127. Three cold builds of the tools from an empty
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
-   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
-   step's 2 minutes hold twice that; the lane's `tool took` line on the
-   runner class that runs the job is the figure to judge the deadline by. The lane's
+   outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
+   lane whose target directory holds no tools' binary those seconds
+   stand in the line of `fmt`, the lane's first step with a `deadline`,
+   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   launcher's check of the built tools and the tool's start; the lane's
+   `tool took` line on the runner class that runs the job is the figure
+   to judge that deadline by.
+   The suite runs under a watchdog of 140 minutes. In a run on
+   2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
+   service's four-CPU quota and 12 GiB memory maximum and no swap, on
+   four test threads and from built test binaries, the suite took
+   3,990 seconds: the `tools` test executable of the tools crate 1,595
+   of them, that crate's library tests 676, the kernel library's 382,
+   the supervisor library's 376, `net_unit` 339, the simulation worker
+   197 and the simulation host's `host` executable 189. The `tools`
+   executable alone took 1,595, 1,607 and 1,633 seconds in three runs
+   there. The watchdog holds twice the suite's 3,990 seconds and at
+   most three times it, as a build step's deadline holds its build. In
+   that frame a profile of the `tools` executable read 0.13 percent of
+   its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
+   in the tools' own binary, which its cases start on fixtures, so its
+   time is that binary's work and its cases' waits and no build. The lane's
    deadlines, the
-   60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 204.5 minutes, and the
-   workflow's step for the lane, 212 minutes, holds them with 7.5
-   minutes of margin, above the five minutes the lane's self-test asks.
+   60 seconds of the run of the mount cases, the 30 seconds of the probe
+   of the suite's hold and the 30 seconds of the six listings of
+   `same_features` among them, sum to 298 minutes, and the
+   workflow's step for the lane, 303 minutes, holds them with the five
+   minutes of margin the lane's self-test asks and no more, so a step
+   that needs a longer deadline moves the workflow's step and its job
+   with it; the job holds 323.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -262,19 +401,22 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 60-minute watchdog, and the probe of the suite's hold runs
-   in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 204.5 minutes
-   of deadlines. The TLC run and a Kani batch are no steps either,
+   under its 140-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 140m watchdog`, in this lane
+   and in each other lane whose suite it runs. The probe of the suite's
+   hold runs in `suite_hold` under its 30 seconds and through no
+   `step`, so a job's log holds no line for that half minute of the
+   lane's 298 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check, clippy and the five build steps are an aarch64 host's under
-   a runner service's limits, and the
+   of check, clippy, the seven build steps and the suite are an aarch64
+   host's under a runner service's limits, and the
    listing's is of a hand run. Judge a step's
-   deadline, and change one, against the lines of the runner class
+   deadline and the suite's watchdog, and change one, against the lines
+   of the runner class
    that runs the job: for this lane `kestrike-vm-build` on a push or a
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
@@ -375,9 +517,12 @@ workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
-it. The gate's suite runs outside the lane's hold, so
-its own run of `MOUNT_CASE` stands for the lane's run of that case outside
-the hold, and the selection entry requires the case's `ok`. A gate command's
+it. The gate's suite runs outside the lane's hold, and
+its output shows the `ok` line of each case of `MOUNT_CASE`, which the
+selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
+that takes its `not run` path passes there too, and only the lane's
+`unheld.txt` shows that each case's body ran. A
+gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
@@ -395,14 +540,15 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Aggregation of a
-barrier receipt starts `bash scripts/tool.sh scan-barriers judge`, so the
-`rust-gate` job, which aggregates, needs the pinned stable toolchain before
-`barriers` moves to `FAST_JOBS`. The first judgment of a job builds the tools
-binary, so the build and the judge's start are first measured on that runner,
-cold and with the binary built by an earlier step, against aggregation's
-allowance for one artifact, its address-space limit for the forked reader and
-the job's `timeout-minutes`. Before the
+the native prerequisites and receipts have been validated. Aggregation judges
+a barrier receipt in the process of the bounded child that reads the lane's
+artifact (`barrier_judgment` of
+`crates/kestrike-tools/src/verify_receipts/barrier.rs`), and that judgment's
+one start is `scan-tag-compare callers-gaps` from the verifier's own image,
+so it needs no toolchain and builds nothing. The `rust-gate` job, which
+aggregates, needs the pinned stable toolchain for its own
+`bash scripts/tool.sh verify-receipts` launcher, and its step
+`Pinned toolchain` installs it ahead of the job's first start. Before the
 condition of `isa-aarch64` is restored, each step the job runs beside its
 lane is measured on the runner from a cold target directory at the job's
 Cargo job and test-thread counts, its peak memory is checked against the
@@ -610,7 +756,8 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  which `each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses`
+  of `crates/kestrike-tools/src/kani/declaration_tests.rs` refuses, and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
@@ -632,18 +779,27 @@ when the step's test selection or the nightly pin changes.
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
   generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 13, 8, 2, 13 and 16: the 48-harness cut with the
-  four stamp harnesses in its last batch, where the ownership round-trip
-  proof stays alone of its weight. At each budget from 42 to 56 one batch
+  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  proofs of weight 14, the tenure writers' proof
+  (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
+  beside the ancestry codec proof
+  (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
+  holds the four stamp harnesses, where the ownership round-trip
+  proof stays alone of its weight. At each budget from 42 to 56 a batch
   holds three proofs of weight 14, and at 40 and 41 the fourth of five
   batches holds the ownership proof beside the inverted-role control.
+  With the tenure writers' proof at weight 1, the 52 harnesses cut five
+  batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
+  the four stamp harnesses in its last batch.
   Under the same limits, on a 32-processor aarch64 host whose other
-  processors ran Cargo builds and tests of the workspace, one run of the
-  52-harness cut verified the five batches and peaked at 9.24 GiB in
+  processors ran Cargo builds and tests of the workspace, one run of
+  that cut of 17, 4, 2, 13 and 16 verified the five batches and peaked
+  at 9.24 GiB in
   1,108.4 seconds with no memory-high event, inside the 30-minute deadline
   at 1,028.8 seconds on the lane's clock; it built the crate inside its
   memory scope. It ran on a tree with uncommitted changes, so the judge
-  credited no record of it.
+  credited no record of it. No `pr` run has measured the cut of 13, 8, 2,
+  13 and 16 under the runner's limits.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role
@@ -663,7 +819,7 @@ when the step's test selection or the nightly pin changes.
   it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
-  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
   `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
@@ -677,13 +833,13 @@ when the step's test selection or the nightly pin changes.
   writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
   writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
   lane writes `kani-run.json` as the batches run, and
-  `scripts/judge-kani.py` credits the profile only when every batch credits
+  the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
   argument omitted and once under it, each with `--export-json`, records
-  both commands and has `scripts/judge-kani.py compare` compare the two
+  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
   runs. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
@@ -715,7 +871,7 @@ when the step's test selection or the nightly pin changes.
   memory. The argument reaches every harness and disables no check. Where it
   lets symbolic execution decide a loop exit, CBMC states no unwinding
   assertion for that loop, so a harness's check total can fall: the
-  ownership round-trip proof reports one check fewer. `scripts/judge-kani.py`
+  ownership round-trip proof reports one check fewer. The tool `judge-kani`
   refuses a run with another list. The list holds for the Kani release and
   the size under which every harness of the `compared` list met that
   comparison, 0.68.0 with CBMC 6.11.0 at size 128. On 2026-11-24 that was
@@ -729,15 +885,77 @@ when the step's test selection or the nightly pin changes.
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
   accepts every compared harness.
+- The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
+  as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
+  options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
+  one value; the lane passes the first three and no `--revision`. `options`
+  prints the `options` of `verification/genmc/expected.json`
+  and `cases --profile PROFILE` the cases of the `pr` profile with those of
+  `PROFILE`, each once and sorted, one to a line; both exit 0.
+  `identity --toolchain PREFIX --evidence DIR` reads `PREFIX/identity.json`,
+  which `verification/genmc/provision.sh` writes, checks it against the
+  declaration and the installed files on the lane's host, makes `DIR` with
+  its parents, writes `identity.json` and `pins.txt` there, prints
+  `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
+  reads `DIR/cargo-config.json`, the projection of Cargo's merged
+  configuration that `cargo-config record` writes
+  ([The tool cargo-config](tools.md#the-tool-cargo-config)), and refuses a
+  `build` key, an `env` name or a
+  table that shapes the build, `paths` among them; a `target` table that equals the repository's
+  aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
+  with both streams empty where it admits the file.
+  `derive --profile PROFILE --evidence DIR --revision SHA` judges the case
+  runs in `DIR` away from the lane's host, writes no file, prints one JSON
+  object whose members are the receipt as `receipt` and the report as
+  `report`, and exits 0 whatever the report credits; each of the three
+  options is required, and an empty value or `--` is a usage fault.
+  `declared-sources` prints one JSON array of the absolute paths of the
+  sources the declaration binds (the kernel package's files, the production
+  sources its `#[path]` attributes include and the production sources the
+  declaration lists as transcribed) and exits 0.
+  `judge --profile PROFILE --toolchain PREFIX --evidence DIR [--revision SHA]`
+  judges the profile's case runs in `DIR`, writes `report.json` and then
+  `receipt.json` there, prints the report as one line, writes
+  `judge-genmc: <reason>` on standard error where the report holds a reason,
+  and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
+  failure, 3 incomplete. Where `--revision` is absent, empty or `--`, the
+  receipt names the revision Git gives for `HEAD`; another value stands in
+  the receipt as given. A usage fault exits 2 behind the usage
+  text. An error a command returns in the place of its result exits 2 with
+  one line `judge-genmc: <words>` where it is a refusal, an operating-system
+  error or a missing key, and 1 with one such line otherwise. For `judge`
+  that line stands in the place of the printed report: an error ahead of the
+  write of `report.json` (a failed revision lookup, a failed listing of
+  `DIR`, a refusal of the receipt's inputs, a refused write of `report.json`)
+  leaves `DIR` as it stood, and one behind it (a refused write of
+  `receipt.json`, a sum of executions past 4,300 digits) leaves the new
+  `report.json` beside the `receipt.json` that stood before it, where one
+  stood. On Linux the tool catches
+  SIGXFSZ ahead of every command; where installing that handler fails, it
+  writes one line and exits 2, or 120 where that write returns an error, and
+  that line's write past the soft file size limit can end the process by the
+  signal. A write of a standard stream that returns an error exits 120; off
+  Linux SIGXFSZ keeps the action the process started with, so a write past
+  the soft file size limit ends the process by the signal where that action
+  is the default one.
+  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  `declared-sources` are served on Linux alone.
+  The tool `verify-receipts` starts `cases`, `derive` and
+  `declared-sources`, each through the tool
+  `bounded-start` with each value attached to its option by `=`. That tool
+  passes on one line of standard error of at most 4,096 bytes, so a refusal
+  whose line holds a line feed or runs longer reaches the caller as
+  `bounded-start`'s exit 125 with its own line, and so does a usage fault.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
   lanes. It runs on x86-64 alone: it builds for `x86_64-unknown-linux-gnu`,
   both sanitized install records are of x86-64 installs, and the lane refuses
   another host before it reads an install. It runs the unit tests of
-  `spdk-sys` and the three unit-test targets
-  of `kestrike`, the library's, `net_unit` and `failover_unit`, and builds
-  them in a step each, `build`, `build-net` and `build-failover`, since each
+  `spdk-sys` and the four unit-test targets
+  of `kestrike`, the library's, `net_unit`, `failover_unit` and
+  `storage_unit`, and builds them in a step each, `build`, `build-net`,
+  `build-failover` and `build-storage`, since each
   compiles Kestrike's whole module tree and two of the sanitized
   compilers at once pass a runner's
   memory. It sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
@@ -745,7 +963,7 @@ when the step's test selection or the nightly pin changes.
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
   sanitizer would otherwise end the process.
-  The three build steps run on two Cargo jobs, the lane's own count
+  The four build steps run on two Cargo jobs, the lane's own count
   (`ASAN_BUILD_JOBS`), which each step names on its command line, where
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
   four-CPU mask on an x86-64 host the process tree of `build` peaked at
@@ -772,22 +990,34 @@ when the step's test selection or the nightly pin changes.
   behind the two steps that had built the standard library, `spdk-sys`
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
-  directory. The six deadlines sum to 270 minutes. The workflow's step
-  holds five minutes beyond them, 275, and the case
-  `rust_lane_asan_qemu::asan::the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run`
+  directory. The lane reads `build-storage`'s deadline from the record in
+  the same way, four times its field `build_storage_seconds` rounded up to
+  whole minutes
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-storage`),
+  and with a record that lacks the field it fails ahead of its envelope
+  and of any build, naming the field. The field holds 453 s, of a third
+  run on 10 December 2026 at revision `a2e7eaae2185` that built the four
+  targets in the lane's order from an empty target directory on an x86-64
+  host under the same mask: `build` 885.5 s, `build-net` 784.4 s,
+  `build-failover` 334.7 s and `build-storage` 453.0 s, which gives that
+  step 31 minutes. It built behind the three steps ahead of it, so the
+  figure serves the step in this lane and no build of the target from an
+  empty directory. The seven deadlines sum to 301 minutes. The
+  workflow's step holds five minutes beyond them, 306, and the case
+  `rust_lane_asan_qemu::asan::the_asan_step_budget_holds_the_builds_the_listings_and_the_run`
   of `crates/kestrike-tools/tests/rust_lane_asan_qemu/` holds it.
   The job holds the toolchain step and ten minutes of margin beyond that,
-  295, and the case
+  326, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
   ten minutes or more. A build
   step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
-  holds their sum with those margins; `build-failover` stays by that
-  rule. A build leaves the job for a job of its own only with that job's
+  holds their sum with those margins; `build-failover` and `build-storage`
+  stay by that rule. A build leaves the job for a job of its own only with that job's
   own measure in the record first: a sanitized build of its target from
   an empty target directory, which such a job starts from, and a run of
-  that target's tests alone. The 312 s serve no such job.
+  that target's tests alone. The 312 s and the 453 s serve no such job.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
@@ -857,14 +1087,11 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
-  process with `quint/check.py` and the same operands, so the lane's
-  deadline signals the script as before, and the judge credits a run
-  recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  pins. `bash scripts/tool.sh quint-check` runs all families through the
+  Rust runner. The launcher builds the runner within the lane's deadline.
+  The tool `judge-quint` judges recorded runs and joined shards against the
+  Rust case declarations. The workspace suite runs the listing and replay
+  tests. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475
@@ -878,14 +1105,14 @@ when the step's test selection or the nightly pin changes.
   socket of the same number, and a runner that finds the number claimed
   draws another port.
   Outside GitHub the two shards and their join run under a host run, whose
-  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
   `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
   and `bash scripts/rust-lane.sh quint join`, as
   [the Quint guide](../../quint/README.md) lays out. The judge refuses a
   join of one host shard and one GitHub shard, a host run's name in a CI
   variable and a number in the host variable. A host join's receipt credits
-  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
@@ -902,7 +1129,7 @@ when the step's test selection or the nightly pin changes.
   64-core arm64 development host under Quint 0.33.0 and Apalache 0.62.1 with
   that host's Node.js and JDK, the 216 standbys cases, with the attach end in
   their scheduler, 215 of which took 3,222 case-seconds at eight workers
-  (issue blotter issue 1805 assumed 20 minutes and about 75 cases) on a 16-vCPU Graviton4 host
+  (the model-host-headroom-loop plan assumed 20 minutes and about 75 cases) on a 16-vCPU Graviton4 host
   with nothing else running, under Quint 0.33.0 and Apalache 0.62.1 with
   that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3, the
   230 tenure cases with the admitted-set poll and the reclaim schedule,
@@ -911,17 +1138,17 @@ when the step's test selection or the nightly pin changes.
   1,399 of them in the 85 cases of the reclaim schedule, the 30 tenure cases
   that an audit of that model's checks added, which took 264 case-seconds
   there, the 312 tenure
-  cases with the restart's lineage arm and #263's poll withdrawal, whose
+  cases with the restart's lineage arm and model-attachment-authority-ended's poll withdrawal, whose
   280 cases before that withdrawal took 12,613 case-seconds on that host
   under those builds, the 49 free-scheduler cases at seven workers two at a
   time and the rest at three workers five at a time, 489 of them in the 20
   arm cases then registered and measured, before the arm's later merges
   and review registered more, and 132 of whose 134 cases from
   `reclaimInit` took 2,409
-  case-seconds after #263's review fixes at three workers four at a time
+  case-seconds after model-attachment-authority-ended's review fixes at three workers four at a time
   on that host under those builds with Node.js v24.22.3,
   the 384 tenure cases with the handoff schedule, whose 365 cases before
-  #263's review fixes took 14,481 case-seconds on that host under those
+  model-attachment-authority-ended's review fixes took 14,481 case-seconds on that host under those
   builds with Node.js v24.22.3, the 48 free-scheduler cases at seven
   workers two at a time and the rest at three workers, and whose 325 cases
   outside the free scheduler took 9,219 case-seconds after those fixes,
@@ -930,14 +1157,14 @@ when the step's test selection or the nightly pin changes.
   whose five cases of a transfer to a target whose attach ended took
   30 to 31 case-seconds in each of three runs, one case at a time, on such
   a host under those builds, and whose six cases that the review fixes of
-  #263 and blotter pull request 2012 added took 40 case-seconds there, one case at a time
+  model-attachment-authority-ended and the activate-record-named-owner change added took 40 case-seconds there, one case at a time
   beside other checks,
   the 98 suffix cases with the planned exit, which took 1,185 case-seconds
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
   the 225 standbys
-  cases with the planned transfer, #263's storm instance and its review
+  cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
   4,324 case-seconds at seven workers two at a time on that host under
   those builds with Node.js v24.22.3, `standbys-cross-safety` 322 seconds
@@ -1209,9 +1436,16 @@ reading.
 
 The `isa-aarch64` job runs `bash scripts/rust-lane.sh tsan` after its
 qualification step, with its own evidence directory, `evidence/tsan`. The step
-credits no obligation record. It builds the kestrike library tests on the
+credits no obligation record. It builds the kestrike library tests and
+`storage_unit`, which holds the unit tests of `storage` that no lane names
+in the library's target, on the
 pinned nightly with `-Zsanitizer=thread`, `-C target-feature=+lse` and
-`-Zbuild-std`. The LSE flag satisfies the aarch64 build guard. The sanitizer
+`-Zbuild-std`: its step `build` builds the library's test target
+(`--lib --no-run`), and its listing, which names `--lib --test
+storage_unit`, then builds `storage_unit` alone. Each of the two has
+`TSAN_BUILD_MINUTES`, 26 minutes, the deadline the one build had; neither
+build of the two targets apart was measured under the sanitizer, a stated
+limit. The workflow's step holds 76 minutes and the job 201. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
 `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` and
 `fetch_nand`, with a call into its runtime. The pinned toolchain's pass leaves
@@ -1222,13 +1456,23 @@ does not record. The tests this step runs reach `fetch_max` in
 `crates/kestrike/src/storage/publish.rs`; the crate calls no `fetch_min`.
 The step holds two rules:
 
-- The selection, the tests matched by `storage::`, `index::` and
-  `net::client::route`, runs with the planted race skipped and passes only
+- The selection, the tests of both targets matched by `storage::`,
+  `index::` and `net::client::route`, runs with the planted race skipped
+  and passes only
   with no failed test, a passed test for each filter, the production gate's
-  contention test among them, and no report file. An ignored test stays
-  ignored and does not run.
+  contention test among them, a passing result of at least one test from
+  each of the two executables, and no report file.
+  `bash scripts/tool.sh select-tests sections` judges the whole run: it
+  takes the step's selection, `--lib --test storage_unit`, reads each
+  executable's result from that executable's own sections of the run, each
+  from its `Running` line to the next `Running` or `Doc-tests` line, and
+  requires exactly one complete passing result line in each, so the
+  library's passed tests of `storage` do not stand in for a `storage_unit`
+  that ran none. The same scan holds the gate's passing line, the absent
+  control and each filter's passed test. An ignored test stays ignored and
+  does not run.
 - The planted race, `storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter`,
-  runs alone in the same executable and must report `ThreadSanitizer: data race`
+  runs alone in the library's executable and must report `ThreadSanitizer: data race`
   with a frame in `storage::gate::tests::contend` and a data-race summary line
   in `storage/gate.rs`, the file of the guarded counter the workload's holders
   touch. The check matches the file, not the counter's line. A build without
@@ -1294,7 +1538,12 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 `agent-checks` run completes and runs at that revision only when its
 comment-policy, preflight and workspace succeeded. The workspace job runs
 the hardware lane's cases with the tools crate, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+fault matrix passed. All three jobs are outside the gate. The workflow's `gate` job checks out the
+default branch and asks `bash scripts/tool.sh hardware-gate admission jobs.json` whether the completed
+run admits each device job, and each device job starts `bash ../gate/scripts/tool.sh hardware-gate revision`
+from its checkout of the revision in `revision`,
+the launcher of a second checkout of the default branch, in `gate` beside it, with its own name for the pins of the revision it checked out;
+[the tools guide](tools.md#the-hardware-workflows-steps) states both words. The hardware job runs
 `bash scripts/tool.sh hardware-lane sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -1517,7 +1766,7 @@ scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds
 classes or claims cold retention, and lists the open gates and unrun domains.
 CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
 each supplied lane, package and comparison receipt through its own judge (a
-lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+lane's through the tool `verify-receipts` of its own image, command `credit`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
@@ -1538,7 +1787,7 @@ inputs file's `receipt` member naming the new receipt's path and the SHA-256
 of its bytes, before the acceptance tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
-`scripts/verify-receipts.py credit --read-only`, which leaves the lane's
+`verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
 reads each cited Python source through `python3`, so they need the pinned Rust
@@ -1710,7 +1959,9 @@ times, and the receipt's `judge_sha256` and the judge digests of its
 `owning_judges_sha256` are the build's: `judge` holds the checkout's commit and
 tracked files to the inputs' revision and compares no source of the tool with
 those digests. A fresh build compiles the sources that stand in the checkout, so
-the code that judges is the revision's. The plain form below serves a look at
+the code that judges is the revision's. The receipt verifier's GenMC judgment
+starts `judge-genmc` from the shared binary
+under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
 `bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
@@ -1718,12 +1969,12 @@ then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
 campaigns go in that file, since the acceptance record owns them), a lane
-whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+whose receipt names the judged revision through the tool `verify-receipts` of the judge's own image, command `credit --receipt --read-only`
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
 manifest's registry rows in its own process, through `registry_rows` of
-`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
 manifest the check admits; behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
@@ -1782,8 +2033,8 @@ the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where 
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the build-time digest of each of the eight modules of `OWNING`, the SHA-256
-of each of the two files of `OWNING.scripts` and, under `gameday-judge`, the
+holds the build-time digest of each of the ten modules of `OWNING`, `verify_receipts` and
+`control_text` among them, and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1813,8 +2064,8 @@ the committed record with no evidence every applicable item reads MISSING and
 the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
-pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the two files of `OWNING.scripts` from the tree it runs in, so it runs in
+pinned Rust toolchain. It reads the record, the pinned files and the committed
+evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -1916,8 +2167,9 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
-`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`,
+`crates/kestrike/src/restart/` or `crates/kestrike-tools/tests/stand_in/` (the restart helper, its
+shared token code and the stand-in writer it imports from), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -2524,6 +2776,39 @@ hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
 [the pre-push checks](#pre-push-checks) list.
 
+### The cell start scan
+
+The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
+source under the measurement cell's test directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+process start there that their read of the source's syntax credits neither to
+a live spawn guard of its function nor to the cache crate's spawner written by
+its whole path. The credit is a read of syntax. The spawner takes the spawn
+guard in its own body and waits on a guard its caller holds, so its caller
+holds none: the scan credits a call expression written
+`crate::exact_child::ExactChild::spawn`,
+`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`,
+with no outer attribute on an argument, where it reads no spawn guard as held
+in the calling function or in a body around it. It fails under a held guard on
+a call that names the spawner's type with either method or whose path ends in
+`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
+that imports `run` from `exact_child`, renames that module or imports its
+every name. A pass is no proof that a caller holds no guard. The scan reads a
+guard where a path that ends in `spawn_quiet` is called, so a guard taken
+through a function of another name is unread; it reads a closure where the
+closure is defined, whatever is held where it is called; it reads a direct alias of
+the spawner's type in the file that declares it alone; and it leaves unread an
+import of `run` in a `use` item the parser keeps unparsed or among a macro's
+tokens. The cases read
+`crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
+beside the cell's sources. They are cases of the `tools` test executable:
+`cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
+them, and the `workspace` job runs them with every case of the crate once its
+workflow is enabled. The pre-push hook has no row for them: before pushing a
+change under the cell's directory, under
+`crates/kestrike-tools/tests/cell_start_scan/` or to
+`crates/kestrike/src/exact_child.rs`, run that command on Linux.
+
 ## Lane admission
 
 Put expensive formal verification, model checking, fuzzing, and long-running
@@ -2545,33 +2830,38 @@ further roots and crash cells. It is the nightly lane that selects ignored
 tests of the `kestrike` library target.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
-`PENDING_JOBS`, and `EVENT_HEAVY` of `scripts/verify-receipts.py`; its `gate`
+`PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
 command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
 
 ### The census tool behind admit and credit
 
-Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
-starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+Each start of the tool `verify-receipts` that judges the atomic-site census, `admit` and every `credit`,
+starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
-its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
-launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
-empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
-Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
-enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
-admission pays that one cold build in the pushed tip's worktree.
+path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
+pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
+of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
+verifier starts and the step writes no credit report. The launcher's first start in a checkout builds
+the tools binary into `target/tools`: from an empty `target/tools` on an aarch64 worker of 32
+processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
+at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
+the committed census takes about 5 s.
 
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
 Git's ref lines from its standard input once and holds them in the shell,
-its only copy of them. It runs `bash scripts/tool.sh pre-push-checks REMOTE` and then
+its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
+holds the tree of each pushed tip to
+[the no-Python rule](tools.md#the-no-python-rule), then
+`bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
-pipe. An exit status of the tool other than 0 ends the hook with that status
-before the user-wide hook starts, and the user-wide hook's exit status is the
+pipe. An exit status of either tool other than 0 ends the hook with that status
+before the next reader starts, and the user-wide hook's exit status is the
 hook's. A reader that exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.
@@ -2584,9 +2874,9 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the test selection's check, the receipt
-replay, the links check and the Verus reconciliation run the hook's own image on
-the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the test selection's check, receipt
+admission, receipt replay, links check and Verus reconciliation run the hook's
+own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -2623,7 +2913,7 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon with no bound of the tool's own (Refs #557). The walk
+automount daemon with no bound of the tool's own. The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, and the open itself reads no status: for a
 mount that the listing refuses, the tool makes no status read of its own
@@ -2756,7 +3046,7 @@ reports no mount id for an entry, as on a kernel before 5.8 and where the
 kernel or a sandbox's filter answers the call with `ENOSYS`, the walk makes
 neither mount test for that entry, the ID-mapped one or the FUSE one below,
 and goes on by the reported owner: a missing mount id is no evidence that
-the entry stands on no FUSE mount (Refs #557). Two
+the entry stands on no FUSE mount. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a
 filesystem whose server chooses the owners it reports is read as it
@@ -2998,11 +3288,9 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip gets its worktree under `target/pre-push.d` when its admission requests a Cargo target,
-or on Linux when its checks include the game-day judge, host stop controller, suite tool,
-links, or TLC runner and judge cases. Every check of that tip runs there. Admission reads the
-request from the tip's verifier script and builds the tip's TLC document tool in the guarded Cargo
-directory while the hook holds its build lock. The Linux-only rows are skipped on another host.
+A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the game-day
+judge, host stop controller, suite tool, links, or TLC runner and judge cases. Every check of that
+tip runs there. The Linux-only rows are skipped on another host.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
@@ -3025,18 +3313,27 @@ branch or a remote commit this clone lacks, and runs the checks those files
 require:
 
 - `bash scripts/tool.sh select-tests check` and
-  `python3 scripts/verify-receipts.py admit` for a change to the test inventory
-  or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
-  (`scripts/judge-*.py`), the obligation catalog and
+  `bash scripts/tool.sh verify-receipts admit` for a change to the test inventory
+  or registry, the test selector (`crates/kestrike-tools/src/selector/`), the judge scripts
+  (`scripts/judge-*.py`), the receipt verifier's sources (under
+  `crates/kestrike-tools/src/verify_receipts/` and
+  `crates/kestrike-tools/src/control_text/`, and its two tool roots,
+  `crates/kestrike-tools/src/tools/verify_receipts.rs` and
+  `crates/kestrike-tools/src/tools/verify_receipts_child.rs`), the three libraries the
+  admission takes rules from in its own image (at or under
+  `crates/kestrike-tools/src/kani/`, `crates/kestrike-tools/src/tla_check/` and
+  `crates/kestrike-tools/src/judge_quint/`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census, the census tool's sources (at or
   under `crates/kestrike-tools/src/classify_atomics/` and
   `crates/kestrike-tools/src/control_text/`, and the files
   `crates/kestrike-tools/src/tools/classify_atomics.rs`,
-  `crates/kestrike-tools/src/production_text.rs` and
-  `crates/kestrike-tools/src/rust_text.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
-  `crates/kestrike-tools/src/tla_check/` and
-  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/production_text.rs`,
+  `crates/kestrike-tools/src/rust_text.rs`,
+  `crates/kestrike-tools/src/bounded_start.rs` and
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), a path under `tla/`, a `.qnt`
+  file directly under `quint/`, a path at or under `crates/kestrike-tools/src/quint_check/`,
+  the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks. The selection check runs at a tip that holds
   `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
@@ -3048,7 +3345,12 @@ require:
   `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
-  `cargo test -p kestrike-tools --lib -- selector::`;
+  `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
+  the hook's already built image, with the tip's worktree as the checkout.
+  Admission and its census run from that image; the build stays in the pushing checkout. On a host
+  that is not Linux the hook prints the admission command. Run that command
+  on Linux at the same tip, keeping the announced `--base BASE` when present.
+  Admission compares invariant text only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -3057,10 +3359,14 @@ require:
   Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
-  cites, the Verus or RC11 judge, or a file at or under
-  `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
-  checker's parser. A refused registry selects the check for every nonempty
-  diff. The row is the pushing
+  cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
+  checker's parser. Exact path selection applies when the pushed Git tree
+  holds each dependency as a regular blob at its written path. Tracked
+  `.gitattributes` on those paths also select the check because checkout can
+  change the bytes it materializes. A refused registry or a dependency without
+  a regular Git entry selects the check for every nonempty diff. A linked
+  registry parent also selects the check at a tip with no comparison base.
+  The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
   come from the tip; the TLC case catalog and parser and the readers of a cited
@@ -3070,8 +3376,8 @@ require:
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
-  removes or renames the registry runs the check at every tip, which refuses
-  the tree. A failed start of the image fails the push, and a recorded signal
+  removes the registry or a parent link that supplies it runs the check,
+  which refuses an unreadable registry. A failed start of the image fails the push, and a recorded signal
   ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
   each links row and runs neither, and no CI job runs the check, so a writer
   there runs `bash scripts/tool.sh model-links check` on a Linux host before
@@ -3085,8 +3391,9 @@ require:
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
   cases read, at or under `crates/kestrike-tools/src/restart/`,
-  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
-  restart helper and its shared token code, to
+  `crates/kestrike-tools/tests/restart/`, `crates/kestrike/src/restart/` or
+  `crates/kestrike-tools/tests/stand_in/`, the restart helper, its shared token
+  code and the stand-in writer it imports from, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3094,9 +3401,26 @@ require:
   `crates/kestrike-tools/tests/pre_push_checks/push.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
-- for `chaos` itself or a path under `chaos/`, the contract check
-  `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
-  then, at a tip that holds `chaos/ledger.json`, the receipt replay
+- for `chaos` itself, a path under `chaos/`, a path at or under
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or a file that the digest of
+  `chaos_harness` or `chaos_judges` hashes (`judges::files` of each, as a path
+  below the repository's top: the files of `src/chaos_replay/`, the build
+  script's `CHAOS_FILES` and `CHAOS_INPUTS`, among them `Cargo.lock`, the
+  workspace's `Cargo.toml` and `.github/workflows/agent-checks.yml`), the
+  contract check
+  `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
+  which builds the validator at the tip. Shared inputs are the tools crate's sources and
+  build inputs from the build inventory and the harness and judges’ digest lists, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/`
+  and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed below, and every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  to any shared input selects the contract check where the tip holds the ledger and the
+  judges' cases where it holds their library. A tip with neither ledger nor project
+  uses the pre-contract triggers. An unreadable project or malformed frozen list,
+  or a ledger with no project, stops the plan with a nonzero exit.
+  For a chaos tree change at a tip that holds `chaos/ledger.json`, the separate receipt replay
   `bash scripts/tool.sh chaos-receipt-replay`,
   which runs each run receipt's judge again on its evidence and fails a receipt
   that differs from the one the judge writes, in the verdict or in any other
@@ -3157,8 +3481,9 @@ require:
   owns it with group and other bits clear, and the removal then acts on the
   other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
-  top, so the pushing checkout's build judges the tip's tree, whose receipts,
-  runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
+  top, so the judges compiled into the pushing checkout's build judge the tip's
+  receipts, runs and ledger. A judge compares the copied sources with its build
+  digest before judging. A mismatch refuses the start, so the replay fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
   scratch parent. A person runs it again from the tip's root with the pushing
@@ -3168,18 +3493,23 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests`, `chaos/tools` or `chaos/receipts`, or to
-  `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`, which
-  reads each of them;
-- the judges' test, at a tip that holds it, for a change to
+  runs on a Linux host. A change at or under `chaos/receipts/`,
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
+  `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/READINESS.md`, or the
+  validator, scenario or probe tool root, also runs the chaos libraries' cases,
+  `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
+  `target/tools`, with the tip placed under `target/pre-push.d` on Linux; on
+  another host the row prints that the chaos judges' cases run on Linux alone
+  and runs none of them;
+- the judges' cases, at a tip that holds
+  `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it;
+  `crates/campaign-supervisor/src/protocol/summary.rs`, whose tables the
+  cases hold the judges' copies to;
 - the game-day judge's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
@@ -3191,9 +3521,10 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
-  or `crates/kestrike/src/restart/`, the restart helper and its shared token
-  code. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`,
+  `crates/kestrike/src/restart/` or `crates/kestrike-tools/tests/stand_in/`,
+  the restart helper, its shared token code and the stand-in writer it imports
+  from. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3242,12 +3573,30 @@ require:
   file `target/pre-push.d/lock` and does not take this one, so a push that
   such a tool started and one this tool starts do not exclude each other;
   let the first end before the second starts. The tool takes the lock with a nonblocking `flock` on a
-  descriptor that closes on exec, and the row's `cargo` alone inherits that
-  descriptor: the child clears the close-on-exec flag before its exec, and
-  Git's children and the other rows' checks get no descriptor of the lock.
-  An `flock` belongs to the open file description, so the lock lasts while
-  the tool, that `cargo` or a process that inherited the descriptor from it
-  (rustc, a build script, a test executable and what it starts) holds it.
+  descriptor that closes on exec. Each selected Cargo row inherits the lock:
+  its child clears close-on-exec for that descriptor before exec. Other
+  children of the tool close the descriptor on exec. The lock belongs to the
+  open file description. An explicit unlock through any copy releases it for
+  all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
+  release applies.
+  Before `main`, each process of the package's library test executable asks
+  the kernel to close on `exec` the descriptors above 2 it was started with
+  (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
+  process holds the lock's descriptor itself and a program its cases start
+  holds no copy of it. When the kernel or a policy refuses the call, such a
+  program inherits a copy of the descriptor, and the lock stays held until
+  that copy closes too or a holder unlocks. After
+  the abrupt end of a test process, a watcher ends the stand-ins that the
+  process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
+  process groups they lead; on an older kernel it ends each stand-in alone.
+  The row's filter `chaos_` selects the case
+  `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
+  which fails the row when the marking, the fork handlers or the watcher's
+  start failed in the process that runs the row's cases; it does not read
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`). In a
+  run that includes the case, such as the workspace suite, the case also
+  fails when no filter of the row's command selects it; the row itself
+  runs without the case once its filter stops selecting it.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
@@ -3278,7 +3627,7 @@ require:
   failed step of the tip's checks, as a check or an add that could not start
   or be waited on, the line of an add that Git refused and of a
   directory that could not be removed, the two lines of a kept worktree, the
-  lines below on a reap and on a group, and the line of an unlock that
+  lines below on a reap and on a group, and the line of an unlocking that
   failed, `pre-push-checks: PATH: ERROR` with the lock file's path. So the
   writes of those lines do not hold the lock: a push that waits
   for it can take it while they are still unwritten,
@@ -3312,7 +3661,7 @@ require:
   that `cargo` ends inside the probe, its group is gone and no other group of
   the row still answers, the tool unlocks
   as for a row that ended; otherwise it closes the
-  lock's descriptor without an unlock, so the lock stays held while that
+  lock's descriptor without an unlocking, so the lock stays held while that
   `cargo` or a process it started holds the descriptor. The tool ends the same way, with the error's text in the first
   line, where the SIGKILL or a poll behind it fails. It keeps the
   worktree where the stop of `git worktree add` fails too: the first line
@@ -3325,7 +3674,7 @@ require:
   signal is recorded, and `128 + n` on a record. Where the reap of a
   `cargo` fails at the probe, that `cargo` may no longer be the tool's
   child: the tool sends its group no probe, closes the lock's descriptor
-  without an unlock, then prints
+  without an unlocking, then prints
   `pre-push-checks: the reap of the row's process PID failed: ERROR`,
   one such line for each `cargo` whose reap failed, and, unless a signal is
   recorded, the line below of a group that may still run. That line names
@@ -3344,8 +3693,8 @@ require:
   the number stays taken while another member of the group stands; where the
   last one goes within the probe's second and another group takes the
   number, the probe reads that group as the row's and the tool closes
-  without an unlock. Where a group
-  still answers then, the tool closes its own descriptor without an unlock
+  without an unlocking. Where a group
+  still answers then, the tool closes its own descriptor without an unlocking
   and then prints, unless a signal is recorded,
   `pre-push: TIP: a process of the row's process group PGID may still run, and the lock PATH stays held while it or a process it started holds the lock's descriptor; a later push that builds into that directory waits for it`
   and exits as the checks' results ask. A member that has ended and waits
@@ -3353,7 +3702,7 @@ require:
   whose last member has ended; an ended process holds no descriptor, so the
   lock is then free for the next push once the tool has exited, if no other
   copy of the descriptor remains open. Where the tool closed without an
-  unlock, the lock is free once the last process that holds the descriptor
+  unlocking, the lock is free once the last process that holds the descriptor
   has ended, a process outside the group included, and a later push waits
   for such a process up to the lock's 600 seconds and then fails the row
   with the line below. Where the tool unlocked, a process that left the
@@ -3461,7 +3810,7 @@ require:
   it opened; that takes the right to mount in the pusher's mount namespace.
   On a system that is not Linux the row compares the reported ids. The
   row reads no mount's options, so an ID-mapped mount is the scratch
-  check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
+  check's test alone. A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
   above the worktree is judged too, by the full test: the pushing user owns
   it, and it has no group or other write bit. An entry that is a link, its
@@ -3579,13 +3928,14 @@ require:
   `crates/kestrike-tools/src/tools/host_stop_controller/`, one of the case
   directories `crates/kestrike-tools/tests/host_stop/`, `host_stop_checks/`
   and `host_stop_controller/`, or one of their helpers' directories
-  `host_stop_support/`, `process_support/`, `fis_support/` and `restart/` runs them at any tip (the cases of
-  `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
+  `host_stop_support/`, `process_support/`, `fis_support/`, `restart/` and `stand_in/` runs them at any tip (the cases of
+  `process_support/`, `fis_support/`, `restart/` and `stand_in/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
   executable alone, which uses the helper under
-  `crates/kestrike-tools/tests/restart/` and the shared token code under
-  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
+  `crates/kestrike-tools/tests/restart/`, the stand-in writer under
+  `crates/kestrike-tools/tests/stand_in/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under any of them runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3614,14 +3964,20 @@ require:
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
 
-  The runner and judge libraries, their tool roots, their test paths and the restart helper select the
+  The runner and judge libraries, their tool roots, their test paths, the restart helper and the
+  stand-in writer under `crates/kestrike-tools/tests/stand_in/` select the
   row at any tip. At a tip that holds the runner module, the four base
   configurations select it because the generated-configuration case checks the
   registry from those bases. The eight model files select it because the judge
   reads the committed model set and checks registered safety conjuncts.
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
   and the runner’s recovery test reads `verification/obligations.json`. The
-  verifier cases start `scripts/verify-receipts.py` and `scripts/tool.sh`. These
+  verifier integration cases start the built receipt verifier. The launcher
+  path selects the row because the judge's launcher replay runs it in the
+  tip's worktree. That replay builds or reuses the worktree's own `target/tools`.
+  The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
+  `crates/kestrike-tools/src/control_text/` and in the roots
+  `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
   the command and which evidence to check. On other platforms the hook reports
   that the row runs on Linux.
@@ -3634,26 +3990,26 @@ the host stop row, `process_support/` for the links row), the files those cases 
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
-helpers of `crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root
-from `crates/kestrike-tools/tests/scratch_support.rs`, and a change to those
-alone does not run the host stop row, so a writer who changes one of them
-runs the host stop row's command, which that row's bullet above gives whole, by hand. The
+helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs` and
+`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root from
+`crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
+command by hand for changes to these helpers. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
 those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
 scans the case files of both rows for `crate::` paths, the paths of a braced
 group included, and takes the file that the first two names of each path
 spell under `crates/kestrike-tools/tests/`. It fails where such a file of
-another case module neither selects the row nor is one of these three, and
-where a braced group has no end. It reads text, so a path in a comment or a
+another case module neither selects the row nor belongs to the manual inputs
+above, and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
-from `crates/kestrike-tools/tests/restart/` and shared token code from
-`crates/kestrike/src/restart/`. The links and game-day rows name all three
+from `crates/kestrike-tools/tests/restart/` and
+`crates/kestrike-tools/tests/stand_in/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all four
 directories. The host stop row runs only the `tools` test executable and
-names the latter two directories. The suite
+names the latter three directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
@@ -3665,7 +4021,9 @@ take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
-The workspace test job covers changes to that helper. TLC recordings that remain in the tree
+A change to that helper alone does not select the TLC hook row. The workspace test job
+runs those cases when its workflow is enabled.
+TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
 its `recorded` header and run that command from the revision that holds the named inputs. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
@@ -3679,17 +4037,72 @@ module outside those lists that the cases compile against (`text`, `json`,
 case of the crate on a change to it once its workflow is enabled, and no CI
 job runs them until then.
 
-The two checks above that start as `python3 -I` take their imports from the
-interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The test selection's check,
-the receipt replay, the links check and the Verus reconciliation start as the
-hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+The contract check starts as the tip's own launcher, `bash scripts/tool.sh
+chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
+judges the tip's contract. The launcher builds cold in the tip worktree's own
+`target/tools`. The contract row takes no shared target lock on its own. If any
+selected row for that tip uses the shared target, the hook holds the lock
+through all its rows and their cleanup.
+
+For each ref that selects either chaos row, the hook runs the same command in
+a detached checkout of its base with a separate build target. For an updated
+ref the base is the reported remote commit; a new ref uses its merge base
+with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
+the comparison keeps the ledger path, row, rule and full detail. Both judges'
+Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
+comparison keeps every case's name and outcome from a completed libtest
+report: its header's count equals the outcome lines of its block, each under
+a name of its own, and its one summary's counts match them. A notice that a
+case still runs is read past where that case's outcome follows; a case start
+without a verdict, and a case start behind the block, make the report
+incomplete. A finding that the base's output lacks refuses the push. A case
+that fails at the tip refuses the push as new only where the base's report
+holds the same case as passed, and passes the comparison where the base's
+report holds it as failed. The absence of a base failure is not a base pass:
+a failing case that the base ignored, or that the base's report lacks, makes
+the comparison incomplete. A missing base, failed checkout or build,
+incomplete comparison, or unreadable, ambiguous or incomplete result also
+refuses the push. An unavailable old tip cannot be replaced by
+`origin/main` for either comparison.
+
+The hook runs the row at a base only where `git merge-base --is-ancestor`
+reads the base as a commit of the tip's history and the base's tree holds the
+row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
+judges' row), so the base's launcher, Cargo and build scripts start only from
+commits the pushed history holds. For any other base the hook prints the
+reason and compares the tip's report with an empty one: each finding at the
+tip is new, and each failing case leaves the comparison incomplete. A history
+read that exits with another status than 0 or 1, as it does for a base this
+clone lacks, refuses the push. For the contract check the hook also lists the
+base's tree with `git ls-tree -z --full-tree <base>` at the ledger and at the
+validator's tool root,
+`crates/kestrike-tools/src/tools/chaos_validate_contract.rs`. A listing that
+exits 0 and holds one record, the ledger as a regular file, names a base that
+is older than the validator: the hook starts no launcher there, prints the
+reason and compares the tip's report with an empty one, so a tip whose
+validator prints no finding passes and each finding at the tip is new. A
+listing that exits nonzero, ends short of a record's NUL, or holds a record of
+another form, of another path or of a path twice refuses the push. Every other
+listing runs the row at the base. Both judges' Cargo commands also start with
+`CARGO_TERM_QUIET=false` and without `RUST_TEST_NOCAPTURE`, so libtest prints
+one outcome line for each case whatever the pusher's Cargo configuration and
+environment hold.
+
+The test selection's check, the receipt
+admission, receipt replay, links check and Verus reconciliation start
+as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+`/proc/self/exe <worktree> verify-receipts admit [--base BASE]`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
-`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
-start as `python3 -I -B`. Each check starts with the
-push's environment, the tool's three streams and the worktree as its working
-directory.
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
+that running image with `.` and the ledger row's judge words. Checks run in the
+worktree with the push's environment and the build settings described above.
+The hook captures standard output for the two comparisons; other checks inherit
+all three standard streams.
+For a comparison row that adds a failure, the hook writes the tip's captured
+output to its own standard output.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
@@ -3794,18 +4207,21 @@ list or an object, runs reconciliation on any change; a tip whose links
 registry is a directory or holds bytes that are no UTF-8 JSON object, that lack
 `models` or `rows`, or whose models, rows or anchors cannot be iterated or
 hold an item of another shape than the selector reads, runs the links check
-on any change; and a
+on any change, and so does a tip whose registry names a path that the tip's
+tree holds as anything other than a regular file or whose named paths pass
+65,536 bytes of path arguments, and a tip that lacks the
+registry and holds `verification` or `verification/models` as a symbolic
+link; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A line with a
 comparison base reads the inventory and the registry each with one
-`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line whose
-checks hold the admission reads the admission script, and a line with a
-comparison base the Rust files it changes, with one `git cat-file --batch`
-each. Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
+`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line with a
+comparison base reads the Rust files it changes with one `git cat-file --batch`.
+Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
 a file, the tool lists the entry at the file's path in that commit's tree with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree COMMIT -- :(literal)PATH`.
-The inventory, the registry and the admission script each get a listing of
+The inventory and the registry each get a listing of
 their own; the Rust files get one listing for each of the line's two commits
 with every such path of that commit, the base's ahead of the tip's, and where
 those paths pass the count one listing for each run, in runs of at most 65,536
@@ -3813,8 +4229,8 @@ bytes of path arguments, each path counted with its `:(literal)` prefix and a
 longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
 asks for a path in the spelling the batch read's name has. A path with no
 entry in that tree reads as an absent file, and so do a submodule's entry
-whose id names no blob of this clone and a directory at the path of the
-admission script or of a Rust file; a submodule's entry whose id names a blob
+whose id names no blob of this clone and a directory at the path of
+a Rust file; a submodule's entry whose id names a blob
 of this clone reads as that blob, since both reads print by the entry's id. A
 directory at the path of the inventory or the registry gives no bytes, on
 which a line with a nonempty diff selects reconciliation or the links check.
@@ -3823,14 +4239,17 @@ A listed blob that Git fails to print ends the push with the
 nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan too: an absent inventory names no
-source, an absent registry names the registry alone at every tip, an absent
-admission script admits with no base, and an absent Rust file reads as an
+source, an absent registry names the registry and its two parent directories, `verification` and
+`verification/models`, where the tip holds neither as a symbolic link, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
-comparison base, the admission script on a line whose checks hold the
-admission, and for the Rust files one listing for each run of each commit's
-missed paths, as where the push adds or removes one. A line with no comparison
-base lists the registry once and reads neither file's bytes, and a changed
+comparison base, and for the Rust files one listing for each run of each commit's
+missed paths, as where the push adds or removes one. A line with a comparison
+base also lists the paths the tip's registry names, the registry among them,
+in one `git ls-tree` of the same form where they fit 65,536 bytes of path
+arguments, and where the tip lacks the registry it lists the two parent
+directories in a second listing. A line with no comparison
+base lists the registry and its two parent directories in one listing and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
@@ -3841,20 +4260,22 @@ the regression files, their crates' `Cargo.toml` and the module files on their
 paths, `narrate/rules.rs`, the history sources, the `site.path` file of each
 escape whose fix is not delivered, and, for a model reference, the `tla/` and
 `quint/` models, the TLC configurations and the Quint case modules. After
-moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
-yourself; CI runs the selection and reconciliation checks on every PR.
+moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
+yourself when the hook does not run admission. Use the same comparison base
+when the hook announces one. CI runs the selection and reconciliation checks on every PR.
 
-Where a tip's checks hold the admission, the tool starts
-`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
-the tip's merge base with `origin/main`, also where the files are listed
-against the remote commit, and prints it so. `admit` then refuses a record
+A tip's checks hold the admission only where the tip holds the tool's root,
+`crates/kestrike-tools/src/tools/verify_receipts.rs`: the row is the hook's own
+image, and a tip cut ahead of the tool and of the workflow that starts it runs
+no admission. The hook announces `bash scripts/tool.sh verify-receipts admit --base BASE`
+and starts that command's tool and arguments from its own image in the tip's
+worktree. BASE is the full id of the tip's merge base with `origin/main`, also
+where the files are listed against the remote commit. `admit` then refuses a record
 whose `invariant` differs from the text at that merge base unless a
 `contract-change` row new since that merge base names it, as
-[Intake](#intake) states. The tool starts
-`python3 scripts/verify-receipts.py admit` with no base where the tip's
-`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
-no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
-of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
+[Intake](#intake) states. The tool runs `verify-receipts admit` with no base where the clone lists
+no ref under `refs/remotes/origin/main`, and where that ref shares no history
+with the tip. The tool reads the merge base with `origin/main`, for
 the comparison base and for BASE alike, in two Git commands: it lists the
 refs under `refs/remotes/origin/main`, which matches by prefix, and where
 the listing prints a line it starts
@@ -3873,7 +4294,7 @@ clone, and git merge-base still answered for that name`. The tool makes the
 two reads one after the other and judges by the listing it made first.
 In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+`bash scripts/tool.sh verify-receipts admit --base origin/main` yourself.
 The script reads its `--base` argument as Git reads any revision, a tag or a
 local branch of that name first, so in a clone where another ref answers to
 `origin/main`, a tag or a branch of that name among them, pass the id that
@@ -3900,7 +4321,8 @@ tool's own is not taken first, it ends there with exit 120; and a refusal, a
 failed step of the tool's own or a recorded signal behind the scan ends it with
 its own exit, as for any push. No such push exits 0. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
-at a tip that holds the registry or the tool's root
+at a tip that holds an entry at the registry's path, holds `verification` or
+`verification/models` as a symbolic link, or holds the tool's root
 `crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
@@ -4080,7 +4502,7 @@ removal that
 Git refuses is a warning. 120 is a failed write to standard error. Where a
 row that holds the lock of `target/tools` has ended its checks or its
 worktree's removal with exit 1 or 2 behind a written line, that exit stands
-though a line the tool writes behind it on a reap, an unlock or a group
+though a line the tool writes behind it on a reap, an unlocking or a group
 cannot be written; and where the line of each failed reap was written, its
 exit 1 stands though the group's line cannot be. A panic in
 either scan ends the tool with 101.
@@ -4121,20 +4543,24 @@ while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
 is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
-ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. A compared
+command outside that kind, the contract check's launcher at the tip and the command of either chaos
+row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
 prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
-unlock of a row's lock that failed
+unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
-`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+`cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
-removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+removes it, and exits `128 + n`. For a command compared at a base, the kept
+worktree is the base's, the first line names the comparison in the place of
+`cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each
@@ -4142,7 +4568,7 @@ returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
-row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
+row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose
@@ -4295,7 +4721,7 @@ pull request that cites a mutation report, follow
 - Rust lanes are evidence only when the qualified runner ran them and the job
   summary credits each lane. Each lane writes `receipt.json` and `credit.json`
   into its `evidence-LANE-RUN-ATTEMPT` artifact (the barrier lane's
-  `report.json` serves as its receipt), and `scripts/verify-receipts.py`
+  `report.json` serves as its receipt), and the tool `verify-receipts`
   credits `verification/obligations.json` only from a completed receipt bound
   to the revision. The gate's aggregate takes the expected revision, run and
   attempt from the workflow's `github.sha`, `github.run_id` and
@@ -4315,26 +4741,30 @@ pull request that cites a mutation report, follow
   other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt` and the tool
-  `scan-barriers` through the `write_receipt` of
-  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
+  of an absolute value. The judges, the tag comparison and the tools
+  `hit-gate` and `scan-barriers` write through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`, which refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  `--output` or `--evidence` none. The TLC lane checks its evidence directory
+  and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
+  on standard error, ahead of their cleanup and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step.
+  `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
-  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
   `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
-  `scripts/verify-receipts.py admit` refuses a record with neither as
+  `verify-receipts admit` refuses a record with neither as
   `control-ratchet` unless it stands on `verification/control-less.json`, the
   list of records that had neither when the ratchet began; the list excuses
   the missing control and reason alone. No pull request adds an entry to the
@@ -4386,7 +4816,7 @@ pull request that cites a mutation report, follow
   test is the seeded test that pins it. A reviewer checks that TEXT names the
   intended failure in the base leg's attempt output. The receipt is a local
   record that the pull request cites: it credits no lane or obligation, and
-  `scripts/verify-receipts.py` does not read it. The command trusts
+  the tool `verify-receipts` does not read it. The command trusts
   `--artifacts` and each of its parents as given: a user who can write one of
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
@@ -4400,12 +4830,16 @@ pull request that cites a mutation report, follow
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference. The recipe opens with
+  first-failure reference. The row's `ticket` member names the work that owns
+  the flaky test by what it delivers, in lowercase words joined by hyphens,
+  and holds no tracker number or link; the pull request names the ticket.
+  Review holds the row to that form and the pull request to that citation;
+  the validator checks neither. The recipe opens with
   `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
   quarantine lane's three words
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
-  a reviewed registry edit citing the
+  a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
   report a gap without blocking the pull request. The quarantine lane checks
@@ -4471,7 +4905,7 @@ pull request that cites a mutation report, follow
 
 `verification/intake/` holds one JSON row per file for each escape, incident,
 contract change and disagreement, and `exclusions/` holds one file per
-exclusion. `python3 scripts/verify-receipts.py admit` refuses a malformed row
+exclusion. `bash scripts/tool.sh verify-receipts admit` refuses a malformed row
 under the code `intake` and prints the open escapes, disagreements and
 exclusions. A row's `id` is its file name and its `kind` is `escape`,
 `incident`, `contract-change` or `disagreement`.
@@ -4479,6 +4913,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An escape holds `class` (`safety bug` or `correctness bug`), `property`
   (nonblank `text` and `pointer`, and a `place`: `obligation`, `rule`,
   `spec`, `documentation`, `model` or `pull-request`), `site` and `fix`.
+  The pointer of a `pull-request` place names the merged change by what it
+  delivers, in lowercase words joined by hyphens, and holds no number or
+  link; review reads that form, and `admit` resolves no such pointer.
   `admit` resolves three places: an `obligation` pointer is a record id of
   `verification/obligations.json`, a `rule` property's `text` is a rule text
   (a string literal of an array that `scoped` in `narrate/rules.rs` lists),
@@ -4492,8 +4929,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   method. A second site in another file goes in `note` with its own path, and
   a planted control's row names its control. While `fix` is
   `not-delivered`, `site.path` names a file of the repository.
-- `fix` holds `state` `merged` with its `pull_request` number, or
-  `not-delivered`, and optionally `fix.regression`: a `path`, a Rust file
+- `fix` holds `state`, `merged` or `not-delivered`, and optionally
+  `fix.regression`: a `path`, a Rust file
   under the `src/` or `tests/` of a crate (a directory of `crates/` that
   holds its `Cargo.toml`), and a nonempty `tests` list of test IDs without
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
@@ -4572,15 +5009,15 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
   `action` `none` with a `reason`. A disagreement holds two distinct
-  `sources`, and `holds` (the owner's answer) with `corrected` (the pull
-  request number that corrected the other text) once the owner answers.
+  `sources`, and once the owner answers, `holds` (the owner's answer) with
+  `corrected`, which reads `true` once the other text is corrected. An open
+  disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
   the path and the command that show the gap. A cause without that evidence
   is unverified; report it as unverified.
 - A pull request that fixes an escape, changing the code its row's `site`
-  names, sets that row's `fix` (state `merged`, its pull request, its
-  regression) and, where the row holds `catch`, replaces `catch.tally`, and
+  names, sets that row's `fix` (state `merged` and its regression) and, where the row holds `catch`, replaces `catch.tally`, and
   each tally under `catch.also`, with the tally of the run on the fixed code.
   Every `missed` count is 0 there as
   well: a history that still expects its violation and passes on the fixed
@@ -4596,7 +5033,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   record whose `invariant` the pull request changes: the record's id is the
   `reference` of the row's `property_action`, or stands whole in `changed`,
   with no letter, digit or `-` beside it.
-- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+- `bash scripts/tool.sh verify-receipts admit --base REF` holds that rule for a
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
@@ -4729,7 +5166,10 @@ records with `"outcome": "timeout"`, without a class:
 ## Runner roles
 
 - GitHub-hosted `ubuntu-24.04`: comment policy, lane scripts, rustfmt and the
-  Rust gate on every event, and reviews, one fresh machine per job.
+  Rust gate on every event, and reviews, one fresh machine per job. The
+  workflow `tracker-references` runs its one job there on pull requests and on
+  pushes to `main`, outside the lanes' order: it installs the pinned stable
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
@@ -4838,7 +5278,9 @@ here says whether a compile fits a runner service's 12 GiB maximum there.
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
 the crate's whole module tree: the simulation worker's, `net_unit`,
-`failover_unit` and the library's test target. The workspace lane builds them
+`failover_unit`, `storage_unit` and the library's test target. Behind them
+comes the compiler of the tools crate's library test target, which holds
+that crate's unit tests. The workspace lane builds the six
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
@@ -4861,6 +5303,31 @@ and a four-CPU quota, read 5781 MiB for the worker's target, 9486 MiB for
 `net_unit`, 7076 MiB for `failover_unit`, 12000 MiB for the library's test
 target and 5597 MiB for `build`, with no kill: the library's test target
 stood above the bound there, and the lane failed at that step's figure.
+The unit tests of `storage` then moved to `storage_unit`, but for the 34
+modules a lane names in the library's target. In the cycle that made that
+move, in such a cgroup on an aarch64 host, the library's test compiler read
+11,695 MiB on one Cargo job before the move; on two jobs it read 9,673 MiB
+behind the move and `storage_unit`'s 7,689 MiB. The run that read
+`storage_unit`'s figure reused the target directory of the run before it,
+so its dependencies were built, as they are behind the lane's earlier
+steps. The acceptance of the move is one cold run of the lane in that
+frame, on two Cargo jobs and four test threads, from empty target
+directories, which reads the library's compiler at or under 10,240 MiB and
+every other compiler within the bound.
+On 2026-12-11 the lane's `build` step, which then held both test targets
+of the tools crate, was killed in such a cgroup on an aarch64 host of 32
+CPUs: the tools library's test compiler stood at 9,059 MiB beside the
+compiler of the `tools` test executable at 3,603 MiB, 12,432 MiB of
+resident sets in the last sample before the kill. `build-library`'s
+selection had also come to give `rustix` other features than
+`test --workspace`, so `build` held the kernel library's test target a
+second time, which the kill came ahead of. With the tools library's test
+target in `build-tools-library` and the selections held alike by
+`same_features`, the seven steps read 5,939 MiB for the worker's target,
+9,659 MiB for `net_unit`, 7,292 MiB for `failover_unit`, 7,874 MiB for
+`storage_unit`, 10,394 MiB for the library's test target, 9,345 MiB for the
+tools library's and 4,064 MiB for `build`, with no kill, and `build` found
+both library test targets built.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
@@ -4871,10 +5338,11 @@ wrapper that does not pass Cargo's jobserver on runs its code generation on
 every core and reads more than a gibibyte higher, so read the figure from
 the lane's own steps. When the library's test target passes the bound, move
 another module's unit tests to a target of their own, as the tests of `net`
-moved to `net_unit` and those of `failover` to `failover_unit`; `storage`
-holds the most, and each lane that runs tests of it in the library's target
-(Miri and its sweep, Loom, ThreadSanitizer, litmus, the barrier and tag
-comparison scans, hardware and the ISA lanes) follows such a move. A compiler that finds the crate's incremental state
+moved to `net_unit`, those of `failover` to `failover_unit` and those of
+`storage` to `storage_unit`; each lane that runs tests of the moved module
+in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
+the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
+there or follows such a move. A compiler that finds the crate's incremental state
 of an earlier build in the target directory holds more than one that starts
 without it, so the bound is read on a runner whose target directory is empty.
 A change that

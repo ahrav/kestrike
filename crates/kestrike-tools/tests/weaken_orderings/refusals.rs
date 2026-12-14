@@ -160,10 +160,7 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
-    for (index, unread) in ["scripts/judge-genmc.py", "scripts/judge-rc11.py"]
-        .iter()
-        .enumerate()
-    {
+    for (index, unread) in ["scripts/rust-lane.sh"].iter().enumerate() {
         let mut changed = head_bytes(&fixture.repo, unread);
         changed.push(b'\n');
         replace_entry(&fixture.repo, unread, &changed);
@@ -822,7 +819,7 @@ fn a_shaping_cargo_configuration_or_another_loom_stops_the_run() {
     let elsewhere = fixture.base.join("elsewhere").display().to_string();
     let target = format!("{{\"build\": {{\"target-dir\": \"{elsewhere}\"}}}}");
     let build = format!("{{\"build\": {{\"build-dir\": \"{elsewhere}\"}}}}");
-    let refusals: [(&str, Vec<Setting>, &str); 7] = [
+    let refusals: [(&str, Vec<Setting>, &str); 9] = [
         (
             RUN_FENCE,
             env(&[(
@@ -852,7 +849,17 @@ fn a_shaping_cargo_configuration_or_another_loom_stops_the_run() {
                 ("STUB_CONFIG_EXIT", "101"),
                 ("STUB_CONFIG_ERR", "error: unknown -Z flag"),
             ]),
-            "exited 101: error: unknown -Z flag",
+            "exited 101; its standard error is withheld",
+        ),
+        (
+            RUN_FENCE,
+            env(&[("STUB_CONFIG", "[\"build\"]")]),
+            "printed a JSON value other than a table",
+        ),
+        (
+            RUN_FENCE,
+            env(&[("STUB_CONFIG", "{\"build\": 1}")]),
+            "shapes the build: the cargo configuration's build is a value other than a table",
         ),
         (
             RUN_FENCE,

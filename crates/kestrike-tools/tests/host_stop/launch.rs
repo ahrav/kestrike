@@ -109,24 +109,7 @@ impl Standin {
     }
 }
 
-/// The child opens `path` for writing so children forked by other test threads cannot inherit its
-/// writable descriptor, which would make `execve` of the stand-in fail with `ETXTBSY`.
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
-}
+use crate::stand_in::executable_private as executable;
 
 const IDENTITY: [&str; 2] = ["sts", "get-caller-identity"];
 

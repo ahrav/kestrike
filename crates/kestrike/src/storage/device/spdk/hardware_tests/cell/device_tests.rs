@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -8,20 +8,23 @@ use super::binding::{
     BOOT, Check, Host, OwnerLock, Record, RecordStep, Recorded, Scripted, admitted_volume,
     controller_of, moved,
 };
+use super::commands::within;
+use super::commands_tests::{euid, listed};
 use super::device::{
     Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
-    held_dir_with, initialized, limits, started, taken_authorities, unmarked,
+    held_dir_with, initialized, limits, refused_draw, started, taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store,
-    clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
-    remove_store, settle_store, store_absent, zero,
+    CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused, Repeating,
+    Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw, cpus_of,
+    drawn_behind_zero, identity, keep_store, open, recover_store, remove_store, settle_store,
+    store_absent, zero,
 };
-use super::owner_tests::{Scratch, scripted, shape};
+use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
@@ -34,24 +37,870 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 
-pub(crate) struct BuildScratch(PathBuf);
+/// `BuildScratch` holds its directory descriptor until drop and uses it for cleanup.
+///
+/// `held` admits only empty directories with UID `owner` whose nine permission bits read 0700, so cleanup removes only entries added after `held` opened the directory.
+pub(crate) struct BuildScratch {
+    path: PathBuf,
+    root: std::fs::File,
+    device: u64,
+    inode: u64,
+}
+
+type Mounted<'m> = &'m dyn Fn(&std::fs::File) -> std::io::Result<bool>;
 
 impl BuildScratch {
     pub(crate) fn new() -> Self {
         let executable = std::env::current_exe().unwrap();
-        let beside = executable.parent().unwrap();
-        Self(crate::scratch::own_dir(beside, "cell-store", 0o700))
+        Self::made(executable.parent().unwrap(), "cell-store")
+    }
+
+    /// `made` requests mode 0700 under `base` and holds the directory it opens at that name until drop. If an empty directory with the same UID and permission bits 0700 replaces the new directory before the open, the fixture adopts the replacement.
+    ///
+    /// # Panics
+    ///
+    /// `made` panics with the directory's path where its open fails or the owner, mode, emptiness or mount check refuses it. A directory that the mount check refuses stays where the cleanup's own mount check refuses it too.
+    pub(crate) fn made(base: &Path, prefix: &str) -> Self {
+        let made = Self::under(base, prefix, &super::owner::mount_root);
+        made.unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    /// `under` requires `mounted` to return `Ok(false)` for the held directory's descriptor. A mount refusal drops the fixture, whose cleanup removes the empty directory where `owner::mount_root` admits it and leaves it with a diagnostic where that reader refuses it.
+    fn under(base: &Path, prefix: &str, mounted: Mounted<'_>) -> Result<Self, String> {
+        let path = crate::scratch::own_dir(base, prefix, 0o700);
+        Self::held(path, mounted, euid())
+    }
+
+    /// `held` requires `path` to name an empty directory directly, with UID `owner` and `(mode & 0o777) == 0o700`. The mask admits directories that inherit set-group-ID from their parent. If the open or a UID, mode, or emptiness check fails, `held` returns an error naming `path` before constructing the fixture.
+    fn held(path: PathBuf, mounted: Mounted<'_>, owner: u32) -> Result<Self, String> {
+        let refused = |why: String| format!("{}: {why}", path.display());
+        let failed = |error: std::io::Error| refused(error.to_string());
+        let root = Self::directory(&path).map_err(failed)?;
+        let meta = root.metadata().map_err(failed)?;
+        if meta.uid() != owner {
+            let uid = meta.uid();
+            return Err(refused(format!(
+                "owned by uid {uid}, and the fixture admits uid {owner}"
+            )));
+        }
+        let mode = meta.mode() & 0o777;
+        if mode != 0o700 {
+            return Err(refused(format!(
+                "mode {mode:o}, and the fixture admits mode 700"
+            )));
+        }
+        match std::fs::read_dir(within(&root)).map_err(failed)?.next() {
+            None => {}
+            Some(Ok(entry)) => return Err(refused(format!("holds {:?}", entry.file_name()))),
+            Some(Err(error)) => return Err(failed(error)),
+        }
+        let (device, inode) = (meta.dev(), meta.ino());
+        let scratch = Self {
+            path,
+            root,
+            device,
+            inode,
+        };
+        let unmounted = Self::unmounted(&scratch.root, mounted);
+        unmounted.map_err(|why| format!("{}: {why}", scratch.path.display()))?;
+        Ok(scratch)
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    /// Paths beneath `anchored()` resolve through the held descriptor even where `path` names another entry. The path is valid while the fixture lives, on threads that share its descriptor table.
+    pub(crate) fn anchored(&self) -> PathBuf {
+        within(&self.root)
+    }
+
+    /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
+    pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
+        let state = Self::directory(&within(&self.root).join("state"))?;
+        Ok(write(&within(&state)))
+    }
+
+    /// `cleared` returns one line for each path where the walk stops, among them a directory deeper than `Walk::LEVELS` and a directory whose listing exceeds the remaining `Walk::ENTRIES` budget. The entry budget applies to the root too. The walk leaves an over-budget listing intact.
+    fn cleared(&self) -> Vec<String> {
+        self.walked(Walk::new(self.device, &super::owner::mount_root))
+    }
+
+    fn walked(&self, mut walk: Walk<'_>) -> Vec<String> {
+        match Self::unmounted(&self.root, walk.mounted) {
+            Ok(()) => walk.emptied(&self.root, &self.path, walk.levels),
+            Err(why) => walk.left.push(format!("{}: {why}", self.path.display())),
+        }
+        let mut left = walk.left;
+        if !left.is_empty() {
+            return left;
+        }
+        let own = (self.device, self.inode);
+        let removed = match std::fs::symlink_metadata(&self.path) {
+            Ok(named) if (named.dev(), named.ino()) == own => {
+                std::fs::remove_dir(&self.path).map_err(|error| error.to_string())
+            }
+            Ok(_) => Err("the name holds another entry, which stays".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        let at = self.path.display();
+        left.extend(removed.err().map(|why| format!("{at}: {why}")));
+        left
+    }
+
+    /// `removed` propagates a `boundary` error before descending into `dir`.
+    fn boundary(dir: &std::fs::File, device: u64, mounted: Mounted<'_>) -> Result<(), String> {
+        let found = dir.metadata().map_err(|error| error.to_string())?.dev();
+        if found != device {
+            return Err(format!(
+                "a file system boundary, device {found} below device {device}"
+            ));
+        }
+        Self::unmounted(dir, mounted)
+    }
+
+    fn unmounted(dir: &std::fs::File, mounted: Mounted<'_>) -> Result<(), String> {
+        match mounted(dir) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("a file system boundary, a mount point".to_owned()),
+            Err(error) => Err(format!("the mount state is unread: {error}")),
+        }
+    }
+
+    fn directory(path: &Path) -> std::io::Result<std::fs::File> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(flags).open(path)
+    }
+
+    /// `told` ignores write and flush errors so `BuildScratch::drop` can finish even when stderr rejects cleanup diagnostics.
+    fn told(left: &[String], mut to: impl std::io::Write) {
+        for left in left {
+            let _ = writeln!(to, "the build scratch cleanup left {left}");
+        }
+        let _ = to.flush();
     }
 }
 
 impl Drop for BuildScratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let mut lines = Vec::new();
+        Self::told(&self.cleared(), &mut lines);
+        if !super::said::kept(format_args!("{}", String::from_utf8_lossy(&lines))) {
+            let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &lines);
+        }
     }
+}
+
+struct Walk<'m> {
+    device: u64,
+    mounted: Mounted<'m>,
+    entries: usize,
+    levels: usize,
+    spent: bool,
+    left: Vec<String>,
+}
+
+impl<'m> Walk<'m> {
+    /// `ENTRIES` bounds the total names listed across the walk. The fourfold margin lets cleanup handle test fixtures that exceed `SCAN_ENTRIES`.
+    const ENTRIES: usize = 4 * super::exercise::SCAN_ENTRIES;
+    const LEVELS: usize = 16;
+
+    fn new(device: u64, mounted: Mounted<'m>) -> Self {
+        Self {
+            device,
+            mounted,
+            entries: Self::ENTRIES,
+            levels: Self::LEVELS,
+            spent: false,
+            left: Vec::new(),
+        }
+    }
+
+    fn listed(
+        &mut self,
+        dir: &std::fs::File,
+    ) -> Result<Vec<(std::ffi::OsString, std::io::Result<std::fs::FileType>)>, String> {
+        let mut entries = Vec::new();
+        let listing = std::fs::read_dir(within(dir));
+        for entry in listing.map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let Some(rest) = self.entries.checked_sub(1) else {
+                self.spent = true;
+                return Err("the cleanup's entry budget is spent".to_owned());
+            };
+            self.entries = rest;
+            entries.push((entry.file_name(), entry.file_type()));
+        }
+        Ok(entries)
+    }
+
+    /// `emptied` resolves child names through `dir` and uses `at` for the diagnostics in `left`. A listing failure reports `at`, and an entry failure reports the path where the cleanup stops.
+    fn emptied(&mut self, dir: &std::fs::File, at: &Path, levels: usize) {
+        let entries = match self.listed(dir) {
+            Ok(entries) => entries,
+            Err(why) => return self.left.push(format!("{}: {why}", at.display())),
+        };
+        let inside = within(dir);
+        for (name, kind) in entries {
+            if self.spent {
+                return;
+            }
+            let held = inside.join(&name);
+            let removed = match kind {
+                Ok(kind) if kind.is_dir() => self.removed(&held, &at.join(&name), levels),
+                Ok(_) => std::fs::remove_file(&held).map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let at = at.join(&name);
+            let stopped = removed.err().map(|why| format!("{}: {why}", at.display()));
+            self.left.extend(stopped);
+        }
+    }
+
+    /// `removed` empties and removes the directory `held`, a name inside an open parent directory. `removed` returns `Err` for the caller to report at `at`. `removed` returns `Ok` after removing `held` or when `emptied` recorded a failure at `at` or a descendant in `left`.
+    fn removed(&mut self, held: &Path, at: &Path, levels: usize) -> Result<(), String> {
+        let Some(levels) = levels.checked_sub(1) else {
+            return Err("below the cleanup's greatest depth".to_owned());
+        };
+        let dir = BuildScratch::directory(held).map_err(|error| error.to_string())?;
+        BuildScratch::boundary(&dir, self.device, self.mounted)?;
+        let before = self.left.len();
+        self.emptied(&dir, at, levels);
+        if self.left.len() != before {
+            return Ok(());
+        }
+        std::fs::remove_dir(held).map_err(|error| error.to_string())
+    }
+}
+
+/// `found` returns `Ok` where `path` names an entry, counting a symlink at the final component as that entry, and the kind of the lookup's error otherwise.
+fn found(path: &Path) -> Result<(), std::io::ErrorKind> {
+    let entry = std::fs::symlink_metadata(path).map(drop);
+    entry.map_err(|error| error.kind())
+}
+
+fn absent(path: &Path) -> bool {
+    found(path) == Err(std::io::ErrorKind::NotFound)
+}
+
+/// `unlinked` requires `dropped` to remove `root` with zero opens or listings of the symlink target. Reading `kept` afterward verifies that the watch detects access.
+pub(crate) fn unlinked(root: &Path, dropped: impl FnOnce()) {
+    let outside = BuildScratch::new();
+    put(&outside.path().join("kept"), b"kept").unwrap();
+    std::fs::create_dir_all(root.join("tree/soak-store")).unwrap();
+    put(&root.join("tree/soak-store/watermark"), b"made").unwrap();
+    put(&root.join("tree/bind.lock"), b"").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+    let mut target = Opens::of(&[outside.path()]);
+    dropped();
+    assert!(absent(root), "the fixture's name behind the drop");
+    assert_eq!(target.taken(), 0, "the link's target, opened or listed");
+    let kept = std::fs::read_to_string(outside.path().join("kept"));
+    assert_eq!(kept.ok().as_deref(), Some("kept"), "the link's target");
+    assert_ne!(target.taken(), 0, "premise: the watch sees an open");
+}
+
+#[test]
+fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lists_a_link_s_target()
+{
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    unlinked(&root, || drop(scratch));
+    let bound = super::binding_tests::Bound::on("nvme");
+    let root = bound.state.parent().unwrap().to_owned();
+    unlinked(&root, || drop(bound));
+}
+
+/// `moves` counts the completed setup moves that `restored` has yet to undo. Where a destination holds an entry, `state::aside` refuses the move and keeps both entries.
+pub(super) struct Substituted<'p> {
+    root: &'p Path,
+    aside: &'p Path,
+    with: &'p Path,
+    moves: u8,
+}
+
+impl<'p> Substituted<'p> {
+    pub(super) fn new(root: &'p Path, aside: &'p Path, with: &'p Path) -> Self {
+        state::aside(root, aside).unwrap();
+        let mut substituted = Self {
+            root,
+            aside,
+            with,
+            moves: 1,
+        };
+        state::aside(with, root).unwrap();
+        substituted.moves = 2;
+        substituted
+    }
+
+    /// `restored` undoes the setup moves in reverse order: `root` back to `with`, then `aside` back to `root`. On an error, the moves it undid stay undone and the next call retries the failed move.
+    pub(super) fn restored(&mut self) -> std::io::Result<()> {
+        if self.moves == 2 {
+            state::aside(self.root, self.with)?;
+            self.moves = 1;
+        }
+        if self.moves == 1 {
+            state::aside(self.aside, self.root)?;
+            self.moves = 0;
+        }
+        Ok(())
+    }
+}
+
+/// Drop, including during unwinding, calls `restored` and ignores its error.
+impl Drop for Substituted<'_> {
+    fn drop(&mut self) {
+        let _ = self.restored();
+    }
+}
+
+#[test]
+fn a_substitution_whose_vacated_name_holds_a_new_directory_refuses_its_restore_and_keeps_each_directory()
+ {
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let other = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(other.path())
+        .unwrap();
+    let taken = BuildScratch::directory(other.path()).unwrap();
+    let refused = substituted.restored().map_err(|error| error.kind());
+    let exists = Err(std::io::ErrorKind::AlreadyExists);
+    assert_eq!(refused, exists, "the restore onto the taken name");
+    let stands = [
+        (other.path(), &taken, "the directory at the vacated name"),
+        (&root, &other.root, "the substitute at the fixture's name"),
+        (&moved, &scratch.root, "the held directory, aside"),
+    ];
+    for (path, held, what) in stands {
+        state::installed(path, held).unwrap_or_else(|why| panic!("{what}: {why}"));
+    }
+    std::fs::remove_dir(other.path()).unwrap();
+    substituted.restored().unwrap();
+    state::installed(&root, &scratch.root).expect("the held directory, back at its name");
+    state::installed(other.path(), &other.root).expect("the substitute, back at its own name");
+}
+
+#[test]
+fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_holds_and_leaves_the_name()
+ {
+    for holding in [false, true] {
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
+        let root = scratch.path().to_owned();
+        std::fs::create_dir(root.join("below")).unwrap();
+        put(&root.join("below/made"), b"made").unwrap();
+        put(&root.join("made"), b"made").unwrap();
+        if holding {
+            put(&other.path().join("sentinel"), b"kept").unwrap();
+        }
+        let moved = aside.path().join("moved");
+        let substituted = Substituted::new(&root, &moved, other.path());
+        let left = scratch.cleared();
+        let stays = format!(
+            "{}: the name holds another entry, which stays",
+            root.display()
+        );
+        assert_eq!(left, [stays], "the substitute, {holding}");
+        put(&moved.join("later"), b"made").unwrap();
+        let own = Some((scratch.device, scratch.inode));
+        drop(scratch);
+        let kept = root.join("sentinel").is_file();
+        assert_eq!(kept, holding, "the substitute's file");
+        let named = || std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
+        let substitute = Some((other.device, other.inode));
+        assert_eq!(named().ok(), substitute, "the substitute, {holding}");
+        let held = std::fs::read_dir(&moved).map(|entries| entries.count());
+        assert_eq!(held.ok(), Some(0), "the entries of the held directory");
+        drop(substituted);
+        assert_eq!(named().ok(), own, "the held directory, back at its name");
+        std::fs::remove_dir(&root).unwrap();
+    }
+}
+
+#[derive(Debug)]
+enum Changed {
+    Filled,
+    Substituted,
+    Gone,
+}
+
+/// The mount check for `below` triggers each mutation after the walk lists `root` and before cleanup checks the entry at `root`.
+#[test]
+fn a_build_scratch_whose_name_changes_while_its_walk_stands_in_a_child_directory_leaves_the_name_and_reports_it()
+ {
+    let failed = |errno: i32| std::io::Error::from_raw_os_error(errno).to_string();
+    for change in [Changed::Filled, Changed::Substituted, Changed::Gone] {
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
+        let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+        let held = scratch.anchored();
+        let below = held.join("below");
+        std::fs::create_dir(&below).unwrap();
+        put(&below.join("made"), b"made").unwrap();
+        let inode = std::fs::metadata(&below).unwrap().ino();
+        let substituted = std::cell::RefCell::new(None);
+        let changing = |dir: &std::fs::File| {
+            let mounted = super::owner::mount_root(dir)?;
+            if !mounted && dir.metadata()?.ino() == inode {
+                let substitute = || Substituted::new(&root, &moved, other.path());
+                match change {
+                    Changed::Filled => put(&held.join("late"), b"made")?,
+                    Changed::Substituted => *substituted.borrow_mut() = Some(substitute()),
+                    Changed::Gone => state::aside(&root, &moved)?,
+                }
+            }
+            Ok(mounted)
+        };
+        let left = scratch.walked(Walk::new(scratch.device, &changing));
+        let (own, substitute) = ((scratch.device, scratch.inode), (other.device, other.inode));
+        let stays = "the name holds another entry, which stays".to_owned();
+        let (why, at_name, entries): (_, _, &[&str]) = match change {
+            Changed::Filled => (failed(libc::ENOTEMPTY), Ok(own), &["late"]),
+            Changed::Substituted => (stays, Ok(substitute), &[]),
+            Changed::Gone => (failed(libc::ENOENT), Err(std::io::ErrorKind::NotFound), &[]),
+        };
+        assert_eq!(left, [format!("{}: {why}", root.display())], "{change:?}");
+        let named = |path: &Path| {
+            let named = std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
+            named.map_err(|error| error.kind())
+        };
+        assert_eq!(named(&root), at_name, "the name, {change:?}");
+        assert_eq!(listed(&held), entries, "the held directory, {change:?}");
+        if let Some(mut substituted) = substituted.into_inner() {
+            substituted.restored().unwrap();
+        }
+        if matches!(change, Changed::Gone) {
+            state::aside(&moved, &root).unwrap();
+        }
+        let home = "the held directory, back at its name";
+        state::installed(&root, &scratch.root)
+            .unwrap_or_else(|why| panic!("{home}, {change:?}: {why}"));
+        let back = "the substitute, back at its own name";
+        state::installed(other.path(), &other.root)
+            .unwrap_or_else(|why| panic!("{back}, {change:?}: {why}"));
+        drop(scratch);
+        assert!(absent(&root), "the fixture's name behind the drop");
+    }
+}
+
+#[test]
+fn a_link_planted_at_state_is_refused_and_its_target_receives_no_byte() {
+    let (scratch, outside) = (Scratch::new(), Scratch::new());
+    let link = scratch.path().join("state");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    assert!(link.is_dir(), "premise: the link resolves");
+    let written = scratch.with_state(|dir| Record::sample().write(dir));
+    let refused = written.map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused,
+        Err(Some(libc::ENOTDIR)),
+        "the link at the state name"
+    );
+    let entries = std::fs::read_dir(outside.path()).map(|entries| entries.count());
+    assert_eq!(entries.ok(), Some(0), "the link's target");
+}
+
+/// Running this test alone in the child isolates its descriptor allocations from other tests.
+#[test]
+fn a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child",
+        std::time::Duration::from_secs(60),
+        written_on_each_side_of_a_split_descriptor_table,
+    );
+}
+
+fn written_on_each_side_of_a_split_descriptor_table() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let written = |name: &str| {
+        let put = |dir: &Path| put(&dir.join(name), b"made").map(|()| dir.to_owned());
+        let put = scratch.with_state(put).and_then(|put| put);
+        put.map_err(|error| error.kind())
+    };
+    let unshared = || {
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
+        alone.then(|| {
+            let in_leader = |slot: &std::ffi::OsStr| found(&Path::new("/proc/self/fd").join(slot));
+            let slot = |held: &std::fs::File| held.as_raw_fd().to_string();
+            let seen = "premise: the leader's table lists a descriptor opened ahead of the split";
+            assert_eq!(in_leader(slot(&scratch.root).as_ref()), Ok(()), "{seen}");
+            let local = BuildScratch::new();
+            let apart = Err(std::io::ErrorKind::NotFound);
+            let own = "a root opened in the thread, listed in the leader's table";
+            assert_eq!(in_leader(slot(&local.root).as_ref()), apart, "{own}");
+            let child = local.anchored().join("state");
+            std::fs::create_dir(&child).unwrap();
+            let put = |dir: &Path| {
+                let own = "a state descriptor opened in the thread, listed in the leader's table";
+                assert_eq!(in_leader(dir.file_name().unwrap()), apart, "{own}");
+                put(&dir.join("local"), b"made")
+            };
+            local.with_state(put).unwrap().unwrap();
+            assert_eq!(listed(&child), ["local"], "the thread's own state child");
+            written("split")
+        })
+    };
+    let Some(split) = std::thread::scope(|scope| scope.spawn(unshared).join().unwrap()) else {
+        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+    };
+    let split = split.unwrap();
+    let number = split.file_name().and_then(|number| number.to_str());
+    let number: libc::c_int = number.unwrap().parse().unwrap();
+    // SAFETY: `fcntl` takes the descriptor, command, and `number` by value. On success, `F_DUPFD_CLOEXEC` allocates the lowest free descriptor at or above `number` in the leader's table.
+    let placed = unsafe { libc::fcntl(other.root.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number) };
+    assert!(placed >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `placed` is the open descriptor `fcntl` allocated, and `_leader` is the one owner of that descriptor.
+    let _leader = unsafe { std::fs::File::from_raw_fd(placed) };
+    let free = "premise: the split writer's number is free in the leader's table";
+    assert_eq!(placed, number, "{free}");
+    let leader = written("leader").unwrap();
+    assert_ne!(leader, split, "the leader's own descriptor");
+    assert_eq!(listed(&state), ["leader", "split"], "the state child");
+    drop(scratch);
+    let named = std::fs::metadata(format!("/proc/self/fd/{number}"));
+    let named = named.map(|meta| (meta.dev(), meta.ino())).ok();
+    let kept = "the leader's descriptor of the thread's number";
+    assert_eq!(named, Some((other.device, other.inode)), "{kept}");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(other.path()), nothing, "the leader's directory");
+}
+
+#[test]
+fn the_fixture_writers_on_the_anchored_path_reach_the_held_directory_and_leave_the_substitute_empty()
+ {
+    let (scratch, aside, other) = (Scratch::new(), Scratch::new(), Scratch::new());
+    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+    let moved = aside.path().join("moved");
+    let substituted = Substituted::new(&root, &moved, other.path());
+    std::fs::create_dir(held.join("state")).unwrap();
+    let write = |dir: &Path| {
+        Record::sample().write(dir);
+        state::publish(dir, state::OWNER, b"an owner file\n").unwrap();
+    };
+    write(&held);
+    scratch.with_state(write).unwrap();
+    let staging = moved.join(format!("{}.tmp", state::OWNER));
+    let staged = Rc::new(Cell::new(false));
+    let seen = staged.clone();
+    let observe =
+        move |step| seen.set(seen.get() || step == RecordStep::Rename && staging.is_file());
+    let failed = (RecordStep::Rename, Scripted::Errno(libc::EIO));
+    let (published, reached) = scripted(vec![failed], Box::new(observe), || {
+        state::publish(&held, state::OWNER, b"another owner file\n")
+    });
+    let scripted = reached.contains(&(failed.0, Some(failed.1)));
+    assert!(published.is_err() && scripted, "{reached:?}");
+    assert!(staged.get(), "the staging file of the held directory");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&root), nothing, "the substitute");
+    let mappings = super::binding::mappings_path(Path::new("")).into_os_string();
+    let mut written = vec![state::OWNER.into(), mappings];
+    written.sort();
+    assert_eq!(
+        listed(&moved.join("state")),
+        written,
+        "the held state directory"
+    );
+    written.push("state".into());
+    written.sort();
+    assert_eq!(listed(&moved), written, "the held directory");
+    let owner = state::read(&moved, state::OWNER).unwrap();
+    assert_eq!(
+        owner.as_deref(),
+        Some("an owner file\n"),
+        "the owner record"
+    );
+    drop(substituted);
+}
+
+#[test]
+fn a_build_scratch_whose_root_reads_as_a_mount_point_leaves_its_tree_and_names_the_root() {
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    put(&root.join("made"), b"made").unwrap();
+    let mut listed = Opens::with(&[&root], libc::IN_ACCESS);
+    let left = scratch.walked(Walk::new(scratch.device, &|_| Ok(true)));
+    assert_eq!(listed.taken(), 0, "the refused root, listed");
+    let mount = "a file system boundary, a mount point";
+    assert_eq!(left, [format!("{}: {mount}", root.display())]);
+    assert!(root.join("made").is_file(), "the file below the root");
+    let entries = std::fs::read_dir(&root).unwrap().count();
+    assert!(
+        entries == 1 && listed.taken() != 0,
+        "premise: the watch sees a listing"
+    );
+    drop(scratch);
+    assert!(absent(&root), "the fixture's name behind the drop");
+}
+
+#[test]
+fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_link_followed() {
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let aside = BuildScratch::new();
+    let made = |name: &str, mode: u32| {
+        let path = aside.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    };
+    let (empty, holding) = (made("empty", 0o700), made("holding", 0o700));
+    let masked = (0..6).map(|bit| 0o700 | 1 << bit);
+    let masked = masked.chain([0o750, 0o500, 0o600, 0o677]);
+    let masked: Vec<_> = (masked.map(|mode| (made(&format!("{mode:o}"), mode), mode))).collect();
+    let above = [
+        ("sticky", 0o1000),
+        ("set-group-ID", 0o2000),
+        ("set-user-ID", 0o4000),
+    ];
+    let above = above.map(|(name, bit)| {
+        let path = made(name, 0o700 | bit);
+        let kept = std::fs::metadata(&path).unwrap().mode() & 0o7000 == bit;
+        if !kept {
+            eprintln!("not run: the {name} row; this host clears the bit of a new directory");
+        }
+        kept.then_some(path)
+    });
+    put(&holding.join("entry"), b"kept").unwrap();
+    let link = aside.path().join("link");
+    std::os::unix::fs::symlink(&empty, &link).unwrap();
+    let mut rows = vec![
+        (&link, euid(), "Not a directory".to_owned()),
+        (
+            &empty,
+            euid().wrapping_add(1),
+            format!("owned by uid {}", euid()),
+        ),
+        (&holding, euid(), "holds \"entry\"".to_owned()),
+    ];
+    rows.extend(
+        masked
+            .iter()
+            .map(|(path, mode)| (path, euid(), format!("mode {mode:o}"))),
+    );
+    for (path, owner, why) in rows {
+        let refused = BuildScratch::held(path.clone(), real, owner).err();
+        let refused = refused.unwrap_or_default();
+        let named = refused.strip_prefix(&format!("{}: ", path.display()));
+        assert!(
+            named.is_some_and(|named| named.contains(&why)),
+            "{why}: {refused:?}"
+        );
+    }
+    let kept = holding.join("entry").is_file() && empty.is_dir();
+    let kept = kept && masked.iter().all(|(path, _)| path.is_dir());
+    assert!(kept && link.is_symlink(), "the refused entries");
+    for admitted in std::iter::once(&empty).chain(above.iter().flatten()) {
+        let held = BuildScratch::held(admitted.clone(), real, euid()).map(drop);
+        assert_eq!(held, Ok(()), "{admitted:?}");
+        assert!(absent(admitted), "the admitted directory behind its drop");
+    }
+}
+
+#[test]
+fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_and_reports_each() {
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    let (below, beyond) = (root.join("below"), root.join("beyond"));
+    for dir in [&below, &beyond] {
+        std::fs::create_dir(dir).unwrap();
+        put(&dir.join("kept"), b"kept").unwrap();
+    }
+    put(&root.join("made"), b"made").unwrap();
+    let kept = || std::fs::read_to_string(below.join("kept")).ok();
+    let device = scratch.device;
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let mut listed = Opens::with(&[&below, &beyond], libc::IN_ACCESS);
+    let mut left = scratch.walked(Walk::new(device ^ 1, real));
+    assert_eq!(listed.taken(), 0, "a directory on another device, listed");
+    left.sort();
+    let whole = "the file below the boundary";
+    assert!(kept().is_some() && beyond.join("kept").is_file(), "{whole}");
+    let other = device ^ 1;
+    let boundary = format!("a file system boundary, device {device} below device {other}");
+    let lines = [&below, &beyond].map(|dir| format!("{}: {boundary}", dir.display()));
+    assert_eq!(left, lines);
+    assert!(absent(&root.join("made")), "the file beside the boundary");
+    let held = BuildScratch::directory(&below).unwrap();
+    let inode = held.metadata().unwrap().ino();
+    let of_below = |dir: &std::fs::File| dir.metadata().map(|meta| meta.ino() == inode);
+    let unread = |dir: &std::fs::File| match of_below(dir)? {
+        true => Err(std::io::Error::other("scripted")),
+        false => Ok(false),
+    };
+    let mount = "a file system boundary, a mount point";
+    let rows: [(Mounted<'_>, &str); 2] = [
+        (&of_below, mount),
+        (&unread, "the mount state is unread: scripted"),
+    ];
+    let mut listed = Opens::with(&[&below], libc::IN_ACCESS);
+    for (mounted, why) in rows {
+        listed.taken();
+        let left = scratch.walked(Walk::new(device, mounted));
+        assert_eq!(listed.taken(), 0, "the refused directory, listed, {why}");
+        assert_eq!(kept().as_deref(), Some("kept"), "{whole}, {why}");
+        assert_eq!(left, [format!("{}: {why}", below.display())]);
+    }
+    listed.taken();
+    let entries = std::fs::read_dir(&below).unwrap().count();
+    assert!(
+        entries == 1 && listed.taken() != 0,
+        "premise: the watch sees a listing"
+    );
+    assert_eq!(BuildScratch::boundary(&held, device, real), Ok(()));
+    let mounted = BuildScratch::directory(Path::new("/proc")).unwrap();
+    let on = mounted.metadata().unwrap().dev();
+    let refused = BuildScratch::boundary(&mounted, on, real);
+    assert_eq!(refused, Err(mount.to_owned()));
+    drop((held, scratch));
+    assert!(absent(&root), "the fixture's name behind the drop");
+}
+
+#[test]
+fn a_build_scratch_refuses_the_directory_it_made_where_it_reads_as_a_mount_point_or_its_mount_state_is_unread()
+ {
+    let mount = |_: &std::fs::File| Ok(true);
+    let unread = |_: &std::fs::File| Err(std::io::Error::other("scripted"));
+    let rows: [(Mounted<'_>, &str); 2] = [
+        (&mount, "a file system boundary, a mount point"),
+        (&unread, "the mount state is unread: scripted"),
+    ];
+    let executable = std::env::current_exe().unwrap();
+    let beside = executable.parent().unwrap();
+    for (mounted, why) in rows {
+        let refused = BuildScratch::under(beside, "cell-store", mounted)
+            .err()
+            .unwrap();
+        let made = refused.strip_suffix(&format!(": {why}"));
+        let removed = |made: &str| made.contains("cell-store-") && absent(Path::new(made));
+        assert!(made.is_some_and(removed), "{refused}");
+    }
+    let admitted = BuildScratch::under(beside, "cell-store", &|_| Ok(false));
+    assert_eq!(admitted.map(|scratch| scratch.path().is_dir()), Ok(true));
+}
+
+#[test]
+fn a_build_scratch_s_cleanup_stops_at_its_entry_budget_and_leaves_a_directory_below_its_greatest_depth()
+ {
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    for dir in ["one", "two"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        for leaf in ["first", "second"] {
+            put(&root.join(dir).join(leaf), b"made").unwrap();
+        }
+    }
+    let budget = Walk {
+        entries: 5,
+        ..Walk::new(scratch.device, real)
+    };
+    let left = scratch.walked(budget);
+    let (emptied, stopped) = match absent(&root.join("one")) {
+        true => ("one", "two"),
+        false => ("two", "one"),
+    };
+    let stopped = root.join(stopped);
+    let whole = ["first", "second"].map(|leaf| stopped.join(leaf).is_file());
+    assert!(
+        absent(&root.join(emptied)) && whole == [true; 2],
+        "{left:?}"
+    );
+    let spent = "the cleanup's entry budget is spent";
+    assert_eq!(left, [format!("{}: {spent}", stopped.display())]);
+
+    let deeper = stopped.join("deep/deeper");
+    std::fs::create_dir(stopped.join("deep")).unwrap();
+    std::fs::create_dir(&deeper).unwrap();
+    put(&deeper.join("leaf"), b"made").unwrap();
+    let shallow = Walk {
+        levels: 2,
+        ..Walk::new(scratch.device, real)
+    };
+    let left = scratch.walked(shallow);
+    let beside = absent(&stopped.join("first")) && absent(&stopped.join("second"));
+    assert!(deeper.join("leaf").is_file() && beside, "{left:?}");
+    let depth = "below the cleanup's greatest depth";
+    assert_eq!(left, [format!("{}: {depth}", deeper.display())]);
+    drop(scratch);
+    assert!(absent(&root), "the fixture's name behind the drop");
+}
+
+/// The child runs this test alone, so the descriptor table the thread copies and the table `dup3` changes belong to this test's process.
+#[test]
+fn a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory",
+        std::time::Duration::from_secs(60),
+        dropped_on_a_thread_with_a_descriptor_table_of_its_own,
+    );
+}
+
+fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let other = BuildScratch::new();
+    put(&other.path().join("sentinel"), b"kept").unwrap();
+    let (number, numbered) = std::sync::mpsc::channel();
+    let (place, placed) = std::sync::mpsc::channel::<()>();
+    let unshared = move || {
+        let _quiet = super::binding::spawn_quiet();
+        let scratch = BuildScratch::new();
+        // SAFETY: `unshare(CLONE_FILES)` takes its flag by value. On success, `scratch.root` retains its descriptor in the calling thread's private table.
+        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+            return None;
+        }
+        number.send(scratch.root.as_raw_fd()).unwrap();
+        placed.recv().unwrap();
+        let root = scratch.path().to_owned();
+        put(&root.join("made"), b"made").unwrap();
+        drop(scratch);
+        Some(root)
+    };
+    let thread = std::thread::spawn(unshared);
+    let Ok(held) = numbered.recv() else {
+        assert_eq!(thread.join().unwrap(), None);
+        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+    };
+    // SAFETY: After `unshare`, the thread's `File` owns `held` in its private table. This function owns the leader's copy, which `dup3` replaces.
+    let leader = unsafe { libc::dup3(other.root.as_raw_fd(), held, libc::O_CLOEXEC) };
+    assert_eq!(leader, held);
+    // SAFETY: `dup3` returned `held`, an open descriptor of the leader's table, and `leader` is the one owner of that descriptor.
+    let leader = unsafe { std::fs::File::from_raw_fd(leader) };
+    let named = std::fs::metadata(format!("/proc/self/fd/{held}"));
+    let named = named.map(|meta| (meta.dev(), meta.ino())).ok();
+    let premise = "premise: the leader's descriptor of the thread's number";
+    assert_eq!(named, Some((other.device, other.inode)), "{premise}");
+    place.send(()).unwrap();
+    let root = thread.join().unwrap().unwrap();
+    let sentinel = std::fs::read_to_string(other.path().join("sentinel"));
+    assert_eq!(sentinel.ok().as_deref(), Some("kept"), "the leader's file");
+    assert!(absent(&root), "the thread's fixture behind the drop");
+    drop(leader);
+}
+
+#[test]
+fn the_build_scratch_s_lines_reach_their_stream_and_a_stream_that_refuses_them_stops_no_caller() {
+    let left = ["one".to_owned(), "two".to_owned()];
+    let mut written = Vec::new();
+    BuildScratch::told(&left, &mut written);
+    let lines = "the build scratch cleanup left one\nthe build scratch cleanup left two\n";
+    assert_eq!(String::from_utf8(written).ok().as_deref(), Some(lines));
+    let mut full = std::fs::OpenOptions::new();
+    let mut full = full.write(true).open("/dev/full").unwrap();
+    let refused = std::io::Write::write(&mut full, b"one").map_err(|error| error.kind());
+    let premise = "premise: the stream refuses a write";
+    assert_eq!(refused, Err(std::io::ErrorKind::StorageFull), "{premise}");
+    BuildScratch::told(&left, full);
 }
 
 #[test]
@@ -80,7 +929,7 @@ fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
 fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     let scratch = Scratch::new();
     let mappings = Record::sample();
-    mappings.write(scratch.path());
+    mappings.write(&scratch.anchored());
     let path = super::binding::mappings_path(scratch.path());
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let host = mappings.pair();
@@ -123,7 +972,7 @@ fn the_check_ahead_of_the_tenures_holds_the_mappings_file_to_the_admitted_bindin
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -158,7 +1007,7 @@ fn a_stop_mark_planted_behind_the_admission_refuses_the_tenure_under_its_lock_wi
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -240,7 +1089,7 @@ fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -257,7 +1106,7 @@ fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -339,6 +1188,11 @@ fn numbers(drawn: &VecDeque<Result<ServingAuthority, Refused>>) -> Vec<u64> {
                 .map_or(0, |authority| authority.session().get())
         })
         .collect()
+}
+
+fn refusals(drawn: &VecDeque<Result<ServingAuthority, Refused>>) -> Vec<Option<Refused>> {
+    let refusal = |drawn: &Result<ServingAuthority, Refused>| drawn.as_ref().err().cloned();
+    drawn.iter().map(refusal).collect()
 }
 
 /// The clock advances `now` by `STEP_US` on each successful reading. `left == Some(0)` makes the clock return `None` before advancing `now`.
@@ -497,18 +1351,47 @@ fn leftovers(dir: &Path) -> Vec<String> {
     left
 }
 
-/// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
+/// `stored` uses `scratch.path()` for the owner lock, the draw and the soak store. It writes the mappings and the owner file through `scratch.anchored()`.
 fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
-    stored_at(scratch.path())
+    stored_at(scratch.path(), &scratch.anchored())
 }
 
-fn stored_at(dir: &Path) -> (OwnerLock, Vec<u64>) {
-    Record::sample().write(dir);
+/// `stored_at` acquires the owner lock at `dir`, uses the soak store there, and writes mappings through `held`. The draw reads mappings through `dir`. If the paths resolve to different directories, `dir` must contain a mappings record when the draw runs. `stored_at` publishes the owner file through `held` after the draw succeeds.
+fn stored_at(dir: &Path, held: &Path) -> (OwnerLock, Vec<u64>) {
+    Record::sample().write(held);
     let mut lock = OwnerLock::acquire(dir).unwrap();
     let earlier = numbers(&taken_authorities(&mut lock, 3));
     assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
-    state::publish(dir, state::OWNER, b"an earlier owner file\n").unwrap();
+    state::publish(held, state::OWNER, b"an earlier owner file\n").unwrap();
     (lock, earlier)
+}
+
+/// `stored` locks the directory at the fixture's name and reads the mappings file beside that lock, so the substitute holds a mappings record before the call.
+#[test]
+fn a_stored_fixture_whose_name_holds_another_directory_writes_its_records_into_the_directory_it_holds()
+ {
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let mappings = super::binding::mappings_path(Path::new(""));
+    let held = scratch.anchored();
+    Record::sample().write(&other.anchored());
+    let planted = std::fs::File::open(other.anchored().join(&mappings)).unwrap();
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    let (lock, _) = stored(&scratch);
+    drop(lock);
+    let by_name = ["bind.lock", "mappings", "soak-store"];
+    assert_eq!(listed(&root), by_name, "the substitute behind `stored`");
+    state::installed(&root.join(&mappings), &planted).expect("the substitute's mappings file");
+    let mut written = vec![state::OWNER.into(), mappings.into_os_string()];
+    written.sort();
+    assert_eq!(listed(&held), written, "the held directory behind `stored`");
+    let owner = state::read(&held, state::OWNER).unwrap();
+    let text = Some("an earlier owner file\n");
+    assert_eq!(owner.as_deref(), text, "the owner record of `stored`");
+    substituted.restored().unwrap();
+    state::installed(&root, &scratch.root).expect("the held directory, back at its name");
+    state::installed(other.path(), &other.root).expect("the substitute, back at its own name");
 }
 
 /// A run draws twice, each time with no store standing, the metadata prefix and the owner file gone and no driver attached: directly behind a zeroing that ran to its end. Each draw starts the sessions of a fresh store, the load's and the restart's opens take sessions of the first draw, the refill's open takes one of the second, and the store that stands behind the run gives the session that follows the second draw's.
@@ -625,9 +1508,9 @@ fn no_mappings(dir: &Path) {
     std::fs::remove_file(super::binding::mappings_path(dir)).unwrap();
 }
 
-/// After the second zeroing, a draw refusal triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. A second refusal cuts the run by name before the refill opens.
+/// After the second zeroing, a refused draw triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. An unanswered draw cuts the run with `UNANSWERED` before the refill opens.
 #[test]
-fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
+fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_an_unanswered_one_cuts_the_run()
  {
     let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
@@ -638,6 +1521,11 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, unreadable_watermark));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        assert_eq!(ran.cut, Some(Cut::new(UNANSWERED)));
+        assert_eq!(leftovers(dir), ["soak-store"]);
+        return;
+    }
     assert_eq!(ran.cut, None);
     let expected = [
         behind_zero(2, &bench.draws[0].sessions),
@@ -653,7 +1541,7 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, no_mappings));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
-    let refused = Cut::new("the soak store refuses a session");
+    let refused = Cut::new(UNANSWERED);
     assert_eq!(ran.cut, Some(refused));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], ran.opens.len()), (&order[..], 2));
@@ -662,7 +1550,9 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+type Entries = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+fn entries(dir: &Path) -> Entries {
     let mut found = Vec::new();
     let names = std::fs::read_dir(dir).unwrap();
     let mut names: Vec<PathBuf> = names.map(|entry| entry.unwrap().path()).collect();
@@ -679,34 +1569,43 @@ fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     found
 }
 
-/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there. A second state directory keeps its store's identity and every byte.
+/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there: the refusing store's watermark does not read, so the sessions the second draw gives come from a store made behind the removal. They are given whether the fresh store reads its own identity or repeats the removed store's. A second state directory keeps its store's identity and every byte.
 #[test]
 fn a_refused_draw_retires_the_store_of_the_lock_s_directory_and_no_store_of_another() {
-    let (ours, other) = (BuildScratch::new(), BuildScratch::new());
-    let (_held, _) = stored(&other);
-    let store = other.path().join("soak-store");
-    let standing = || {
-        let root = std::fs::File::open(&store).ok();
-        let born = root.map(|root| identity(&root).unwrap().1);
-        (born, entries(other.path()))
-    };
-    let before = standing();
-    Record::sample().write(ours.path());
-    let mut lock = OwnerLock::acquire(ours.path()).unwrap();
-    unreadable_watermark(ours.path());
-    let live = ours.path().join("soak-store");
-    let refusing = identity_of(&live);
-    let mut sessions = Sessions::new(&mut lock);
-    let drawn = sessions.draw(1);
-    assert_eq!(standing(), before, "the other directory's store");
-    assert_eq!(drawn, Ok(()));
-    let taken = numbers(&sessions.take());
-    assert!(
-        taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
-        "{taken:?}"
-    );
-    assert_ne!(identity_of(&live), refusing);
-    assert_eq!(leftovers(ours.path()), ["soak-store"]);
+    for repeats in [false, true] {
+        let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+        let (_held, _) = stored(&other);
+        let store = other.path().join("soak-store");
+        let standing = || {
+            let root = std::fs::File::open(&store).ok();
+            let born = root.map(|root| identity(&root).unwrap().1);
+            (born, entries(other.path()))
+        };
+        let before = standing();
+        Record::sample().write(&ours.anchored());
+        let mut lock = OwnerLock::acquire(ours.path()).unwrap();
+        unreadable_watermark(ours.path());
+        let refusing = identity_of(&ours.path().join("soak-store"));
+        let mut sessions = Sessions::new(&mut lock);
+        let repeating = repeats.then(|| Repeating::of(&refusing));
+        let drawn = sessions.draw(1);
+        let taken = numbers(&sessions.take());
+        drop(repeating);
+        assert_eq!(standing(), before, "the other directory's store: {repeats}");
+        if include_str!("binding.rs") == include_str!("binding_start.rs") {
+            assert_eq!(drawn, Err(Cut::new(UNANSWERED)), "{repeats}");
+            assert!(taken.is_empty(), "{repeats}: {taken:?}");
+            let stands = identity_of(&ours.path().join("soak-store"));
+            assert_eq!(stands, refusing, "{repeats}");
+            continue;
+        }
+        assert_eq!(drawn, Ok(()), "{repeats}");
+        assert!(
+            taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
+            "{repeats}: {taken:?}"
+        );
+        assert_eq!(leftovers(ours.path()), ["soak-store"], "{repeats}");
+    }
 }
 
 /// For a mismatched, missing, relative, or final-symlink state path, `five_phases` returns the same `Cut` as `admits` before the first open, stretch, draw, or zeroing. The media prefix and both state directories stay unchanged. When an ancestor symlink leads to the lock's directory, `admits` returns its canonical path.
@@ -801,8 +1700,10 @@ fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_
         let alias = links.path().join("alias");
         std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
         let given = alias.join("state");
-        let (_held, _) = stored_at(&elsewhere);
-        let (mut lock, earlier) = stored_at(&given);
+        let stored = other.with_state(|held| stored_at(&elsewhere, held));
+        let (_held, _) = stored.unwrap();
+        let stored = ours.with_state(|held| stored_at(&given, held));
+        let (mut lock, earlier) = stored.unwrap();
         let standing = || {
             let root = std::fs::File::open(elsewhere.join("soak-store")).ok();
             let born = root.map(|root| identity(&root).unwrap().1);
@@ -867,7 +1768,7 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     std::os::unix::fs::symlink(scratch.path(), &alias).unwrap();
     let given = alias.join("state");
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
@@ -1020,7 +1921,7 @@ fn settled_and_recovered_under(
 struct Batched {
     batch: usize,
     position: usize,
-    drawn: Option<super::binding::Draw>,
+    drawn: Option<super::device::Queued>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1030,15 +1931,19 @@ enum Second {
     Refused,
 }
 
-/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
+/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement gives the first sessions of a store, whether it reads its own identity or repeats the removed store's. It retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
 #[test]
 fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_later_step_installs_it()
  {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     assert_eq!(retirement_steps(), RETIREMENT);
     let seconds = [Second::Eager, Second::Deferred, Second::Refused];
-    for (second, refused) in seconds
+    for ((second, refused), repeats) in seconds
         .into_iter()
         .flat_map(|second| (0..3).map(move |at| (second, at)))
+        .flat_map(|row| [false, true].map(|repeats| (row, repeats)))
     {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -1078,8 +1983,9 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
             }
         };
         let observe = Box::new(move |step| noted.borrow_mut().push(step));
+        let repeating = repeats.then(|| Repeating::of(&refusing));
         let (drawn, _) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
-        let case = format!("{second:?}, the first batch's refusal at {refused}");
+        let case = format!("{second:?}, the first batch's refusal at {refused}, {repeats}");
         assert_eq!(calls, 2, "{case}");
         let at_redraw = (Vec::<String>::new(), RETIREMENT.to_vec());
         assert_eq!(found, Some(at_redraw), "{case}");
@@ -1089,6 +1995,7 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
             assert_eq!(recover_store(dir), Ok(()));
             assert_eq!(leftovers(dir), Vec::<String>::new());
             let fresh = numbers(&taken_authorities(&mut lock, 1));
+            drop(repeating);
             assert_eq!(
                 (fresh, leftovers(dir)),
                 (vec![earlier[0]], vec!["soak-store".to_owned()])
@@ -1108,15 +2015,15 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
         assert_eq!(places, of_the_second, "{case}");
         let mut taken = VecDeque::new();
         for drawn in drawn.into_iter().filter_map(|drawn| drawn.drawn) {
-            taken.push_back(Ok(drawn.take(&lock.0).unwrap().authority));
+            taken.push_back(Ok(drawn.take(&lock).unwrap().authority));
         }
         if second == Second::Deferred {
             assert_eq!(leftovers(dir), Vec::<String>::new());
             taken = taken_authorities(&mut lock, 2);
         }
+        drop(repeating);
         assert_eq!(numbers(&taken), &earlier[..2], "{case}");
         let created = identity_of(&dir.join("soak-store"));
-        assert_ne!(created, refusing, "{case}");
         let cold = opened_under(&mut rig, dir, taken);
         assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{case}");
         settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, false), earlier[0]);
@@ -1172,16 +2079,13 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
         let mut rig = Sim::new(&arena, shape().bytes);
         let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
         let failed = (RETIREMENT[place], Scripted::Errno(libc::EIO));
-        let passed = |step: &&RecordStep| **step == failed.0;
-        let passed = RETIREMENT[..place].iter().filter(passed).count();
-        let mut script = vec![(failed.0, Scripted::Pass); passed];
-        script.push(failed);
+        let script = cut_script(place);
         let mut calls = 0;
         let draw = || {
             calls += 1;
             let drawn = |refused: &bool| {
                 if *refused {
-                    Err(Refused::new("store"))
+                    Err(Refused::store(RECORDS_REFUSED))
                 } else {
                     Ok(())
                 }
@@ -1229,20 +2133,660 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
     }
 }
 
+/// `cut_script` fails the step at `place` of `RETIREMENT` with `EIO` and passes each earlier occurrence of that step's kind. Steps of every other kind make their calls unscripted.
+fn cut_script(place: usize) -> Vec<(RecordStep, Scripted)> {
+    let failed = RETIREMENT[place];
+    let ahead = RETIREMENT[..place].iter();
+    let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
+    script.push((failed, Scripted::Errno(libc::EIO)));
+    script
+}
+
+/// `cut_removal` removes the live store in `dir` under [`cut_script`] of `place` and holds the removal's trace to the steps of `RETIREMENT` through `place`, the last of them failed by the script.
+fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
+    let (removed, reached) = scripted(cut_script(place), Box::new(|_| {}), || remove_store(dir));
+    let (steps, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
+    assert_eq!(steps, RETIREMENT[..=place], "the removal's steps");
+    let failed = Some(Scripted::Errno(libc::EIO));
+    assert_eq!(outcomes.last(), Some(&failed), "the removal's cut");
+    removed
+}
+
+/// A `Repeating` puts back the line that stood when it was made: the outer guard's line behind a guard that a panic unwinds, and each directory's own identity behind the outer guard.
 #[test]
-fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
+fn a_repeating_guard_puts_back_the_line_that_stood_before_it_on_return_and_on_unwind() {
+    let scratch = BuildScratch::new();
+    let own = identity_of(scratch.path());
+    let outer = Repeating::of("1 2\n");
+    assert_eq!(identity_of(scratch.path()), "1 2\n");
+    let unwound = std::panic::catch_unwind(|| {
+        let _inner = Repeating::of("3 4\n");
+        assert_eq!(identity_of(scratch.path()), "3 4\n");
+        panic!("the guarded call panics");
+    });
+    assert!(unwound.is_err());
+    assert_eq!(identity_of(scratch.path()), "1 2\n", "behind the unwind");
+    let spawned = std::thread::scope(|scope| {
+        let read = scope.spawn(|| identity_of(scratch.path()));
+        read.join().unwrap()
+    });
+    assert_eq!(spawned, own, "a thread the guarded call spawns");
+    drop(outer);
+    assert_eq!(identity_of(scratch.path()), own, "behind the outer guard");
+}
+
+/// A removal that ends between the staging directory's removal and the marker's unlink leaves a marker that names no directory. The next draw makes a store, which here repeats the removed store's identity. The draw removes the marker ahead of the store's making, so it gives both sessions of the new store and the store stays drawable. With the marker put back beside the new store, a draw is refused as `store` while the identity repeats and is given once the store reads its own: the removed directory is held open, so the new one has another inode number.
+#[test]
+fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_removed_store_s_identity()
  {
-    let sync = RecordStep::DirectorySync;
-    for fails in [false, true] {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for place in [SYNC_BEHIND_REMOVAL, MARKER_UNLINK] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let removed = identity_of(&live);
+        let held = std::fs::File::open(&live).unwrap();
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, place), Err(cut), "{place}");
+        assert_eq!(leftovers(dir), [RETIRING], "{place}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker.as_deref(),
+            Some(removed.as_str()),
+            "premise: the marker names the removed store"
+        );
+
+        let repeating = Repeating::of(&removed);
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{place}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{place}");
+        let next = numbers(&taken_authorities(&mut lock, 1));
+        assert!(next[0] > earlier[1], "{place}: {next:?}");
+
+        let mut refusal = || authorities(&mut lock, 1).pop_front().unwrap().err();
+        state::publish(dir, RETIRING, removed.as_bytes()).unwrap();
+        assert_eq!(
+            refusal(),
+            Some(Refused::store(MARKED)),
+            "premise: a draw reads the new store as the one the marker names: {place}"
+        );
+        drop(repeating);
+        assert_eq!(
+            refusal(),
+            None,
+            "premise: the new store's own identity differs from the held one's: {place}"
+        );
+        state::remove(dir, RETIRING).unwrap();
+        drop(held);
+        assert_eq!(remove_store(dir), Ok(()), "{place}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{place}");
+    }
+}
+
+/// A marker that names the directory at the staging name or at the kept name records a removal that a later step finishes, so a draw that makes a store beside that directory leaves the marker as it reads. The store staged by a cut removal is then removed with its marker, and a recovery retires the kept store the marker names and leaves the store the draw made.
+#[test]
+fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_store() {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for kept in [false, true] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
         let (mut lock, earlier) = stored(&scratch);
         let marked = identity_of(&live);
-        let mixed = || VecDeque::from([Ok(()), Err(Refused::new("store"))]);
-        let ahead = RETIREMENT[..SYNC_BEHIND_MARKER].iter();
-        let mut script = vec![(sync, Scripted::Pass); ahead.filter(|step| **step == sync).count()];
-        script.push((sync, Scripted::Errno(libc::EIO)));
+        let cut = Cut::new("soak-store InputOutputError");
+        let aside = if kept {
+            assert_eq!(keep_store(dir), Ok(()));
+            let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            let settled = || settle_store(dir, true);
+            let (settled, _) = scripted(vec![sync], Box::new(|_| {}), settled);
+            assert_eq!(settled, Err(cut));
+            vec![KEEPING, KEPT, RETIRING]
+        } else {
+            assert_eq!(cut_removal(dir, SYNC_BEHIND_STAGING), Err(cut));
+            vec!["soak-store.removed", RETIRING]
+        };
+        assert_eq!(leftovers(dir), aside, "{kept}");
+        let marker = || state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker().as_deref(),
+            Some(marked.as_str()),
+            "premise: the marker names the store set aside: {kept}"
+        );
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{kept}");
+        let created = identity_of(&live);
+        assert_ne!(created, marked, "{kept}");
+        assert_eq!(marker().as_deref(), Some(marked.as_str()), "{kept}");
+        let beside: Vec<&str> = std::iter::once("soak-store").chain(aside).collect();
+        assert_eq!(leftovers(dir), beside, "{kept}");
+
+        if kept {
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(leftovers(dir), ["soak-store"]);
+            assert_eq!(identity_of(&live), created);
+        }
+        assert_eq!(remove_store(dir), Ok(()), "{kept}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{kept}");
+    }
+}
+
+/// A draw compares the marker with the identity of the directory at the kept and at the staging name, so a directory there that the marker does not name keeps no marker. Beside a kept store, or a directory at the staging name, that stood while the removed store stood, a marker left by that store's cut removal names no directory: the draw removes it, gives the first sessions of a new store, and leaves the other directory, its records and the keep marker as they stood.
+#[test]
+fn a_draw_removes_a_marker_that_names_no_directory_beside_a_kept_or_a_staged_directory_it_does_not_name()
+ {
+    for side in [KEPT, "soak-store.removed"] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let aside = dir.join("held-aside");
+        if side == KEPT {
+            assert_eq!(keep_store(dir), Ok(()));
+            assert_eq!(numbers(&taken_authorities(&mut lock, 1)), [earlier[0]]);
+        } else {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&aside)
+                .unwrap();
+        }
+        let removed = identity_of(&dir.join("soak-store"));
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut), "{side}");
+        if side != KEPT {
+            std::fs::rename(&aside, dir.join(side)).unwrap();
+        }
+        let beside = || {
+            let keeping = state::read(dir, KEEPING).unwrap();
+            (
+                identity_of(&dir.join(side)),
+                entries(&dir.join(side)),
+                keeping,
+            )
+        };
+        let stands = beside();
+        assert_ne!(
+            stands.0, removed,
+            "premise: the marker names another: {side}"
+        );
+        assert_eq!(
+            state::read(dir, RETIRING).unwrap(),
+            Some(removed),
+            "premise: the marker names the removed store: {side}"
+        );
+        assert!(!dir.join("soak-store").exists(), "{side}");
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{side}");
+        assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{side}");
+        assert_eq!(beside(), stands, "{side}");
+        let mut left = vec!["soak-store", side];
+        left.extend((side == KEPT).then_some(KEEPING));
+        left.sort_unstable();
+        assert_eq!(leftovers(dir), left, "{side}");
+    }
+}
+
+/// A draw with no live store reads the entries at the kept and the staging name before it reads the marker as naming either. Beside a kept store the marker names, an entry at the staging name that is no directory refuses the draw as `store`, and the marker, both entries and the absent live name stay.
+#[test]
+fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name_holds_no_directory()
+ {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, _) = stored(&scratch);
+    let marked = identity_of(&dir.join("soak-store"));
+    assert_eq!(keep_store(dir), Ok(()));
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (settled, _) = scripted(vec![sync], Box::new(|_| {}), || settle_store(dir, true));
+    assert_eq!(settled, Err(Cut::new("soak-store InputOutputError")));
+    assert_eq!(leftovers(dir), [KEEPING, KEPT, RETIRING]);
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap(),
+        Some(marked),
+        "premise: the marker names the kept store"
+    );
+    put(&dir.join("soak-store.removed"), b"no directory\n").unwrap();
+    let stands = entries(dir);
+
+    let read = condemned_at_draw(dir);
+    let no_directory = Cut::new("the removed soak-store is no directory");
+    assert_eq!(read, Err(no_directory));
+    let refused = Some(Refused::new("store"));
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(refusals(&taken), [refused.clone(), refused]);
+    assert_eq!(entries(dir), stands, "a refused draw wrote the directory");
+}
+
+/// A draw removes a marker that names no directory by a sync of the state directory, the marker's unlink and a second sync. The first sync runs ahead of the unlink, so a crash between the two leaves no staging directory without its marker; a step that fails ahead of the unlink leaves the marker, and one that fails behind it leaves none. A draw that any of the five steps fails is refused as `store` and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
+#[test]
+fn a_draw_whose_removal_of_a_marker_that_names_no_directory_fails_is_refused_and_makes_no_store() {
+    use RecordStep::{DirectoryOpen, DirectorySync, Unlink};
+    let eio = Scripted::Errno(libc::EIO);
+    let pass = Scripted::Pass;
+    type Row<'r> = (
+        &'r [(RecordStep, Scripted)],
+        &'r [RecordStep],
+        &'r [&'r str],
+    );
+    let rows: [Row<'_>; 5] = [
+        (&[(DirectoryOpen, eio)], &[DirectoryOpen], &[RETIRING]),
+        (
+            &[(DirectorySync, eio)],
+            &[DirectoryOpen, DirectorySync],
+            &[RETIRING],
+        ),
+        (
+            &[(Unlink, eio)],
+            &[DirectoryOpen, DirectorySync, Unlink],
+            &[RETIRING],
+        ),
+        (
+            &[(DirectoryOpen, pass), (DirectoryOpen, eio)],
+            &[DirectoryOpen, DirectorySync, Unlink, DirectoryOpen],
+            &[],
+        ),
+        (
+            &[(DirectorySync, pass), (DirectorySync, eio)],
+            &[
+                DirectoryOpen,
+                DirectorySync,
+                Unlink,
+                DirectoryOpen,
+                DirectorySync,
+            ],
+            &[],
+        ),
+    ];
+    for ((script, steps, left), place) in rows
+        .into_iter()
+        .flat_map(|row| [SYNC_BEHIND_REMOVAL, MARKER_UNLINK].map(|place| (row, place)))
+    {
+        let case = format!("{script:?} behind a removal cut at {place}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, place), Err(cut), "{case}");
+        assert_eq!(leftovers(dir), [RETIRING], "{case}");
+
+        let draw = || taken_authorities(&mut lock, 2);
+        let (taken, reached) = scripted(script.to_vec(), Box::new(|_| {}), draw);
+        let (reached, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
+        assert_eq!(reached, steps, "{case}");
+        let landed: Vec<Scripted> = outcomes.into_iter().flatten().collect();
+        let scripted: Vec<Scripted> = script.iter().map(|(_, outcome)| *outcome).collect();
+        assert_eq!(landed, scripted, "{case}");
+        let refused = Some(Refused::new("store"));
+        assert_eq!(refusals(&taken), [refused.clone(), refused], "{case}");
+        assert_eq!(leftovers(dir), left, "{case}");
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{case}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{case}");
+    }
+}
+
+/// A draw removes a marker that names no directory from a private directory of its user alone. With the state directory's mode widened behind the lock's acquisition, the draw is refused as `store` ahead of the marker's removal, and the marker stands with no store made. With the mode back at 0700 the next draw removes the marker and gives the sessions of a new store.
+#[test]
+fn a_draw_in_a_state_directory_that_is_no_private_directory_leaves_a_marker_that_names_no_directory()
+ {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
+    let marker = state::read(dir, RETIRING).unwrap();
+    assert!(marker.is_some(), "premise: the marker stands");
+    let mode = |mode| std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+
+    mode(0o750);
+    let widened = Cut::new("the state directory is no private directory");
+    assert_eq!(condemned_at_draw(dir), Err(widened));
+    let (taken, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
+        taken_authorities(&mut lock, 2)
+    });
+    mode(0o700);
+    let refused = Some(Refused::new("store"));
+    assert_eq!(refusals(&taken), [refused.clone(), refused]);
+    assert_eq!(reached, [], "a refused draw reached a record step");
+    assert_eq!(state::read(dir, RETIRING).unwrap(), marker);
+    assert_eq!(leftovers(dir), [RETIRING]);
+
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(numbers(&taken), &earlier[..2]);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
+/// A draw reads the retirement marker, and removes one that names no directory, in the directory its lock holds. Another directory that takes the lock's state path keeps its own marker and receives no store, whether it takes the path ahead of the draw or between the draw's read of the names and the marker's unlink. The marker of the held directory is removed, and with the path back at that directory the next draw gives the sessions of a new store.
+#[test]
+fn a_draw_removes_the_marker_of_the_directory_its_lock_holds_and_none_of_a_directory_at_the_lock_s_path()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for inside in [false, true] {
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
+        let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+        let (mut lock, earlier) = stored(&scratch);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(&root, MARKER_UNLINK), Err(cut), "{inside}");
+        assert_eq!(leftovers(&root), [RETIRING], "{inside}");
+        state::publish(other.path(), RETIRING, b"7 11\n").unwrap();
+        let substitute = entries(other.path());
+        let names = (root.clone(), moved.clone(), other.path().to_owned());
+        let substituted = move || {
+            state::aside(&names.0, &names.1).unwrap();
+            state::aside(&names.2, &names.0).unwrap();
+        };
+        let mut pending = Some(substituted);
+        if !inside {
+            pending.take().unwrap()();
+        }
+        let at_first_step = move |_| {
+            if let Some(substituted) = pending.take() {
+                substituted();
+            }
+        };
+        let draw = || taken_authorities(&mut lock, 2);
+        let (taken, reached) = scripted(Vec::new(), Box::new(at_first_step), draw);
+        let refused = Some(Refused::new("store"));
+        assert_eq!(refusals(&taken), [refused.clone(), refused], "{inside}");
+        let removal = [
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+            RecordStep::Unlink,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+        ];
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(reached, removal, "the held marker's removal: {inside}");
+        let renamed: Vec<_> = (substitute.iter())
+            .map(|(path, bytes)| (root.join(path.file_name().unwrap()), bytes.clone()))
+            .collect();
+        assert_eq!(entries(&root), renamed, "the substitute: {inside}");
+        assert_eq!(leftovers(&moved), Vec::<String>::new(), "{inside}");
+
+        state::aside(&root, other.path()).unwrap();
+        state::aside(&moved, &root).unwrap();
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{inside}");
+        assert_eq!(leftovers(&root), ["soak-store"], "{inside}");
+    }
+}
+
+/// The identity of the live store in `dir` and every entry of `dir` by its path under it, with each file's bytes.
+fn standing(dir: &Path) -> (String, Entries) {
+    let found = entries(dir).into_iter();
+    let found = found.map(|(path, bytes)| (path.strip_prefix(dir).unwrap().to_owned(), bytes));
+    (identity_of(&dir.join("soak-store")), found.collect())
+}
+
+/// `Sessions::draw` holds the lock's state path to the directory the lock holds ahead of its first draw. With another directory at the path, whose marker names its live store, the draw is cut ahead of its first draw, and that directory keeps its store, its marker and every byte.
+#[test]
+fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let (mut lock, _) = stored(&scratch);
+    let (_held, _) = stored(&other);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(other.path(), SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(other.path()), ["soak-store", RETIRING]);
+    let (ours, theirs) = (standing(&root), standing(other.path()));
+
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    let another = "the state directory's path names another directory than the locked one";
+    assert_eq!(drawn, Err(Cut::new(another)));
+    assert!(sessions.take().is_empty(), "a cut draw left a session");
+    assert_eq!(standing(&root), theirs, "the directory at the lock's path");
+    assert_eq!(standing(&moved), ours, "the directory the lock holds");
+    substituted.restored().unwrap();
+}
+
+/// The removal behind a refused draw stays in the directory the lock holds. Another directory, whose marker names its live store, takes the lock's path at the removal's first record step, the start of its marker's publish, behind the draw's read of that path and the removal's admission of the store. The refused store leaves the held directory, and the directory at the path keeps its store, its marker and every byte. The second draw's opener refuses a path that names another directory, so the draw is cut with that refusal.
+#[test]
+fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the_lock_s_path_behind_its_read()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    Record::sample().write(&scratch.anchored());
+    let mut lock = OwnerLock::acquire(&root).unwrap();
+    unreadable_watermark(&root);
+    let (_held, _) = stored(&other);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(other.path(), SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(other.path()), ["soak-store", RETIRING]);
+    let theirs = standing(other.path());
+    let names = (root.clone(), moved.clone(), other.path().to_owned());
+    let mut pending = Some(move || {
+        state::aside(&names.0, &names.1).unwrap();
+        state::aside(&names.2, &names.0).unwrap();
+    });
+    let at_the_marker = move |step| {
+        if step == RETIREMENT[0]
+            && let Some(substituted) = pending.take()
+        {
+            substituted();
+        }
+    };
+
+    let mut sessions = Sessions::new(&mut lock);
+    let draw = || sessions.draw(1);
+    let (drawn, reached) = scripted(Vec::new(), Box::new(at_the_marker), draw);
+    let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+    assert!(
+        reached.ends_with(&RETIREMENT),
+        "the refused store's removal ran whole: {reached:?}"
+    );
+    assert_eq!(drawn, Err(Cut::new(super::owner::STATE_REFUSED)));
+    assert_eq!(standing(&root), theirs, "the directory at the lock's path");
+    assert_eq!(leftovers(&moved), Vec::<String>::new());
+
+    state::aside(&root, other.path()).unwrap();
+    state::aside(&moved, &root).unwrap();
+}
+
+/// `drawn_behind_zero` holds a named state directory to the owner's rule on the entry itself. A link at the path to a private directory of this user is refused behind the first refused draw, with no second draw, and the directory behind the link keeps its store and every byte.
+#[test]
+fn a_refused_draw_removes_no_store_through_a_link_at_the_state_directory_s_path() {
+    let (scratch, aside) = (BuildScratch::new(), BuildScratch::new());
+    let (_lock, _) = stored(&scratch);
+    let link = aside.path().join("linked");
+    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    let stands = standing(scratch.path());
+    let mut calls = 0;
+    let refused = || {
+        calls += 1;
+        VecDeque::from([Err::<(), _>(Refused::store(RECORDS_REFUSED))])
+    };
+    let drawn = drawn_behind_zero(&link, refused);
+    std::fs::remove_file(&link).unwrap();
+    let no_directory = Cut::new("the state directory is no private directory");
+    assert_eq!(drawn, Err(no_directory));
+    assert_eq!(calls, 1, "a refused removal was followed by a draw");
+    assert_eq!(standing(scratch.path()), stands);
+}
+
+/// `Sessions::draw` reads the entry at the lock's state path itself. With the locked directory moved aside and a link to it at the path, the store's opener refuses the path, and a refused draw would send the removal to the held directory's store. The draw is cut ahead of its first draw, and the store keeps its identity and every byte.
+#[test]
+fn a_sessions_draw_under_a_lock_whose_path_holds_a_link_to_the_locked_directory_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let (mut lock, _) = stored(&scratch);
+    let stands = standing(&root);
+    state::aside(&root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &root).unwrap();
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    let queued = sessions.take().len();
+    std::fs::remove_file(&root).unwrap();
+    state::aside(&moved, &root).unwrap();
+    let another = "the state directory's path names another directory than the locked one";
+    assert_eq!(drawn, Err(Cut::new(another)));
+    assert_eq!(queued, 0, "a cut draw left a session");
+    assert_eq!(standing(&root), stands);
+}
+
+/// A draw by the state directory's own path removes a leftover marker behind the owner's rule on the entry itself. Through a link at the path to a private directory that holds a marker and no store, the read is refused ahead of the marker's sync and unlink, and the marker keeps its bytes.
+#[test]
+fn a_named_draw_removes_no_marker_through_a_link_at_the_state_directory_s_path() {
+    let (scratch, aside) = (BuildScratch::new(), BuildScratch::new());
+    state::publish(scratch.path(), RETIRING, b"7 11\n").unwrap();
+    let link = aside.path().join("linked");
+    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    let read = || super::owner::condemned_at_named_draw(&link);
+    let (read, reached) = scripted(Vec::new(), Box::new(|_| {}), read);
+    std::fs::remove_file(&link).unwrap();
+    let no_directory = Cut::new("the state directory is no private directory");
+    assert_eq!(read, Err(no_directory));
+    assert_eq!(reached, [], "a refused read reached a record step");
+    let marker = state::read(scratch.path(), RETIRING).unwrap();
+    assert_eq!(marker.as_deref(), Some("7 11\n"));
+    assert_eq!(
+        super::owner::condemned_at_named_draw(scratch.path()),
+        Ok(false)
+    );
+    assert_eq!(leftovers(scratch.path()), Vec::<String>::new());
+}
+
+/// The store's opener refuses a state directory that fails its rule, and `Sessions::draw` returns that refusal as a `Cut` ahead of the removal behind a refused draw. With an ancestor of the state directory made writable by every user behind the lock's acquisition, the path still names the locked directory and the directory is private, so the removal would pass its own checks. The draw is cut, reaches no record step, and the healthy store keeps its identity and every byte. With the ancestor's mode back, the next draw gives the same store's next sessions.
+#[test]
+fn a_draw_whose_state_directory_the_store_s_opener_refuses_is_cut_and_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (mut lock, earlier) = stored(&scratch);
+    let stands = standing(scratch.path());
+    let mode = |mode| {
+        std::fs::set_permissions(aside.path(), PermissionsExt::from_mode(mode)).unwrap();
+    };
+    let mut sessions = Sessions::new(&mut lock);
+    mode(0o777);
+    let draw = || sessions.draw(1);
+    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+    mode(0o700);
+    let queued = sessions.take().len();
+    assert_eq!(drawn, Err(Cut::new(super::owner::STATE_REFUSED)));
+    assert_eq!(reached, [], "a cut draw reached a record step");
+    assert_eq!(queued, 0, "a cut draw left a session");
+    assert_eq!(standing(scratch.path()), stands);
+
+    assert_eq!(sessions.draw(1), Ok(()));
+    let taken = numbers(&sessions.take());
+    assert!(
+        taken.len() == 2 && earlier[2] < taken[0] && taken[0] < taken[1],
+        "{taken:?} behind {earlier:?}"
+    );
+}
+
+/// `redrawn` names the state directory's refusal in either draw. In the first draw it returns ahead of the reset; in the second draw, behind a reset that a plain store refusal earned, it returns the same reason in place of the plain store's.
+#[test]
+fn a_redraw_names_a_state_directory_refusal_of_its_first_and_of_its_second_draw() {
+    let plain = || Err::<(), _>(Refused::store(RECORDS_REFUSED));
+    let state = || {
+        let mut refused = Refused::new("store");
+        refused.reason = Some(super::owner::STATE_REFUSED.to_owned());
+        Err::<(), _>(refused)
+    };
+    type Batch = fn() -> Result<(), Refused>;
+    let rows: [(Batch, Batch, usize, usize, &str); 3] = [
+        (state, plain, 1, 0, super::owner::STATE_REFUSED),
+        (plain, state, 2, 1, super::owner::STATE_REFUSED),
+        (plain, plain, 2, 1, "the soak store refuses a session"),
+    ];
+    for (first, second, draws, resets, why) in rows {
+        let (mut drawn, mut reset) = (0, 0);
+        let draw = || {
+            drawn += 1;
+            let batch = if drawn == 1 { first } else { second };
+            VecDeque::from([Ok(()), batch()])
+        };
+        let redrawn = super::owner::redrawn(draw, || {
+            reset += 1;
+            Ok(())
+        });
+        assert_eq!(redrawn, Err(why.to_owned()));
+        assert_eq!((drawn, reset), (draws, resets), "{why}");
+    }
+}
+
+/// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
+#[test]
+fn a_draw_of_no_session_leaves_a_marker_that_names_no_directory_and_reaches_no_record_step() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
+    assert_eq!(leftovers(dir), [RETIRING]);
+    let stands = entries(dir);
+
+    let draws = || {
+        let drawn = authorities(&mut lock, 0).len();
+        let taken = taken_authorities(&mut lock, 0).len();
+        let mut sessions = Sessions::new(&mut lock);
+        sessions.drawn.push_back(Err(Refused::new("store")));
+        let cleared = sessions.draw(0);
+        (drawn, taken, cleared, sessions.drawn.len())
+    };
+    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draws);
+    assert_eq!(drawn, (0, 0, Ok(()), 0));
+    assert_eq!(reached, [], "a draw of no session reached a record step");
+    assert_eq!(entries(dir), stands);
+
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(numbers(&taken), &earlier[..2]);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
+/// A removal that finds a marker with no store behind it at any name removes the marker as a draw does: behind a sync of the state directory. Where that sync fails the removal is cut with the marker in place, and the next removal ends with no entry of the store.
+#[test]
+fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (_lock, _) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, SYNC_BEHIND_REMOVAL), Err(cut.clone()));
+    assert_eq!(leftovers(dir), [RETIRING]);
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (removed, reached) = scripted(vec![sync], Box::new(|_| {}), || remove_store(dir));
+    assert_eq!(removed, Err(cut));
+    let ahead = [(RecordStep::DirectoryOpen, None), (sync.0, Some(sync.1))];
+    assert_eq!(reached, ahead);
+    assert_eq!(leftovers(dir), [RETIRING]);
+    assert_eq!(remove_store(dir), Ok(()));
+    assert_eq!(leftovers(dir), Vec::<String>::new());
+}
+
+/// A store whose removal ended behind its marker gives no session, and no draw or recovery writes its directory. A draw behind a zeroing finishes the removal and gives the first sessions of a fresh store, whether that store reads its own identity or repeats the removed store's. Where that draw's removal is cut behind the store's rename, the marked store stands at the staging name beside the store the next draw makes, and the two differ in identity.
+#[test]
+fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
+ {
+    let sync = RecordStep::DirectorySync;
+    for (fails, repeats) in [(false, false), (false, true), (true, false)] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let marked = identity_of(&live);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        let script = cut_script(SYNC_BEHIND_MARKER);
         let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
         assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
         assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
@@ -1256,7 +2800,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         let standing = || (identity_of(&live), entries(dir));
         let stands = standing();
         for draw in authorities(&mut lock, 2) {
-            assert_eq!(draw.err(), Some(Refused::new("store")), "{fails}");
+            assert_eq!(draw.err(), Some(Refused::store(MARKED)), "{fails}");
         }
         assert_eq!(drawn(&mut lock), Err(Refused::new("store")), "{fails}");
         assert_eq!(numbers(&taken_authorities(&mut lock, 2)), [0, 0]);
@@ -1289,10 +2833,19 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
                 "the marker stands behind the retry that failed"
             );
         }
-        assert_eq!(sessions.draw(1), Ok(()), "{fails}");
+        let repeating = repeats.then(|| Repeating::of(&marked));
+        assert_eq!(sessions.draw(1), Ok(()), "{fails} {repeats}");
         let taken = numbers(&sessions.take());
-        assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {fails}");
-        assert_ne!(identity_of(&live), marked, "{fails}");
+        drop(repeating);
+        let fresh = "a fresh store's sessions";
+        assert_eq!(taken, &earlier[..2], "{fresh}: {fails} {repeats}");
+        if fails {
+            assert_ne!(
+                identity_of(&live),
+                marked,
+                "the marked store stands at the staging name"
+            );
+        }
         let left: &[&str] = match fails {
             true => &["soak-store", "soak-store.removed", RETIRING],
             false => &["soak-store"],
@@ -1370,7 +2923,7 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
         let mut calls = 0;
         let draw = || {
             calls += 1;
-            VecDeque::from([Ok(()), Err(Refused::new("store"))])
+            VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))])
         };
         let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
         let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
@@ -1391,6 +2944,10 @@ struct Opens(std::fs::File);
 
 impl Opens {
     fn of(dirs: &[&Path]) -> Self {
+        Self::with(dirs, libc::IN_OPEN | libc::IN_ACCESS)
+    }
+
+    fn with(dirs: &[&Path], mask: u32) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         // SAFETY: `inotify_init1` takes flags alone and returns a new descriptor or -1.
@@ -1400,7 +2957,6 @@ impl Opens {
         let watch = unsafe { std::fs::File::from_raw_fd(fd) };
         for dir in dirs {
             let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
-            let mask = libc::IN_OPEN | libc::IN_ACCESS;
             // SAFETY: `path` owns its NUL-terminated string for the duration of the call.
             let added = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
             assert!(added >= 0, "{}", std::io::Error::last_os_error());
@@ -1438,7 +2994,7 @@ fn a_draw_that_every_session_accepts_is_made_once_and_reaches_no_file_of_the_sta
         let dir = scratch.path();
         let (_lock, _) = stored(&scratch);
         if marked {
-            state::publish(dir, RETIRING, b"an earlier retirement\n").unwrap();
+            state::publish(&scratch.anchored(), RETIRING, b"an earlier retirement\n").unwrap();
         }
         let standing = || {
             let names = std::fs::read_dir(dir).unwrap();
@@ -1474,21 +3030,14 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     let _quiet = super::binding::spawn_quiet();
     let scratch = BuildScratch::new();
     let state = scratch.path();
-    Record::sample().write(state);
+    Record::sample().write(&scratch.anchored());
     let locked = || freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned()));
     let mut lock = locked().unwrap();
     assert_eq!(recover_store(state), Ok(()));
     let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
         authorities(lock, count)
             .into_iter()
-            .map(|draw| {
-                draw.unwrap()
-                    .take(&lock.0)
-                    .unwrap()
-                    .authority
-                    .session()
-                    .get()
-            })
+            .map(|draw| draw.unwrap().take(lock).unwrap().authority.session().get())
             .collect()
     };
     let ahead = sessions(&mut lock, 6);
@@ -1585,7 +3134,7 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
     let pair = mappings.pair();
     let _host = made_host(scratch.path(), pair.0, pair.1);
     let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
@@ -1614,6 +3163,413 @@ fn a_release_behind_a_refused_bind_is_held_to_the_stale_record_for_a_reuse_alone
     let source = include_str!("measure.rs");
     assert!(source.contains("let whole = held_to(device.step, device.bound.as_ref(), wrote);"));
     assert!(!source.contains("release(&device.serial, device.bound.as_ref()"));
+}
+
+fn refusal(reason: &str) -> Result<&'static Path, Refused> {
+    Err(Refused {
+        reason: Some(reason.to_owned()),
+        ..Refused::new("device-directory")
+    })
+}
+
+#[test]
+fn the_real_reader_reads_one_mount_id_inside_a_mount_and_another_across_mounts() {
+    use super::device::viewed;
+    let scratch = Scratch::new();
+    let inside = scratch.path().join("inside");
+    std::fs::create_dir(&inside).unwrap();
+    let (outer, inner) = (viewed(scratch.path()).unwrap(), viewed(&inside).unwrap());
+    assert_eq!(outer.2, inner.2);
+    assert_ne!((outer.0, outer.1), (inner.0, inner.1));
+    let (root, proc) = (
+        viewed(Path::new("/")).unwrap(),
+        viewed(Path::new("/proc")).unwrap(),
+    );
+    assert_ne!(root.2, proc.2);
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let mut mounted = table.lines().filter_map(|line| {
+        let mut fields = line.split(' ');
+        let id = fields.next()?.parse::<u64>().ok()?;
+        (fields.nth(3)? == "/proc").then_some(id)
+    });
+    assert_eq!(mounted.next_back(), Some(proc.2), "the mount id of /proc");
+}
+
+#[repr(C)]
+struct MarkedStatx {
+    aligned: [libc::statx; 0],
+    bytes: [u8; size_of::<libc::statx>()],
+}
+
+#[inline(never)]
+fn stained() {
+    std::hint::black_box([u64::MAX; 1024]);
+}
+
+/// For the calling thread's lifetime, the filter answers `statx` with `SECCOMP_RET_ERRNO` (errno 0) and allows every other system call.
+fn answer_statx_with_no_record() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_statx as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+    ];
+    super::binding::filtered(&filter);
+}
+
+/// When `statx` returns 0 and leaves the record unchanged, `identified` and `viewed` return `InvalidData` even though `fdinfo` still reports the mount ID that `identified` read before filtering.
+#[test]
+fn a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(
+        id,
+        std::time::Duration::from_secs(60),
+        a_filtered_statx_is_refused,
+    );
+}
+
+fn a_filtered_statx_is_refused() {
+    use super::device::{identified, mount_id, viewed};
+    use std::io::ErrorKind;
+    use std::os::unix::io::AsRawFd;
+    type View = std::io::Result<(u64, u64, u64)>;
+    let scratch = Scratch::new();
+    let dir = std::fs::File::open(scratch.path()).unwrap();
+    let real = identified(&dir).unwrap();
+    assert_eq!(viewed(scratch.path()).unwrap(), real, "premise: one view");
+    assert_eq!(mount_id(&dir).unwrap(), real.2, "premise: one mount ID");
+    let alone: fn(&std::fs::File) -> std::io::Result<u64> = std::hint::black_box(mount_id);
+    let direct: fn(&std::fs::File) -> View = std::hint::black_box(identified);
+    let through: fn(&Path) -> View = std::hint::black_box(viewed);
+    let (answer, read, table) = std::thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            answer_statx_with_no_record();
+            let mut marked = MarkedStatx {
+                aligned: [],
+                bytes: [0xa5; size_of::<libc::statx>()],
+            };
+            let (fd, flags) = (dir.as_raw_fd(), libc::AT_EMPTY_PATH);
+            let record = (&raw mut marked).cast::<libc::statx>();
+            // SAFETY: the path is a NUL-terminated empty string, `dir` keeps its descriptor open across the call, and `marked` is writable storage with the size and alignment of one `statx` record.
+            let answer =
+                unsafe { libc::statx(fd, c"".as_ptr(), flags, libc::STATX_MNT_ID, record) };
+            let untouched = marked.bytes == [0xa5; size_of::<libc::statx>()];
+            stained();
+            let alone = alone(&dir).map_err(|error| error.kind());
+            stained();
+            let direct = direct(&dir).map_err(|error| error.kind());
+            stained();
+            let through = through(scratch.path()).map_err(|error| error.kind());
+            let table = std::fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}"));
+            (
+                (answer, untouched),
+                (alone, direct, through),
+                table.unwrap(),
+            )
+        });
+        filtered.join().expect("the filtered thread returns")
+    });
+    assert_eq!(
+        answer,
+        (0, true),
+        "premise: the filter answers `statx` with 0 and nothing is written"
+    );
+    let listed = format!("mnt_id:\t{}\n", real.2);
+    assert_eq!(table.matches(&listed).count(), 1, "premise: {table}");
+    let (alone, direct, through) = read;
+    assert_eq!(alone, Err(ErrorKind::InvalidData));
+    assert_eq!(direct, Err(ErrorKind::InvalidData));
+    assert_eq!(through, Err(ErrorKind::InvalidData));
+}
+
+#[test]
+fn a_not_found_behind_a_successful_open_reads_invalid_data_and_an_absent_path_reads_not_found() {
+    use super::device::viewed_by;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let failing = |kind: ErrorKind| move |_: &std::fs::File| Err(kind.into());
+    let lost = viewed_by(scratch.path(), &failing(ErrorKind::NotFound)).unwrap_err();
+    assert_eq!(lost.kind(), ErrorKind::InvalidData);
+    let denied = viewed_by(scratch.path(), &failing(ErrorKind::PermissionDenied)).unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+    let unread = |_: &std::fs::File| -> std::io::Result<(u64, u64, u64)> {
+        panic!("an absent path gives no descriptor to read")
+    };
+    let missing = viewed_by(&scratch.path().join("missing"), &unread).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+    assert_eq!(
+        viewed_by(scratch.path(), &|_| Ok((1, 2, 3))).unwrap(),
+        (1, 2, 3)
+    );
+}
+
+#[test]
+fn a_link_at_the_device_directory_s_name_and_a_directory_inside_it_are_refused() {
+    use super::device::{admitted_device_dir, viewed};
+    let scratch = super::commands_tests::private_scratch();
+    use super::owner_tests::private as made;
+    let target = scratch.path().join("target");
+    made(&target);
+    let same = |_: &Path| Ok((7, 11, 1));
+    let fed = scratch.path().join("fed");
+    std::os::unix::fs::symlink(&target, &fed).unwrap();
+    let admitted = admitted_device_dir(&fed, own_uid(), &same);
+    assert_eq!(admitted, refusal("view InvalidData"), "fed views");
+    let slashed = PathBuf::from(format!("{}/", fed.display()));
+    let spelled = admitted_device_dir(&slashed, own_uid(), &same);
+    assert_eq!(spelled, refusal("parent"), "a trailing separator");
+    let direct = admitted_device_dir(&target, own_uid(), &same);
+    assert_eq!(direct.map(Path::to_owned), Ok(target.clone()));
+    let rows = [
+        ("dangling", scratch.path().join("missing"), "view NotFound"),
+        ("linked", target.clone(), "view InvalidData"),
+    ];
+    for (name, to, reason) in rows {
+        let link = scratch.path().join(name);
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        let admitted = admitted_device_dir(&link, own_uid(), &viewed);
+        assert_eq!(admitted, refusal(reason), "{name}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), to, "{name}");
+    }
+
+    let device = scratch.path().join("device");
+    made(&device);
+    std::fs::write(device.join("entry"), b"kept\n").unwrap();
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    std::os::unix::fs::symlink(&target, device.join("linked")).unwrap();
+    let holding = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(holding.map(Path::to_owned), Ok(device.clone()), "a link");
+    made(&device.join("inner"));
+    let held = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(held, refusal("entry directory"));
+    assert!(device.join("inner").is_dir());
+    std::fs::remove_dir(device.join("inner")).unwrap();
+    if own_uid() != 0 {
+        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let unlisted = admitted_device_dir(&device, own_uid(), &same);
+        assert_eq!(unlisted, refusal("view PermissionDenied"));
+        std::fs::set_permissions(&device, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
+}
+
+#[test]
+fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any_reading() {
+    use super::device::admitted_device_dir;
+    let unread = |path: &Path| -> std::io::Result<(u64, u64, u64)> {
+        panic!("an unexpected reading of {path:?}")
+    };
+    let spellings = [
+        "relative/device",
+        "device",
+        "/",
+        "/parent/..",
+        "/parent/device/",
+        "/parent/device/.",
+        "/parent//device",
+    ];
+    for dir in spellings {
+        let admitted = admitted_device_dir(Path::new(dir), own_uid(), &unread);
+        assert_eq!(admitted, refusal("parent"), "{dir}");
+    }
+}
+
+/// If `parent` or `above` has a group or other write bit, `admitted_device_dir` refuses with `parent <path>` for the writable directory before reading any view. Restoring mode 0700 permits admission whether `device` exists or is absent.
+#[test]
+fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_writable_directory_s_path()
+ {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    let scratch = super::commands_tests::private_scratch();
+    let above = scratch.path().join("above");
+    let (parent, device) = (above.join("parent"), above.join("parent/device"));
+    made(&above);
+    made(&parent);
+    let views = Cell::new(0);
+    let same = |path: &Path| {
+        views.set(views.get() + 1);
+        match path.ends_with("device") && !device.is_dir() {
+            true => Err(std::io::ErrorKind::NotFound.into()),
+            false => Ok((7, 11, 1)),
+        }
+    };
+    let mode = |dir: &Path, bits: u32| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    for stands in [false, true] {
+        if stands {
+            made(&device);
+        }
+        for shared in [&parent, &above] {
+            let private = admitted_device_dir(&device, own_uid(), &same);
+            assert_eq!(private.map(Path::to_owned), Ok(device.clone()), "{stands}");
+            for bits in [0o720, 0o702, 0o722] {
+                mode(shared, bits);
+                views.set(0);
+                let admitted = admitted_device_dir(&device, own_uid(), &same);
+                let reason = format!("parent {}", shared.display());
+                assert_eq!(admitted, refusal(&reason), "{bits:o} {stands}");
+                assert_eq!(views.get(), 0, "{bits:o} {stands}: no view is read");
+            }
+            mode(shared, 0o700);
+        }
+        assert_eq!(device.is_dir(), stands, "the admission makes no directory");
+    }
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+}
+
+/// `admitted_device_dir` admits matching caller and process 1 views whether `device` exists in both or is absent from both. It returns `mount view` if a device number, inode number or mount ID differs, or if only one view contains `device`. For other read failures, it returns `host view <kind>` for process 1 and `view <kind>` for the caller.
+#[test]
+fn a_view_of_process_one_that_differs_from_the_caller_s_or_cannot_be_read_refuses_the_device_directory()
+ {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    type View = Result<(u64, u64, u64), std::io::ErrorKind>;
+    let scratch = super::commands_tests::private_scratch();
+    let parent = scratch.path().join("parent");
+    made(&parent);
+    let device = parent.join("device");
+    let hosted = |path: &Path| Path::new("/proc/1/root").join(path.strip_prefix("/").unwrap());
+    let own = (
+        PathBuf::from("/proc/thread-self/ns/mnt"),
+        PathBuf::from("/proc/thread-self/root"),
+    );
+    let host = (
+        PathBuf::from("/proc/1/ns/mnt"),
+        PathBuf::from("/proc/1/root"),
+    );
+    let (host_parent, host_device) = (hosted(&parent), hosted(&device));
+    let agreed = |path: &Path, stands: bool| -> View {
+        let names = |pair: (&Path, &Path)| path == pair.0 || path == pair.1;
+        if names((&own.0, &host.0)) {
+            Ok((4, 1, 3))
+        } else if names((&own.1, &host.1)) {
+            Ok((8, 2, 20))
+        } else if names((&parent, &host_parent)) {
+            Ok((8, 30, 20))
+        } else if names((&device, &host_device)) {
+            stands.then_some((8, 31, 20)).ok_or(NotFound)
+        } else {
+            panic!("an unexpected reading of {path:?}")
+        }
+    };
+    let rows: [(bool, &Path, View, Option<&str>); 18] = [
+        (false, &device, Err(NotFound), None),
+        (true, &device, Ok((8, 31, 20)), None),
+        (false, &host.0, Ok((4, 9, 3)), Some("mount view")),
+        (false, &host.1, Ok((8, 2, 21)), Some("mount view")),
+        (false, &host_parent, Ok((8, 30, 21)), Some("mount view")),
+        (false, &host_parent, Ok((8, 33, 20)), Some("mount view")),
+        (false, &host_parent, Ok((9, 30, 20)), Some("mount view")),
+        (true, &host_device, Ok((8, 31, 21)), Some("mount view")),
+        (true, &host_device, Ok((8, 34, 20)), Some("mount view")),
+        (true, &host_device, Err(NotFound), Some("mount view")),
+        (false, &host_device, Ok((8, 31, 20)), Some("mount view")),
+        (
+            false,
+            &host.0,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &host.1,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &host_parent,
+            Err(NotFound),
+            Some("host view NotFound"),
+        ),
+        (
+            true,
+            &host_device,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &own.0,
+            Err(PermissionDenied),
+            Some("view PermissionDenied"),
+        ),
+        (false, &parent, Err(NotFound), Some("view NotFound")),
+        (
+            true,
+            &device,
+            Err(PermissionDenied),
+            Some("view PermissionDenied"),
+        ),
+    ];
+    for (row, (stands, changed, read, reason)) in rows.into_iter().enumerate() {
+        if stands && !device.is_dir() {
+            made(&device);
+        }
+        if !stands && device.is_dir() {
+            std::fs::remove_dir(&device).unwrap();
+        }
+        let viewed = |path: &Path| match path == changed {
+            true => read.map_err(std::io::Error::from),
+            false => agreed(path, stands).map_err(std::io::Error::from),
+        };
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        match reason {
+            Some(reason) => assert_eq!(admitted, refusal(reason), "row {row}"),
+            None => assert_eq!(admitted, Ok(device.as_path()), "row {row}"),
+        }
+        assert_eq!(device.is_dir(), stands, "row {row}");
+    }
+}
+
+/// `Spdk::device_dir` checks `/var/lib/kestrike-cell` with `admitted_device_dir`, UID 0 and `device::viewed`. The rig returns `/var/lib/kestrike-cell` when `/proc/1/ns/mnt` and `/proc/thread-self/ns/mnt` have matching link text, `mount view` when their text differs, and `host view <kind>` when reading `/proc/1/ns/mnt` fails.
+#[test]
+fn the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_the_real_reader_sees_process_one_s_views()
+ {
+    let fixed = Path::new("/var/lib/kestrike-cell");
+    assert_eq!(Path::new(super::device::DEVICE_DIR), fixed);
+    let held = super::binding::private_state_dir(fixed.parent().unwrap(), 0);
+    assert_eq!(held, Ok(()), "premise: /var/lib passes root's rule");
+
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let admitted = rig.device_dir();
+    let namespace = std::fs::read_link("/proc/thread-self/ns/mnt").unwrap();
+    match std::fs::read_link("/proc/1/ns/mnt") {
+        Ok(host) if host == namespace => assert_eq!(admitted, Ok(fixed)),
+        Ok(_) => assert_eq!(admitted, refusal("mount view")),
+        Err(error) => {
+            let reason = format!("host view {:?}", error.kind());
+            assert_eq!(admitted, refusal(&reason));
+        }
+    }
+    let wired = "admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)";
+    assert_eq!(include_str!("device.rs").matches(wired).count(), 1);
 }
 
 #[test]
@@ -1664,11 +3620,12 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(device.matches(header).count(), 1);
     let opened = device.find(header).unwrap() + header.len() - 1;
     let start = body(&device[opened..], "\n", "\n    }\n");
-    let forward = "self.start_by(pair,ArenaRegistration::register,attach)";
+    let forward = "self.start_by((pair,Medium::Canary),ArenaRegistration::register,attach)";
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
     let tried = body(device, "\n    fn try_attach<'s>(", "\n    }\n").concat();
+    let under = body(device, "\n    pub(super) fn start_under(", "\n    }\n").concat();
     let driven = body(device, "\n    fn driver(&mut self)", "\n    }\n").concat();
     for (rig, indent) in [(device, "        "), (commands, "    ")] {
         let opened = format!("\n{indent}let mut rig = Spdk {{\n");
@@ -1688,13 +3645,31 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
                     returnErr(Refused::new(\"\"));}Ok(pair)";
     assert_eq!(admitted.matches(compared).count(), 1, "{admitted}");
     assert_eq!(admitted.matches("pair").count(), 5, "{admitted}");
-    let handed = "letpair=self.admitted(&authority)?;letdisk=self.start(pair)?;";
+    let handed = "letdisk=self.start_under(&authority,ArenaRegistration::register,attach)?;";
     assert_eq!(tried.matches(handed).count(), 1, "{tried}");
-    assert_eq!(tried.matches("pair").count(), 2, "{tried}");
+    let first = tried.split_once('{').map(|(_, statements)| statements);
+    assert!(
+        first.is_some_and(|statements| statements.starts_with(handed)),
+        "{tried}"
+    );
+    assert_eq!(tried.matches("pair").count(), 0, "{tried}");
+    let admitting =
+        "{letpair=self.admitted(authority)?;self.start_by((pair,Medium::Gate),register,bind)";
+    let gated = concat!(
+        ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}",
+        "letcanary=(self.arena.acquire(PoolKind::ReadResponse))",
+    );
+    let read = started.concat();
+    assert_eq!(read.matches(gated).count(), 1, "{read}");
+    assert_eq!(read.matches("disk.canary(").count(), 1, "{read}");
+    assert_eq!(read.matches("submit_").count(), 0, "{read}");
+    assert!(under.ends_with(admitting), "{under}");
+    assert_eq!(under.matches("pair").count(), 2, "{under}");
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
     let starts = crate::oracle::guard_tests::tokens(device).concat();
-    assert_eq!(starts.matches(".start(").count(), 2, "{starts}");
-    assert_eq!(starts.matches(".start_by(").count(), 1, "{starts}");
+    assert_eq!(starts.matches(".start(").count(), 1, "{starts}");
+    assert_eq!(starts.matches(".start_by(").count(), 2, "{starts}");
+    assert_eq!(starts.matches(".start_under(").count(), 1, "{starts}");
     assert_eq!(starts.matches(".admitted(").count(), 1, "{starts}");
     for named in [&over, &tenure, &start] {
         let pairs = named.iter().filter(|token| **token == "pair").count();
@@ -1726,9 +3701,54 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     }
 }
 
+fn registration_refused(retained: bool) -> crate::native::RegistrationError {
+    crate::native::RegistrationError {
+        step: crate::native::RegistrationStep::SpdkRegister,
+        code: Some(libc::ENOMEM),
+        page: None,
+        retained,
+    }
+}
+
+pub(crate) fn rig_under<'a, 'l>(
+    lock: &'l OwnerLock,
+    env: &'a crate::native::Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    plan: &Plan,
+    pair: Pair,
+    authorities: VecDeque<Result<super::device::Queued, Refused>>,
+) -> Spdk<'a, 'l> {
+    Spdk {
+        lock,
+        host: Host::system(),
+        env,
+        arena,
+        registration: None,
+        authorities,
+        pair,
+        records: None,
+        failed: None,
+        closed: 0,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth: plan.shape.values().table_depth,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    }
+}
+
 #[test]
 fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration()
  {
+    #[derive(Debug)]
+    enum Made {
+        Drawn,
+        Under(Pair),
+        Tokenless,
+    }
     let (plan, scratch) = (plan(), BuildScratch::new());
     let (mut lock, _) = stored(&scratch);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
@@ -1742,57 +3762,450 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
         key: key.key,
     };
     let rows = [
-        (foreign, None, own),
-        (own, None, own),
-        (own, Some(foreign), foreign),
-        (foreign, Some(foreign), foreign),
-        (pair_of(foreign, own), None, own),
-        (pair_of(own, foreign), None, own),
+        (foreign, Made::Drawn, Some(own)),
+        (own, Made::Drawn, Some(own)),
+        (own, Made::Under(foreign), Some(foreign)),
+        (foreign, Made::Under(foreign), Some(foreign)),
+        (pair_of(foreign, own), Made::Drawn, Some(own)),
+        (pair_of(own, foreign), Made::Drawn, Some(own)),
+        (own, Made::Tokenless, None),
     ];
-    for (pair, minted, carried) in rows {
-        let authorities = authorities(&mut lock, 1);
-        let mut rig = Spdk {
-            lock: &lock,
-            host: Host::system(),
-            env: &env,
-            arena: &arena,
-            registration: None,
-            authorities,
-            pair,
-            records: None,
-            failed: None,
-            serial: String::new(),
-            run: super::sim::RUN.to_owned(),
-            cycle: super::sim::CYCLE,
-            bytes: plan.shape.bytes,
-            depth: plan.shape.values().table_depth,
-            unstopped: false,
-            io: None,
-            started: Vec::new(),
+    for (pair, made, carried) in rows {
+        let authorities = match made {
+            Made::Drawn => authorities(&mut lock, 1),
+            Made::Under(_) | Made::Tokenless => VecDeque::new(),
         };
-        let authority = match minted {
-            Some(under) => {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, pair, authorities);
+        let authority = match made {
+            Made::Under(under) => {
                 let session = crate::storage::recovery::session_at(3, 0);
                 ServingAuthority::fixture_pair_under(limits().unwrap(), session, under)
             }
-            None => rig.authority().unwrap(),
+            Made::Drawn => rig.authority().unwrap(),
+            Made::Tokenless => ServingAuthority::fixture_standby(),
         };
-        let carried = if head { carried } else { own };
-        assert_eq!(super::binding::authority_pair(&authority), Some(carried));
-        let expected = if carried == pair {
-            "registration"
+        let carried = if head { carried } else { Some(own) };
+        assert_eq!(super::binding::authority_pair(&authority), carried);
+        let (expected, calls) = if carried == Some(pair) {
+            ("registration", 1)
         } else {
-            "pair"
+            ("pair", 0)
         };
-        let refused = rig.try_attach(&storage, authority).err();
-        let refused = refused.map(|refused| refused.code);
-        assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {minted:?}");
+        let registers = Cell::new(0);
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| {
+                registers.set(registers.get() + 1);
+                Err(registration_refused(false))
+            },
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        assert_eq!(registers.get(), calls, "{pair:?} {made:?}");
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some(expected), "{pair:?} {made:?}");
+        let attached = rig.try_attach(&storage, authority).err();
+        let attached = attached.map(|refused| refused.code);
+        assert_eq!(attached.as_deref(), Some(expected), "{pair:?} {made:?}");
         let driverless = rig.registration.is_none() && rig.io.is_none() && !rig.unstopped;
         assert!(
             driverless && rig.started.is_empty(),
             "a driver stands behind {expected}, the only place of a Register or an Acquire"
         );
     }
+}
+
+/// The device rig's `authority` passes the draw's marker check ahead of each take. Sessions queued ahead of a removal that ended behind its marker are refused as `store`, with the rig's records, its count of closed reads and every entry of the state directory as they stood. Behind the finished removal the rig takes the first session of a new store and resets the count.
+#[test]
+fn the_device_rig_takes_no_queued_session_of_a_store_whose_removal_ended_behind_its_marker() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let queued = authorities(&mut lock, 2);
+    assert!(
+        queued.iter().all(Result::is_ok),
+        "premise: the draw ahead of the removal gives its sessions"
+    );
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+    let stands = entries(dir);
+
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+    rig.closed = 3;
+    for _ in 0..2 {
+        assert_eq!(rig.authority().err(), Some(Refused::new("store")));
+        assert!(rig.records.is_none() && rig.closed == 3);
+    }
+    assert!(rig.authorities.is_empty());
+    drop(rig);
+    assert_eq!(entries(dir), stands, "a refused take wrote the directory");
+
+    assert_eq!(remove_store(dir), Ok(()));
+    let queued = authorities(&mut lock, 1);
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+    rig.closed = 3;
+    let taken = VecDeque::from([rig.authority()]);
+    assert_eq!(numbers(&taken), [earlier[0]]);
+    assert_eq!(rig.closed, 0);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
+/// Once removal renames `soak-store` to staging, `rig.authority()` returns `Err(Refused::new("store"))` for each session queued before the rename. `left` lists the directory entries after the cut; `behind` lists them after both refusals.
+#[test]
+fn the_device_rig_takes_no_queued_session_of_a_store_that_left_the_live_name() {
+    let rows: [(usize, &[&str], &[&str]); 4] = [
+        (
+            SYNC_BEHIND_STAGING,
+            &["soak-store.removed", RETIRING],
+            &["soak-store.removed", RETIRING],
+        ),
+        (SYNC_BEHIND_REMOVAL, &[RETIRING], &[]),
+        (MARKER_UNLINK, &[RETIRING], &[]),
+        (SYNC_BEHIND_UNLINK, &[], &[]),
+    ];
+    for (place, left, behind) in rows {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let queued = authorities(&mut lock, 2);
+        assert!(
+            queued.iter().all(Result::is_ok),
+            "premise: the draw ahead of the removal gives its sessions: {place}"
+        );
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, place), Err(cut), "{place}");
+        assert_eq!(leftovers(dir), left, "{place}");
+
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        rig.closed = 3;
+        for _ in 0..2 {
+            let taken = rig.authority().map(|authority| authority.session().get());
+            assert_eq!(taken, Err(Refused::new("store")), "{place}");
+            assert!(rig.records.is_none() && rig.closed == 3, "{place}");
+        }
+        assert!(rig.authorities.is_empty());
+        drop(rig);
+        assert_eq!(leftovers(dir), behind, "{place}");
+
+        assert_eq!(remove_store(dir), Ok(()), "{place}");
+        let queued = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        let taken = VecDeque::from([rig.authority()]);
+        assert_eq!(numbers(&taken), [earlier[0]], "{place}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{place}");
+    }
+}
+
+#[test]
+fn a_later_draw_under_the_lock_ends_the_sessions_an_earlier_draw_queued() {
+    for cut in [true, false] {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let queued = authorities(&mut lock, 2);
+        assert!(
+            queued.iter().all(Result::is_ok),
+            "premise: the earlier draw gives its sessions: {cut}"
+        );
+        if cut {
+            let failed = Cut::new("soak-store InputOutputError");
+            assert_eq!(cut_removal(dir, SYNC_BEHIND_STAGING), Err(failed));
+        }
+        let later = numbers(&taken_authorities(&mut lock, 1));
+        let standing = if cut {
+            assert_eq!(later, [earlier[0]], "the later draw made a store");
+            vec!["soak-store", "soak-store.removed", RETIRING]
+        } else {
+            assert!(later[0] > earlier[2], "{later:?} behind {earlier:?}");
+            vec!["soak-store"]
+        };
+        assert_eq!(leftovers(dir), standing, "{cut}");
+
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        for _ in 0..2 {
+            let taken = rig.authority().map(|authority| authority.session().get());
+            assert_eq!(taken, Err(Refused::new("store")), "{cut}");
+        }
+        assert!(rig.authorities.is_empty());
+        drop(rig);
+        assert_eq!(leftovers(dir), standing, "{cut}");
+
+        let queued = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        let taken = numbers(&VecDeque::from([rig.authority()]));
+        assert!(taken[0] > later[0], "{cut}: {taken:?} behind {later:?}");
+    }
+}
+
+#[test]
+fn a_draw_whose_opener_fails_a_directory_sync_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        authorities(&mut lock, 2)
+    };
+    let behind = || drawn_behind_zero(dir, draw);
+    let (drawn, reached) = scripted(vec![sync], Box::new(|_| {}), behind);
+    let faulted = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    assert!(
+        reached.contains(&faulted),
+        "premise: the opener's sync took the fault: {reached:?}"
+    );
+    assert_eq!(drawn.err(), Some(Cut::new(UNANSWERED)));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+#[test]
+fn a_draw_whose_watermark_reload_fails_a_directory_sync_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let sync = RecordStep::DirectorySync;
+    let script = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        authorities(&mut lock, 2)
+    };
+    let behind = || drawn_behind_zero(dir, draw);
+    let (drawn, reached) = scripted(script, Box::new(|_| {}), behind);
+    let syncs: Vec<_> = reached.iter().filter(|(step, _)| *step == sync).collect();
+    assert_eq!(
+        syncs[..2],
+        [
+            &(sync, Some(Scripted::Pass)),
+            &(sync, Some(Scripted::Errno(libc::EIO)))
+        ],
+        "premise: the opener's second directory sync took the fault: {reached:?}"
+    );
+    assert_eq!(drawn.err(), Some(Cut::new(UNANSWERED)));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+#[test]
+fn a_draw_whose_read_of_the_marker_fails_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let marker = dir.join(RETIRING);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&marker)
+        .unwrap();
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        let drawn = authorities(&mut lock, 2);
+        if calls == 1 {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+        drawn
+    };
+    let drawn = drawn_behind_zero(dir, draw);
+    assert_eq!(drawn.err(), Some(Cut::new("soak-store InvalidData")));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+const RECORD_DAMAGES: [(&str, Damage); 5] = [
+    ("a shard record that holds no item", |dir| {
+        std::fs::write(dir.join("soak-store/shard-1"), b"no record\n").unwrap();
+    }),
+    ("a shard record gone beside its mark", |dir| {
+        std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
+    }),
+    ("a watermark that does not decode", |dir| {
+        std::fs::write(dir.join("soak-store/watermark"), b"no watermark\n").unwrap();
+    }),
+    ("a lost watermark log", |dir| {
+        std::fs::remove_file(dir.join("soak-store/watermark")).unwrap();
+    }),
+    (
+        "no shard record and a watermark that does not decode",
+        |dir| {
+            std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
+            std::fs::write(dir.join("soak-store/watermark"), b"no watermark\n").unwrap();
+        },
+    ),
+];
+
+fn reasons(drawn: &VecDeque<Result<super::device::Queued, Refused>>) -> Vec<Option<String>> {
+    let reason = |drawn: &Result<super::device::Queued, Refused>| match drawn {
+        Ok(_) => Some("drawn".to_owned()),
+        Err(refused) => refused.reason.clone(),
+    };
+    drawn.iter().map(reason).collect()
+}
+
+#[test]
+fn a_draw_carries_the_records_reason_for_the_opener_s_typed_refusal_and_none_for_its_i_o_fault() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let of_records = Some(RECORDS_REFUSED.to_owned());
+    for (row, damage) in RECORD_DAMAGES {
+        let scratch = BuildScratch::new();
+        let (mut lock, _) = stored(&scratch);
+        damage(scratch.path());
+        let drawn = authorities(&mut lock, 2);
+        assert_eq!(
+            reasons(&drawn),
+            [of_records.clone(), of_records.clone()],
+            "{row}"
+        );
+    }
+    let sync = RecordStep::DirectorySync;
+    for passed in 0..2 {
+        let scratch = BuildScratch::new();
+        let (mut lock, _) = stored(&scratch);
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let draw = || authorities(&mut lock, 1);
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), draw);
+        let faulted = (sync, Some(Scripted::Errno(libc::EIO)));
+        assert_eq!(reached.last(), Some(&faulted), "{passed}: {reached:?}");
+        assert_eq!(reasons(&drawn), [None], "{passed}");
+    }
+}
+
+#[test]
+fn a_draw_s_panic_that_holds_the_opener_s_words_as_text_carries_no_reason_and_cuts_the_draw() {
+    let texts = [
+        "called `Result::unwrap()` on an `Err` value: \"soak watermark: invalid data\"",
+        "soak store: invalid data",
+        "soak store: shard 1 is absent while the watermark holds its mark; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory",
+        "soak store: shard 1 does not decode; if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory",
+        RECORDS_REFUSED,
+    ];
+    let plain = Refused::new("store");
+    for text in texts {
+        let owned: Box<dyn std::any::Any + Send> = Box::new(text.to_owned());
+        let borrowed: Box<dyn std::any::Any + Send> = Box::new(text);
+        for payload in [owned, borrowed] {
+            let refused = refused_draw(payload.as_ref());
+            assert_eq!(refused, plain, "{text}");
+            let cut = super::owner::redrawn(
+                || VecDeque::from([Err::<(), _>(refused.clone())]),
+                || panic!("a store was removed behind the text {text}"),
+            );
+            assert_eq!(cut, Err(UNANSWERED.to_owned()), "{text}");
+        }
+    }
+    let number: Box<dyn std::any::Any + Send> = Box::new(5_u8);
+    assert_eq!(refused_draw(number.as_ref()), plain);
+    let rule = "soak store: the state directory must be private: the opened directory differs";
+    let rule: Box<dyn std::any::Any + Send> = Box::new(rule.to_owned());
+    let state = Refused::store(super::owner::STATE_REFUSED);
+    assert_eq!(refused_draw(rule.as_ref()), state);
+}
+
+#[test]
+fn a_store_whose_records_give_no_session_is_removed_behind_its_draw_and_drawn_again() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for (row, damage) in RECORD_DAMAGES {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        damage(dir);
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            authorities(&mut lock, 2)
+        };
+        let drawn = drawn_behind_zero(dir, draw).unwrap_or_else(|cut| panic!("{row}: {cut:?}"));
+        assert_eq!(calls, 2, "{row}");
+        let taken: VecDeque<_> = drawn
+            .into_iter()
+            .map(|drawn| drawn.map(|drawn| drawn.take(&lock).unwrap().authority))
+            .collect();
+        assert_eq!(numbers(&taken), &earlier[..2], "{row}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{row}");
+    }
+}
+
+fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Option<String>) {
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        (accepted, super::device::Medium::Canary),
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, pair, reserved| {
+            handed.set(Some((pair, reserved)));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    let (pair, reserved) = handed.get().unzip();
+    assert_eq!(reserved, limits().ok(), "the bind step's limits");
+    (pair, refused.err().map(|refused| refused.code))
+}
+
+#[test]
+fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_through_start_under() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let admitted = rig.admitted(&authority);
+    assert_eq!(admitted, Ok(own));
+    let (registers, handed) = (Cell::new(0), Cell::new(None));
+    let refused = rig.start_under(
+        &authority,
+        |env, arena, _| {
+            registers.set(registers.get() + 1);
+            Ok(crate::native::registration_tests::registered(env, arena))
+        },
+        |_, _, _, _, pair, reserved| {
+            handed.set(Some((pair, reserved)));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    assert_eq!(registers.get(), 1);
+    let (pair, reserved) = handed.get().unzip();
+    assert_eq!(
+        pair.ok_or(Refused::new("pair")),
+        admitted,
+        "the bind step's pair, against the pair the admission returns"
+    );
+    assert_eq!(reserved, limits().ok(), "the bind step's limits");
+    let refused = refused.err().map(|refused| refused.code);
+    assert_eq!(refused.as_deref(), Some("Config"));
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    assert!(rig.started.is_empty());
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
 }
 
 #[test]
@@ -1804,47 +4217,98 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
     let own = crate::storage::gate_fixture::own();
     let foreign = crate::storage::gate_fixture::foreign();
     let authorities = authorities(&mut lock, 1);
-    let mut rig = Spdk {
-        lock: &lock,
-        host: Host::system(),
-        env: &env,
-        arena: &arena,
-        registration: None,
-        authorities,
-        pair: own,
-        records: None,
-        failed: None,
-        serial: String::new(),
-        run: super::sim::RUN.to_owned(),
-        cycle: super::sim::CYCLE,
-        bytes: plan.shape.bytes,
-        depth: plan.shape.values().table_depth,
-        unstopped: false,
-        io: None,
-        started: Vec::new(),
-    };
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, authorities);
     let authority = rig.authority().unwrap();
     let accepted = rig.admitted(&authority);
     assert_eq!(accepted, Ok(own));
     rig.pair = foreign;
     assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
-    let handed = Cell::new(None);
-    let refused = rig.start_by(
-        accepted.unwrap(),
-        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
-        |_, _, _, _, pair, _| {
-            handed.set(Some(pair));
-            Err(crate::storage::SpdkAttachError::Config)
-        },
-    );
+    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
     assert_eq!(
-        handed.get(),
+        handed,
         Some(own),
         "the binding's pair, against the pair the admission accepted"
     );
-    let refused = refused.err().map(|refused| refused.code);
     assert_eq!(refused.as_deref(), Some("Config"));
-    assert!(rig.registration.is_none() && !rig.unstopped);
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_field_changes_to_the_own_pair()
+ {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let foreign = crate::storage::gate_fixture::foreign();
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let mut rig = rig_under(&lock, &env, &arena, &plan, foreign, VecDeque::new());
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, foreign);
+    let accepted = rig.admitted(&authority);
+    if !head {
+        assert_eq!(super::binding::authority_pair(&authority), Some(own));
+        assert_eq!(accepted, Err(Refused::new("pair")));
+        return;
+    }
+    assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
+    assert_eq!(accepted, Ok(foreign));
+    rig.pair = own;
+    assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
+    let (handed, refused) = handoff(&mut rig, accepted.unwrap());
+    assert_eq!(
+        handed,
+        Some(foreign),
+        "the binding's pair, against the foreign pair the admission accepted"
+    );
+    assert_eq!(refused.as_deref(), Some("Config"));
+    assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unretained_one_keeps_the_latch_as_it_stood()
+ {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    for (retained, latched, unstopped) in [
+        (true, false, true),
+        (true, true, true),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        rig.unstopped = latched;
+        let registers = Cell::new(0);
+        let refused = rig.start_under(
+            &authority,
+            |_, _, _| {
+                registers.set(registers.get() + 1);
+                Err(registration_refused(retained))
+            },
+            |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+        );
+        let row = format!("retained {retained}, latched {latched}");
+        assert_eq!(registers.get(), 1, "{row}");
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("registration"), "{row}");
+        assert!(
+            rig.registration.is_none() && rig.io.is_none() && rig.started.is_empty(),
+            "{row}"
+        );
+        assert_eq!(rig.unstopped, unstopped, "the rig's unstopped state, {row}");
+    }
 }
 
 /// `guard_tests::tokens` drops comments and string literals before `rig_spellings` matches tokens. In a source that

@@ -125,7 +125,7 @@ fn fails_closed() {
     tree_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
+            "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
     tree_row("no-next", |tree| {
@@ -153,6 +153,49 @@ fn fails_closed() {
         ))
     });
     super::support::passing_control("closed-control");
+}
+
+/// The line that ends the check holds the row's name, the cited path and the resolved path as the
+/// registry and the tree spell them, a line feed or a carriage return included. The tool's output
+/// alone keeps such a line on one line.
+#[test]
+fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_as_written() {
+    for split in ['\n', '\r'] {
+        let tree = Tree::new("decode-paths");
+        let cited = format!("docs/cited{split}line.rs");
+        let resolved = tree.path(&format!("docs/resolved{split}line.rs"));
+        let mut target = fs::File::create_new(&resolved).expect("the new Rust file opens");
+        std::io::Write::write_all(&mut target, b"\xff").expect("invalid UTF-8 is written");
+        drop(target);
+        std::os::unix::fs::symlink(&resolved, tree.path(&cited)).unwrap();
+        let label = add_anchor(&tree, &cited, "fn x(", None);
+        let line = Text::join(
+            "",
+            [
+                &Text::from(format!("{label}: {cited} cannot be read: ")),
+                &Text::from_os(resolved.as_os_str()),
+                &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+            ],
+        );
+        assert_eq!(tree.check(), Outcome::Ended(line));
+    }
+}
+
+#[test]
+fn an_unclosed_comment_in_a_named_anchor_reports_its_label_and_path_as_written() {
+    let tree = Tree::new("unclosed-path");
+    let cited = "docs/unclosed\ncomment.rs";
+    std::io::Write::write_all(&mut fs::File::create_new(tree.path(cited)).unwrap(), b"/*").unwrap();
+    add_anchor(&tree, cited, "fn x(", None);
+    tree.change_row("CAbandon", |rows, at| {
+        object(&mut rows[at]).insert("name", string("CAbandon\ncontinued"))
+    });
+    assert_eq!(
+        tree.check(),
+        ended(
+            "tla/Lifecycle.tla action CAbandon\ncontinued anchor 1: docs/unclosed\ncomment.rs cannot be read: docs/unclosed\ncomment.rs:1 opens a block comment that never closes"
+        )
+    );
 }
 
 fn tree_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {

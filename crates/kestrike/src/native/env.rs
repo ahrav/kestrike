@@ -19,6 +19,7 @@ use std::ffi::CString;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use spdk_sys as sys;
 
@@ -149,6 +150,19 @@ pub(crate) enum Finalizer {
 /// `AlreadyInitialized`.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+/// `LATCHING` keeps `initialize_with` from swapping the latch between `ahead_of`'s clear-latch check and the return of `install`.
+static LATCHING: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
+    let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+    if latch.load(Ordering::Acquire) {
+        return false;
+    }
+    install();
+    true
+}
+
 /// The native steps of initialization, in the order
 /// [`Environment::initialize_with`] calls them, and the finalizers that
 /// [`Environment::finish`] also runs. [`Native`] binds the process's SPDK
@@ -208,7 +222,10 @@ impl EnvSteps for Native {
 
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: the caller's contract.
-        let (rc, probe_log) = capture(|| unsafe { sys::spdk_env_init(opts) });
+        let (rc, probe_log) = capture(|| unsafe {
+            sys::spdk_sys_log_disable_syslog();
+            sys::spdk_env_init(opts)
+        });
         echo(&probe_log);
         (rc, probe_log)
     }
@@ -383,6 +400,16 @@ pub struct Environment {
 }
 
 impl Environment {
+    #[cfg(test)]
+    pub(crate) fn latched() -> bool {
+        INITIALIZED.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ahead(install: impl FnOnce()) -> bool {
+        ahead_of(&INITIALIZED, install)
+    }
+
     /// Initializes the process's environment on the calling thread.
     ///
     /// # Errors
@@ -420,8 +447,11 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        if steps.latch().swap(true, Ordering::AcqRel) {
-            return Err(EnvError::AlreadyInitialized);
+        {
+            let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
+            if steps.latch().swap(true, Ordering::AcqRel) {
+                return Err(EnvError::AlreadyInitialized);
+            }
         }
         steps.pre_init().map_err(EnvError::PreInit)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config

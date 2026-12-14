@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use crate::links::support::{Tree, object, string};
+use crate::links::support::{Tree, abstraction_row, rows};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -37,19 +37,15 @@ fn check(tree: &Tree) -> Output {
 }
 
 const REFUSED: [&str; 2] = [
-    "model-links: tla/NotEnrolled.tla action Planted: the row's model is not enrolled\n",
-    "model-links: tla/NotEnrolled.tla action Second: the row's model is not enrolled\n",
+    "model-links: tla/NotEnrolled.fixture action Planted: the row's model is not enrolled\n",
+    "model-links: tla/NotEnrolled.fixture action Second: the row's model is not enrolled\n",
 ];
 
 fn refusing(tree: &Tree) {
-    tree.change_row("Done", |rows, at| {
-        for name in ["Planted", "Second"] {
-            let mut row = rows[at].clone();
-            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
-            object(&mut row).insert("name", string(name));
-            rows.push(row);
-        }
-    });
+    let mut registry = tree.registry();
+    rows(&mut registry)
+        .extend(["Planted", "Second"].map(|name| abstraction_row("tla/NotEnrolled.fixture", name)));
+    tree.write_registry(&registry);
 }
 
 fn text(bytes: &[u8]) -> &str {

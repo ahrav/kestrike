@@ -1,6 +1,10 @@
 //! Pool carving, acquire and drop, and release gating, through the arena's public calls over the heap-backed platform.
 //! Expected offsets and ledgers come from the test's own arithmetic and model, never from the pools.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::collections::HashMap;
 
 use super::super::ledger::EngineBudget;

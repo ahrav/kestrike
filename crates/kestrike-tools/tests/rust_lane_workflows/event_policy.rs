@@ -134,7 +134,7 @@ const FORK: &str = "github.event_name == 'pull_request' && \
 const OWN_REPOSITORY: &str = "github.event_name != 'pull_request' || \
                               github.event.pull_request.head.repo.full_name == github.repository";
 
-const GATE: &str = "python3 scripts/verify-receipts.py gate --event \"$GITHUB_EVENT_NAME\" \
+const GATE: &str = "bash scripts/tool.sh verify-receipts gate --event \"$GITHUB_EVENT_NAME\" \
                     --action \"$EVENT_ACTION\"";
 
 fn fork_refusal(gate: &str) -> Result<(), String> {
@@ -285,7 +285,7 @@ fn a_conjunct_appended_to_the_refusal_s_or_the_verifier_s_condition_is_refused()
 fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command_s_text() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
-    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let command = "          bash scripts/tool.sh verify-receipts gate\n";
     let disabled = planted(gate, command, &format!("          # disabled\n{command}"));
     let read = steps(&disabled).expect("the planted job reads");
     let verifier = read
@@ -295,7 +295,7 @@ fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command
     assert!(
         verifier
             .get("run")
-            .starts_with("# disabled python3 scripts/verify-receipts.py gate "),
+            .starts_with("# disabled bash scripts/tool.sh verify-receipts gate "),
         "{:?}",
         verifier.get("run")
     );
@@ -341,16 +341,16 @@ fn a_folded_command_broken_by_an_empty_or_a_deeper_line_is_read_with_its_line_fe
 fn a_verifier_step_whose_command_is_not_the_gate_alone_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
-    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let command = "          bash scripts/tool.sh verify-receipts gate\n";
     let last = "          --action \"$EVENT_ACTION\"\n";
     for (from, to) in [
         (
             command,
-            "          echo python3 scripts/verify-receipts.py gate\n".to_owned(),
+            "          echo bash scripts/tool.sh verify-receipts gate\n".to_owned(),
         ),
         (
             command,
-            "          : python3 scripts/verify-receipts.py gate\n".to_owned(),
+            "          : bash scripts/tool.sh verify-receipts gate\n".to_owned(),
         ),
         (command, format!("          # disabled\n{command}")),
         (command, format!("{command}\n")),
@@ -585,8 +585,16 @@ fn fast_dependencies_precede_heavy_lanes() {
         "RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}",
         gate,
     );
-    #[cfg(target_os = "linux")]
-    hardware_admission_rows(gate);
+    assert_in(
+        "\n          verdicts=$(bash scripts/tool.sh hardware-gate admission jobs.json)\n",
+        gate,
+    );
+    assert_in(crate::rust_lane_workflows::REVISION_TOOLCHAIN, gate);
+    assert_eq!(
+        find_all("(?m)^      - (?:name|uses): (.+)$", gate)[0],
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "the gate builds its tool from a checkout of the default branch"
+    );
 
     let hardware = jobs.get("hardware");
     let fis = jobs.get("fis");
@@ -597,10 +605,9 @@ fn fast_dependencies_precede_heavy_lanes() {
     assert_in("fis-admitted: ${{ steps.jobs.outputs.fis-admitted }}", gate);
     assert_not_in("needs.hardware", fis);
     assert_in(admitted_sha, fis);
-    assert_in(
-        r#"re.search(r"(?m)^  fis\) ", lane) is not None and re.search(r"(?m)^  fis:$", text) is None"#,
-        fis,
-    );
+    assert_in(crate::rust_lane_workflows::GATE_CHECKOUT, fis);
+    assert_in(&crate::rust_lane_workflows::revision_lines("fis"), fis);
+    assert_not_in("bash scripts/tool.sh hardware-gate", fis);
     assert_eq!(
         fis.matches("if: steps.revision.outputs.split == 'true'")
             .count(),
@@ -683,86 +690,6 @@ fn assert_job_if(body: &str, condition: &str, name: &str) {
     );
 }
 
-#[cfg(target_os = "linux")]
-fn hardware_admission_rows(gate: &str) {
-    use std::{path::Path, time::Duration};
-
-    use crate::{pre_push_checks::push::which, rust_lane::Lane};
-
-    let python = which("python3");
-    let (_, tail) = gate
-        .split_once("python3 - <<'PY'\n")
-        .expect("hardware gate has an admission program");
-    let (body, _) = tail
-        .split_once("\n          PY\n")
-        .expect("the admission program has a closing delimiter");
-    let script = body
-        .lines()
-        .map(|line| {
-            if line.trim().is_empty() {
-                ""
-            } else {
-                line.strip_prefix("          ")
-                    .expect("the admission program is indented")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let first = Some(("success", 1_u64));
-    let retry = Some(("success", 2));
-    let failed = Some(("failure", 1));
-    let skipped = Some(("skipped", 1));
-    for (states, attempt, admitted) in [
-        ([first, first, first, first], 1, "true true"),
-        ([first, first, retry, retry], 2, "true true"),
-        ([first, first, first, retry], 2, "false true"),
-        ([first, first, first, failed], 1, "true false"),
-        ([first, first, first, None], 1, "true false"),
-        ([first, first, first, first], 2, "false false"),
-        ([first, first, failed, first], 1, "false false"),
-        ([first, failed, skipped, None], 1, "false false"),
-        ([first, first, None, None], 1, "false false"),
-        ([failed, first, first, first], 1, "false false"),
-        ([None, first, first, first], 1, "false false"),
-        ([None, None, None, None], 1, "false false"),
-    ] {
-        let jobs = ["comment-policy", "preflight", "workspace", "fis-controller"]
-            .into_iter()
-            .zip(states)
-            .filter_map(|(name, state)| {
-                let (conclusion, run_attempt) = state?;
-                let mut job = Object::new();
-                job.insert("name", Value::String(name.into()));
-                job.insert("conclusion", Value::String(conclusion.into()));
-                job.insert("run_attempt", Value::Integer(run_attempt.into()));
-                Some(Value::Object(job))
-            })
-            .collect();
-        let mut fixture = Object::new();
-        fixture.insert("jobs", Value::Array(jobs));
-        let lane = Lane::new();
-        lane.tree()
-            .create(
-                Path::new("jobs.json"),
-                json::text(&Value::Object(fixture)).as_bytes(),
-            )
-            .expect("write an exclusive admission fixture");
-        let mut command = lane.command(&python);
-        command
-            .args(["-I", "-B", "-c", &script])
-            .current_dir(lane.dir())
-            .env("RUN_ATTEMPT", attempt.to_string());
-        let result = lane.run_within(command, Duration::from_secs(10));
-        assert_eq!(
-            (result.code, result.stdout.trim()),
-            (Some(0), admitted),
-            "attempt {attempt}, jobs {states:?}: {}",
-            result.stderr
-        );
-    }
-}
-
 fn hardware_deadline_covers_close(hardware: &str) {
     use kestrike_tools::hardware_lane::{CONTROLLER_SECONDS, STOP_SECONDS, check_manifest};
 
@@ -806,9 +733,19 @@ fn hardware_deadline_covers_close(hardware: &str) {
         "hardware kill grace {kill_grace} s covers {close_seconds} s of close work"
     );
     let limit = matched(r"(?m)^    timeout-minutes: (\d+)$", hardware);
+    let toolchains = matched(
+        r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains",
+        hardware,
+    );
+    let occupied = number(&deadline[2]) * 60
+        + number(&deadline[1])
+        + number(&toolchains[2]) * 60
+        + number(&toolchains[1])
+        + crate::rust_lane_workflows::revision_bound(hardware) * 60;
     assert!(
-        number(&deadline[2]) * 60 + number(&deadline[1]) <= number(&limit[1]) * 60,
-        "hardware budget and kill grace fit in its job timeout"
+        occupied <= number(&limit[1]) * 60,
+        "the revision step's limit and the toolchains and lane steps with their kill graces \
+         take {occupied} s of the hardware job's timeout"
     );
 }
 
@@ -838,7 +775,7 @@ fn nightly_verus_preserves_proof_deadlines_and_evidence() {
         "Verus toolchain and proof deadlines"
     );
     assert_in(
-        "python3 scripts/verify-receipts.py credit --job verus",
+        "bash scripts/tool.sh verify-receipts credit --job verus",
         body,
     );
     assert_in("--receipt evidence/receipt.json --evidence evidence", body);
@@ -848,51 +785,73 @@ fn nightly_verus_preserves_proof_deadlines_and_evidence() {
     assert_not_in("continue-on-error", body);
 }
 
-/// The program prints one JSON object. Its member `events` holds, for each event of the verifier's
-/// `EVENT_HEAVY`, the jobs `selected_jobs` gives and the keys of `lane_domains` over the declared
-/// inventory. Its member `loom` holds the inventory's Loom modules.
-#[cfg(target_os = "linux")]
-const AGGREGATE_LANES: &str = r#"import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("verify_receipts", "scripts/verify-receipts.py")
-verify = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(verify)
-select = verify.load_select_tests()
-inventory = select.load_inventory(select.INVENTORY)
-events = {
-    event: {
-        "selected": sorted(verify.selected_jobs(event)),
-        "lanes": [[job, module] for job, module in verify.lane_domains(event, inventory)],
-    }
-    for event in verify.EVENT_HEAVY
-}
-json.dump({"events": events, "loom": sorted(inventory["loom"])}, sys.stdout)
-"#;
-
-/// The test process caches the output of [`AGGREGATE_LANES`] after one start of the host's `python3`
-/// in the checkout's top.
+/// `aggregate` is one JSON object of the verifier's lanes, built once for the test process from the
+/// tool's library on the checkout. Its member `events` holds, for each event of [`EVENTS`], the
+/// jobs the gate expects to succeed as `selected` and the keys of `lane_domains` over the declared
+/// inventory as `lanes`. Its member `loom` holds the inventory's Loom modules.
 #[cfg(target_os = "linux")]
 fn aggregate() -> &'static Value {
     use std::sync::OnceLock;
-    use std::time::Duration;
 
-    use crate::pre_push_checks::push::{top, which};
-    use crate::rust_lane::Lane;
+    use kestrike_tools::selector;
+    use kestrike_tools::verify_receipts::{declared_lanes, lane_domains, read_json};
 
-    static PRINTED: OnceLock<Value> = OnceLock::new();
-    PRINTED.get_or_init(|| {
-        let lane = Lane::new();
-        let mut command = lane.command(which("python3"));
-        command
-            .args(["-I", "-B", "-c", AGGREGATE_LANES])
-            .current_dir(top());
-        let printed = lane.run_within(command, Duration::from_secs(60));
-        assert_eq!(printed.code, Some(0), "{}", printed.stderr);
-        json::parse_unique(&printed.stdout).unwrap_or_else(|error| {
-            panic!(
-                "the verifier's lanes are JSON: {error:?}: {}",
-                printed.stdout
-            )
-        })
+    use crate::pre_push_checks::push::top;
+
+    static LANES: OnceLock<Value> = OnceLock::new();
+    LANES.get_or_init(|| {
+        let top = top();
+        let inventory = top.join(selector::INVENTORY);
+        let committed = read_json(&inventory).expect("the committed inventory reads");
+        let qualified: Vec<_> = declared_lanes(&committed, true)
+            .expect("the inventory declares its qualified lanes")
+            .into_iter()
+            .cloned()
+            .collect();
+        let declared = selector::load_inventory(
+            &inventory,
+            &top.join(selector::REGISTRY),
+            &top.join(selector::CATALOG),
+        )
+        .expect("the declared inventory loads");
+        let succeeds = Value::String("success".into());
+        let mut events = Object::new();
+        for event in EVENTS {
+            let (expected, _) = expected_results(event);
+            let selected = expected
+                .iter()
+                .filter(|(_, result)| *result == succeeds)
+                .map(|(job, _)| Value::String(job.clone()))
+                .collect();
+            let lanes = lane_domains(event, top, &qualified, &declared)
+                .unwrap_or_else(|fault| panic!("{event}: {fault}"))
+                .into_keys()
+                .map(|(job, module)| {
+                    Value::Array(vec![
+                        Value::String(job),
+                        module.map_or(Value::Null, Value::String),
+                    ])
+                })
+                .collect();
+            let mut row = Object::new();
+            row.insert("selected", Value::Array(selected));
+            row.insert("lanes", Value::Array(lanes));
+            events.insert(event, Value::Object(row));
+        }
+        let Some(Value::Object(loom)) = (match &declared {
+            Value::Object(inventory) => inventory.get("loom"),
+            _ => None,
+        }) else {
+            panic!("the declared inventory holds its Loom modules");
+        };
+        let modules = loom
+            .iter()
+            .map(|(module, _)| Value::String(module.clone()))
+            .collect();
+        let mut whole = Object::new();
+        whole.insert("events", Value::Object(events));
+        whole.insert("loom", Value::Array(modules));
+        Value::Object(whole)
     })
 }
 
@@ -967,7 +926,7 @@ fn lanes_agree(workflow: &str, aggregate: &Value) -> Result<(), String> {
         let mut selected = BTreeSet::new();
         for job in texts(row.get("selected"), "selected")? {
             let body = jobs.get(job);
-            let credit = format!("verify-receipts.py credit --job {job}");
+            let credit = format!("verify-receipts credit --job {job}");
             if job != "barriers" && !body.contains(&credit) {
                 continue;
             }
@@ -1021,7 +980,7 @@ fn a_lane_that_the_workflow_or_the_aggregate_holds_alone_is_refused() {
     let credited = planted(
         &workflow,
         "\n  rust-format:\n",
-        "\n  rust-format:\n    # verify-receipts.py credit --job rust-format\n",
+        "\n  rust-format:\n    # verify-receipts credit --job rust-format\n",
     );
     assert_eq!(
         lanes_agree(&credited, aggregate()),
@@ -1033,8 +992,8 @@ fn a_lane_that_the_workflow_or_the_aggregate_holds_alone_is_refused() {
     );
     let uncredited = planted(
         &workflow,
-        "verify-receipts.py credit --job miri ",
-        "verify-receipts.py judge --job miri ",
+        "verify-receipts credit --job miri ",
+        "verify-receipts judge --job miri ",
     );
     assert_eq!(
         lanes_agree(&uncredited, aggregate()),

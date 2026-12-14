@@ -1,66 +1,19 @@
 #![cfg(target_os = "linux")]
-//! These tests compare `quint-check cases` with `quint/check.py` run by the host's `python3`: the
-//! listing equals the script's `cases()` member by member, and a case the script refuses ends the
-//! listing with the script's sentence and exit 2.
+//! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
+//! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-
-/// The fields of the script's `Case`, in their order, then `inputs` and `module`.
-const FIELDS: [&str; 18] = [
-    "name",
-    "command",
-    "settings",
-    "invariant",
-    "temporal",
-    "extra",
-    "expected",
-    "lasso",
-    "family",
-    "recipe",
-    "mutations",
-    "step",
-    "trace",
-    "depth",
-    "after",
-    "deadline",
-    "inputs",
-    "module",
-];
-
-const VARS: &str = "\
-import importlib.util, json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location('runner', path)
-runner = sys.modules['runner'] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(runner)
-source = path.resolve().parent
-def projected(case):
-    if case.family != 'join':
-        return None
-    try:
-        return runner.join_checks.projection(case)[1]['module']
-    except ValueError:
-        return None
-listed = [{**vars(case), 'inputs': runner.inputs(case, source), 'module': projected(case)}
-          for case in runner.cases()]
-print(json.dumps(listed))
-";
-
-/// The line of `quint/check.py` that declares the case `progress`.
-const PROGRESS: &str = "    yield Case(\"progress\", temporal=\"progress\")\n";
-
-/// `PROGRESS` with a depth on a violation, which the script's `Case` refuses.
-const REFUSED: &str =
-    "    yield Case(\"progress\", temporal=\"progress\", depth=3, expected=\"violation\")\n";
+const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -79,10 +32,10 @@ impl Drop for Scratch {
     }
 }
 
-/// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` and
-/// whose `crates` links to the checkout's `crates`, where the script's replay inputs read their
+/// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` but
+/// `skipped`, and whose `crates` links to the checkout's `crates`, where the replay inputs read their
 /// committed traces.
-fn copied() -> Scratch {
+fn copied(skipped: &str) -> Scratch {
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -92,7 +45,8 @@ fn copied() -> Scratch {
         .expect("the link to the committed traces is made");
     for entry in fs::read_dir(tree().join("quint")).expect("quint reads") {
         let entry = entry.expect("the entry reads");
-        if entry.file_type().expect("the entry's type reads").is_file() {
+        let kind = entry.file_type().expect("the entry's type reads");
+        if kind.is_file() && entry.file_name() != skipped {
             fs::copy(entry.path(), top.0.join("quint").join(entry.file_name()))
                 .expect("the file is copied");
         }
@@ -100,8 +54,11 @@ fn copied() -> Scratch {
     top
 }
 
-fn ran(command: &mut Command) -> Output {
-    command
+fn cases(top: &Path, operands: &[&str]) -> Output {
+    Command::new(BINARY)
+        .arg(top)
+        .args(["quint-check", "cases"])
+        .args(operands)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -109,114 +66,180 @@ fn ran(command: &mut Command) -> Output {
         .expect("the command runs")
 }
 
-fn cases(top: &Path, operands: &[&str]) -> Output {
-    ran(Command::new(BINARY)
-        .arg(top)
-        .args(["quint-check", "cases"])
-        .args(operands))
+fn rows(member: &str) -> Vec<Value> {
+    let Ok(Value::Object(document)) = json::parse_unique(RECORD) else {
+        panic!("the recording is a JSON object");
+    };
+    match document.get(member) {
+        Some(Value::Array(rows)) => rows.clone(),
+        other => panic!("the recording holds {member} as an array: {other:?}"),
+    }
 }
 
-fn array(text: &[u8]) -> Vec<Value> {
-    let text = std::str::from_utf8(text).expect("the listing is text");
-    match json::parse(text).expect("the listing parses") {
-        Value::Array(cases) => cases,
+fn text(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("the text is UTF-8"),
+        other => panic!("a text: {other:?}"),
+    }
+}
+
+fn pair(row: &Value) -> (&str, &str) {
+    match row {
+        Value::Array(pair) if pair.len() == 2 => (text(&pair[0]), text(&pair[1])),
+        other => panic!("a row holds a name and a digest: {other:?}"),
+    }
+}
+
+#[test]
+fn the_listing_holds_the_frozen_listing_row_by_row() {
+    let listing = cases(&tree(), &[]);
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    assert!(listing.stderr.is_empty(), "{listing:?}");
+    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
+    let Ok(Value::Array(listed)) = json::parse_unique(text) else {
+        panic!("the listing is an array");
+    };
+    let recorded = rows("rows");
+    assert_eq!(recorded.len(), 2607);
+    assert_eq!(listed.len(), recorded.len());
+    for (case, row) in listed.iter().zip(&recorded) {
+        let (name, digest) = pair(row);
+        let Value::Object(members) = case else {
+            panic!("{name}: a listed case is an object");
+        };
+        assert_eq!(members.get("name").map(self::text), Some(name));
+        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+        assert_eq!(actual, digest, "{name}");
+    }
+}
+
+#[test]
+fn a_missing_model_ends_the_listing_with_the_library_s_sentence_and_exit_2() {
+    let whole = copied("");
+    let listing = cases(&whole.0, &[]);
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    let top = copied("session.qnt");
+    let listing = cases(&top.0, &[]);
+    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+    assert!(listing.stdout.is_empty(), "{listing:?}");
+    let error = String::from_utf8_lossy(&listing.stderr);
+    let place = top.0.to_str().expect("the scratch path is text");
+    assert_eq!(
+        error.replace(place, "{top}"),
+        "{top}/quint/session.qnt: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn an_operand_of_another_form_behind_cases_ends_2_with_one_line() {
+    for operands in [
+        &["typecheck"][..],
+        &["--case"],
+        &["--fields", "--case", "typecheck"],
+        &["--case=typecheck"],
+    ] {
+        let listing = cases(&tree(), operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&listing.stderr),
+            "quint-check: error: cases takes no operand, --fields, or --case NAME pairs\n"
+        );
+    }
+    for (operands, line) in [
+        (
+            &["--case", "read-safety", "--case", "read-safety"][..],
+            "quint-check: error: cases names 'read-safety' twice\n",
+        ),
+        (
+            &["--case", "read-safety", "--case", "nope"],
+            "quint-check: error: unknown cases: ['nope']\n",
+        ),
+    ] {
+        let listing = cases(&tree(), operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        assert_eq!(String::from_utf8_lossy(&listing.stderr), line);
+    }
+}
+
+fn listed(listing: &Output) -> Vec<Value> {
+    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
+    assert!(listing.stderr.is_empty(), "{listing:?}");
+    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
+    match json::parse_unique(text) {
+        Ok(Value::Array(listed)) => listed,
         other => panic!("the listing is an array: {other:?}"),
     }
 }
 
-/// `VARS` reads each case's attributes by `vars(case)`, so a member that the listing drops, adds or
-/// moves fails the key-list assertion for that case, and a value mismatch names the case and the
-/// member.
-#[test]
-fn the_listing_holds_the_script_s_cases_member_by_member() {
-    let listing = cases(&tree(), &[]);
-    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
-    assert!(listing.stderr.is_empty(), "{listing:?}");
-    let script = ran(Command::new("python3")
-        .args(["-I", "-B", "-c", VARS])
-        .arg(tree().join("quint/check.py")));
-    assert_eq!(script.status.code(), Some(0), "{script:?}");
-    let (listed, made) = (array(&listing.stdout), array(&script.stdout));
-    assert_eq!(listed.len(), made.len());
-    let modules = made
-        .iter()
-        .filter(
-            |case| matches!(case, Value::Object(case) if case.get("module") != Some(&Value::Null)),
-        )
-        .count();
-    assert!(modules > 0, "a join case names its projection module");
-    for (at, (listed, made)) in listed.iter().zip(&made).enumerate() {
-        let (Value::Object(listed), Value::Object(made)) = (listed, made) else {
-            panic!("case {at} is an object on both sides");
-        };
-        let keys = |case: &json::Object| {
-            case.iter()
-                .map(|(key, _)| key.to_str().expect("a key is text").to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(keys(listed), FIELDS, "case {at}");
-        assert_eq!(keys(made), FIELDS, "case {at}");
-        for field in FIELDS {
-            assert_eq!(
-                listed.get(field),
-                made.get(field),
-                "case {at}, {:?}, member {field}",
-                made.get("name")
-            );
-        }
+fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
+    match case {
+        Value::Object(members) => members.get(name).expect("the member stands"),
+        other => panic!("a listed case is an object: {other:?}"),
     }
 }
 
+/// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
+/// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
+/// each as the frozen listing records it.
 #[test]
-fn a_refused_case_ends_the_listing_with_the_script_s_sentence_and_exit_2() {
-    let top = copied();
-    let listing = cases(&top.0, &[]);
-    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
-    let script = top.0.join("quint/check.py");
-    let text = fs::read_to_string(&script).expect("the script reads");
-    assert_eq!(text.matches(PROGRESS).count(), 1);
-    fs::write(&script, text.replace(PROGRESS, REFUSED)).expect("the script is written");
-    let sentence = "progress: a depth applies only to a passing check\n";
-    let listing = cases(&top.0, &[]);
-    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
-    assert!(listing.stdout.is_empty(), "{listing:?}");
-    assert_eq!(String::from_utf8_lossy(&listing.stderr), sentence);
-    let run = ran(Command::new("python3")
-        .arg(&script)
-        .args(["--quint", "quint"]));
-    assert_eq!(run.status.code(), Some(1), "{run:?}");
-    let error = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        error.ends_with(&format!("\nValueError: {sentence}")),
-        "{error}"
+fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
+    let recorded = rows("rows");
+    let fields = listed(&cases(&tree(), &["--fields"]));
+    assert_eq!(fields.len(), recorded.len());
+    for (case, row) in fields.iter().zip(&recorded) {
+        let (name, _) = pair(row);
+        assert_eq!(text(member(case, "name")), name);
+        assert_eq!(json::text(member(case, "inputs")), "{}", "{name}");
+        assert_eq!(member(case, "module"), &Value::Null, "{name}");
+    }
+    let wanted = ["read-safety", "typecheck"];
+    let named = listed(&cases(&tree(), &["--case", wanted[0], "--case", wanted[1]]));
+    let frozen: Vec<_> = recorded
+        .iter()
+        .map(pair)
+        .filter(|(name, _)| wanted.contains(name))
+        .collect();
+    assert_eq!(frozen.len(), 2);
+    assert_eq!(
+        frozen[0].0, wanted[1],
+        "the runner lists the second name first"
     );
+    assert_eq!(named.len(), frozen.len());
+    for (case, (name, digest)) in named.iter().zip(frozen) {
+        assert_eq!(text(member(case, "name")), name);
+        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+        assert_eq!(actual, digest, "{name}");
+    }
 }
 
+/// The fields and a listing of named cases read the input texts of no case they leave out: in a
+/// checkout without `tenure.qnt`, which the inputs of the family `tenure` read, the fields list
+/// every case and a case of another family lists whole, while the whole listing and a named case
+/// of `tenure` end 2 with the library's sentence.
 #[test]
-fn a_setting_that_inputs_refuses_ends_the_listing_with_the_script_s_sentence_and_exit_2() {
-    let top = copied();
-    let script = top.0.join("quint/check.py");
-    let text = fs::read_to_string(&script).expect("the script reads");
-    assert_eq!(text.matches(PROGRESS).count(), 1);
-    let unknown =
-        "    yield Case(\"progress\", temporal=\"progress\", settings={\"NOPE\": \"1\"})\n";
-    fs::write(&script, text.replace(PROGRESS, unknown)).expect("the script is written");
-    let listing = cases(&top.0, &[]);
-    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
-    assert!(listing.stdout.is_empty(), "{listing:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&listing.stderr),
-        "progress: settings ['NOPE'] name no session constant\n"
-    );
-}
-
-#[test]
-fn an_operand_behind_cases_ends_2_with_one_line() {
-    let listing = cases(&tree(), &["--case", "typecheck"]);
-    assert_eq!(listing.status.code(), Some(2), "{listing:?}");
-    assert!(listing.stdout.is_empty(), "{listing:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&listing.stderr),
-        "quint-check: error: cases takes no operands\n"
-    );
+fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
+    let top = copied("tenure.qnt");
+    let place = top.0.to_str().expect("the scratch path is text");
+    let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
+    let fields = listed(&cases(&top.0, &["--fields"]));
+    assert_eq!(fields.len(), rows("rows").len());
+    let tenure = fields
+        .iter()
+        .find(|case| {
+            text(member(case, "family")) == "tenure" && text(member(case, "command")) == "tlc"
+        })
+        .map(|case| text(member(case, "name")))
+        .expect("the family lists a tlc case");
+    let named = listed(&cases(&top.0, &["--case", "read-safety"]));
+    assert_eq!(named.len(), 1);
+    assert_ne!(json::text(member(&named[0], "inputs")), "{}");
+    for operands in [&[][..], &["--case", tenure]] {
+        let listing = cases(&top.0, operands);
+        assert_eq!(listing.status.code(), Some(2), "{listing:?}");
+        assert!(listing.stdout.is_empty(), "{listing:?}");
+        let error = String::from_utf8_lossy(&listing.stderr);
+        assert_eq!(error.replace(place, "{top}"), sentence);
+    }
 }

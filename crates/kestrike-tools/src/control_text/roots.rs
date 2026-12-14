@@ -74,7 +74,7 @@ pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
     Ok(Some(newlines(text)))
 }
 
-pub(super) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
+pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
     let source = package.join("src");
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {

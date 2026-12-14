@@ -53,24 +53,7 @@ fn in_window(disposition: &str, first: &Path, program: &str, args: &[&str]) -> O
         .expect("the window starts")
 }
 
-/// `executable` writes the stand-in at `path` through a child, the one process that holds the file open
-/// for writing, so no fork of this process holds a descriptor that would make its `execve` fail with
-/// `ETXTBSY`.
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
+use crate::stand_in::executable_private as executable;
 
 #[test]
 fn a_tool_started_with_sigchld_ignored_refuses_before_its_first_child() {

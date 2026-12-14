@@ -1,6 +1,7 @@
 //! [`host`] starts `bash scripts/tool.sh peak-rss run true` once for the test executable, as the
 //! workspace lane's step `tool` does, with its record at the null device and up to [`BUILD`] for
-//! the launcher's build, and then reads the pinned stable's host target with `rustc -vV`. The
+//! the launcher's build, and then reads the pinned stable's host target with `rustc -vV`.
+//! [`warmed`] makes that one call for a [`crate::rust_lane::Lane`] ahead of its first lane. The
 //! cases whose lane lines start the tool through the launcher reuse the binary under
 //! `target/tools/<host>/debug/` of this tree. Every start here and in those lines takes
 //! `RUSTUP_HOME` and `CARGO_HOME` from [`homes`], so a lane line under a scratch `HOME` finds the
@@ -8,7 +9,7 @@
 
 use std::ffi::OsString;
 use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -67,6 +68,24 @@ pub(crate) fn peak_binary(host: &str) -> PathBuf {
     top().join(format!("target/tools/{host}/debug/kestrike-tools"))
 }
 
+/// `supervising` returns `launcher`, the text of a stand-in for `scripts/tool.sh`, with one line
+/// ahead of its first command: a call of the tool `lane-supervise` starts that tool of the
+/// `kestrike-tools` binary Cargo built for this test executable, with `.` as the top level. The
+/// line stands behind a `#!` line where `launcher` opens with one.
+pub(crate) fn supervising(launcher: &str) -> String {
+    if launcher.contains("lane-supervise") {
+        return launcher.to_owned();
+    }
+    let line = format!(
+        "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
+        shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+    );
+    match launcher.split_once('\n') {
+        Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{line}{rest}"),
+        _ => format!("{line}{launcher}"),
+    }
+}
+
 pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)>) {
     made(root);
     let scripts = root.join("scripts");
@@ -83,10 +102,16 @@ pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)
     executable(
         &scripts.join("tool.sh"),
         &format!(
-            "#!/bin/bash\n[ \"${{1-}}\" = peak-rss ] || exit 97\n{holds}exec {} . \"$@\"\n",
+            "#!/bin/bash\ncase \"${{1-}}\" in peak-rss | lane-read | lane-supervise) ;; *) exit 97 ;; esac\n\
+             {holds}exec {} . \"$@\"\n",
             shell_word(&peak_binary(host))
         ),
     );
+    symlink(
+        top().join("scripts/rust-lane.sh"),
+        scripts.join("rust-lane.sh"),
+    )
+    .expect("the lane script is linked beside the launcher");
 }
 
 fn found() -> Found {
@@ -131,6 +156,14 @@ fn found() -> Found {
             String::from_utf8_lossy(&probed.stderr)
         )),
     }
+}
+
+/// `warmed` makes the launcher's one call of this test process, where no case has made it yet,
+/// and waits for it: up to [`BUILD`] for a build of the tools' binary. A lane's own limit then
+/// covers no such build, whichever of its lines starts a tool through the launcher first. A
+/// launcher that finds no toolchain, or fails another way, is left to the cases that need it.
+pub(crate) fn warmed() {
+    FOUND.get_or_init(found);
 }
 
 /// `host` is the host target of the tools' binary that the launcher's call built, or `None` with

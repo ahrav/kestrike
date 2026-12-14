@@ -1,3 +1,7 @@
+//! The tests compare escrow cases with the rows recorded from the script. The document holds the blob
+//! of `quint/escrow_check.py`, `eeff5a6eef8d4d02218e66cb03224d4695a1bbff`, which the tests compare
+//! with the frozen module's blob.
+
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::control;
 use super::*;

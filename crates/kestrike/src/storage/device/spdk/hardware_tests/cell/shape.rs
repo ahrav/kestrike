@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::super::super::limits::NamespaceFacts;
+use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
@@ -22,8 +22,9 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, QuiesceStatus, RefusalReason, ReservationCommand,
-    ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig, ValidatedBufferConfig, Volume,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
+    ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
+    ValidatedBufferConfig, Volume,
 };
 
 pub(crate) const VARIABLE: &str = "KESTRIKE_CELL_SHAPE";
@@ -73,6 +74,42 @@ impl Values {
     pub(crate) fn read_buffers(&self) -> Option<u32> {
         let held = (self.read_ops).checked_mul(1 + u32::from(self.read_ahead))?;
         held.max(4).checked_add(4)
+    }
+
+    /// `pools` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
+    ///
+    /// # Errors
+    ///
+    /// `pools` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
+    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
+        let slots = self.read_buffers()?;
+        let receive = slots.checked_mul(2)?;
+        let pool = |kind, count, buffer_len| PoolSpec {
+            kind,
+            count,
+            buffer_len,
+        };
+        let pools = [
+            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
+            pool(
+                PoolKind::Maintenance,
+                self.metadata_commands,
+                self.buffer_bytes,
+            ),
+            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+        ];
+        let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
+            return Some(Err("arena: node 0".to_owned()));
+        };
+        let config = BufferConfig {
+            hugepage: crate::storage::os::HugepageSize::TwoMiB,
+            nodes,
+            pools: &pools,
+        };
+        let validated = config.validate();
+        Some(validated.map_err(|error| format!("arena config: {error:?}")))
     }
 }
 
@@ -156,6 +193,26 @@ pub(crate) struct Dry {
 /// `IO_QUEUE` counts SPDK qpair entries, including completion headroom.
 pub(crate) const IO_QUEUE: u32 = 256;
 
+/// `granted` rounds `capacity` down to a multiple of `SECTOR` bytes when computing namespace limits.
+///
+/// # Errors
+///
+/// `granted` returns the debug form of the `LimitsError` from `NamespaceFacts::limits`.
+pub(crate) fn granted(capacity: u64, values: &Values) -> Result<Limits, String> {
+    let namespace = NamespaceFacts {
+        active: true,
+        sector_size: SECTOR,
+        sectors: capacity / u64::from(SECTOR),
+        metadata_size: 0,
+        protection_type: 0,
+        max_transfer: values.buffer_bytes,
+        boundary: 0,
+        max_queue_size: IO_QUEUE,
+    };
+    let granted = namespace.limits(requested(values.table_depth).queue_depth);
+    granted.map_err(|error| format!("{error:?}"))
+}
+
 impl Dry {
     /// # Errors
     ///
@@ -165,18 +222,7 @@ impl Dry {
         values: &Values,
         limits: ReservationLimits,
     ) -> Result<Self, String> {
-        let namespace = NamespaceFacts {
-            active: true,
-            sector_size: SECTOR,
-            sectors: capacity / u64::from(SECTOR),
-            metadata_size: 0,
-            protection_type: 0,
-            max_transfer: values.buffer_bytes,
-            boundary: 0,
-            max_queue_size: IO_QUEUE,
-        };
-        let granted = namespace.limits(requested(values.table_depth).queue_depth);
-        let granted = granted.map_err(|error| format!("{error:?}"))?;
+        let granted = granted(capacity, values)?;
         Ok(Self {
             geometry: DeviceGeometry {
                 capacity,
@@ -324,6 +370,9 @@ pub(crate) fn planned(
     Ok(charge)
 }
 
+/// `warm_at` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
+const DRY_NONCE: u128 = 0;
+
 /// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
 ///
 /// # Errors
@@ -342,24 +391,14 @@ pub(crate) fn warm_at(
         serial: String::new(),
         session: 0,
         captured: Captured { named, entries: 0 },
+        nonce: DRY_NONCE,
     };
     let source = sourced(layout, &file, &authority)?;
     Ok(warmed(authority, source))
 }
 
-/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
-/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
-/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
-/// storage holds the cold plan.
-///
-/// # Errors
-///
-/// `charged` returns validation errors from the plan, pools or arena, the `DRY_BACKING` limit error, or the
-/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
-pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
-    let values = shape.values();
-    let layout = shape.admitted()?;
-    let [backing, bookkeeping] = shape.pools()?.charges();
+pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
+    let [backing, bookkeeping] = pools.charges();
     if bookkeeping > ENGINE_BUDGET {
         return Err(format!(
             "the buffer pools' records take {bookkeeping} bytes, above {ENGINE_BUDGET}"
@@ -370,6 +409,22 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
             "the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}"
         ));
     }
+    Ok(())
+}
+
+/// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
+/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
+/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
+/// storage holds the cold plan.
+///
+/// # Errors
+///
+/// `charged` returns validation errors from the plan, pools or arena, errors from [`budgeted`], or the
+/// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
+pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
+    let values = shape.values();
+    let layout = shape.admitted()?;
+    budgeted(&shape.pools()?)?;
     let warm = shape.guard()?.is_some();
     let storage = shape.storage(warm)?;
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;

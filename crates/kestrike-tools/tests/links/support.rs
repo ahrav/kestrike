@@ -177,9 +177,24 @@ pub(crate) struct Tree {
     pub(super) runner_cases: Vec<Case>,
 }
 
+pub(crate) fn abstraction_row(model: &str, action: &str) -> Value {
+    let mut row = Object::new();
+    for (key, value) in [
+        ("model", model),
+        ("kind", "action"),
+        ("name", action),
+        ("note", "fixture"),
+        ("abstraction", "fixture"),
+    ] {
+        row.insert(key, string(value));
+    }
+    Value::Object(row)
+}
+
 pub(crate) fn declared_models(
     cited: &str,
     quote: &str,
+    recorded_action: Option<&str>,
 ) -> (std::collections::BTreeMap<String, String>, String) {
     use std::collections::BTreeMap;
     use std::fmt::Write;
@@ -199,10 +214,17 @@ pub(crate) fn declared_models(
             target.extend(case.coverage);
         }
     }
+    let lifecycle = &coverage["Lifecycle.tla"];
+    let cited_action =
+        recorded_action.unwrap_or_else(|| lifecycle.first().expect("Lifecycle has coverage"));
+    assert!(
+        lifecycle.contains(cited_action),
+        "the cited action is in Lifecycle's coverage"
+    );
     let mut sources = BTreeMap::new();
     let mut models = Vec::new();
     let mut rows = Vec::new();
-    for (name, actions) in coverage {
+    for (name, actions) in &coverage {
         let path = format!("tla/{name}");
         let module_name = name.strip_suffix(".tla").expect("a declared model file");
         let mut module = format!("---- MODULE {module_name} ----\n");
@@ -210,26 +232,24 @@ pub(crate) fn declared_models(
             ("path", string(&path)),
             ("kinds", Value::Array(vec![string("action")])),
         ])));
-        for action in &actions {
+        for action in actions {
             writeln!(module, "{action} == TRUE").expect("a definition is written");
-            let mut row = fields([
-                ("model", string(&path)),
-                ("kind", string("action")),
-                ("name", string(action)),
-                ("note", string("fixture")),
-            ]);
-            if path == MODEL && action == "CAbandon" {
+            let mut row = abstraction_row(&path, action);
+            if path == MODEL && action == cited_action {
                 let anchor = fields([("path", string(cited)), ("quote", string(quote))]);
-                row.insert("anchors", Value::Array(vec![Value::Object(anchor)]));
-            } else {
-                row.insert("abstraction", string("fixture"));
+                object(&mut row).remove("abstraction");
+                object(&mut row).insert("anchors", Value::Array(vec![Value::Object(anchor)]));
             }
-            rows.push(Value::Object(row));
+            rows.push(row);
         }
         writeln!(
             module,
             "Next == {}\n====",
-            actions.into_iter().collect::<Vec<_>>().join(" \\/ ")
+            actions
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" \\/ ")
         )
         .expect("Next is written");
         sources.insert(path, module);
@@ -296,7 +316,7 @@ impl Tree {
 
     pub(crate) fn declared(label: &str) -> Self {
         let mut tree = Self::new(label);
-        let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
+        let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(", None);
         for (path, model) in models {
             fs::write(tree.path(&path), model).expect("the model is written");
         }
@@ -436,7 +456,7 @@ pub(super) fn models_of(data: &mut Value) -> &mut Vec<Value> {
     }
 }
 
-pub(super) fn rows(data: &mut Value) -> &mut Vec<Value> {
+pub(crate) fn rows(data: &mut Value) -> &mut Vec<Value> {
     match data {
         Value::Object(object) => match object.get_mut("rows") {
             Some(Value::Array(rows)) => rows,

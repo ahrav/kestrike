@@ -1,0 +1,16 @@
+[package]
+name = "no-python"
+version = "0.1.0"
+edition = "2024"
+description = "Fails the workspace's build in a checkout whose index holds Python, by the rule of the tool `no-python`."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+build = "check-index.rs"
+
+# Cargo runs the index check on every build of `no-python`. Keeping the check
+# in its own package confines rebuilds caused by the check to `no-python`. The
+# library keeps its test target, which holds no case, so that
+# `cargo test --workspace` builds the package and runs the script.
+[lib]
+doctest = false

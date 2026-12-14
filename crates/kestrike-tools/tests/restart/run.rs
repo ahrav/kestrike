@@ -199,7 +199,7 @@ pub(crate) fn wrapper_starts_its_role(wrapper: impl FnOnce(&Path) -> String, sen
     let starts = scratch.0.join("it's a \\ \"dir");
     fs::create_dir(&starts).expect("the directory is made");
     let file = starts.join("stand-in");
-    super::writer::executable(&file, &wrapper(&starts));
+    super::executable(&file, &wrapper(&starts));
     let mut command = Command::new(&file);
     command.env_clear().env("TMPDIR", std::env::temp_dir());
     bound_the_chain();

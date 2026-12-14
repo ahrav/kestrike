@@ -97,6 +97,21 @@ pub(crate) fn seeded() -> Shared {
     store
 }
 
+pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
+    if shard.names_own_session() {
+        client(store).create_shard(shard).unwrap();
+        return;
+    }
+    let mut raw = store.clone();
+    for page in 0..shard.pages.get() {
+        let empty = Write::Create(CoveragePage::default().encode());
+        let created = raw.write(&Key::Page(shard.shard, page), &empty);
+        assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    }
+    let created = raw.write(&Key::Shard(shard.shard), &Write::Create(shard.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+}
+
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
     ShardRecord {
         generation: session.generation(),
@@ -795,7 +810,7 @@ fn create_adopts_the_named_checkpoint() {
     let key = Key::Shard(shard());
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 2,
         capture,
         units: 1,
     };
@@ -811,6 +826,7 @@ fn create_adopts_the_named_checkpoint() {
         let mut creator = client(&store);
         let created = creator
             .create_shard(ShardRecord {
+                attempts: 1,
                 checkpoint: Some(named(2)),
                 ..record()
             })
@@ -844,17 +860,16 @@ fn bump_adopts_the_named_checkpoint() {
     let key = Key::Shard(shard());
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 2,
         capture,
         units: 1,
     };
-    let store = Shared::new();
-    client(&store)
-        .create_shard(ShardRecord {
-            checkpoint: Some(named(1)),
-            ..record()
-        })
-        .unwrap();
+    let store = seeded();
+    crate::failover::takeover::tests::rewrite(&store, |seeded| ShardRecord {
+        attempts: 1,
+        checkpoint: Some(named(1)),
+        ..seeded
+    });
     let mut stale = client(&store);
     let old = stale.read::<ShardRecord>(key).unwrap();
     let mut publisher = client(&store);

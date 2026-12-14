@@ -31,6 +31,9 @@
 //! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
 //! block and of slot B at its fixed block address included.
+//! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
+//! that scans the root area first probes both slots, then reads later area blocks whose starting offsets fall within
+//! the root area. The share charges each of those later reads its block length at submission.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only

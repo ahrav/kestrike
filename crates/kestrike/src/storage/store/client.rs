@@ -539,9 +539,13 @@ impl Tracked for ShardRecord {
     }
 
     /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
-    /// record.
+    /// record. A named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
     fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
+        if !self.names_own_session() {
+            return Err(CodecError::Field);
+        }
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -752,11 +756,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        #[cfg(test)]
-        if self.single_reach_creates {
-            return value.encoded(key);
+        match value.creation(key) {
+            #[cfg(test)]
+            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            created => created,
         }
-        value.creation(key)
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -917,6 +921,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// does not encode as a record of `key`. After the request: the errors of the write and of the watermark check.
     /// For a shard record outside CREATE-WITHIN-WRITES, `create` returns [`StoreError::Codec`] before issuing a
     /// request.
+    /// A shard record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
@@ -941,6 +947,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Unavailable`] when the read of such a page returns no value;
     /// [`StoreError::Regression`], which withdraws the client, when such a page reads below the mark the client holds
     /// for it, or reads absent while the client holds a mark for it.
+    /// The record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
@@ -1309,11 +1317,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
-        target: Target,
+        session: &crate::storage::Session,
         refused: NamedCheckpoint,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        let next = dropped(&read.value, target, refused)?;
+        if !identity(&read.value, session) {
+            return Err(StoreError::Stale(Stale::Target));
+        }
+        let next = dropped(&read.value, session.target(), refused)?;
         self.shard_write(read, &next)
     }
 

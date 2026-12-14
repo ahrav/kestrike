@@ -38,6 +38,12 @@
 //! use of an archive reads only the archive and the host interpreter and
 //! never builds. [`Archive::verify`] runs before each use and
 //! [`Approved::finish`] after it; a failed finish is [`Unfinished`].
+//! A use starts the executable through the descriptor its verification
+//! read the executable's digest through, so the program of
+//! [`Approved::command`] is that descriptor's path, `/proc/self/fd/<n>`.
+//! The descriptor is read-only and close-on-exec in this process; the
+//! process a command it was passed to starts inherits it, and so do the
+//! processes that process starts.
 //!
 //! # SIGCHLD
 //!
@@ -53,8 +59,8 @@
 //! Exit codes, from [`Error::exit`]: 0 for a published, verified archive;
 //! 2 for a refused output, executable or library resolution; 3 for a
 //! build failure; 4 for a failed closing checkout probe, or a build input or output that changed or vanished
-//! during the command, an output directory that could not be created or
-//! removed, a failed write, a host fault such as `EIO` while a check reads
+//! during the command, failure to create the output directory,
+//! a failed write, a host fault such as `EIO` while a check reads
 //! a file, a loader listing past its deadline, or a published archive that
 //! fails its verification. A use whose archive fails [`Archive::verify`]
 //! exits by the same rule, `Invalid::exit` before a worker ran.
@@ -85,4 +91,4 @@ pub use self::error::{Error, Invalid, Unfinished};
 use self::path::{LIBRARIES, LIBRARY_BOUND, LOCK, RECORD, WORKER, host, name, searchable, vacant};
 pub use self::publish::{Built, archive, publish};
 pub(crate) use self::run::{Unsuccessful, output};
-pub use self::verify::{Approved, Archive};
+pub use self::verify::{Approved, Archive, Program};

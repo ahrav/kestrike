@@ -299,8 +299,10 @@ pub(crate) fn pinned_text<'a>(script: &'a str, kind: Pinned, name: &str) -> &'a 
     &script[start - decorators..start + header.len() + body]
 }
 
+/// The recording pins three counts per script, functions, assignments and classes, and each pin holds a
+/// digest of 64 lowercase hexadecimal digits; the case checks them from the recording alone.
 #[test]
-fn recorded_scopes_name_the_verifier_functions_they_exercise() {
+fn the_recording_names_its_script_and_its_pinned_texts() {
     let doc = recorded();
     let provenance = field(&doc, "recording");
     let verifier = "scripts/verify-receipts.py";
@@ -308,22 +310,17 @@ fn recorded_scopes_name_the_verifier_functions_they_exercise() {
     let texts = field(provenance, "texts");
     assert_eq!(object(texts).len(), 3);
     for (script, counts) in [(verifier, [16, 6, 2]), ("scripts/judge-rc11.py", [1, 2, 0])] {
-        let source = fs::read_to_string(checkout().join(script)).unwrap();
         let pinned = field(texts, script);
-        let kinds = [
-            ("functions", Pinned::Function),
-            ("assignments", Pinned::Assignment),
-            ("classes", Pinned::Class),
-        ];
-        for ((member, kind), count) in kinds.into_iter().zip(counts) {
+        for (member, count) in ["functions", "assignments", "classes"]
+            .into_iter()
+            .zip(counts)
+        {
             let digests = object(field(pinned, member));
             assert_eq!(digests.len(), count, "{script} {member}");
             for (name, digest) in digests.iter() {
-                let text = pinned_text(&source, kind, name.to_str().unwrap());
-                assert_eq!(
-                    crate::python::hexdigest(text.as_bytes()),
-                    string(digest),
-                    "{script} {name}"
+                assert!(
+                    crate::measure::sha256::is_hex(string(digest)),
+                    "{script} {name:?}"
                 );
             }
         }

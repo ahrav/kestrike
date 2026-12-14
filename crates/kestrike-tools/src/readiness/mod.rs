@@ -10,11 +10,6 @@
 //! The record is `verification/readiness/failover.json` ([`RECORD`]). It holds:
 //!
 //! - `record`: `"failover-readiness"`, and `version`, an integer from 1 to 2^64 - 1.
-//! - `parent`: `digest`, the acceptance record's description of a body digest, and the
-//!   `specification` and the `plan`, each `{issue, body_sha256}`. The specification's entry equals
-//!   the acceptance record's contract pin; `check` validates only the SHA-256 format of the plan's
-//!   digest. Compute it as the SHA-256 of the UTF-8 bytes of the issue's `body` string decoded from
-//!   the GitHub REST API's JSON response, with the decoded string's exact ending.
 //! - `pins`: one key per file of [`PINS`], each null or the SHA-256 of that file's bytes. The
 //!   acceptance record and the two profile manifests are always pinned. The game-day catalog, the
 //!   runbook index and the alarm catalog may have null pins; `check` skips the byte comparison for
@@ -36,7 +31,7 @@
 //!   only.
 //! - `classes`: one row per failure scenario: `meaning`, `failure_class` (FC1 to FC12 with a null
 //!   `requirement`, or null with the `requirement` the row evidences: `R1` to `R12` of the plan, or
-//!   `#120 R<n>` of the specification), `delegated` (null, `acceptance`, or the owners of a case
+//!   `takeover R<n>` of the specification), `delegated` (null, `acceptance`, or the owners of a case
 //!   they keep), `evidence` (kind -> citations `source:item`) and `excluded` (kind ->
 //!   `{reason, owner}`). Each class row cites or excludes `staging`; a row's other kind that is
 //!   neither cited nor excluded is open.
@@ -262,9 +257,6 @@
 //! - The keys of [`DELEGATED_FAILURE_CLASSES`] equal the acceptance record's classes.
 //! - The record fits within [`RECORD_LIMIT`] bytes and holds exactly the keys [`KEYS`]; its kind is
 //!   `"failover-readiness"` and its version an integer from 1 to 2^64 - 1.
-//! - `parent` holds exactly [`PARENT_KEYS`] and each issue entry exactly [`PLAN_KEYS`]; it holds
-//!   the acceptance record's digest description, its contract pin, and the plan, whose `issue` is
-//!   the text `#255` and whose `body_sha256` has the form of a SHA-256.
 //! - The pin keys are exactly [`PINS`]; each pin that is not null names a present file and equals
 //!   the SHA-256 of its bytes, and each always-pinned file has a pin that is not null. The kinds
 //!   are [`KINDS`].
@@ -391,9 +383,7 @@
 //! file's bytes with that digest ([`pinned`] over [`pin_digests`], which supplies `check` with the
 //! expected digests). Every other byte of the record stays as it was, key order and layout
 //! included, and a record whose pins already agree stays unwritten. A null pin stays null whether
-//! or not its file exists: pinning an optional file is a reviewed line of the record. The two
-//! `body_sha256` values under `parent` are digests of issue bodies kept outside the tree, and `pin`
-//! keeps both.
+//! or not its file exists: pinning an optional file is a reviewed line of the record.
 //!
 //! `pin` runs only the pin rules of `check`, in the calling process.
 //! `bash scripts/tool.sh readiness pin` builds the tool first, so it needs the pinned Rust
@@ -420,8 +410,8 @@
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and
 //!   game-day evidence must name, and `date`, the judging day (YYYY-MM-DD), which aging and
-//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence, the
-//!   files of [`OWNING`] under `scripts/` and the sources the rerun builds from the tree it runs
+//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence
+//!   and the sources the rerun builds from the tree it runs
 //!   in, so it runs in a git checkout of `revision`. It refuses, with exit 2, a checkout at another
 //!   commit ([`checkout_commit`]), one holding a tracked file that differs from that commit in the
 //!   working tree or the index or that an index flag (assume-unchanged, skip-worktree) hides from
@@ -435,8 +425,8 @@
 //!   and a package, comparison or sizing file it names resolve as a `lanes` path does, and `judge`
 //!   refuses the `acceptance` inputs file where any such path fails to resolve.
 //! - `lanes`, `[{job, module, evidence}]`. `judge` credits an entry whose receipt names the judged
-//!   revision with one run of
-//!   `scripts/verify-receipts.py credit` with `--receipt` and `--read-only` through
+//!   revision by invoking the running image once as `verify-receipts` with command
+//!   `credit`, `--receipt` and `--read-only`, through
 //!   [`crate::acceptance::LaneAdapter::lane`] under [`crate::acceptance::LANE_TIMEOUT`]. The
 //!   readiness adapter refuses a path that does not resolve (a symbolic link loop), and its walk
 //!   of the entry's tree refuses a link and a special file, each ahead of the revision check. A
@@ -637,7 +627,7 @@
 //!
 //! `judge` writes the receipt to standard output, or to `--output` where that path is neither empty
 //! nor `--`. [`guard_output`] refuses an `--output` that does not resolve, that names the record,
-//! the inputs file, a pinned file, a file of [`OWNING`] under `scripts/`, a file `judge` read for
+//! the inputs file, a pinned file, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
 //! which an entry exists when its check runs ahead of the write.
@@ -652,14 +642,15 @@
 //!
 //! ## The owning judges
 //!
-//! The owning judges ([`OWNING`]) are eight modules of this crate, seven that grade evidence and
+//! The owning judges ([`OWNING`]) are ten modules of this crate, nine that grade evidence and
 //! `test_run`, the source of the tool `reproduce-test`, each under
-//! the digest [`crate::judges::digest`] gives its sources at build time, and the files of
-//! `OWNING.scripts` under `scripts/`, each under the SHA-256 of its bytes, among them
-//! `verify-receipts.py`, which the lane runner runs as a command. `judge` reads that map at its first step and again at its end, and
+//! the digest [`crate::judges::digest`] gives its sources at build time, among them
+//! `verify_receipts` and `control_text`, which the lane runner starts as the tool
+//! `verify-receipts` of this process's image. `judge` reads that map
+//! at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!
-//! The receipt's digest of this module and of each of the eight owning modules is the build's. The
+//! The receipt's digest of this module and of each of the ten owning modules is the build's. The
 //! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
 //! a receipt credited against a revision, run
 //! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's
@@ -668,9 +659,10 @@
 //! The receipt's `gameday-judge` entry records the SHA-256 of the running image that the tool
 //! `gameday-judge` printed when the rerun of GD-2 started it, or null where no tool printed one.
 //! The tool's build from the checked checkout's sources binds the revision. A lane's `judge_sha256`
-//! names `verify-receipts.py` alone, and the receipt lists that script among the owning judges;
-//! the check of the checkout's tracked files binds the checkers that `verify-receipts.py` loads in
-//! its own process to the revision. The receipt is a recommendation, and its reader is the named
+//! is [`crate::acceptance::lane_judge`], which covers the build's digests of `verify_receipts` and
+//! `control_text` alone, and the receipt lists both modules among the owning judges; the verifier
+//! starts each checker's judge as a tool of the same image, so the build from the checked
+//! checkout's sources binds those judges to the revision. The receipt is a recommendation, and its reader is the named
 //! human who authorizes each writable wave in a separate artifact.
 //!
 //! # `digest`
@@ -761,11 +753,11 @@ pub use record::{
     FLOORS, GAMEDAY, GAMEDAY_ACTIONS, GAMEDAY_BOUNDS, GAMEDAY_KEYS, GAMEDAY_MODES,
     GAMEDAY_PREREQUISITES, GAMEDAY_SAFETY, GAMEDAYS, GATE_KEYS, GATES, HARDWARE, HOST_GUARD,
     HOST_STOPS, INDEX, INVALIDATORS, ITEM_KEYS, Index, JOB_KINDS, KEYS, KINDS, LIVE, MODE_KINDS,
-    OWNER_INPUTS, PARENT_KEYS, PINS, PLAN_KEYS, PLATFORM, RECORD_LIMIT, REHEARSAL_KEYS,
-    RESTORATIONS, RESULTS, ROLES, RUNBOOK_INDEX, RUNGS, SECTION_KEYS, SEVERITIES, SHARED,
-    SOURCE_KEYS, STANDING, STANDING_PINS, STATUSES, SUBJECT, TBD, VERIFIED, applicable, casefold,
-    check_pins, dated, distinct_texts, filled, is_name, is_requirement, is_slug, need, need_index,
-    pin_digests, runbook_slug, same_person,
+    OWNER_INPUTS, PINS, PLATFORM, RECORD_LIMIT, REHEARSAL_KEYS, RESTORATIONS, RESULTS, ROLES,
+    RUNBOOK_INDEX, RUNGS, SECTION_KEYS, SEVERITIES, SHARED, SOURCE_KEYS, STANDING, STANDING_PINS,
+    STATUSES, SUBJECT, TBD, VERIFIED, applicable, casefold, check_pins, dated, distinct_texts,
+    filled, is_name, is_requirement, is_slug, need, need_index, pin_digests, runbook_slug,
+    same_person,
 };
 pub use rerun::{ended, judged_record, rerun};
 pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors};

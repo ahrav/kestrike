@@ -30,6 +30,8 @@ pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
     violation,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use configuration::configuration_from_text;
 pub use configuration::{
     CHECKED, CONFIG_KEYWORDS, Checked, PRUNING, Statement, checked, configuration, statements,
     unchecked, uncommented, words,

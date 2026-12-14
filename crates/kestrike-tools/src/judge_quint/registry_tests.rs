@@ -4,13 +4,9 @@
 //! case list, and what the function returned or raised.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-
-use sha1::Sha1;
 
 use super::{
     Pinned, blocked_cases, check_entries, counted, declared_cases, entry, mark_blocked, outcome,
@@ -18,9 +14,7 @@ use super::{
 };
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
-use crate::python;
 use crate::quint_check::{Case, CaseFields, Command, Expected};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> =
@@ -464,150 +458,10 @@ fn each_stated_difference_is_its_listed_error() {
     assert!(matched.iter().all(|count| *count == 1), "{matched:?}");
 }
 
-#[test]
-fn every_recorded_document_names_the_blob_of_the_script() {
-    let script = match fs::read(top().join("scripts/judge-quint.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let blob = blob_id::<Sha1>(&script);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/judge_quint");
-    let mut documents: Vec<OsString> = fs::read_dir(&directory)
-        .expect("the module's directory lists")
-        .map(|entry| entry.expect("the module's directory lists").file_name())
-        .filter(|name| name.as_bytes().ends_with(b"_recorded.json"))
-        .collect();
-    documents.sort();
-    assert!(
-        documents.contains(&OsString::from("registry_recorded.json")),
-        "{documents:?}"
-    );
-    for name in documents {
-        let content = fs::read_to_string(directory.join(&name)).expect("a recorded document reads");
-        let document = recorded_document(&content);
-        let (first, head) = object(&document)
-            .iter()
-            .next()
-            .expect("a document has members");
-        assert_eq!(*first, "recorded", "{name:?}");
-        let recorded = text(get(get(head, "blobs"), "scripts/judge-quint.py"));
-        assert_eq!(recorded, blob, "{name:?}");
-    }
-}
-
-/// `statements` returns each top-level statement of `source` that starts with `name` as a whole word,
-/// `del name`, `def name(` or `class name`, with the decorator lines above it, `\r\n` and `\r` read as
-/// `\n`.
-fn statements(source: &str, name: &str) -> Vec<String> {
-    let source = crate::text::newlines(source.to_owned());
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
-    let word = |line: &str| {
-        line.strip_prefix(name)
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-    };
-    let heads = [
-        format!("del {name}"),
-        format!("def {name}("),
-        format!("class {name}"),
-    ];
-    let blank = |line: &str| line.trim().is_empty();
-    let mut found = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        if !word(line) && !heads.iter().any(|head| line.starts_with(head.as_str())) {
-            continue;
-        }
-        let mut start = at;
-        while start > 0 && lines[start - 1].starts_with('@') {
-            start -= 1;
-        }
-        let mut end = at + 1;
-        while end < lines.len()
-            && (blank(lines[end]) || lines[end].starts_with([' ', '\t', ')', ']', '}']))
-        {
-            end += 1;
-        }
-        while end > at + 1 && blank(lines[end - 1]) {
-            end -= 1;
-        }
-        found.push(lines[start..end].concat());
-    }
-    found
-}
-
-#[test]
-fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorded_text() {
-    let source = fs::read_to_string(top().join("scripts/verify-receipts.py"))
-        .expect("scripts/verify-receipts.py reads");
-    let pinned = object(get(
-        get(get(&RECORDED, "recorded"), "functions"),
-        "scripts/verify-receipts.py",
-    ));
-    let names: BTreeSet<&str> = pinned
-        .iter()
-        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
-        .collect();
-    let wanted: BTreeSet<&str> = [
-        "ROOT",
-        "TAG_COMPARE",
-        "CHECKER_JOBS",
-        "CHECKER_JUDGES",
-        "load_script",
-        "judge_call",
-        "PASS_CASES",
-        "runner_cases",
-        "control_text",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(names, wanted);
-    for (name, digest) in pinned.iter() {
-        let name = name.to_str().expect("a UTF-8 name");
-        let found = statements(&source, name);
-        assert!(!found.is_empty(), "{name}");
-        let found = python::hexdigest(found.concat().as_bytes());
-        assert_eq!(found, text(digest), "{name}");
-    }
-}
-
 fn tree_json(path: &str) -> Value {
     let content =
         fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
     json::parse_unique(&content).unwrap_or_else(|error| panic!("{path}: {error:?}"))
-}
-
-/// `statements` normalizes `\r\n` and `\r` to `\n`, so all three line endings yield the same digest.
-/// A later top-level write to the pinned name changes the digest.
-#[test]
-fn the_statements_of_a_name_read_every_line_ending_and_each_top_level_write() {
-    let source = "CHECKER_JUDGES = {\n    \"quint\": 1,\n}\nOTHER = 2\n";
-    let digest =
-        |source: &str| python::hexdigest(statements(source, "CHECKER_JUDGES").concat().as_bytes());
-    assert_eq!(
-        statements(source, "CHECKER_JUDGES"),
-        ["CHECKER_JUDGES = {\n    \"quint\": 1,\n}\n"]
-    );
-    for ending in ["\r\n", "\r"] {
-        assert_eq!(
-            digest(&source.replace('\n', ending)),
-            digest(source),
-            "{ending:?}"
-        );
-    }
-    for write in [
-        "CHECKER_JUDGES[\"quint\"] = 3\n",
-        "CHECKER_JUDGES |= {}\n",
-        "CHECKER_JUDGES: dict = {}\n",
-        "del CHECKER_JUDGES\n",
-    ] {
-        let written = format!("{source}{write}");
-        assert_eq!(statements(&written, "CHECKER_JUDGES").len(), 2, "{write}");
-        assert_ne!(digest(&written), digest(source), "{write}");
-    }
-    assert_eq!(
-        statements("CHECKER_JUDGES_ALL = 1\n", "CHECKER_JUDGES").len(),
-        0
-    );
 }
 
 fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {

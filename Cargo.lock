@@ -160,6 +160,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
@@ -998,15 +999,19 @@ dependencies = [
  "kept-threads",
  "libc",
  "libfuzzer-sys",
+ "litrs",
  "loom",
  "memchr",
  "polyval",
+ "proc-macro2",
  "quint-connect",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "spdk-sys",
  "subtle",
+ "syn 2.0.119",
+ "unicode-ident",
  "unit-test-attribute",
 ]
 
@@ -1047,10 +1052,12 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax",
+ "rustix",
  "serde_spanned",
  "sha1",
  "sha2 0.11.3",
  "signal-hook",
+ "syn 2.0.119",
  "toml",
  "toml_datetime",
  "toml_parser",
@@ -1246,6 +1253,10 @@ dependencies = [
  "libc",
  "memoffset",
 ]
+
+[[package]]
+name = "no-python"
+version = "0.1.0"
 
 [[package]]
 name = "nom"

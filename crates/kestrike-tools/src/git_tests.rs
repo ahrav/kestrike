@@ -1037,6 +1037,10 @@ mod starts {
 
     const ARM: &str = "KESTRIKE_GIT_START_ARM";
 
+    fn probe_id() -> String {
+        crate::restart::case_id(module_path!(), "start_probe")
+    }
+
     /// The count of calls of the C library's `fork` that the probe's process has made since
     /// [`counted`] registered, which is the call the standard library makes where it leaves
     /// `posix_spawn`.
@@ -1061,32 +1065,6 @@ mod starts {
                 Self::Ignored => (libc::SIG_IGN, 0),
                 Self::NoChildWait => (libc::SIG_DFL, libc::SA_NOCLDWAIT),
             }
-        }
-    }
-
-    /// `sigchld` installs `action` as this process's SIGCHLD action, with an empty mask. It
-    /// returns the handler of the action the process then holds and whether that action carries
-    /// `SA_NOCLDWAIT`.
-    fn sigchld(action: Action) -> io::Result<(libc::sighandler_t, bool)> {
-        let (handler, flags) = action.parts();
-        // SAFETY: all-zero bytes are a valid `sigaction`, and `new` and `held` are live locals.
-        // `sigemptyset` writes the mask of `new`. The first `sigaction` reads `new`, whose handler
-        // `Action::parts` gives as `SIG_DFL` or `SIG_IGN`, so the kernel calls no function of this
-        // process. The second, with a null new action, writes the installed action into `held`.
-        unsafe {
-            let mut new: libc::sigaction = std::mem::zeroed();
-            new.sa_sigaction = handler;
-            new.sa_flags = flags;
-            if libc::sigemptyset(&raw mut new.sa_mask) != 0
-                || libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut()) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let mut held: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut held) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok((held.sa_sigaction, held.sa_flags & libc::SA_NOCLDWAIT != 0))
         }
     }
 
@@ -1207,7 +1185,7 @@ mod starts {
     /// its bare name. The fifth holds the control's output and wait.
     #[test]
     fn start_probe() {
-        let Some(place) = started_again(PROBE) else {
+        let Some(place) = crate::restart::started_alone(PROBE, &probe_id()) else {
             return;
         };
         // SAFETY: `counted` adds to an atomic and calls nothing; the handler stays registered for
@@ -1222,7 +1200,7 @@ mod starts {
             other => panic!("{other} names no arm"),
         };
         let (handler, flags) = action.parts();
-        let held = sigchld(action).expect("the action is set");
+        let held = crate::restart::sigchld_set(handler, flags).expect("the action is set");
         assert_eq!(held, (handler, flags != 0), "{arm}");
         let empty = place.join("empty");
         private_dir(&empty);
@@ -1299,10 +1277,7 @@ mod starts {
             ("nocldwait", numbered(libc::ECHILD)),
         ] {
             let mut probe = Command::new(&executable);
-            probe
-                .args(["--exact", "git::tests::starts::start_probe"])
-                .arg("--test-threads=1")
-                .env(ARM, arm);
+            probe.args(crate::restart::words(&probe_id())).env(ARM, arm);
             let start = Start::of(&mut probe, PROBE);
             let place = start.place();
             let read = supervised(probe, place);
@@ -1324,6 +1299,71 @@ mod starts {
                  control {printed:?}, wait: {waited}\n"
             );
             assert_eq!(outcome, expected, "{arm}");
+        }
+    }
+
+    /// The role relies on the selected probe running first in its libtest process. Libtest runs
+    /// the selected cases in ascending ID order.
+    #[test]
+    fn the_probe_beside_another_case_fails_with_its_start_unclaimed_and_sigchld_waitable() {
+        const NAME: &str =
+            "the_probe_beside_another_case_fails_with_its_start_unclaimed_and_sigchld_waitable";
+        const ROLE: &str = "KESTRIKE_GIT_START_BESIDE_ROLE";
+        if started_again(ROLE).is_some() {
+            let held = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            assert_eq!(
+                held,
+                (libc::SIG_DFL, false),
+                "the probe changed the action of SIGCHLD"
+            );
+            return;
+        }
+        let probe = probe_id();
+        let witness = crate::restart::case_id(module_path!(), NAME);
+        assert!(
+            probe < witness,
+            "the ID of the role, {witness}, sorts behind the probe"
+        );
+        let [exact, single, alone] = crate::restart::words(&probe);
+        let lists = [
+            (vec![exact, single, alone, witness.as_str()], true),
+            (vec![exact, alone, single], false),
+        ];
+        for (list, witnessed) in &lists {
+            for arm in ["ignored", "nocldwait"] {
+                let mut beside =
+                    Command::new(std::env::current_exe().expect("the test executable is named"));
+                beside
+                    .args(list)
+                    .env(ARM, arm)
+                    .env_remove("RUST_TEST_NOCAPTURE");
+                let row = format!("{arm} with {list:?}");
+                let start = Start::of(&mut beside, PROBE);
+                let role = Start::of(&mut beside, ROLE);
+                let output = crate::restart::bounded(beside, Duration::from_secs(120));
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let report = crate::restart::reported(&witness, &stdout, &stderr);
+                assert_eq!(output.status.code(), Some(101), "{row}\n{report}");
+                let passed = usize::from(*witnessed);
+                let summary = format!("test result: FAILED. {passed} passed; 1 failed;");
+                assert!(stdout.contains(&summary), "{row}: {summary}\n{report}");
+                let failed = format!("test {probe} ... FAILED\n");
+                assert!(stdout.contains(&failed), "{row}: {failed}{report}");
+                assert!(
+                    start.unclaimed(),
+                    "{row}: the probe's start lost its token\n{report}"
+                );
+                assert!(
+                    !start.place().join("outcome").exists(),
+                    "{row}: the probe wrote an outcome\n{report}"
+                );
+                if *witnessed {
+                    role.expect_taken();
+                } else {
+                    assert!(role.unclaimed(), "{row}: the role ran\n{report}");
+                }
+            }
         }
     }
 }
@@ -1610,6 +1650,507 @@ mod drain {
         writer.write_all(b"x").expect("the byte is written");
         assert_eq!(reader.read(&mut byte).expect("the byte is read"), 1);
         assert_eq!(&byte, b"x");
+    }
+}
+
+mod communicate {
+    use std::io;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "linux")]
+    use crate::git::{Identity, awaited, ended, identified, named, stopped};
+    use crate::git::{Uncommunicated, communicated, communicated_by, unkept};
+    use crate::heap::limited;
+    #[cfg(target_os = "linux")]
+    use crate::process::Held;
+
+    /// An `IGNORED` claim tells the stop case to expect `SIG_IGN` for SIGCHLD from its starter.
+    const IGNORED: &str = "KESTRIKE_GIT_STOP_IGNORED";
+    /// A `FLAGGED` claim makes the stop case set `SA_NOCLDWAIT` for its process.
+    const FLAGGED: &str = "KESTRIKE_GIT_STOP_NOCLDWAIT";
+
+    #[cfg(target_os = "linux")]
+    const BESIDE: &str =
+        "a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable";
+    #[cfg(target_os = "linux")]
+    const UNCAPTURED: &str = "KESTRIKE_GIT_STOP_BESIDE_UNCAPTURED";
+    #[cfg(target_os = "linux")]
+    const NOCAPTURE: &str = "the_beside_case_passes_where_rust_test_nocapture_is_set";
+    #[cfg(target_os = "linux")]
+    const EQUALS: &str = "KESTRIKE_GIT_STOP_BESIDE_EQUALS";
+
+    const STOPS: [&str; 2] = [
+        "a_refused_reservation_kills_and_reaps_the_child",
+        "a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld",
+    ];
+
+    /// A stand-in that ignores SIGPIPE and SIGTERM and sleeps 30 seconds, so pipe closure leaves
+    /// it running and SIGKILL can end it early.
+    #[cfg(target_os = "linux")]
+    const SLEEPER: &str = "trap '' PIPE TERM; exec sleep 30";
+
+    /// `kernel_reaps` returns whether it claims a start: the one [`FLAGGED`] names, or else the
+    /// one [`IGNORED`] names. After claiming the [`FLAGGED`] start it sets SIGCHLD to `SIG_DFL`
+    /// with `SA_NOCLDWAIT` for the whole process. The returned value equals what [`unkept`] reads:
+    /// whether the kernel reaps the children of this process when they exit.
+    /// [`unkept`] returns `true` for `SIG_IGN` and for `SA_NOCLDWAIT`, so `kernel_reaps` compares
+    /// the `SIGCHLD` handler and `SA_NOCLDWAIT` flag with the claimed start.
+    ///
+    /// # Panics
+    ///
+    /// `kernel_reaps` panics before claiming either start if [`FLAGGED`] or [`IGNORED`] is set
+    /// and the arguments after `argv[0]` differ from [`crate::restart::words`] for case `name`.
+    fn kernel_reaps(name: &str) -> bool {
+        let test = crate::restart::case_id(module_path!(), name);
+        let flagged = crate::restart::started_alone(FLAGGED, &test).is_some();
+        let ignored = !flagged && crate::restart::started_alone(IGNORED, &test).is_some();
+        let held = if flagged {
+            crate::restart::sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT)
+        } else {
+            crate::restart::sigchld_held()
+        };
+        let held = held.expect("the action of SIGCHLD is set and read");
+        if flagged {
+            assert_eq!(held, (libc::SIG_DFL, true), "the action this case set");
+        } else if ignored {
+            assert_eq!(held, (libc::SIG_IGN, false), "the action its starter set");
+        } else {
+            assert!(held.0 != libc::SIG_IGN && !held.1, "no claim: {held:?}");
+        }
+        let reaps = flagged || ignored;
+        assert_eq!(unkept().expect("the action of SIGCHLD reads"), reaps);
+        reaps
+    }
+
+    fn shell(script: &str) -> Child {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the shell starts")
+    }
+
+    fn waited(pid: libc::pid_t) -> Option<i32> {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        let found = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+        (found == -1).then(|| io::Error::last_os_error().raw_os_error().expect("an errno"))
+    }
+
+    #[test]
+    fn both_streams_are_read_to_their_end_with_the_exit() {
+        let read = communicated(shell("printf out; printf err >&2; exit 3")).expect("the output");
+        assert_eq!(read.status.and_then(|status| status.code()), Some(3));
+        assert_eq!(
+            (read.stdout.as_slice(), read.stderr.as_slice()),
+            (&b"out"[..], &b"err"[..])
+        );
+        let wide = communicated(shell(
+            "head -c 300000 /dev/zero; head -c 70000 /dev/zero >&2",
+        ))
+        .expect("the output");
+        assert_eq!((wide.stdout.len(), wide.stderr.len()), (300_000, 70_000));
+        assert!(wide.status.is_some_and(|status| status.success()));
+    }
+
+    /// The stand-in ignores SIGPIPE and SIGTERM and writes a line each 0.01 seconds, 3,000 times,
+    /// so pipe closure leaves the loop running and SIGKILL can end it early.
+    #[test]
+    fn a_refused_reservation_kills_and_reaps_the_child() {
+        kernel_reaps(STOPS[0]);
+        let script = "trap '' PIPE TERM; i=0; while [ $i -lt 3000 ]; do echo line; sleep 0.01; \
+                      i=$((i+1)); done 2>/dev/null";
+        let began = Instant::now();
+        let child = shell(script);
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let mut asked = 0;
+        let refused = communicated_by(child, &mut |_| {
+            asked += 1;
+            false
+        });
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(asked, 1);
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A child that prints `out` and `err` and exits 3 takes six reservations: for each of the
+    /// two reads its buffer and its place in the stream's list, then the joined copy of each
+    /// stream. At each reservation the case asks the kernel by `process::held`, which leaves
+    /// the child unreaped, whether it still holds the child: `communicated_by` requests the
+    /// first four while it does and the last two once the wait has reaped the child.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_refusal_at_each_reservation_in_turn_is_the_memory_failure_with_the_child_reaped() {
+        const SCRIPT: &str = "printf out; printf err >&2; exit 3";
+        for refused in 1..=7 {
+            let child = shell(SCRIPT);
+            let id = child.id();
+            let pid = libc::pid_t::try_from(id).expect("a process id fits pid_t");
+            let mut kept = Vec::new();
+            let read = communicated_by(child, &mut |reservation| {
+                kept.push(crate::process::held(id).expect("the kernel answers") != Held::Gone);
+                kept.len() != refused && reservation().is_ok()
+            });
+            let expected: Vec<bool> = (1..=refused.min(6)).map(|turn| turn <= 4).collect();
+            assert_eq!(kept, expected, "{refused}");
+            assert_eq!(waited(pid), Some(libc::ECHILD), "{refused}: reaped");
+            if refused <= 6 {
+                assert!(
+                    matches!(read, Err(Uncommunicated::Memory)),
+                    "{refused}: {read:?}"
+                );
+                continue;
+            }
+            let read = read.expect("the output");
+            assert_eq!(read.status.and_then(|status| status.code()), Some(3));
+            assert_eq!(
+                (read.stdout.as_slice(), read.stderr.as_slice()),
+                (&b"out"[..], &b"err"[..])
+            );
+        }
+    }
+
+    /// Under the thread's limit of 64 bytes the test executable's allocator refuses the buffer
+    /// of the first read, which takes the 4,096 bytes the stand-in writes by one `write` call.
+    /// Ignoring SIGPIPE and SIGTERM prevents either signal from ending the 30-second sleeper
+    /// within the test's 10-second bound.
+    #[test]
+    fn the_allocator_s_refusal_of_a_read_s_buffer_kills_and_reaps_the_child() {
+        let began = Instant::now();
+        let child = shell("trap '' PIPE TERM; head -c 4096 /dev/zero; exec sleep 30");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let refused = limited(64, || communicated(child));
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Under the thread's limit of 40,000 bytes the allocator grants the buffer of each read, at
+    /// most 32,768 bytes, and refuses the joined copy of 300,000 bytes, which `communicated`
+    /// asks for behind its wait for the child.
+    #[test]
+    fn the_allocator_s_refusal_of_the_joined_copy_comes_behind_the_wait() {
+        let child = shell("head -c 300000 /dev/zero; exit 3");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let refused = limited(40_000, || communicated(child));
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+    }
+
+    /// The case reaps the third child itself, so the open of `identified` finds no such process.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_child_that_runs_or_has_ended_is_held_and_one_the_case_reaped_is_gone() {
+        let began = Instant::now();
+        let mut running = shell(SLEEPER);
+        let pid = libc::pid_t::try_from(running.id()).expect("a process id fits pid_t");
+        let held = identified(&running);
+        assert!(matches!(held, Identity::Held(_)));
+        stopped(&mut running, &held).expect("the stop through the descriptor");
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+
+        let mut over = shell("exit 3");
+        let ended_as = loop {
+            match crate::process::answered(libc::P_PID, over.id(), 0) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                answer => break answer.expect("the kernel answers"),
+            }
+        };
+        assert_eq!(
+            ended_as,
+            Held::Ended(3),
+            "the child has ended and is unreaped"
+        );
+        let held = identified(&over);
+        assert!(matches!(held, Identity::Held(_)));
+        let status = ended(&mut over, &held).expect("the wait");
+        assert_eq!(status.and_then(|status| status.code()), Some(3));
+
+        let mut reaped = shell("exit 3");
+        let pid = libc::pid_t::try_from(reaped.id()).expect("a process id fits pid_t");
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        let gone = identified(&reaped);
+        assert!(matches!(gone, Identity::Gone));
+        assert_eq!(ended(&mut reaped, &gone).expect("no wait"), None);
+        stopped(&mut reaped, &gone).expect("no signal");
+        let by_id = ended(&mut reaped, &Identity::Unheld).expect("the wait by id");
+        assert_eq!(by_id, None, "a wait that fails with ECHILD gives no status");
+    }
+
+    /// The process's own id opens and is no child of the process, so the check answers
+    /// `ECHILD`. The second open fails with `EMFILE`. The third returns descriptor 0, which the
+    /// case then finds open.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_descriptor_that_names_no_child_is_gone_and_a_refused_or_zero_open_is_unheld() {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let own = named(std::process::id(), crate::process::pidfd);
+        assert!(matches!(own, Identity::Gone));
+        let full = named(std::process::id(), |_| {
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        });
+        assert!(matches!(full, Identity::Unheld));
+        // SAFETY: `named` releases a descriptor numbered 0 unclosed, so the `OwnedFd` made here
+        // closes nothing; the check below fails where `named` closed it.
+        let zero = named(std::process::id(), |_| {
+            Ok(unsafe { OwnedFd::from_raw_fd(0) })
+        });
+        assert!(matches!(zero, Identity::Unheld));
+        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory.
+        assert_ne!(
+            unsafe { libc::fcntl(0, libc::F_GETFD) },
+            -1,
+            "descriptor 0 stays open"
+        );
+    }
+
+    /// The case holds a process descriptor of its own on the stand-in and asks `waitid` through
+    /// it whether the stand-in is still a child of this process. The stop by id leaves the
+    /// action of SIGCHLD as it found it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld() {
+        let reaps = kernel_reaps(STOPS[1]);
+        let found = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+        let began = Instant::now();
+        let mut child = shell(SLEEPER);
+        let held = identified(&child);
+        let Identity::Held(descriptor) = &held else {
+            panic!("the stand-in has a process descriptor");
+        };
+        stopped(&mut child, &Identity::Unheld).expect("the stop by id returns");
+        let left = awaited(descriptor, libc::WNOHANG).expect("the kernel answers");
+        assert_eq!(left, Held::Gone, "the stand-in is reaped");
+        assert_eq!(unkept().expect("the action of SIGCHLD reads"), reaps);
+        if reaps {
+            let restored = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            assert_eq!(restored, found, "the handler and the flag behind the stop");
+        }
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_stop_cases_pass_where_sigchld_is_ignored() {
+        let own = || std::env::current_exe().expect("the test executable");
+        for name in STOPS {
+            let mut ignoring = Command::new("/usr/bin/env");
+            ignoring.args(["--ignore-signal=CHLD", "--"]).arg(own());
+            crate::restart::rerun(ignoring, module_path!(), name, IGNORED);
+            crate::restart::rerun(Command::new(own()), module_path!(), name, FLAGGED);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_start_variable_that_names_no_token_leaves_the_action_of_sigchld_as_it_stood() {
+        const NAME: &str =
+            "a_start_variable_that_names_no_token_leaves_the_action_of_sigchld_as_it_stood";
+        const ROLE: &str = "KESTRIKE_GIT_STOP_TOKENLESS_ROLE";
+        const GIVEN: &str = "KESTRIKE_GIT_STOP_TOKENLESS_GIVEN";
+        if crate::restart::started_again(ROLE).is_some() {
+            let given = std::env::var(GIVEN).expect("the starter names its row");
+            let reached = format!("{:?}", [IGNORED, FLAGGED].map(std::env::var_os));
+            assert_eq!(
+                reached, given,
+                "{IGNORED} and {FLAGGED} as the starter set them"
+            );
+            let stood = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            let reaps = kernel_reaps(NAME);
+            let left = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            assert_eq!((reaps, left), (false, stood), "under {given}");
+            return;
+        }
+        let empty = crate::paths::tests::Scratch::new("tokenless");
+        let place = empty.0.as_os_str();
+        for (ignored, flagged) in [
+            (place, Some(place)),
+            ("ignored".as_ref(), None),
+            ("nocldwait".as_ref(), None),
+        ] {
+            let row = format!("{:?}", [Some(ignored), flagged]);
+            println!("the row of {IGNORED} and {FLAGGED}: {row}");
+            let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+            role.env(IGNORED, ignored).env(GIVEN, row);
+            match flagged {
+                Some(place) => role.env(FLAGGED, place),
+                None => role.env_remove(FLAGGED),
+            };
+            crate::restart::rerun(role, module_path!(), NAME, ROLE);
+        }
+    }
+
+    /// The role relies on the selected [`STOPS`] cases running first in its libtest process.
+    /// Libtest runs the selected cases in ascending ID order.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable() {
+        const ROLE: &str = "KESTRIKE_GIT_STOP_BESIDE_ROLE";
+        if crate::restart::started_again(ROLE).is_some() {
+            let held = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            assert_eq!(
+                held,
+                (libc::SIG_DFL, false),
+                "a stop case changed the action of SIGCHLD"
+            );
+            return;
+        }
+        let id = |name| crate::restart::case_id(module_path!(), name);
+        let [first, second] = STOPS.map(id);
+        let witness = id(BESIDE);
+        if crate::restart::started_alone(UNCAPTURED, &witness).is_some() {
+            assert_eq!(
+                std::env::var("RUST_TEST_NOCAPTURE").as_deref(),
+                Ok("1"),
+                "the variable of the rerun that names {UNCAPTURED}"
+            );
+        }
+        assert!(
+            first < witness && second < witness,
+            "the ID of the role, {witness}, sorts behind the stop cases"
+        );
+        let [exact, single, stop] = crate::restart::words(&first);
+        let lists = [
+            (
+                vec![exact, single, stop, second.as_str(), witness.as_str()],
+                vec![&first, &second],
+                true,
+            ),
+            (
+                vec![witness.as_str(), exact, single, stop],
+                vec![&first],
+                true,
+            ),
+            (vec![single, exact, stop], vec![&first], false),
+        ];
+        for (list, stops, witnessed) in &lists {
+            for modes in [&[FLAGGED][..], &[IGNORED], &[FLAGGED, IGNORED]] {
+                let mut beside =
+                    Command::new(std::env::current_exe().expect("the test executable"));
+                beside
+                    .args(list)
+                    .env_remove(FLAGGED)
+                    .env_remove(IGNORED)
+                    .env_remove(UNCAPTURED)
+                    .env_remove("RUST_TEST_NOCAPTURE");
+                let given = format!("{:?}", beside.get_args().collect::<Vec<_>>());
+                let row = format!("{modes:?} with {given}");
+                let starts: Vec<_> = modes
+                    .iter()
+                    .map(|mode| crate::restart::Start::of(&mut beside, mode))
+                    .collect();
+                let role = crate::restart::Start::of(&mut beside, ROLE);
+                let output = crate::restart::bounded(beside, Duration::from_secs(120));
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let report = crate::restart::reported(&witness, &stdout, &stderr);
+                assert_eq!(output.status.code(), Some(101), "{row}\n{report}");
+                let passed = usize::from(*witnessed);
+                let failed = stops.len();
+                let summary = format!("test result: FAILED. {passed} passed; {failed} failed;");
+                assert!(stdout.contains(&summary), "{row}: {summary}\n{report}");
+                let count =
+                    |text: &str| stdout.matches(text).count() + stderr.matches(text).count();
+                assert_eq!(count(&given), failed, "{row}\n{report}");
+                let at = |line: String| {
+                    stdout
+                        .find(&line)
+                        .unwrap_or_else(|| panic!("{row}: {line}\n{report}"))
+                };
+                for stop in stops {
+                    let failed = at(format!("test {stop} ... FAILED\n"));
+                    if *witnessed {
+                        let passed = at(format!("test {witness} ... ok\n"));
+                        assert!(
+                            failed < passed,
+                            "{row}: the role runs behind {stop}\n{report}"
+                        );
+                    }
+                    let words = format!("{:?}", crate::restart::words(stop));
+                    let lines = stdout
+                        .lines()
+                        .filter(|line| line.contains(&given) && line.contains(&words));
+                    assert_eq!(lines.count(), 1, "{row}: a line with {words}\n{report}");
+                }
+                for start in &starts {
+                    assert!(start.unclaimed(), "{row}: a start lost its token\n{report}");
+                }
+                if *witnessed {
+                    role.expect_taken();
+                } else {
+                    assert!(role.unclaimed(), "{row}: the role ran\n{report}");
+                }
+            }
+        }
+    }
+
+    /// With `RUST_TEST_NOCAPTURE=1`, libtest leaves panic output on standard error.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_beside_case_passes_where_rust_test_nocapture_is_set() {
+        let own = std::env::current_exe().expect("the test executable");
+        if crate::restart::started_again(EQUALS).is_some() {
+            let named = own.to_string_lossy();
+            assert!(named.contains('='), "{named} holds an equals sign");
+        }
+        let mut uncaptured = Command::new(own);
+        uncaptured.env("RUST_TEST_NOCAPTURE", "1");
+        crate::restart::rerun(uncaptured, module_path!(), BESIDE, UNCAPTURED);
+    }
+
+    /// `Scratch` puts its label into the directory's name, so the path of the linked test
+    /// executable holds `=`.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_nocapture_case_passes_from_an_executable_whose_path_holds_an_equals_sign() {
+        let scratch = crate::paths::tests::Scratch::new("a=b");
+        let linked = scratch.0.join("tests");
+        let own = std::env::current_exe().expect("the test executable");
+        if std::fs::hard_link(&own, &linked).is_err() {
+            // The kernel refuses to execute a file that a process holds open for writing, and a
+            // child another case forks during a write by this process inherits that descriptor.
+            // Only `/bin/cp` holds the writable descriptor. `bounded` reaps that child before
+            // `rerun` executes `linked`.
+            let mut copy = Command::new("/bin/cp");
+            copy.arg("--").arg(&own).arg(&linked);
+            let copied = crate::restart::bounded(copy, Duration::from_secs(300));
+            assert!(
+                copied.status.success(),
+                "the test executable is copied: {copied:?}"
+            );
+        }
+        crate::restart::rerun(Command::new(&linked), module_path!(), NOCAPTURE, EQUALS);
+    }
+
+    /// The case reaps the child itself first. On Linux the open of `identified` then finds no
+    /// such process; elsewhere the wait of `communicated` fails with `ECHILD`, the error of a
+    /// wait where SIGCHLD is ignored.
+    #[test]
+    fn a_wait_that_finds_no_child_gives_the_output_and_no_status() {
+        let child = shell("printf out; exit 3");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        let read = communicated(child).expect("the output");
+        assert_eq!(read.status, None);
+        assert_eq!(read.stdout, b"out");
     }
 }
 

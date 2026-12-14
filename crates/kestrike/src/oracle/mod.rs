@@ -9,7 +9,9 @@
 //!
 //! Expected values come from the oracle's own keys, labels, byte copies and
 //! counts. The module imports only the standard library and its own
-//! submodules, which `guard_tests` enforces.
+//! submodules, which `guard_tests` enforces. The guard admits one import
+//! outside them: `use unicode_ident::{is_xid_continue, is_xid_start};` in
+//! `guard_tests.rs`.
 
 mod action;
 mod attempt;

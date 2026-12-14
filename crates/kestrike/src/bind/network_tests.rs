@@ -592,7 +592,10 @@ fn refused_at_first_capture(attribute: &'static Attribute) {
             .insert((*command).into(), Some((*output).into()));
     }
     let line = attribute.inet6.unwrap_or_default();
-    fixture.file("proc/net/if_inet6", &format!("{LINK_LOCAL}{line}"));
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        &format!("{LINK_LOCAL}{line}"),
+    );
     let refused = bind_both(&binder);
     assert!(
         refused_with(attribute, &refused),
@@ -618,7 +621,7 @@ fn refused_between_captures(attribute: &'static Attribute) {
             [first.unwrap_or(Some(String::new())), Some((*output).into())].into(),
         );
     }
-    let table = fixture.root.join("proc/net/if_inet6");
+    let table = fixture.root.join("proc/thread-self/net/if_inet6");
     fs::write(&table, LINK_LOCAL).unwrap();
     if let Some(line) = attribute.inet6 {
         // The controller's bind to `vfio-pci` falls between the captures of a combined bind.
@@ -682,7 +685,7 @@ fn supported_bind_and_release() {
     );
     outputs.insert(SHOW_RULE.into(), Some(DEFAULT_RULES.into()));
     drop(outputs);
-    fixture.file("proc/net/if_inet6", LINK_LOCAL);
+    fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
     let mappings = bind_both(&binder).unwrap();
     let net = &mappings.eni.as_ref().unwrap().net;
     assert_eq!(
@@ -743,7 +746,7 @@ fn release_restores_what_the_record_holds() {
         }
     }
     fixture.file(
-        "proc/net/if_inet6",
+        "proc/thread-self/net/if_inet6",
         &format!("{LINK_LOCAL}fec00000000000000000000000000005 03 40 40 80     ens6\n"),
     );
     binder.kernel.runs.borrow_mut().clear();
@@ -1396,6 +1399,26 @@ impl Kernel for Partial {
 
     fn group_status(&self, group: &fs::File) -> io::Result<u32> {
         self.real.group_status(group)
+    }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<fs::File> {
+        self.real.open_device(node, claim)
+    }
+
+    fn device_geometry(&self, device: &fs::File) -> io::Result<(u32, u64)> {
+        self.real.device_geometry(device)
+    }
+
+    fn block_size(&self, device: &fs::File) -> io::Result<u32> {
+        self.real.block_size(device)
+    }
+
+    fn set_block_size(&self, device: &fs::File, size: u32) -> io::Result<()> {
+        self.real.set_block_size(device, size)
+    }
+
+    fn sync_device(&self, device: &fs::File) -> io::Result<()> {
+        self.real.sync_device(device)
     }
 }
 

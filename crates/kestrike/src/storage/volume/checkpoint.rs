@@ -364,7 +364,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn take_unit_for(&mut self, staged: &mut StagedCheckpoint) -> Option<UnitDone> {
         let done = self.metadata.unit.take()?;
         if let UnitDone::Read { slot, unit } = done {
-            staged.read_back((slot, unit), &self.metadata.unit_bytes);
+            staged.read_back((slot, unit), &self.metadata.copies.unit_bytes);
         }
         Some(done)
     }
@@ -445,7 +445,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A block past its retries is not taken again, so the end below drops no outstanding write.
         let mismatched = log.pending()
             && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
-        let mut fatal = failures > self.metadata.retries || mismatched;
+        let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
         if let Some(now) = staging {

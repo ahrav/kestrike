@@ -101,6 +101,21 @@ pub fn attempt(
     judged(entry, &step, number, &test, status, &out)
 }
 
+/// The lines of `output` that open with `test result:`, split at the breaks of
+/// [`Text::line_ranges`]. An `output` that holds a surrogate gives no summary; [`decoded`] returns
+/// none.
+pub(crate) fn summaries(output: &Text) -> Vec<Text> {
+    let Some(whole) = output.to_str() else {
+        return Vec::new();
+    };
+    output
+        .line_ranges()
+        .map(|range| &whole[range])
+        .filter(|line| line.starts_with("test result:"))
+        .map(Text::from)
+        .collect()
+}
+
 fn judged(
     entry: &mut Object,
     step: &str,
@@ -110,15 +125,7 @@ fn judged(
     out: &Path,
 ) -> Result<(), Stop> {
     let output = decoded(&read(step, out)?);
-    let whole = output
-        .to_str()
-        .expect("a lossy UTF-8 decoding holds no surrogate");
-    let summary: Vec<Text> = output
-        .line_ranges()
-        .map(|range| &whole[range])
-        .filter(|line| line.starts_with("test result:"))
-        .map(Text::from)
-        .collect();
+    let summary = summaries(&output);
     let listed = texts(&summary);
     entry.insert("summary", listed.clone());
     if status < 0 {

@@ -1,4 +1,5 @@
-//! Cases for the checkout's comment-marker scan, its commit hook, its ignore rules and its pre-push hook.
+//! Cases for the checkout's comment-marker scan, the tool `tracker-references`, the commit hook, the
+//! ignore rules and the pre-push hook.
 //! A pre-push case runs a copy of `.githooks/pre-push` beside a stand-in `scripts/tool.sh` that writes its
 //! arguments to `tool.args` and its standard input to `tool.input` in the repository, or beside the
 //! stand-in the case names. A stand-in of the global hook stands in the directory `shared hooks` of the
@@ -15,14 +16,51 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, cases, changed, entries, executable, finished,
-    hunks, index_and_worktree, probed_root, records, spawn_with_input, split_hunks, top,
+    BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
+    entries, executable, finished, hunks, index_and_worktree, probed_root, records,
+    spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
 /// definition in the case file.
 const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
+
+/// `reference` writes a tracker reference to item `number`. Building it here keeps the scan from
+/// matching the case file.
+fn reference(number: u32) -> String {
+    format!("{}{number}", '#')
+}
+
+/// One tracker or review reference a line, each in another of the forms the scan reports.
+fn references() -> Vec<String> {
+    let hash = reference(1193);
+    vec![
+        format!("// fixed in {hash}"),
+        format!("  \"owner\": \"{hash}\","),
+        ["see iss", "ue 1193 for the cause"].concat(),
+        ["as pull req", "uest 2117 lists"].concat(),
+        ["merged with P", "R 12"].concat(),
+        ["blotter iss", "ue of the earlier tracker"].concat(),
+        format!("owner/repository{hash} build 12"),
+        ["https://github.com/owner/repository/pu", "ll/31"].concat(),
+        ["  \"pull_req", "uest\": 2327,"].concat(),
+        format!("fixed in v6, {hash}"),
+    ]
+}
+
+/// Lines that hold a `#` before a number and no tracker reference.
+const PLAIN: [&str; 8] = [
+    "    \"ext v8.16b, v8.16b, v8.16b, #8\\n\",",
+    "    gather_a!(\"[{data}, #32]\", \"[{keys}, #64]\", \"\"),",
+    "takes Report #1 and bumps; Reports #1 and #2 repeat the check",
+    "    \"#0 std::sync::poison::mutex::Mutex::lock\"",
+    "its Ed25519 key in PKCS #8",
+    "<R>&amp;lt; &#38;amp; &amp;#65; &#x26;#x41;</R>",
+    "    \"#10.0.1.5/24\",",
+    "the 12 issues below own the work, and 3 tickets wait",
+];
 
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
@@ -209,6 +247,22 @@ impl Repo {
         command.arg(top().join("scripts/forbid-comment-markers.sh"));
         command
     }
+
+    /// `tracker_scan` is the built tool `tracker-references`, started in the repository.
+    fn tracker_scan(&self) -> Command {
+        let mut command = self.command(BINARY);
+        command.arg(&self.path).arg("tracker-references");
+        command
+    }
+
+    /// `commit` commits the index with no hook, also where it holds no change.
+    fn commit(&self) {
+        let done =
+            run(self
+                .authored()
+                .args(["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]));
+        assert_eq!(done.code, Some(0), "git commit: {done}");
+    }
 }
 
 impl Drop for Repo {
@@ -383,6 +437,464 @@ fn pre_commit_runs_repository_check() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+/// The hook starts the tool `tracker-references` on the index behind a clean marker scan: a staged
+/// reference fails the hook, and the same reference in the work tree alone passes it.
+#[test]
+fn pre_commit_runs_the_tracker_reference_check_behind_a_clean_marker_scan() {
+    let repo = Repo::new("pre-commit-tracker");
+    let scripts = repo.path.join("scripts");
+    fs::create_dir(&scripts).expect("the directory is made");
+    let script = top().join("scripts/forbid-comment-markers.sh");
+    symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    executable(&scripts.join("tool.sh"), CHECKS_LAUNCHER);
+    let hook = || {
+        let mut command = repo.command("bash");
+        command
+            .arg(top().join(".githooks/pre-commit"))
+            .env("TOOLS_BINARY", BINARY)
+            .env("TOOLS_TOP", &repo.path);
+        run(&mut command)
+    };
+    repo.stage("a.rs", "// states the rule\n");
+    let done = hook();
+    assert_eq!(done.code, Some(0), "{done}");
+    let reference = format!("// see {}\n", reference(12));
+    fs::write(repo.path.join("a.rs"), &reference).expect("the file is written");
+    let done = hook();
+    assert_eq!(done.code, Some(0), "an unstaged reference: {done}");
+    repo.stage("b.rs", &reference);
+    let done = hook();
+    assert_eq!(done.code, Some(1), "{done}");
+    let found = format!("b.rs:1: {}\n", self::reference(12));
+    assert_eq!(done.stdout, found, "{done}");
+}
+
+/// Each line of `references` holds one tracker or review reference, and each line of `PLAIN` holds
+/// a `#` before a number that names something else. The scan of the index and the scan of a commit
+/// report each line of the first by its file and line number and report no line of the second.
+#[test]
+fn the_tracker_scan_reports_each_reference_and_passes_each_other_number() {
+    let references = references();
+    for (staged, name) in [(false, "tracker-commit"), (true, "tracker-staged")] {
+        let repo = Repo::new(name);
+        let scan = |repo: &Repo| {
+            let mut command = repo.tracker_scan();
+            if staged {
+                command.arg("--staged");
+            } else {
+                repo.commit();
+                command.args(["--commit", "HEAD"]);
+            }
+            run(&mut command)
+        };
+        repo.stage("plain.txt", &PLAIN.join("\n"));
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        repo.stage("refs.txt", &references.join("\n"));
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(1), "{staged}: {done}");
+        let lines: Vec<&str> = done.stdout.lines().collect();
+        assert_eq!(lines.len(), references.len(), "{staged}: {done}");
+        for (at, line) in lines.iter().enumerate() {
+            let start = format!("refs.txt:{}: ", at + 1);
+            assert!(line.starts_with(&start), "{staged}: {line:?} in {done}");
+        }
+    }
+}
+
+/// The staged scan reads each file the index changes, whole and from the index: a committed
+/// reference in a file the index leaves alone passes, a reference staged in a later line of a
+/// committed file is reported at that line, a reference split over an unchanged line and a staged
+/// one is reported, and a cleanup in the work tree alone hides nothing.
+#[test]
+fn the_staged_scan_reads_the_changed_files_of_the_index() {
+    let repo = Repo::new("tracker-index");
+    let staged = |repo: &Repo| run(repo.tracker_scan().arg("--staged"));
+    let reference = reference(12);
+    let old = format!("see {reference}\none\ntwo\nthree\nfour\n");
+    repo.stage("old.txt", &old);
+    repo.stage("text.txt", "one\ntwo\nthe body of pull\n");
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
+    repo.commit();
+    repo.stage("other.txt", "clean\n");
+    let done = staged(&repo);
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    // A clean line appended four lines behind the committed reference: the file is read whole.
+    repo.stage("old.txt", &format!("{old}five\n"));
+    let done = staged(&repo);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    repo.stage("old.txt", &old);
+    // The staged deletion of the line between two committed halves joins them.
+    let split = ["joined.txt:2: pull req", "uest 31\n"].concat();
+    repo.stage("joined.txt", "the body of pull\nrequest 31, which\n");
+    let done = staged(&repo);
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), split.as_str()),
+        "{done}"
+    );
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
+
+    let split = ["text.txt:4: pull req", "uest 31\n"].concat();
+    repo.stage(
+        "text.txt",
+        "one\ntwo\nthe body of pull\nrequest 31, which\n",
+    );
+    let done = staged(&repo);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, split, "{done}");
+    fs::write(repo.path.join("text.txt"), "one\n").expect("the file is written");
+    let done = staged(&repo);
+    assert_eq!(done.stdout, split, "{done}");
+
+    repo.stage("text.txt", &format!("one\ntwo\nthree, {reference}\n"));
+    let done = staged(&repo);
+    assert_eq!(done.stdout, format!("text.txt:3: {reference}\n"), "{done}");
+}
+
+/// A file renamed out of the chaos tree is read at its new path, with rename detection on.
+#[test]
+fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
+    let repo = Repo::new("tracker-moved");
+    let reference = reference(297);
+    fs::create_dir_all(repo.path.join("chaos/loop")).expect("the directory is made");
+    repo.stage(
+        "chaos/loop/log.md",
+        &format!("a long first line of the log\nset at {reference}\n"),
+    );
+    repo.commit();
+    repo.git(&["config", "diff.renames", "true"]);
+    repo.git(&["mv", "chaos/loop/log.md", "log.md"]);
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, format!("log.md:2: {reference}\n"), "{done}");
+    repo.git(&["mv", "log.md", "chaos/loop/log.md"]);
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+}
+
+/// The scan leaves the chaos tree and each path the scanned tree's project file freezes unread,
+/// and reports the same line elsewhere. The frozen list is the index's in the staged scan and the
+/// commit's in the scan of a commit, whatever the work tree holds, and a blank line and a comment
+/// keep the list open.
+#[test]
+fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
+    for staged in [false, true] {
+        let repo = Repo::new(if staged {
+            "frozen-staged"
+        } else {
+            "frozen-commit"
+        });
+        let scan = |repo: &Repo| {
+            let mut command = repo.tracker_scan();
+            if staged {
+                command.arg("--staged");
+            } else {
+                repo.commit();
+                command.args(["--commit", "HEAD"]);
+            }
+            run(&mut command)
+        };
+        let line = format!("set at {}\n", reference(297));
+        for name in ["chaos/loop", "tools/frozen"] {
+            fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+        }
+        let project = format!(
+            "frozen_paths:\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
+        );
+        repo.stage("chaos/project.yaml", &project);
+        for name in [
+            "chaos/loop/log.md",
+            "chaos/READINESS.md",
+            "tools/frozen/run.rs",
+            "tools/pinned.rs",
+        ] {
+            repo.stage(name, &line);
+        }
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        if staged {
+            // With the project file committed and unchanged, the frozen files alone differ from
+            // `HEAD`, and the list still comes from the index.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &format!("{line}{line}"));
+            }
+            let done = scan(&repo);
+            assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+            // `HEAD` freezes tools/pinned.rs, the index tools/held.rs and the work tree neither:
+            // the index's list decides, so the first is read and the second is not.
+            let index = "frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\n";
+            repo.stage("chaos/project.yaml", index);
+            repo.stage("tools/held.rs", &line);
+            fs::write(repo.path.join("chaos/project.yaml"), "frozen_paths:\n")
+                .expect("the file is written");
+            let done = scan(&repo);
+            let found = format!(
+                "tools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
+                reference(297)
+            );
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+            repo.stage("chaos/project.yaml", &project);
+            repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
+        }
+        // The work tree's project file freezes one path more and one path less than the index's.
+        let worktree = "frozen_paths:\n  - tools/other.rs\n";
+        fs::write(repo.path.join("chaos/project.yaml"), worktree).expect("the file is written");
+        let done = scan(&repo);
+        assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        repo.stage("tools/other.rs", &line);
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(1), "{done}");
+        let found = format!("tools/other.rs:1: {}\n", reference(297));
+        assert_eq!(done.stdout, found, "{done}");
+    }
+}
+
+/// The scan reads a file by its bytes, whatever attributes its path carries: text under `binary`
+/// or `-diff` is read, and a file with a NUL byte in front of the reference is not.
+#[test]
+fn the_tracker_scan_reads_text_whatever_its_attributes() {
+    let line = format!("// see {}\n", reference(7));
+    // A binary file of several times the sniffed prefix stands ahead of the text file, whose
+    // second reference stands behind that prefix and behind a NUL byte.
+    let binary = [b"\0 ".as_slice(), line.as_bytes(), &vec![b'b'; 30_000]].concat();
+    let text = [
+        line.as_bytes(),
+        &vec![b'a'; 8_100],
+        b"\n\0\n",
+        line.as_bytes(),
+    ]
+    .concat();
+    for attributes in ["*.rs binary\n", "*.rs -diff\n"] {
+        let repo = Repo::new("tracker-attributes");
+        repo.stage(".gitattributes", attributes);
+        for (name, bytes) in [("a.bin", &binary), ("b.rs", &text)] {
+            fs::write(repo.path.join(name), bytes).expect("the file is written");
+            repo.git(&["add", "--", name]);
+        }
+        let found = format!("b.rs:1: {0}\nb.rs:4: {0}\n", reference(7));
+        let done = run(repo.tracker_scan().arg("--staged"));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+        repo.commit();
+        let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+    }
+}
+
+/// A path with a line feed in it is read under its whole name, so a name that ends as an unread
+/// path does is still read, and it prints otherwise than the path that holds a backslash and `n`
+/// in the line feed's place. The staged scan reads both names from a diff against a commit.
+#[test]
+fn the_tracker_scan_judges_a_path_by_its_whole_name() {
+    let repo = Repo::new("tracker-path");
+    let line = format!("set at {}\n", reference(297));
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    for name in ["notes\nchaos", "notes\\nchaos"] {
+        fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+        repo.stage(&format!("{name}/log.md"), &line);
+    }
+    let found = format!(
+        "notes\\nchaos/log.md:1: {0}\nnotes\\\\nchaos/log.md:1: {0}\n",
+        reference(297)
+    );
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+    repo.commit();
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+}
+
+/// The staged scan reads the whole index from a directory below the top, also where
+/// `diff.relative` is set: both findings carry their paths from the top.
+#[test]
+fn the_staged_scan_reads_the_whole_index_from_a_directory_below_the_top() {
+    let repo = Repo::new("tracker-relative");
+    let line = format!("set at {}\n", reference(297));
+    let nested = repo.path.join("nested");
+    fs::create_dir(&nested).expect("the directory is made");
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    repo.git(&["config", "diff.relative", "true"]);
+    repo.stage("nested/in.txt", &line);
+    repo.stage("out.txt", &line);
+    let found = format!("nested/in.txt:1: {0}\nout.txt:1: {0}\n", reference(297));
+    for directory in [&nested, &repo.path] {
+        let done = run(repo.tracker_scan().arg("--staged").current_dir(directory));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+    }
+}
+
+/// The workflow `tracker-references` installs the stable toolchain that `agent-checks.yml` pins
+/// and then starts the tool on the head's tree.
+#[test]
+fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
+    let read = |name: &str| {
+        fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
+    };
+    // A pin is the text between `STABLE: "` and the next quote on a line that only blanks open,
+    // as the launcher reads it; a comment may follow the closing quote.
+    let pins = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                line.trim_start_matches([' ', '\t'])
+                    .strip_prefix("STABLE: \"")
+            })
+            .filter_map(|rest| rest.split_once('"'))
+            .map(|(pin, _)| pin.to_owned())
+            .collect()
+    };
+    assert_eq!(
+        pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
+        ["1.2.3"]
+    );
+    let pinned = pins(&read("agent-checks.yml"));
+    assert_eq!(
+        pinned.len(),
+        1,
+        "agent-checks.yml pins one stable toolchain"
+    );
+    let workflow = read("tracker-references.yml");
+    assert_eq!(pins(&workflow), pinned);
+    // The steps of the one job, each from its `- ` to the next, with comment lines left out.
+    let live: Vec<&str> = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let jobs = live.iter().position(|line| *line == "jobs:").expect("jobs");
+    assert_eq!(live[jobs + 1], "  tracker-references:");
+    let steps = live[jobs..].join("\n");
+    let steps: Vec<&str> = steps.split("\n      - ").skip(1).collect();
+    let install = steps
+        .iter()
+        .position(|step| {
+            step.starts_with("name: Pinned toolchain\n        run: >-\n")
+                && step.ends_with("rustup toolchain install \"$STABLE\" --profile minimal")
+        })
+        .expect("a step installs the pin");
+    let scan = steps
+        .iter()
+        .position(|step| {
+            step.contains("        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n")
+                && step
+                    .ends_with("        run: bash scripts/tool.sh tracker-references --commit HEAD")
+        })
+        .expect("a step starts the tool on the head under the pin");
+    assert!(install < scan, "the install precedes the scan");
+}
+
+/// A failure of Git is no verdict: a missing repository, an index Git cannot read and a commit
+/// that names none each end the tool 2 with one line that names the tool.
+#[test]
+fn a_git_failure_of_the_tracker_scan_does_not_pass() {
+    let repo = Repo::new("tracker-missing");
+    repo.stage("a.txt", &format!("see {}\n", reference(12)));
+    let refused = |done: Run, case: &str| {
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(2), ""),
+            "{case}: {done}"
+        );
+        assert!(
+            done.stderr.starts_with("tracker-references: "),
+            "{case}: {done}"
+        );
+        assert_eq!(done.stderr.lines().count(), 1, "{case}: {done}");
+    };
+    let missing = repo.path.join("missing");
+    let done = run(repo.tracker_scan().arg("--staged").env("GIT_DIR", &missing));
+    refused(done, "a missing repository, staged");
+    let done = run(repo
+        .tracker_scan()
+        .args(["--commit", "HEAD"])
+        .env("GIT_DIR", &missing));
+    refused(done, "a missing repository, a commit");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    refused(done, "no commit");
+    let index = repo.path.join("broken-index");
+    fs::write(&index, "no index").expect("the file is written");
+    let done = run(repo
+        .tracker_scan()
+        .arg("--staged")
+        .env("GIT_INDEX_FILE", &index));
+    refused(done, "an index Git cannot read");
+    let done = run(&mut repo.tracker_scan());
+    assert_eq!(done.code, Some(2), "no mode: {done}");
+
+    // A branch whose commit object is gone is no unborn branch: the index reads, and the scan
+    // has no verdict.
+    let broken = Repo::new("tracker-headless");
+    broken.stage("a.txt", "clean\n");
+    broken.commit();
+    broken.stage("b.txt", &format!("see {}\n", reference(12)));
+    let head = run(broken.command("git").args(["rev-parse", "HEAD"]));
+    let head = head.stdout.trim_end();
+    let object = broken
+        .path
+        .join(".git/objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    fs::remove_file(&object).expect("the commit's object is removed");
+    let done = run(broken.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git rev-parse"), "{done}");
+    refused(done, "a branch whose commit is missing");
+
+    // Behind a commit, the staged scan gets past the read of `HEAD` and fails in its diff.
+    repo.commit();
+    repo.stage("b.txt", "clean\n");
+    let done = run(repo
+        .tracker_scan()
+        .arg("--staged")
+        .env("GIT_INDEX_FILE", &index));
+    assert!(done.stderr.contains("git diff"), "{done}");
+    refused(done, "an index the diff cannot read");
+    // An object the scan selects is gone: the listing passes and the batch answers `missing`.
+    let removed = |name: &str| {
+        let id = run(repo.command("git").args(["rev-parse", &format!(":{name}")]));
+        let id = id.stdout.trim_end();
+        let object = repo.path.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        fs::remove_file(&object).expect("the object is removed");
+    };
+    repo.commit();
+    repo.stage("c.txt", "clean too\n");
+    removed("c.txt");
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, staged");
+    removed("b.txt");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, a commit");
+}
+
 /// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
 /// A detached `HEAD` and the switch to `other` then each change the snapshot's part `status` alone,
 /// whose branch header names `first`, a detached `HEAD` and `other` in turn. The control is a snapshot
@@ -493,6 +1005,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     fs::create_dir(&scripts).expect("the directory is made");
     let script = top().join("scripts/forbid-comment-markers.sh");
     symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    // The repository's files are the push fixtures', a Python stub among them, so the launcher's
+    // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
+    executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
     for (name, text) in [
         ("obligations.json", records()),
         ("test_cases.py", cases()),
@@ -848,10 +1363,11 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
-        ("scripts/verify-receipts.py", &format!("{STUB}# env\n")),
+        ("scripts/tool.sh", LAUNCHER_STUB),
+        (VALIDATOR, &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
         fx.git(&["stash", "-q"]);
@@ -866,7 +1382,20 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         fs::create_dir(dir).expect("the directory is made");
     }
     executable(&hooks.join("pre-push"), &hook_text());
-    fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    fs::write(scripts.join("tool.sh"), CHECKS_LAUNCHER)
+        .expect("the launcher's stand-in is written");
+    // The contract check builds the tools, so its first push makes these entries in the checkout; each
+    // arm compares the checkout's entries before and after its push.
+    for (dir, mode) in [
+        ("target", 0o755),
+        ("target/tools", 0o755),
+        ("target/pre-push.d", 0o700),
+    ] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(fx.top.join(dir))
+            .expect("the directory is made");
+    }
     fx.set("TOOLS_BINARY", BINARY);
     fx.set("TOOLS_TOP", fx.top.clone());
     fx.git(&[
@@ -946,8 +1475,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_VERIFY_RECEIPTS", "3")],
-            "pre-push: failed: python3 scripts/verify-receipts.py admit",
+            &[("STUB_CHAOS_VALIDATE_CONTRACT", "3")],
+            "pre-push: failed: bash scripts/tool.sh chaos-validate-contract",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -965,12 +1494,17 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
         assert_eq!(fx.worktrees(), 1, "{arm}");
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
-        assert_eq!(fx.ran(), ["verify-receipts.py admit"], "{arm}: {done}");
-        let place = fs::read_to_string(fx.logged(".where")).expect("the admission's place reads");
+        let runs = if env.is_empty() { 2 } else { 1 };
+        assert_eq!(fx.ran(), vec![CONTRACT_CHECK; runs], "{arm}: {done}");
+        assert!(!fx.top.join("target/tools/pre-push.lock").exists(), "{arm}");
+        let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
-        let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
+        let rows = fx.top.join("target/pre-push.d");
+        let physical = fs::canonicalize(&fx.top)
+            .expect("the checkout's top resolves")
+            .join("target/pre-push.d");
         assert!(
-            [&fx.tmp, &physical]
+            [&rows, &physical]
                 .iter()
                 .any(|tmp| place.starts_with(tmp) && place != *tmp),
             "{arm}: {place:?}"
@@ -1057,11 +1591,17 @@ const DEAF_TOOL: &str =
 /// arguments, on its own standard input.
 const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then
-/// makes the file `FAULT_AFTER` names, where the variable is set.
+/// [`LAUNCHER`] for a repository whose tips hold the push fixtures' Python stubs: it reads the input
+/// of `no-python` to its end and passes, and starts every other tool. The cases of `no_python` hold
+/// the hook to the rule.
+const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
+
+/// The launcher's stand-in that writes its standard input to `tool.input.<tool>` in the repository, by
+/// the tool's name, and then, started as the tool `FAULT_BEHIND` names, makes the file `FAULT_AFTER`
+/// names.
 const DRAINER: &str = r#"#!/bin/sh
-cat > "$(dirname -- "$0")/../tool.input" || exit 99
-if [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
+cat > "$(dirname -- "$0")/../tool.input.$1" || exit 99
+if [ "$1" = "${FAULT_BEHIND-}" ]; then : > "$FAULT_AFTER"; fi
 "#;
 
 /// The shell text by which a stand-in writes a record of its start to the file `$record`: the values of
@@ -1724,7 +2264,7 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
         (
             "ref-update\n",
             2,
-            "pre-push: malformed ref line: 'ref-update'\n",
+            "no-python: malformed ref line: 'ref-update'\n",
             false,
         ),
         ("", 0, "", true),
@@ -1869,10 +2409,11 @@ fn pre_push_reads_past_a_time_limit_of_its_environment_and_passes_on_no_partial_
 
 /// A writer of the ref lines that fails otherwise than on a broken pipe fails the push, though its
 /// reader reads to the end of its input and exits 0. The startup file's trap ends the writer with
-/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence; it acts on the
-/// launcher's writer or, once the launcher has read its input whole, on the global hook's. The reader of
-/// a failed writer gets no byte, and after a failed first writer the global hook does not start. With no
-/// fault named the same arrangement exits 0 with every byte at both readers.
+/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence. It acts on
+/// the writer of the first tool, `no-python`, or, once the tool the row names has read its input
+/// whole, on the writer of the next reader: `pre-push-checks` behind `no-python`, and the global hook
+/// behind `pre-push-checks`. The reader of a failed writer gets no byte, and no later reader starts.
+/// With no fault named the same arrangement exits 0 with every byte at the three readers.
 #[test]
 fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0() {
     let repo = Repo::new("pre-push-writer");
@@ -1882,28 +2423,57 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
     let startup = repo.path.join("faults.env");
     fs::write(&startup, FAULTS).expect("the startup file is written");
     let marker = repo.path.join("launcher.read");
-    for (fault, second, code) in [
-        (Some("kill"), false, 137),
-        (Some("kill"), true, 137),
-        (Some("disable"), false, 1),
-        (Some("disable"), true, 1),
-        (None, false, 0),
+    let readers = [
+        repo.path.join("tool.input.no-python"),
+        repo.path.join("tool.input.pre-push-checks"),
+        hooks.join("guard.input"),
+    ];
+    let whole = Some(input.clone().into_bytes());
+    let (none, unstarted) = (Some(Vec::new()), None);
+    for (fault, behind, code, read) in [
+        (Some("kill"), None, 137, [&none, &unstarted, &unstarted]),
+        (
+            Some("kill"),
+            Some("no-python"),
+            137,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("kill"),
+            Some("pre-push-checks"),
+            137,
+            [&whole, &whole, &none],
+        ),
+        (Some("disable"), None, 1, [&none, &unstarted, &unstarted]),
+        (
+            Some("disable"),
+            Some("no-python"),
+            1,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("disable"),
+            Some("pre-push-checks"),
+            1,
+            [&whole, &whole, &none],
+        ),
+        (None, None, 0, [&whole, &whole, &whole]),
     ] {
-        Repo::forget(&[
-            repo.path.join("tool.input"),
-            hooks.join("guard.input"),
-            marker.clone(),
-        ]);
+        let mut forgotten = readers.to_vec();
+        forgotten.push(marker.clone());
+        Repo::forget(&forgotten);
         let mut command = repo.hook_with(&checked, DRAINER);
         command.env("BASH_ENV", &startup).env("GUARD_EXIT", "0");
         if let Some(fault) = fault {
             command.env("FAULT", fault);
         }
-        if second {
-            command.env("FAULT_AFTER", &marker);
+        if let Some(behind) = behind {
+            command
+                .env("FAULT_AFTER", &marker)
+                .env("FAULT_BEHIND", behind);
         }
         let done = fed(&mut command, &input);
-        let row = format!("fault {fault:?}, at the global hook's writer {second}: {done}");
+        let row = format!("fault {fault:?}, behind the reader {behind:?}: {done}");
         assert_eq!(done.code, Some(code), "{row}");
         if fault == Some("disable") {
             assert!(
@@ -1912,17 +2482,8 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
                 "{row}"
             );
         }
-        let whole = input.as_bytes();
-        let (tool, guard): (&[u8], Option<&[u8]>) = match (fault, second) {
-            (None, _) => (whole, Some(whole)),
-            (Some(_), false) => (b"", None),
-            (Some(_), true) => (whole, Some(b"")),
-        };
-        assert_eq!(bytes(repo.path.join("tool.input")), tool, "{row}");
-        let guarded = hooks.join("guard.input");
-        assert_eq!(guarded.exists(), guard.is_some(), "{row}");
-        if let Some(guard) = guard {
-            assert_eq!(bytes(guarded), guard, "{row}");
+        for (reader, read) in readers.iter().zip(read) {
+            assert_eq!(&fs::read(reader).ok(), read, "{row}: {reader:?}");
         }
     }
 }

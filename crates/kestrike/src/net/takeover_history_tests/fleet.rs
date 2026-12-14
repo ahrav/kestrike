@@ -1432,6 +1432,13 @@ impl Config {
         matches!(self.profile, Profile::Hostile(of, _) if of == plant)
     }
 
+    fn admits(&self) -> Result<(), bounds::Refused> {
+        let mut started = self.shape;
+        let wide = self.scenario.repairs() && self.planted(Plant::WideCap);
+        started.reconcilers = started.reconcilers.saturating_add(u8::from(wide));
+        self.scenario.admits(&started)
+    }
+
     fn planted_at(&self, plant: Plant, at: usize) -> bool {
         self.profile == Profile::Hostile(plant, at as u32)
     }
@@ -2383,10 +2390,7 @@ fn play_within(
     config.shape.check().map_err(Stopped::Shape)?;
     bounds::tenures(config.slots()).map_err(Stopped::Shape)?;
     bounds::requests(config.requests).map_err(Stopped::Shape)?;
-    config
-        .scenario
-        .admits(&config.shape)
-        .map_err(Stopped::Shape)?;
+    config.admits().map_err(Stopped::Shape)?;
     // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others. In the
     // drawn cycles each return of a shard also acknowledges an INVALIDATE of an object of its own, and the next
     // recovery's sweep or a GET needs an object outside them: `cycles::objects` covers every return the slot ledger
@@ -3501,14 +3505,14 @@ struct Due {
 }
 
 /// When `fallback` is `Held(Cause)` and `planted` names a shard, `client` reads the shard record and calls
-/// `Client::drop_checkpoint` for `target` on the checkpoint that read names. The result is `Dropped` on success,
+/// `Client::drop_checkpoint` for `session` on the checkpoint that read names. The result is `Dropped` on success,
 /// `Refused` on a store error and `Kept` for a record that names no checkpoint. Every other input returns `fallback`
 /// unchanged.
 fn clear_behind_hold<S, L>(
     fallback: crate::host::fallback::Fallback,
     client: &mut crate::storage::store::Client<S, L>,
     planted: Option<crate::net::ownership::Shard>,
-    target: crate::failover::retire::Target,
+    session: &crate::storage::Session,
 ) -> crate::host::fallback::Fallback
 where
     S: Store,
@@ -3525,7 +3529,7 @@ where
     let Some(named) = read.value().checkpoint else {
         return Fallback::Kept;
     };
-    match client.drop_checkpoint(&read, target, named) {
+    match client.drop_checkpoint(&read, session, named) {
         Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
         Err(error) => Fallback::Refused(error),
     }
@@ -5185,7 +5189,6 @@ impl<'c> Fleet<'c> {
         let gate = crate::host::HostGate::qualified();
         let serving = live[at].as_mut().expect("the recovered tenure");
         let cause = serving.owner.recovery_report().warm.cause;
-        let target = serving.owner.tenure().target();
         let owner = &mut serving.owner;
         let before = self.cells[at].history(&self.store);
         let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
@@ -5198,7 +5201,7 @@ impl<'c> Fleet<'c> {
                 let mut client = crate::storage::store_tests::client(&self.store);
                 let fallen = (&mut client, &mut recovery);
                 let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
-                clear_behind_hold(fallback, &mut client, planted, target)
+                clear_behind_hold(fallback, &mut client, planted, owner.tenure())
             }
             false => {
                 let arm = self.faults.restart_arms.remove(&member);
@@ -5208,7 +5211,7 @@ impl<'c> Fleet<'c> {
                     .extend(arm.map(|arm| (member, arm)));
                 let fallen = (&mut client, &mut recovery);
                 let fallback = fall_back_owner(&gate, owner, exit, decided, fallen);
-                clear_behind_hold(fallback, &mut client, planted, target)
+                clear_behind_hold(fallback, &mut client, planted, owner.tenure())
             }
         };
         self.cells[at].mark(host, recovery);

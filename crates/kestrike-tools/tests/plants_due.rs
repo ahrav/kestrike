@@ -1,8 +1,8 @@
 //! These tests start `bash scripts/rust-lane.sh plants-due` in a Git checkout of their own, which
 //! holds the lane script and the files its rule loads from this tree, a crate `kestrike` whose
 //! library root and test target's root each include a file that declares the module `a`, and a store
-//! of two plants: one whose record names that target and one whose record names none. The rule is
-//! Python text of the lane script, so each run starts `python3`. The checkout's `scripts/tool.sh` is a
+//! of two plants: one whose record names that target and one whose record names none. The lane
+//! starts the tool `plants-due`, which holds the rule. The checkout's `scripts/tool.sh` is a
 //! stand-in that starts this build's tool, and the tool starts `cargo` for each tree the rule asks
 //! about.
 #![cfg(target_os = "linux")]
@@ -27,6 +27,19 @@ const LIBRARY_PROOF: &str = "crates/kestrike/src/a/serve_tests.rs";
 const LIBRARY_ROOT: &str = "crates/kestrike/src/lib.rs";
 const STORE: &str = "verification/plants";
 const REFUSED: &str = "plant-runner roots: cargo metadata exited 101: ";
+
+fn tool() -> &'static str {
+    let tool = env!("CARGO_BIN_EXE_kestrike-tools");
+    assert!(!tool.contains('\''), "{tool} stands in single quotes");
+    tool
+}
+
+fn forwarded() -> String {
+    format!(
+        "[ \"$1\" = plants-due ] && exec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+        tool()
+    )
+}
 
 fn record(id: &str, proof: &str, target: Option<&str>) -> String {
     let target = target.map_or_else(String::new, |name| format!(r#", "target": "{name}""#));
@@ -77,18 +90,14 @@ impl Checkout {
         };
         let (scratch, root) = (checkout.scratch.clone(), checkout.root.clone());
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for name in [
-            "rust-lane.sh",
-            "verify-receipts.py",
-            "judge-rc11.py",
-            "test-inventory.json",
-        ] {
+        for name in ["rust-lane.sh", "test-inventory.json"] {
             let text = fs::read(tree.join("scripts").join(name)).expect("the tree's file reads");
             write(&root.join("scripts").join(name), text);
         }
-        let tool = env!("CARGO_BIN_EXE_kestrike-tools");
-        assert!(!tool.contains('\''), "{tool} stands in single quotes");
-        let launcher = format!("#!/bin/sh\nexec '{tool}' \"$(dirname \"$0\")/..\" \"$@\"\n");
+        let launcher = format!(
+            "#!/bin/sh\nexec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+            tool()
+        );
         write(&root.join("scripts/tool.sh"), launcher);
         let source = root.join("crates/kestrike/src");
         write(&root.join("crates/kestrike/Cargo.toml"), manifest);
@@ -1025,12 +1034,22 @@ fn a_link_outside_the_sources_in_the_merge_base_ends_no_run() {
     );
 }
 
+/// A proof's module path of 129 names through a module that declares itself descends past the
+/// walk's bound of 128 modules and ends the run with the walk's fault on standard error. The
+/// control arm keeps the same path where the second module stands undeclared, and the walk ends
+/// there with a verdict.
 #[test]
 fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() {
     let test = "#[test]\nfn more() {}\n";
+    let deep = format!("{}::more", vec!["a"; 129].join("::"));
+    let chained = |checkout: &Checkout| {
+        checkout.append(
+            "crates/kestrike/src/a/mod.rs",
+            "#[path = \"mod.rs\"]\nmod a;\n",
+        );
+    };
     let faulted = |checkout: &Checkout, name: &str| {
-        let (code, out, _) = checkout.ran(|checkout| {
-            fs::remove_file(checkout.path("scripts/judge-rc11.py")).expect("the lexer's file goes");
+        let (code, out, err) = checkout.ran(|checkout| {
             checkout.append(LIBRARY_PROOF, test);
             checkout.append(TARGET_PROOF, test);
         });
@@ -1040,22 +1059,64 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
             matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
             "{name}: {out}"
         );
+        assert!(
+            err.contains("RecursionError: a module path of 129 names holds more than 128"),
+            "{name}: {err}"
+        );
     };
-    faulted(
-        &Checkout::new(MANIFEST, "failover_unit"),
-        "the library's walk",
-    );
+    let library = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        chained(checkout);
+        let path = checkout.path("verification/plants/p-library/plant.json");
+        write(&path, record("p-library", &deep, None));
+    });
+    faulted(&library, "the library's walk");
     let alone = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        chained(checkout);
         checkout.remove("verification/plants/p-library");
+        let path = checkout.path("verification/plants/p-target/plant.json");
+        write(&path, record("p-target", &deep, Some("failover_unit")));
     });
     faulted(&alone, "the walk from a target's root");
+    let undeclared = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let path = checkout.path("verification/plants/p-library/plant.json");
+        write(&path, record("p-library", &deep, None));
+    });
+    let (code, out, err) = undeclared.ran(|checkout| checkout.append(LIBRARY_PROOF, test));
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!err.contains("RecursionError"), "{err}");
+}
+
+/// By its text the link `leaving` stays in the merge base's tree: `src/hop/../../outside` is
+/// `crates/kestrike/outside`. In the extracted tree `hop` is the `crates` directory, so `leaving`
+/// names `outside` beside the extraction's directory.
+#[test]
+fn a_link_out_of_the_merge_base_s_tree_through_another_link_ends_the_run_with_no_verdict() {
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        checkout.link("crates/kestrike/src/hop", "../..");
+        checkout.link("crates/kestrike/src/leaving", "hop/../../outside");
+    });
+    let (code, out, err) = checkout.ran(library);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        matches!(lines[..], [line] if line.starts_with("::error::rust-lane.sh failed at line ")),
+        "{out}"
+    );
+    let refusal = "plants-due: 'crates/kestrike/src/leaving' is a link to 'hop/../../outside', \
+                   which resolves outside the extraction's directory\n";
+    assert_eq!(err, refusal);
+    let left = fs::read_dir(checkout.scratch.join("tmp")).expect("the directory lists");
+    assert_eq!(left.count(), 0, "the extraction's directory is removed");
 }
 
 #[test]
 fn a_launcher_that_fails_leaves_each_target_undecided_and_ends_no_run() {
     let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
-        let failing = "#!/bin/sh\necho 'tool.sh: no rustup on PATH' >&2\necho '{\"failover_unit\": \
-                       [\"crates/kestrike/src/failover_unit.rs\", true]}'\nexit 127\n";
+        let failing = format!(
+            "#!/bin/sh\n{}echo 'tool.sh: no rustup on PATH' >&2\necho '{{\"failover_unit\": \
+             [\"crates/kestrike/src/failover_unit.rs\", true]}}'\nexit 127\n",
+            forwarded()
+        );
         write(&checkout.path("scripts/tool.sh"), failing);
     });
     let said = |trees: usize| "tool.sh: no rustup on PATH\n".repeat(trees);
@@ -1486,9 +1547,10 @@ fn a_root_where_a_walk_starts_in_one_tree_alone_leaves_its_target_undecided() {
     let answering = |checkout_starts: bool, base_starts: bool| {
         Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
             let launcher = format!(
-                "#!/bin/sh\ncase \"$4\" in\n*/checkout) echo '{{\"failover_unit\": \
+                "#!/bin/sh\n{}case \"$4\" in\n*/checkout) echo '{{\"failover_unit\": \
                  [\"{TARGET_ROOT}\", {checkout_starts}]}}' ;;\n*) echo '{{\"failover_unit\": \
-                 [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n"
+                 [\"{TARGET_ROOT}\", {base_starts}]}}' ;;\nesac\n",
+                forwarded()
             );
             write(&checkout.path("scripts/tool.sh"), launcher);
         })
@@ -1541,7 +1603,8 @@ fn a_target_that_is_a_list_or_holds_a_lone_surrogate_is_printed_as_json_text() {
 #[test]
 fn a_record_without_a_target_is_judged_with_no_manifest_and_no_launcher() {
     let checkout = library_store(&[], |checkout| {
-        checkout.remove("scripts/tool.sh");
+        let refusing = format!("#!/bin/sh\n{}exit 127\n", forwarded());
+        write(&checkout.path("scripts/tool.sh"), refusing);
         checkout.remove(MANIFEST_PATH);
     });
     let proof = format!("{SOURCE}/serve_tests.rs");
@@ -1618,4 +1681,328 @@ fn a_proof_module_outside_the_crate_and_a_root_with_a_carriage_return_name_their
         not_due(),
         "the library's root beside it"
     );
+}
+
+/// A roots reply that reads as a truthy value other than an object ends the run with exit 1 and
+/// the reply on standard error. The control arms answer with an empty list and an empty object,
+/// each of which leaves the target with no root and exit 0.
+#[test]
+fn a_roots_reply_that_is_no_object_ends_the_run_where_it_is_truthy() {
+    let answering = |reply: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!("#!/bin/sh\n{}echo '{reply}'\n", forwarded());
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    let (code, out, err) = answering("[1]").ran(note);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: plant-runner roots gave [1], no object of targets"),
+        "{err}"
+    );
+    for reply in ["[]", "{}"] {
+        let (code, out, err) = answering(reply).ran(note);
+        assert_eq!(code, Some(0), "{reply}: {out}{err}");
+    }
+}
+
+/// A roots reply of JSON `null` on exit 0 is no answer: each plant with a target is due for a
+/// change that touches no library file, as it is where the launcher fails. The control arm answers
+/// with an empty object, which leaves the target with no root and the change `not due`.
+#[test]
+fn a_roots_reply_of_null_leaves_each_target_undecided() {
+    let answering = |reply: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!("#!/bin/sh\n{}echo '{reply}'\n", forwarded());
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    assert_eq!(
+        answering("null").due(note),
+        due_plant("p-target", "docs/note.md")
+    );
+    assert_eq!(answering("{}").due(note), not_due());
+}
+
+/// A changed path whose name is no UTF-8 gives the verdict `not due` where it reaches no plant,
+/// and ends the run with exit 1 under the store, where its line would be printed.
+#[test]
+fn a_changed_path_that_is_no_utf_8_ends_the_run_only_where_it_is_printed() {
+    use std::os::unix::ffi::OsStrExt;
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let named = |relative: &[u8]| checkout.root.join(std::ffi::OsStr::from_bytes(relative));
+    let (code, out, err) = checkout.ran(|_| write(&named(b"docs/\xff.md"), "x\n"));
+    assert_eq!(
+        (code, out.lines().collect::<Vec<_>>()),
+        (Some(0), vec![NOT_DUE]),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|_| write(&named(b"verification/plants/\xff"), "x\n"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: the changed path 'verification/plants/\\udcff' is no UTF-8"),
+        "{err}"
+    );
+}
+
+/// A store whose listing fails with `EACCES` holds no plant, so a change of a file a plant names
+/// gives `not due`; the control arm lists the store and makes its plant due.
+#[test]
+fn a_store_whose_listing_is_refused_holds_no_plant() {
+    use std::os::unix::fs::PermissionsExt;
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let store = checkout.path(STORE);
+    let file = "crates/kestrike/src/a/p-library.rs";
+    let mode = |bits: u32| fs::set_permissions(&store, fs::Permissions::from_mode(bits)).unwrap();
+    let readable = checkout.due(|checkout| write(&checkout.path(file), ITEM));
+    assert_eq!(readable, due_plant("p-library", file));
+    mode(0o300);
+    let denied = fs::read_dir(&store).is_err();
+    let (code, out, err) = checkout.lane(&["base"]);
+    mode(0o755);
+    if denied {
+        assert_eq!(
+            (code, out.lines().collect::<Vec<_>>()),
+            (Some(0), vec![NOT_DUE]),
+            "{err}"
+        );
+    }
+}
+
+/// A target's row of a roots reply is a nonempty relative root as text with a JSON boolean. Each
+/// other row ends the run with exit 1 and the row on standard error: a walk that fell back to the
+/// library's roots in both trees would read this change of the target's root as `not due`. The
+/// control arm answers with the target's own row, which makes the plant due for its root.
+#[test]
+fn a_target_s_row_that_is_no_relative_root_with_a_boolean_ends_the_run() {
+    let answering = |row: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!(
+                "#!/bin/sh\n{}printf '%s\\n' '{{\"failover_unit\": {row}}}'\n",
+                forwarded()
+            );
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    let root = |checkout: &Checkout| checkout.append(TARGET_ROOT, ITEM);
+    let truthy = format!("[\"{TARGET_ROOT}\", 1]");
+    let spelled =
+        |from: &str, to: &str| format!("[\"{}\", true]", TARGET_ROOT.replacen(from, to, 1));
+    let (dotted, doubled) = (spelled("/", "/./"), spelled("/", "//"));
+    let (parent, slashed) = (
+        spelled("/", "/../crates/"),
+        format!("[\"{TARGET_ROOT}/\", true]"),
+    );
+    let rows = [
+        ("a root that is a number", "[7, true]"),
+        ("a start flag that is a number", truthy.as_str()),
+        (
+            "a start flag that is null",
+            "[\"src/failover_unit.rs\", null]",
+        ),
+        ("an empty root", "[\"\", true]"),
+        ("a root with a `.` part", dotted.as_str()),
+        ("a root with an empty part", doubled.as_str()),
+        ("a root with a `..` part", parent.as_str()),
+        ("a root that ends in a slash", slashed.as_str()),
+        ("an absolute root", "[\"/failover_unit.rs\", true]"),
+        ("a root that names no path", "[\"\\ud800\", true]"),
+        ("a root that is null", "[null, false]"),
+        ("a row of three", "[\"src/failover_unit.rs\", true, true]"),
+    ];
+    for (name, row) in rows {
+        let (code, out, err) = answering(row).ran(root);
+        assert_eq!(code, Some(1), "{name}: {out}{err}");
+        let refusal = format!("plants-due: plant-runner roots gave {row} for a target\n");
+        assert!(err.contains(&refusal), "{name}: {err}");
+    }
+    let held = format!("[\"{TARGET_ROOT}\", true]");
+    assert_eq!(
+        answering(&held).due(root),
+        due_plant("p-target", TARGET_ROOT),
+        "the target's own row"
+    );
+}
+
+/// Each refused arm's path differs from a name the store holds in bytes outside UTF-8 alone, and
+/// the name is the path's text with U+FFFD in the place of each such byte. A path added under
+/// `docs/` then reaches no file a plant lists, and a path removed under the store reaches no
+/// plant's directory, so each run prints `not due`. Each control arm changes the name itself and
+/// makes its plant due.
+#[test]
+fn a_changed_path_reaches_a_name_of_the_store_by_its_bytes_alone() {
+    use std::os::unix::ffi::OsStrExt;
+    let listed = "docs/\u{fffd}.md";
+    let patch = "verification/plants/\u{fffd}/plant.patch";
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let record = stored("p-library", &[listed], "a::serve_tests::one");
+        write(&checkout.path(STORE).join("p-library/plant.json"), record);
+        let record = stored("\u{fffd}", &["docs/held.md"], "a::serve_tests::one");
+        write(&checkout.path(STORE).join("\u{fffd}/plant.json"), record);
+        write(&checkout.path(patch), "changed\n");
+        let beside = std::ffi::OsStr::from_bytes(b"verification/plants/\xff/held/note");
+        write(&checkout.root.join(beside), "x\n");
+    });
+    let named = |relative: &[u8]| checkout.root.join(std::ffi::OsStr::from_bytes(relative));
+    let (code, out, err) = checkout.ran(|_| write(&named(b"docs/\xff.md"), "x\n"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "a file: {err}");
+    let (code, out, err) = checkout.ran(|_| {
+        fs::remove_dir_all(named(b"verification/plants/\xff")).expect("the directory goes");
+    });
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "a plant: {err}");
+    let file = checkout.due(|checkout| write(&checkout.path(listed), "x\n"));
+    assert_eq!(file, due_plant("p-library", listed), "the listed file");
+    let plant = checkout.due(|checkout| checkout.append(patch, "more\n"));
+    let expected = [
+        format!("due, plant \u{fffd}: {patch}"),
+        String::from("run: bash scripts/rust-lane.sh plants '\u{fffd}'"),
+    ];
+    assert_eq!(plant, expected, "the plant's own file");
+}
+
+/// A file removed from a directory of the store whose name is one byte outside UTF-8 leaves the
+/// directory standing, so the change reaches the store by the directory's bytes and the run ends
+/// with exit 1, since the path's line cannot be printed. The control arm removes the whole
+/// directory, which reaches no directory of the store and prints `not due`.
+#[test]
+fn a_file_removed_from_a_store_directory_outside_utf_8_ends_the_run() {
+    use std::os::unix::ffi::OsStrExt;
+    let named = |root: &Path, relative: &[u8]| root.join(std::ffi::OsStr::from_bytes(relative));
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        for file in [
+            &b"verification/plants/\xff/held/note"[..],
+            b"verification/plants/\xff/held/kept",
+        ] {
+            write(&named(&checkout.root, file), "x\n");
+        }
+    });
+    let (code, out, err) = checkout.ran(|checkout| {
+        fs::remove_file(named(&checkout.root, b"verification/plants/\xff/held/note"))
+            .expect("the file goes");
+    });
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(
+            "plants-due: the changed path 'verification/plants/\\udcff/held/note' is no UTF-8"
+        ),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|checkout| {
+        fs::remove_dir_all(named(&checkout.root, b"verification/plants/\xff"))
+            .expect("the directory goes");
+    });
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "{err}");
+}
+
+/// A directory of the store whose name is one byte outside UTF-8 holds a record, so it is a plant.
+/// A change of the file its record lists makes it due, and the run ends with exit 1, since the
+/// plant's line cannot be printed. A record whose proof holds a lone surrogate, in a module's
+/// name or in the test's, is a plant as well, due for the file it lists. The control arm changes
+/// a file no record lists and prints `not due`.
+#[test]
+fn a_store_directory_outside_utf_8_that_holds_a_record_is_a_plant() {
+    use std::os::unix::ffi::OsStrExt;
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let record = stored("p-bytes", &["docs/held.md"], "a::serve_tests::one");
+        let plant = std::ffi::OsStr::from_bytes(b"verification/plants/\xff/plant.json");
+        write(&checkout.root.join(plant), record);
+        for (id, proof) in [
+            ("p-module", "a::\\ud800::one"),
+            ("p-test", "a::serve_tests::\\ud800"),
+        ] {
+            let listed = format!("docs/{id}.md");
+            let record = stored(id, &[&listed], proof);
+            write(&checkout.path(STORE).join(id).join("plant.json"), record);
+            write(&checkout.path(&listed), "x\n");
+        }
+        write(&checkout.path("docs/held.md"), "x\n");
+        write(&checkout.path("docs/free.md"), "x\n");
+    });
+    for id in ["p-module", "p-test"] {
+        let listed = format!("docs/{id}.md");
+        let due = checkout.due(|checkout| checkout.append(&listed, "more\n"));
+        assert_eq!(due, due_plant(id, &listed), "{id}");
+    }
+    let (code, out, err) = checkout.ran(|checkout| checkout.append("docs/held.md", "more\n"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("plants-due: the plant's name '\\udcff' is no UTF-8"),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|checkout| checkout.append("docs/free.md", "more\n"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "{err}");
+}
+
+/// The library's proof is a link to a file whose name is one byte outside UTF-8, and the change
+/// points the link at a second such file. Both names have one replaced text, so a comparison of
+/// that text reads the proof as standing where it stood. The run compares the names' bytes and
+/// ends with exit 1, since the line that names both files cannot be printed. The control arm
+/// changes a file outside the crate.
+#[test]
+fn a_proof_that_moves_between_two_names_outside_utf_8_ends_the_run() {
+    use std::os::unix::ffi::OsStrExt;
+    let linked = |checkout: &Checkout, target: &[u8]| {
+        let proof = checkout.path(LIBRARY_PROOF);
+        fs::remove_file(&proof).expect("the proof's name is free");
+        std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), proof)
+            .expect("the link is made");
+    };
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        for name in [&b"a/\xfe.rs"[..], b"a/\xff.rs"] {
+            let source = checkout.path("crates/kestrike/src");
+            let file = source.join(std::ffi::OsStr::from_bytes(name));
+            write(&file, "#[test]\nfn one() {}\n");
+        }
+        linked(checkout, b"\xfe.rs");
+    });
+    assert_eq!(checkout.due(note), not_due(), "a file outside the crate");
+    let (code, out, err) = checkout.ran(|checkout| linked(checkout, b"\xff.rs"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    let refusal = "plants-due: the reason \"the proof's file was crates/kestrike/src/a/\\udcfe.rs \
+                   and is crates/kestrike/src/a/\\udcff.rs\" names a path that is no UTF-8 and \
+                   stands in a line to print\n";
+    assert!(err.contains(refusal), "{err}");
+}
+
+/// The checkout holds a graft file that makes the change's commit a parent of the base's, so a
+/// Git that reads the file takes the change as the merge base, lists no changed path and the run
+/// would print `not due`. The run reads each commit's stored parents and makes the plant of the
+/// changed proof due, as the control arm does with no graft file. The lane script's own Git, which checks the base ahead of the tool, words its advice
+/// on the file on standard error; the tool writes nothing there.
+#[test]
+fn a_graft_file_hides_no_changed_path_from_the_run() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let due = due_plant("p-library", LIBRARY_PROOF);
+    let changed = checkout.due(|checkout| checkout.append(LIBRARY_PROOF, ITEM));
+    assert_eq!(changed, due, "no graft file");
+    let (base, change) = (
+        checkout.git(&["rev-parse", "base"]),
+        checkout.git(&["rev-parse", "change"]),
+    );
+    let graft = format!("{} {}\n", base.trim(), change.trim());
+    write(&checkout.path(".git/info/grafts"), graft);
+    let (code, out, err) = checkout.lane(&["base"]);
+    let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!((code, lines), (Some(0), due), "{err}");
+    assert!(!err.contains("plants-due:"), "{err}");
+}
+
+/// The checkout holds a replacement ref that gives the change's tree the entries of the base's
+/// tree, so a Git that follows the ref lists no changed path and the run would print `not due`.
+/// The run reads each commit's own objects and makes the plant of the changed proof due, as the
+/// control arm does with no replacement ref.
+#[test]
+fn a_replacement_ref_hides_no_changed_path_from_the_run() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let due = due_plant("p-library", LIBRARY_PROOF);
+    let changed = checkout.due(|checkout| checkout.append(LIBRARY_PROOF, ITEM));
+    assert_eq!(changed, due, "no replacement ref");
+    checkout.git(&["replace", "change^{tree}", "base^{tree}"]);
+    let (code, out, err) = checkout.lane(&["base"]);
+    let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!((code, lines, err.as_str()), (Some(0), due, ""));
 }

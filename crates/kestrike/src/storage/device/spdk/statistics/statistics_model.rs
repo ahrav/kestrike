@@ -25,6 +25,10 @@
 //! requesters, two service calls and one stop, each requester requesting
 //! once.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::sync::atomic::Ordering;

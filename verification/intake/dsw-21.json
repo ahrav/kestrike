@@ -21,5 +21,5 @@
     "standing_check": "none"
   },
   "exclusion": "bind-and-failover",
-  "note": "blotter pull request 1901 (merged) changes the recheck; its effect on this defect is unknown."
+  "note": "the reuse-leaders-table-read change (merged) changes the recheck; its effect on this defect is unknown."
 }

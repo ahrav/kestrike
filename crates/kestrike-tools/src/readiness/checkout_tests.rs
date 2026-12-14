@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 use super::{checkout_commit, listed, modified_files};
 use crate::environ::{Environ, set};
-use crate::git::fed;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::tracked_tree::{commit, environ, git, output, refused, tracked_tree};
@@ -99,27 +98,7 @@ fn texts(names: &[&str]) -> Result<Vec<Text>, Refusal> {
     Ok(names.iter().map(|&name| Text::from(name)).collect())
 }
 
-fn script(path: &Path, text: &str) {
-    let writer = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"/usr/bin/cat > "$1" && /usr/bin/chmod 755 "$1""#,
-            "sh",
-        ])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    let output = fed(writer, text.as_bytes()).expect("the stand-in's writer is reaped");
-    assert!(
-        output.status.success(),
-        "the stand-in is written: {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use crate::stand_in::executable as script;
 
 /// `stand_in` writes a `git` that runs the shell line `status` where its fourth argument is `status`,
 /// the shell line `listing` where it is `ls-files`, and `exit 99` otherwise, and returns an

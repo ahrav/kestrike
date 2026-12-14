@@ -536,6 +536,7 @@ impl Fixture {
             ".env",
             ".sleeping",
             ".stopped",
+            ".holding",
             ".failed",
         ] {
             let _ = fs::remove_file(suffixed(&self.plan, suffix));
@@ -628,7 +629,22 @@ impl Fixture {
     }
 
     pub fn start_into(&self, rows: &[&str], work: &Path, plan: Value, stdout: Stdio) -> Running {
-        let mut command = self.command(rows, work, Some(&plan), &[]);
+        self.started(rows, work, plan, &[], stdout)
+    }
+
+    pub fn start_under(&self, rows: &[&str], work: &Path, plan: Value, env: &[Setting]) -> Running {
+        self.started(rows, work, plan, env, Stdio::null())
+    }
+
+    fn started(
+        &self,
+        rows: &[&str],
+        work: &Path,
+        plan: Value,
+        env: &[Setting],
+        stdout: Stdio,
+    ) -> Running {
+        let mut command = self.command(rows, work, Some(&plan), env);
         let stderr = fs::File::create(suffixed(&self.plan, ".stderr")).expect("made");
         let child = command
             .stdin(Stdio::null())
@@ -727,24 +743,7 @@ pub fn replace_entry(repo: &Path, name: &str, bytes: &[u8]) {
     publish_staged(&target, bytes, staging).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// `executable` writes the stand-in at `path` through a child, the one process that holds the file open
-/// for writing, so no fork of this process holds a descriptor that would make its `execve` fail with
-/// `ETXTBSY`.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `staged` lists the files under `directory` whose name ends in `.weaken`.
 pub fn staged(directory: &Path) -> Vec<PathBuf> {

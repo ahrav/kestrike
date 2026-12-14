@@ -4,8 +4,6 @@
 //! its committed traces bind to [`declaration`].
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -14,7 +12,7 @@ use super::{
 };
 use crate::fixtures;
 use crate::json::{Integer, Object, Value};
-use crate::text::{Text, newlines};
+use crate::text::Text;
 
 #[cfg(test)]
 #[path = "endbind_tests.rs"]
@@ -315,17 +313,6 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-/// `read` decodes the model as strict UTF-8 and translates `\r\n` and `\r` to `\n`. A failed `close`
-/// replaces the read's outcome.
-fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
-}
-
 /// A setting the case leaves unset takes its value from [`CONSTANTS`], which holds `BOUND` and `ROOT`.
 fn setting<'c>(case: &'c Case, name: &str) -> &'c str {
     let given = case.fields().settings.entries();
@@ -343,7 +330,7 @@ fn setting<'c>(case: &'c Case, name: &str) -> &'c str {
 /// A failed read or decode of `<source>/endbind.qnt` names that path; a mutation target that stands other
 /// than once gives `<case>: mutation target is not unique`.
 pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = forms::mutate(case, read(&source.join(MODEL), fixtures::close)?)?;
+    let model = forms::mutate(case, super::dispatch::read_model(&source.join(MODEL))?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));

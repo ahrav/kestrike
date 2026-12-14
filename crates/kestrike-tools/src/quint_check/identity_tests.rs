@@ -1,4 +1,6 @@
-//! The tests compare identity cases with the rows of `identity_recorded.json`.
+//! The tests compare identity cases with the rows of `identity_recorded.json`. The document holds
+//! the blob of `quint/identity_check.py`, `b60b5a6f652f91fdf0ce13b56424cae30e00560f`, which the
+//! tests compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

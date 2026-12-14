@@ -1,8 +1,8 @@
 //! The PUT owner family checks `quint/put.qnt`.
 
 use super::dispatch::{Family, Module};
-use super::fill::{Mutation, argv, inputs, mutant};
 use super::{Case, CaseFields, Depth, Refusal, Traces, forms};
+use crate::fixtures::case::grouped;
 use crate::json::Integer;
 
 pub const BOUND: &str = "10";
@@ -53,7 +53,7 @@ const BESIDE: [(&str, &[&str], &str); 2] = [
 
 /// Each recipe exposes a violation of the named invariant after the model edit.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], Mutation); 7] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 7] = [
     ("PublishedComplete-missing-range", "PublishedComplete", ready!["terminal(0, true)"], (
         r#"val complete = RANGES.forall(x => ws.get(x) == "written")"#,
         r#"val complete = ws.get(0) == "written""#,
@@ -89,8 +89,10 @@ pub(super) const FAMILY: Family = Family {
         witness_model: None,
         cases,
     },
-    inputs: |case, source| inputs("put", BOUND, case, source),
-    argv: |case, quint, directory, port, _| argv("put", case, quint, directory, port),
+    inputs: |case, source| forms::instance(case, source, "put", BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, "put")
+    },
     binds_traces: Traces::None,
 };
 
@@ -118,7 +120,15 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.extend(forms::directed("put", name, recipe, outcome)?);
     }
     for (name, invariant, recipe, mutation) in MUTANTS {
-        cases.push(mutant("put", name, invariant, recipe, mutation)?);
+        let name = format!("put-mutant-{name}");
+        cases.push(forms::mutant(
+            "put",
+            name,
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
     }
     Ok(cases)
 }

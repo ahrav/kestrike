@@ -10,6 +10,28 @@ use crate::quint_check::{
 };
 use crate::red_green::tree::blob_id;
 
+#[test]
+fn a_connect_report_requires_a_nonempty_action_declaration() {
+    let log = format!(
+        "q1 connect replay: traces={REPLAY_TRACES} actions={} longest=2 per_action=HELLO:1 agreement=all\ntest result: ok. 1 passed;\n",
+        REPLAY_TRACES + 1
+    );
+    let declared = SessionModel {
+        actions: vec!["HELLO".into()],
+        witnesses: Vec::new(),
+    };
+    let case = Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..CaseFields::new("connect-replay")
+    })
+    .unwrap();
+    let status = Value::Integer(0u64.into());
+    assert!(judge(&DISPATCH, &case, &log, &status, &declared).is_ok());
+    assert!(
+        matches!(judge(&DISPATCH, &case, &log, &status, &SessionModel::no_session()), Err(Refused::Value(reason)) if reason == "connect-replay: the session model declares no replay actions")
+    );
+}
+
 const DOCUMENT: &str = include_str!("judge_recorded.json");
 const MODEL: &[u8] = include_bytes!("../../../../quint/session.qnt");
 
@@ -528,10 +550,18 @@ fn hold_pending(rule: &str) {
 fn judge_takes_the_dispatch_values_of_its_case() {
     let session = recorded_session();
     let mut judged = 0;
+    let mut replays = 0;
     for row in ROWS.iter() {
         let case = case(row);
-        if case.fields().family != "session" || named(row, "state::pending") {
+        let f = case.fields();
+        let creation_replay = f.family == "creation" && f.command == Command::Replay;
+        if !(f.family == "session" || creation_replay) || named(row, "state::pending") {
             continue;
+        }
+        if creation_replay {
+            let (_, steps, _) = dispatched(row);
+            assert_eq!(DISPATCH.replay_steps(&case), steps, "{}", source(row));
+            replays += 1;
         }
         let (log, status) = (text(get(row, "log")), get(row, "status"));
         assert_eq!(
@@ -543,6 +573,7 @@ fn judge_takes_the_dispatch_values_of_its_case() {
         judged += 1;
     }
     assert!(judged > 50, "{judged}");
+    assert_eq!(replays, 11);
     let violation = "1 states generated, 1 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: a\nState 2: b\nState 3: c\n";
     let made = |family: &str, after| {
         Case::try_from(CaseFields {

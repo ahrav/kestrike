@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -1952,24 +1951,9 @@ cat "$dir/$name.report" > "$out" || exit 1
 exit 0
 "#;
 
-/// The writer child owns the script's writable descriptor, keeping it out of children that other
-/// test threads fork.
 fn stand_in(dir: &Path) -> String {
     let path = dir.join("fio");
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(&path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the script's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(STAND_IN.as_bytes())
-        .expect("the script's text reaches the writer");
-    let status = writer.wait().expect("the script's writer is reaped");
-    assert!(status.success(), "the script is written: {status}");
+    crate::stand_in::executable(&path, STAND_IN);
     path.to_str().expect("UTF-8").to_owned()
 }
 

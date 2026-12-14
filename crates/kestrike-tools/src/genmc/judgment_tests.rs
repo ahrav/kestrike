@@ -10,12 +10,13 @@ use super::{Evidence, Lane, derive, receipt as composed};
 use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, denies, ended, environ_of, items, members, one_line,
-    overlaid, panic_words, place, relative, separable, utf8,
+    Ended, Places, RECORDED_GATE, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, denies,
+    ended, entry_blob, environ_of, items, members, one_line, overlaid, panic_words, place,
+    relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::python::hexdigest;
 use crate::text::Text;
 
@@ -501,9 +502,14 @@ fn replay(row: &Object, parent: Option<&Path>) -> Replayed {
         }
         None => !matches!(row.get("differs").map(utf8), Some("t" | "w" | "o" | "p")),
     };
-    let probed = row
-        .get("probed")
-        .is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
+    // `at` panics where a row with a `probe` member holds no `probed`.
+    let probed = if row.get("probe").is_some() {
+        Some(at(row, "probed"))
+    } else {
+        row.get("probed")
+    };
+    let probed =
+        probed.is_none_or(|probed| matches!(probed, Value::Bool(probed) if *probed == run.probed));
     if held && line && probed && run.kept {
         Replayed::Held
     } else {
@@ -634,6 +640,23 @@ fn a_judgment_on_the_host_runs_and_hashes_only_the_provisioned_toolchain() {
     replayed("test_a_judgment_on_the_host_runs_and_hashes_only_the_provisioned_toolchain");
 }
 
+/// The recorded probe row replays as `Held`, which is the control arm. The same row with its
+/// `probed` member removed panics in [`at`].
+#[test]
+#[should_panic(expected = "the object holds probed")]
+fn a_probe_row_that_loses_its_probed_member_fails_the_replay() {
+    let recorded = row("record-names-the-provisioned-genmc");
+    assert!(recorded.get("probe").is_some(), "the row names its probe");
+    assert!(
+        matches!(replay(recorded, None), Replayed::Held),
+        "the recorded row holds"
+    );
+    let mut lost = recorded.clone();
+    lost.remove("probed")
+        .expect("the row records whether its probe stood");
+    replay(&lost, None);
+}
+
 #[test]
 fn the_judged_identity_must_still_match_the_declaration() {
     replayed("test_the_judged_identity_must_still_match_the_declaration");
@@ -668,15 +691,6 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "en_US.UTF-8");
-    let scripts = members(at(head, "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-        "crates/kestrike-tools/src/genmc/identity_recorded.json",
-    ] {
-        assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
-    }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
     let edits: Vec<[&str; 2]> = items(at(head, "edits"))
         .iter()
@@ -821,10 +835,7 @@ fn revision_names_the_commit_head_names_and_null_outside_a_repository() {
     let (repository, outside) = (root.join("repository"), root.join("outside"));
     let unborn = root.join("unborn");
     for directory in [&repository, &outside, &unborn] {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(directory)
-            .expect("the directory is made");
+        private_dir(directory).expect("the directory is made");
     }
     let environ: Environ = [
         ("PATH", OsString::from("/usr/bin:/bin")),
@@ -1046,15 +1057,28 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
     );
     pins.push_str("\n");
     let evidence = base.join("evidence");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&evidence)
-        .expect("the evidence directory is made");
     written_file(&base.join("toolchain/identity.json"), &identity);
-    written_file(&evidence.join("identity.json"), &identity);
-    written_file(
-        &evidence.join("pins.txt"),
-        pins.to_str().expect("the pins are UTF-8"),
+    let environ = environ_of(row("credited"), &places);
+    let wrote: Vec<OsString> = vec![
+        "identity".into(),
+        "--toolchain".into(),
+        base.join("toolchain").into_os_string(),
+        "--evidence".into(),
+        evidence.clone().into_os_string(),
+    ];
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = command(&top, &wrote, &environ, &mut stdout, &mut stderr);
+    assert_eq!(
+        (exit, String::from_utf8_lossy(&stderr).into_owned()),
+        (0, String::new())
+    );
+    assert_eq!(
+        fs::read_to_string(evidence.join("identity.json")).expect("the identity reads"),
+        identity
+    );
+    assert_eq!(
+        fs::read_to_string(evidence.join("pins.txt")).expect("the pins read"),
+        pins.to_str().expect("the pins are UTF-8")
     );
     written_file(&evidence.join("cargo-config.json"), "{}\n");
     let declared = Value::Object(head_declaration(&top));
@@ -1073,7 +1097,6 @@ fn complete_matching_runs_credit_every_case_of_the_checkouts_own_top() {
             written_file(&evidence.join(file), &text);
         }
     }
-    let environ = environ_of(row("credited"), &places);
     let args: Vec<OsString> = ["judge", "--profile", "pr", "--toolchain"]
         .into_iter()
         .map(OsString::from)
@@ -1280,23 +1303,26 @@ fn each_python_case_of_the_document_has_its_rust_case() {
     }
 }
 
-/// The recorded rows stand for the script while each file the recorder loaded matches the Git blob id
-/// the document's head names; a change to one of those files requires the recorder to make the rows
-/// again.
+/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, [`RECORDED_RC11`] for
+/// `scripts/judge-rc11.py` and [`RECORDED_GATE`] for `scripts/hit-gate.py`, and the recorded identity
+/// document, the one other file the recorder loaded, must hash in the working tree to the Git blob id the
+/// head names for it.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 4);
-    for (name, recorded) in scripts.iter() {
-        let name = name.to_str().expect("a file name is UTF-8");
-        let bytes = fs::read(top.join(name)).expect("the file reads");
-        assert_eq!(
-            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            utf8(recorded),
-            "{name} differs from the blob the recorded rows name; record them again"
-        );
-    }
+    assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
+    assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
+    assert_eq!(utf8(at(scripts, "scripts/hit-gate.py")), RECORDED_GATE);
+    let name = "crates/kestrike-tools/src/genmc/identity_recorded.json";
+    assert_eq!(
+        entry_blob(&top, name),
+        utf8(at(scripts, name)),
+        "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+         the change against the rows it touches and, where they still hold, pin its new blob in this \
+         case, leaving the document's head as recorded"
+    );
 }
 
 #[test]

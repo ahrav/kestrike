@@ -1,44 +1,88 @@
-//! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
+//! Files of the state directory: published by an exclusive create and a rename or installed by a link of a file with no name, read through one descriptor, and removed by a rename aside where the removal names a file.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::binding::Files;
+use super::binding::{self, Files};
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const SCOPE: &str = "cell-owner-scope";
 pub(crate) const SCOPE_LIMIT: usize = 4096;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
+pub(crate) const AUTHORIZATION_LIMIT: usize = OWNER_LIMIT;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     Files::sync_directory_of(&dir.join(OWNER))
 }
 
-/// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
+/// `publish` replaces a regular file in full and returns `AlreadyExists` for any other existing entry. A `NotFound` lookup result allows creation; `publish` propagates all other lookup errors before writing.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
-/// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
-/// Callers use `replaced` to distinguish that mismatch from other `publish` errors.
+/// it wrote. On a device or inode mismatch, seen by the writer behind its rename or by `publish` behind the
+/// writer's return, `publish` returns an error and leaves the target entry in place. Callers use `replaced` to
+/// distinguish that mismatch from other `publish` errors. Behind every other error that `foreign_staging` reads
+/// false for, the writer of the entry at `dir/name` is unknown: the rename may or may not have run.
+///
+/// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
+/// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
-    if let Ok(meta) = fs::symlink_metadata(&target)
-        && !meta.file_type().is_file()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} is no regular file", target.display()),
-        ));
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} is no regular file", target.display()),
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
-    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
-        let mut staged = target.clone().into_os_string();
-        staged.push(".tmp");
-        let _ = fs::remove_file(staged);
-    })?;
+    let written = match Files::write_kept(&target, bytes) {
+        Ok(written) => written,
+        Err(error) => {
+            if binding::install_refused(&error) {
+                return Err(io::Error::other(Replaced(target)));
+            }
+            let foreign =
+                binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
+            if foreign {
+                return Err(io::Error::new(error.kind(), ForeignStaging(error)));
+            }
+            binding::unstaged(&target);
+            return Err(error);
+        }
+    };
     installed(&target, &written)
 }
+
+/// `foreign_staging` returns true for the refusal of a publish whose staging name linked another file than the
+/// one it wrote. That file stands at the staging name, and a further publish under the same name would begin by
+/// unlinking it.
+pub(crate) fn foreign_staging(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
+}
+
+pub(crate) fn staged(dir: &Path, name: &str) -> bool {
+    let staging = dir.join(format!("{name}.tmp"));
+    !matches!(fs::symlink_metadata(staging), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+#[derive(Debug)]
+struct ForeignStaging(io::Error);
+
+impl fmt::Display for ForeignStaging {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(text)
+    }
+}
+
+impl std::error::Error for ForeignStaging {}
 
 /// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
 /// `Other` that names `path` on a device or inode mismatch. `installed` propagates metadata lookup errors.
@@ -64,37 +108,234 @@ impl fmt::Display for Replaced {
 
 impl std::error::Error for Replaced {}
 
+/// `another` is the error for an entry of another writer that stands at `dir/name`, which `replaced` reads true for.
+pub(crate) fn another(dir: &Path, name: &str) -> io::Error {
+    io::Error::other(Replaced(dir.join(name)))
+}
+
 /// `replaced` returns true for the device or inode mismatch reported by `installed`.
 pub(crate) fn replaced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
 }
 
-fn holds(
-    dir: &Path,
-    name: &str,
-    limit: usize,
-    own: impl FnOnce(&[u8]) -> bool,
-) -> io::Result<bool> {
-    let path = dir.join(name);
-    let unread =
-        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
-    match read_bounded(dir, name, limit).map_err(unread)? {
-        None => Ok(false),
-        Some(held) if own(&held) => Ok(true),
-        Some(_) => Err(io::Error::other(Replaced(path))),
+#[cfg(test)]
+thread_local! {
+    /// `PLACING` runs once between an install's file sync and its link.
+    pub(crate) static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// `REFUSED` fails an install's next link with this errno, ahead of the call.
+    pub(crate) static REFUSED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// `TAKING` runs once between a removal's check of the entry at the name and its rename of that entry.
+    pub(crate) static TAKING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A held install's key: the device and inode of its directory, and its name.
+type Key = (u64, u64, String);
+
+/// `HELD` keeps the open file of each entry that [`lodged_held`] installed in this process, under the key of its
+/// directory and name, until [`remove_own`] takes it or a later held install under the same key replaces it.
+/// [`own`] and [`remove_own`] compare the entry at the name with that file, so the comparison reads no second name.
+static HELD: Mutex<Vec<(Key, fs::File)>> = Mutex::new(Vec::new());
+
+fn key(dir: &Path, name: &str) -> io::Result<Key> {
+    let meta = fs::metadata(dir)?;
+    Ok((meta.dev(), meta.ino(), name.to_owned()))
+}
+
+fn held() -> MutexGuard<'static, Vec<(Key, fs::File)>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn hold(key: Key, file: fs::File) {
+    let mut held = held();
+    held.retain(|(of, _)| *of != key);
+    held.push((key, file));
+}
+
+fn released(key: &Key) -> Option<fs::File> {
+    let mut held = held();
+    let at = held.iter().position(|(of, _)| of == key)?;
+    Some(held.swap_remove(at).1)
+}
+
+/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
+/// `lodged` links its file there stays in place, and `lodged` returns `false`. The file has no name until that
+/// link, so `lodged` reads, replaces and removes no other entry of `dir`.
+pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
+    match linked(dir, name, bytes)? {
+        Some(file) => settled(dir, name, &file).map(|()| true),
+        None => sync_directory(dir).map(|()| false),
     }
 }
 
-/// The read by `holds` and the unlink by `remove` are separate steps, so an entry that replaces `dir/name`
-/// between them is unlinked.
-pub(crate) fn remove_written(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    match holds(dir, name, bytes.len(), |held| held == bytes)? {
-        true => remove(dir, name),
-        false => sync_directory(dir),
+/// `lodged_held` installs as [`lodged`] does and, where it links its file to `dir/name`, keeps the file open in
+/// this process. [`own`] reads the entry at `dir/name` as this writer's while it is that file. The file stays held
+/// behind an error that leaves it at `dir/name`, so [`remove_own`] removes it.
+pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
+    let key = key(dir, name)?;
+    let Some(file) = linked(dir, name, bytes)? else {
+        return sync_directory(dir).map(|()| false);
+    };
+    let settled = settled(dir, name, &file);
+    if !settled.as_ref().is_err_and(gone) {
+        hold(key, file);
+    }
+    settled.map(|()| true)
+}
+
+/// `gone` reads true for the two errors of [`installed`] that say the name no longer holds the file.
+fn gone(error: &io::Error) -> bool {
+    replaced(error) || error.kind() == io::ErrorKind::NotFound
+}
+
+/// `linked` writes and syncs `bytes` in a file of `dir` that has no name and links that file at `dir/name` by its
+/// descriptor. It returns the file where it made the link, and `None` where an entry stood at the name.
+fn linked(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Option<fs::File>> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(dir)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    #[cfg(test)]
+    if let Some(between) = PLACING.take() {
+        between();
+    }
+    #[cfg(test)]
+    if let Some(errno) = REFUSED.take() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    match super::ledger::linked(&file, &dir.join(name)) {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `settled` syncs `dir` and returns `Ok` where `dir/name` then holds `file`.
+fn settled(dir: &Path, name: &str, file: &fs::File) -> io::Result<()> {
+    sync_directory(dir)?;
+    installed(&dir.join(name), file)
+}
+
+fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// `own` returns true where `dir/name` is the file that [`lodged_held`] installed there in this process. A writer
+/// that puts its own file at `dir/name` gives that name another inode, so `own` reads false.
+pub(crate) fn own(dir: &Path, name: &str) -> io::Result<bool> {
+    let key = key(dir, name)?;
+    let held = held();
+    let Some((_, file)) = held.iter().find(|(of, _)| *of == key) else {
+        return Ok(false);
+    };
+    match installed(&dir.join(name), file) {
+        Ok(()) => Ok(true),
+        Err(error) if gone(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// `remove_own` removes `dir/name` where it is the file [`lodged_held`] installed there in this process, by
+/// [`unlinked`]. Where another entry stands at `dir/name` it leaves that entry and returns the error that
+/// [`replaced`] reads true for. Behind any other error the file stays held while `dir/name` still is that file.
+pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
+    let key = key(dir, name)?;
+    let Some(file) = released(&key) else {
+        return match entry(&dir.join(name))? {
+            None => Ok(()),
+            Some(_) => Err(another(dir, name)),
+        };
+    };
+    match unlinked(dir, name, &file) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if installed(&dir.join(name), &file).is_ok() {
+                hold(key, file);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// `unlinked` removes the entry at `dir/name` where it is `file` and returns whether it removed one; an absent
+/// name returns `false`. An entry that is another file than `file` stays at `dir/name` and the call returns the
+/// error [`replaced`] reads true for.
+///
+/// The removal never unlinks `dir/name`. Behind a first check of the entry it renames the entry to a name of this
+/// process, `<name>.<pid>.aside`, by [`aside`], and unlinks it there only where it has the device and inode of
+/// `file`. An entry that arrived at `dir/name` between the check and the rename is renamed back by `aside`, so it
+/// is absent from `dir/name` between the two renames. Where an entry stands at the process's name, or at
+/// `dir/name` when the entry returns, the call fails with the rename's error and the entries stay where they are.
+fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
+    let target = dir.join(name);
+    match installed(&target, file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    #[cfg(test)]
+    if let Some(between) = TAKING.take() {
+        between();
+    }
+    let taken = dir.join(format!("{name}.{}.aside", std::process::id()));
+    match aside(&target, &taken) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    match installed(&taken, file) {
+        Ok(()) => Files::discard(&taken).map(|()| true),
+        Err(unread) => {
+            aside(&taken, &target).map_err(|error| {
+                let (taken, target) = (taken.display(), target.display());
+                let kept = format!("{taken} keeps the entry taken from {target}: {error}");
+                io::Error::new(error.kind(), kept)
+            })?;
+            sync_directory(dir)?;
+            Err(match replaced(&unread) {
+                true => another(dir, name),
+                false => unread,
+            })
+        }
+    }
+}
+
+/// `remove_read` opens `dir/name` once. Where `stale` accepts the bytes read through that descriptor, at most
+/// `limit` of them, it removes the entry by [`unlinked`] while the entry is that file, and returns whether it
+/// removed it.
+pub(crate) fn remove_read(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    stale: impl FnOnce(&[u8]) -> bool,
+) -> io::Result<bool> {
+    let Some((file, bytes)) = opened(dir, name, limit)? else {
+        return Ok(false);
+    };
+    if bytes.len() > limit || !stale(&bytes) {
+        return Ok(false);
+    }
+    match unlinked(dir, name, &file) {
+        Err(error) if replaced(&error) => Ok(false),
+        removed => removed,
     }
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    Ok(opened(dir, name, limit)?.map(|(_, bytes)| bytes))
+}
+
+/// `opened` returns the regular file at `dir/name` with at most `limit + 1` of its bytes, read through the returned
+/// descriptor, or `None` where the name is absent.
+fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, Vec<u8>)>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -112,9 +353,10 @@ pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<O
         ));
     }
     let mut bytes = Vec::new();
-    file.take((limit as u64).saturating_add(1))
+    (&file)
+        .take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+    Ok(Some((file, bytes)))
 }
 
 pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
@@ -133,10 +375,7 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
 }
 
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    match Files::discard(&dir.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => sync_directory(dir),
-        done => done,
-    }
+    binding::removed(dir, name)
 }
 
 pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
@@ -146,4 +385,177 @@ pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
         Ok(_) => publish(dir, name, b"")?,
     }
     remove(dir, name)
+}
+
+pub(crate) fn held_private(dir: &Path) -> io::Result<bool> {
+    private_dir(dir, fs::metadata("/proc/self")?.uid())
+}
+
+/// `private_dir` returns `Ok(false)` where no entry stands at `dir` and `Ok(true)` for a directory of mode 0700 that `user` owns. It returns `InvalidData` for any other entry, a symbolic link at `dir` included.
+pub(crate) fn private_dir(dir: &Path, user: u32) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no private directory", dir.display()),
+        ));
+    }
+    Ok(true)
+}
+
+/// `Install` renames a staged directory onto its live name and returns `AlreadyExists` where an entry stands at the live name.
+pub(crate) type Install<'i> = &'i dyn Fn(&Path, &Path) -> io::Result<()>;
+
+pub(crate) type Filled<'f> = &'f dyn Fn(&Path) -> io::Result<bool>;
+
+pub(crate) fn made_private(dir: &Path) -> io::Result<()> {
+    made_private_by(dir, &aside, &mut || std::thread::sleep(LOCK_PAUSE))
+}
+
+/// `made_private_by` preserves an existing private directory at `dir`. Before returning success, it syncs the parent and verifies that the process's user owns a mode-0700 directory at `dir`.
+pub(crate) fn made_private_by(
+    dir: &Path,
+    install: Install<'_>,
+    pause: &mut dyn FnMut(),
+) -> io::Result<()> {
+    let parent = dir.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or(Path::new("."));
+    if !held_private(dir)? {
+        let lock = lock_file(dir, fs::metadata("/proc/self")?.uid())?;
+        locked_by(&lock, pause)?;
+        let built = held_private(dir).and_then(|stands| match stands {
+            true => Ok(()),
+            false => staged_into(dir, install),
+        });
+        let released = lock.unlock();
+        built?;
+        released?;
+    }
+    fs::File::open(parent)?.sync_all()?;
+    match held_private(dir)? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::NotFound.into()),
+    }
+}
+
+const LOCK_TRIES: u32 = 100;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// `locked_by` makes up to `LOCK_TRIES` attempts to acquire an exclusive lock on `file` and calls `pause` after each contended attempt except the last. It returns `WouldBlock` if the final attempt encounters contention.
+pub(crate) fn locked_by(file: &fs::File, pause: &mut dyn FnMut()) -> io::Result<()> {
+    for _ in 1..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) => pause(),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    Ok(file.try_lock()?)
+}
+
+/// `staged_into` applies [`cleared`] to this process's [`staging`] name, creates the staged directory there, and runs `finished` before `install`: `finished` sets mode 0700, verifies the directory with [`held_private`], and syncs it. If `finished` or `install` fails, `staged_into` attempts to remove the staged directory and propagates the original error unless it is `AlreadyExists`.
+fn staged_into(dir: &Path, install: Install<'_>) -> io::Result<()> {
+    let staged = staging(dir, std::process::id())?;
+    cleared(&staged, fs::metadata("/proc/self")?.uid())?;
+    fs::DirBuilder::new().mode(0o700).create(&staged)?;
+    let built = finished(&staged).and_then(|()| install(&staged, dir));
+    if let Err(error) = built {
+        let _ = fs::remove_dir(&staged);
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// `staging` names the directory that process `pid` builds for `dir`: `.<name>.staging.<pid>` beside it.
+pub(crate) fn staging(dir: &Path, pid: u32) -> io::Result<PathBuf> {
+    let mut staged = staging_prefix(dir)?;
+    staged.push(pid.to_string());
+    Ok(dir.with_file_name(staged))
+}
+
+pub(crate) fn lock_path(dir: &Path) -> io::Result<PathBuf> {
+    let mut name = staging_prefix(dir)?;
+    name.push("lock");
+    Ok(dir.with_file_name(name))
+}
+
+pub(crate) fn lock_file(dir: &Path, user: u32) -> io::Result<fs::File> {
+    let path = lock_path(dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != user || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no private lock file", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+pub(crate) fn staging_prefix(dir: &Path) -> io::Result<OsString> {
+    let name = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut prefix = OsString::from(".");
+    prefix.push(name);
+    prefix.push(".staging.");
+    Ok(prefix)
+}
+
+/// `cleared` removes an empty directory owned by `user` at `staged`. It preserves the entry and returns `InvalidData` if metadata identifies a non-directory or a different owner, or if the directory iterator yields an entry. Errors opening the directory or reading its first entry propagate. The first-entry read precedes `remove_dir`, so the error for a non-empty directory has the kind `InvalidData` and names `staged`.
+pub(crate) fn cleared(staged: &Path, user: u32) -> io::Result<()> {
+    cleared_by(staged, user, &filled)
+}
+
+fn filled(dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_dir(dir)?.next().transpose()?.is_some())
+}
+
+pub(crate) fn cleared_by(staged: &Path, user: u32, filled: Filled<'_>) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(staged) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        meta => meta?,
+    };
+    let own = meta.is_dir() && meta.uid() == user;
+    let filled = match own {
+        true => filled(staged)?,
+        false => true,
+    };
+    if filled {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is no empty staged directory", staged.display()),
+        ));
+    }
+    fs::remove_dir(staged)
+}
+
+fn finished(staged: &Path) -> io::Result<()> {
+    fs::set_permissions(staged, fs::Permissions::from_mode(0o700))?;
+    if !held_private(staged)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    fs::File::open(staged)?.sync_all()
+}
+
+/// `aside` uses `renameat2` with `RENAME_NOREPLACE` to rename `from` to `to`. Where `to` exists, it keeps both entries and returns `AlreadyExists`.
+pub(crate) fn aside(from: &Path, to: &Path) -> io::Result<()> {
+    let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
+    // SAFETY: `from` and `to` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
+    match unsafe { libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }

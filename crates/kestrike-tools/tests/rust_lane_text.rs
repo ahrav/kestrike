@@ -450,14 +450,14 @@ fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_
         "{cargo:?}"
     );
     let measure = read("verification/reach/measure.sh");
-    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|\n]*"), &measure)
+    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|)\n]*"), &measure)
         .into_iter()
         .map(|found| found.get(0).expect("the whole match").as_str())
         .collect();
     assert_eq!(
         builds,
         [
-            "cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "
+            "cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics"
         ]
     );
 }
@@ -563,7 +563,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         BTreeMap::from([
             ("+%s", 2),
             ("NIGHTLY", 8),
-            ("STABLE_CARGO", 23),
+            ("STABLE_CARGO", 24),
             ("cargo", 1)
         ]),
         "starts of \"${{STABLE_CARGO[@]}}\", of cargo \"+$NIGHTLY\", of the printed cargo +%s miri replay lines \
@@ -970,7 +970,10 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
         ),
         lane,
     );
-    assert_eq!(named, ["build", "build-net", "build-failover"]);
+    assert_eq!(
+        named,
+        ["build", "build-net", "build-failover", "build-storage"]
+    );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
     let build_jobs = member(&measured, "build_jobs");
@@ -1046,7 +1049,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-worker",
             "build-net",
             "build-failover",
+            "build-storage",
             "build-library",
+            "build-tools-library",
             "build",
             "census",
             "contract",
@@ -1065,16 +1070,25 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  built=\(bash scripts/tool\.sh peak-rss run ",
         selection,
         r" --no-run\)\n",
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        r"  library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools\n",
+        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\)\n",
+        r"  tools_library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host\n",
+        r"    --exclude spdk-sys --exclude unit-test-attribute\)\n",
+        r"  same_features workspace\n",
+        r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
+        r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-tools-library-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n"#,
         &recorded("build-worker"), r"--test sim_worker\n",
         &recorded("build-net"), r"--test net_unit\n",
         &recorded("build-failover"), r"--test failover_unit\n",
+        &recorded("build-storage"), r"--test storage_unit\n",
         &recorded("build-library"), r"--lib \\\n",
-        r"    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n",
-        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n",
+        r#"    "\$\{library\[@\]\}"\n"#,
+        &recorded("build-tools-library"), r"\\\n",
+        r#"    --lib "\$\{tools_library\[@\]\}"\n"#,
         &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-library build\n",
-        r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
+        r"  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build\n",
+        r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
         r"  LIST=\(deadline \d+m ",
@@ -1091,7 +1105,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
             &manifest
         ),
-        ["sim_worker", "net_unit", "failover_unit"]
+        ["sim_worker", "net_unit", "failover_unit", "storage_unit"]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
@@ -1111,6 +1125,33 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         );
         seconds.push(int(&found[0][1]));
     }
+    // `same_features` lists one selection under its one deadline, and the lane calls it for the
+    // whole selection and for each build step that excludes members.
+    let listed = bounded(
+        &compiled(r"deadline (\d+)s "),
+        function(&script, "same_features"),
+    );
+    assert_eq!(
+        listed.len(),
+        1,
+        "same_features sets one deadline in seconds"
+    );
+    let calls = lane.matches("\n  same_features ").count();
+    assert_eq!(
+        calls, 3,
+        "the lane lists the whole selection and each of the two selections that exclude members"
+    );
+    let kinds = find_all(
+        r"\n  for kind in ([a-z -]+); do\n",
+        function(&script, "same_features"),
+    );
+    assert_eq!(
+        kinds,
+        ["features target-features"],
+        "same_features lists each selection once for each kind of its one loop"
+    );
+    let listings = calls * kinds[0].split(' ').count();
+    seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
     assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")
@@ -1188,12 +1229,15 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("60", "25"), ("30", "5"), ("60", "15")]);
+    assert_eq!(
+        limits,
+        [("60", "25"), ("30", "5"), ("30", "5"), ("60", "15")]
+    );
     for mark in [
         "timeout-minutes: 60",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
         "- name: Summary\n        if: always()\n        run: bash scripts/rust-lane.sh summary rc11",
-        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          python3 scripts/verify-receipts.py credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
+        "- name: Obligation receipt and credit\n        if: always()\n        run: >-\n          bash scripts/tool.sh verify-receipts credit --job rc11\n          --receipt evidence/receipt.json --evidence evidence",
         "- name: Evidence\n        if: always()",
         "if-no-files-found: error",
     ] {
@@ -1206,17 +1250,19 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
             "      - name: Pinned toolchain\n        if: {condition}\n        run: >-\n          exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal\n      - name: {next}\n"
         )
     };
+    assert!(body.contains(&install("always()", "Judge build")), "{body}");
+    let join = jobs.get("quint");
     assert!(
-        body.contains(&install("always()", "RC11 litmus oracle")),
-        "{body}"
-    );
-    let credit = "Obligation receipt and credit\n        if: always() && steps.checkout.outcome == 'success'";
-    assert!(
-        jobs.get("quint").contains(&install(
+        join.contains(&install(
             "always() && steps.checkout.outcome == 'success'",
-            credit
+            "Judge all Quint shards"
         )),
-        "the quint job installs the pinned toolchain ahead of its credit"
+        "the quint job installs the pinned toolchain ahead of its judge step"
+    );
+    assert_eq!(
+        join.matches("rustup toolchain install").count(),
+        1,
+        "one install serves the judge step and the credit behind it"
     );
     let needs = matched(r"needs: \[([^\]]+)\]", jobs.get("rust-gate"));
     assert!(needs[1].split(", ").any(|name| name == "rc11"));

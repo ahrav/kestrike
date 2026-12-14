@@ -3,7 +3,8 @@
 //! The crate declares the native calls and structures Kestrike's
 //! storage driver, memory registration and packet transport need, and C
 //! entry points (`spdk_sys_*`) for operations the native headers define as
-//! macros, static inline functions or bitfields, plus the registry query and
+//! macros, static inline functions or bitfields, plus the registry query,
+//! the held log and
 //! the layout table. It holds no safe wrappers: each image
 //! cache module that calls a function owns the wrapper and its invariants.
 //!
@@ -22,8 +23,10 @@
 //! version or the headers the bindings were generated from are missing or
 //! differ. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
-//! `cf36799c473a686fa14fde9af97f917a2125d3d5`, unpatched, built from the
-//! SPDK tree with:
+//! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
+//! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
+//! apply `crates/spdk-sys/native/patches/0001-nvme-skip-pci-uevent-listener.patch`
+//! to the SPDK tree before running:
 //!
 //! ```text
 //! ./configure --prefix=/usr/local --without-shared --disable-tests --disable-unit-tests \
@@ -157,6 +160,9 @@ mod layout_generator;
 
 #[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 #[path = "../native/macro_closure.rs"]

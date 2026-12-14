@@ -77,7 +77,7 @@ pub fn read_below(directory: &Path, below: &Path) -> Result<Read, Error> {
 
 /// `read_bounded` is [`read_below`] with `bound` in place of [`READ_LIMIT`] and `close` in place of
 /// the opened file's close.
-pub(super) fn read_bounded(
+pub(crate) fn read_bounded(
     directory: &Path,
     below: &Path,
     bound: u64,
@@ -149,6 +149,18 @@ pub(super) fn finished(
             Ok(bytes)
         }
     }
+}
+
+pub(crate) fn read_opened(file: &mut File, name: &Path, bound: u64) -> Result<Vec<u8>, Error> {
+    let name = Text::from_os(name.as_os_str());
+    let status = file.metadata().map_err(Error::Os)?;
+    if !status.is_file() {
+        return Err(tool_failure(format!("{name} is no regular file")));
+    }
+    io::Seek::rewind(file).map_err(Error::Os)?;
+    read_sized(file, status.len(), bound, || {
+        tool_failure(format!("{name} is larger than {bound} bytes"))
+    })
 }
 
 /// `read_sized` returns `larger()` for a `size` above `bound` before it reads a byte. It reserves

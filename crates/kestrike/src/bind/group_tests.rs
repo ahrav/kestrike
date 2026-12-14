@@ -92,6 +92,26 @@ impl Kernel for ChangingKernel {
         }
         Ok(VIABLE)
     }
+
+    fn open_device(&self, _: &Path, _: bool) -> io::Result<File> {
+        unreachable!("a guard opens no block device")
+    }
+
+    fn device_geometry(&self, _: &File) -> io::Result<(u32, u64)> {
+        unreachable!("a guard reads no block device")
+    }
+
+    fn block_size(&self, _: &File) -> io::Result<u32> {
+        unreachable!("a guard reads no block device")
+    }
+
+    fn set_block_size(&self, _: &File, _: u32) -> io::Result<()> {
+        unreachable!("a guard sets no block size")
+    }
+
+    fn sync_device(&self, _: &File) -> io::Result<()> {
+        unreachable!("a guard syncs no block device")
+    }
 }
 
 /// The guard's outcome for the fixture volume's controller, put on

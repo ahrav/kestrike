@@ -16,7 +16,7 @@ use regex::Regex;
 use crate::pre_push_checks::push::top;
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_hosts::new_file;
-use crate::rust_lane_workflows::workflow::{WORKFLOW, read, receipt_credit, workflow_jobs};
+use crate::rust_lane_workflows::workflow::{WORKFLOW, read, workflow_jobs};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const INVENTORY: &str = "scripts/test-inventory.json";

@@ -7,7 +7,7 @@ use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 
-use super::{golden, read};
+use super::{golden, package, read};
 
 const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 const SECOND_US: u64 = 1_000_000;
@@ -870,4 +870,23 @@ fn a_sum_of_times_past_u64_is_a_fault_with_its_line() {
         ..restart
     };
     assert_eq!(restart_holds(&one, &tape, 1, 1), Err(fault));
+}
+
+#[test]
+fn the_present_reader_reads_the_rig_s_merge_of_two_copies_of_the_golden_file_as_one_run() {
+    use kestrike_tools::measure::samples::{PHASES, Samples};
+    let cell = "../kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/merged.jsonl";
+    let merged = Samples::read(&read(&package().join(cell))).expect("the merged file reads");
+    let one = Samples::read(&read(&golden("samples.jsonl"))).expect("the golden file reads");
+    assert_eq!(merged.header(), one.header());
+    assert_eq!(merged.phases().len(), PHASES.len());
+    for (both, alone) in merged.phases().iter().zip(one.phases()) {
+        assert_eq!(both.name(), alone.name());
+        let bounds = |phase: &kestrike_tools::measure::samples::Phase| {
+            (phase.begin_us(), phase.command_us(), phase.end_us())
+        };
+        assert_eq!(bounds(both), bounds(alone));
+        let twice = [alone.rows(), alone.rows()].concat();
+        assert_eq!(both.rows(), twice.as_slice(), "{:?}", both.name());
+    }
 }

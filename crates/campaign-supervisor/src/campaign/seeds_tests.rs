@@ -1157,7 +1157,10 @@ fn a_listing_killed_at_its_wait_ends_with_its_descendants() {
         noted.display()
     );
     let frozen = frozen(&plan, &script);
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(300));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(300),
+    );
     assert!(listing.is_err());
     let descendant = std::fs::read_to_string(&noted).unwrap();
     let process = PathBuf::from("/proc").join(descendant.trim());
@@ -1178,7 +1181,10 @@ fn a_listing_whose_output_outlives_its_worker_fails_at_the_wait() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nsetsid sleep 5 &\nexit 0\n");
     let began = Instant::now();
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(300));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(300),
+    );
     assert!(began.elapsed() < Duration::from_secs(3));
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
@@ -1197,7 +1203,10 @@ fn a_listing_that_outlives_its_wait_fails_the_sweep() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
     let began = Instant::now();
-    let listing = super::listed(Command::new(&frozen.program), Duration::from_millis(200));
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(200),
+    );
     assert!(began.elapsed() < Duration::from_secs(10));
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
@@ -1217,7 +1226,10 @@ fn a_listing_printed_inside_its_wait_is_parsed() {
     let script = format!("#!/bin/sh\nexec cat {}\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, LISTING).unwrap();
-    let listing = super::listed(Command::new(&frozen.program), READY_WAIT);
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     let parsed = Listing::parse(LISTING).unwrap();
     assert!(
         matches!(&listing, Ok(listing) if listing.keys.len() == parsed.keys.len()),
@@ -1238,7 +1250,10 @@ fn a_listing_whose_worker_fails_is_refused() {
     let script = format!("#!/bin/sh\ncat {}\nexit 3\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, LISTING).unwrap();
-    let listing = super::listed(Command::new(&frozen.program), READY_WAIT);
+    let listing = super::listed(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     assert!(
         matches!(listing.as_ref().err(), Some(Error::Held(reason)) if reason.contains("exit status: 3")),
         "{:?}",
@@ -1262,7 +1277,10 @@ fn a_rule_catalog_printed_inside_its_wait_is_parsed() {
     let script = format!("#!/bin/sh\nexec cat {}\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, CATALOG).unwrap();
-    let catalog = super::cataloged(Command::new(&frozen.program), READY_WAIT);
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     let texts: Vec<&str> = catalog
         .iter()
         .flatten()
@@ -1290,7 +1308,10 @@ fn a_rule_catalog_whose_worker_fails_is_refused() {
     let script = format!("#!/bin/sh\ncat {}\nexit 3\n", text.display());
     let frozen = frozen(&plan, &script);
     std::fs::write(&text, cut).unwrap();
-    let catalog = super::cataloged(Command::new(&frozen.program), READY_WAIT);
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        READY_WAIT,
+    );
     assert!(
         matches!(catalog.as_ref().err(), Some(Error::Held(reason)) if reason.contains("exit status: 3")),
         "{catalog:?}"
@@ -1307,12 +1328,40 @@ fn a_rule_catalog_that_outlives_its_wait_fails_the_sweep() {
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
     let began = Instant::now();
-    let catalog = super::cataloged(Command::new(&frozen.program), Duration::from_millis(200));
+    let catalog = super::cataloged(
+        super::archived(&frozen.program, &frozen.environment),
+        Duration::from_millis(200),
+    );
     assert!(began.elapsed() < Duration::from_secs(10));
     assert!(
         matches!(catalog.as_ref().err(), Some(Error::Held(reason)) if reason.contains("deadline")),
         "{catalog:?}"
     );
+}
+
+fn noting(root: &Path) -> String {
+    let note = format!(": > \"{}/started.$$\"\necho 'sweep: ready'", root.display());
+    passing("").replacen("echo 'sweep: ready'", &note, 1)
+}
+
+fn noted_starts(root: &Path) -> usize {
+    let entries = std::fs::read_dir(root).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name());
+    names
+        .filter(|name| name.to_string_lossy().starts_with("started."))
+        .count()
+}
+
+/// The control launch checks that `noted_starts` detects a start of the
+/// archived worker.
+fn assert_a_start_is_noted(frozen: &Frozen<'_>) {
+    let before = noted_starts(&frozen.plan.root);
+    let control = archived(&frozen.program, &frozen.environment)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert_eq!(noted_starts(&frozen.plan.root), before + 1);
 }
 
 /// A sweep whose deadline has passed when it starts runs nothing: no
@@ -1325,24 +1374,13 @@ fn a_deadline_already_passed_starts_no_worker() {
     let host = Delegation::new("passed");
     let case = Case::new();
     let plan = plan(&case, 4);
-    let script = passing("").replacen(
-        "echo 'sweep: ready'",
-        ": > \"$0.$$\"\necho 'sweep: ready'",
-        1,
-    );
-    let frozen = frozen(&plan, &script);
+    let frozen = frozen(&plan, &noting(&plan.root));
     frozen
         .run(&host.root(), Some(Instant::now()), FLUSH)
         .unwrap();
     assert_eq!(totals(&frozen).next, 0);
-    let started = std::fs::read_dir(&plan.root)
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("worker.sh.")
-        })
-        .count();
-    assert_eq!(started, 0);
+    assert_eq!(noted_starts(&plan.root), 0);
+    assert_a_start_is_noted(&frozen);
 }
 
 /// A signal that arrived before the workers start, as during the
@@ -1356,24 +1394,13 @@ fn a_signal_pending_at_the_start_starts_no_worker() {
     let host = Delegation::new("pending");
     let case = Case::new();
     let plan = plan(&case, 4);
-    let script = passing("").replacen(
-        "echo 'sweep: ready'",
-        ": > \"$0.$$\"\necho 'sweep: ready'",
-        1,
-    );
-    let frozen = frozen(&plan, &script);
+    let frozen = frozen(&plan, &noting(&plan.root));
     crate::sys::block_interruptions().unwrap();
     crate::sys::interrupt(libc::SIGINT).unwrap();
     frozen.run(&host.root(), None, FLUSH).unwrap();
     assert_eq!(totals(&frozen).next, 0);
-    let started = std::fs::read_dir(&plan.root)
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("worker.sh.")
-        })
-        .count();
-    assert_eq!(started, 0);
+    assert_eq!(noted_starts(&plan.root), 0);
+    assert_a_start_is_noted(&frozen);
 }
 
 /// A sweep thread the host cannot start fails the sweep with that cause,

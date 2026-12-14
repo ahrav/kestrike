@@ -27,11 +27,20 @@ request's branch and a new archive built from it.
   "Milestones and Dependencies" (a campaign run uses one archive and a new root) and
   KTD9 (committed statuses); the rest is this contract's proposal, listed for the
   owner.
-- **Stops for the owner.** Each of these waits for the owner's answer, and the loop
-  goes on with work that does not depend on it:
-  - a merge of a pull request, and marking a pull request ready for review. Set at:
-    #297, "Landing and Review Policy" (a pull request opens as a draft; the owner
-    merges);
+- **Stops for the owner.** Each of these waits, and the loop goes on with work that
+  does not depend on it. The items on a merge and a ready mark, on the freeze and on
+  an edit under `frozen_paths` each wait for what the item states: no item of this
+  policy adds a stop for the owner to the route of a change to a path under
+  `frozen_paths`, or to "Landing" of `docs/DECISIONS.md` for any other change. Every
+  other item waits for the owner's answer:
+  - a merge of a pull request, and marking a pull request ready for review. The loop
+    makes neither. A pull request that changes no path under `frozen_paths` is marked
+    ready and merged as `docs/DECISIONS.md` states under "Landing": this policy leaves
+    both acts as that section states them and names who acts by that reference alone.
+    A pull request that changes a path under `frozen_paths` lands as "Landing" states
+    and takes, beside that, the route of the item on an edit under `frozen_paths`
+    below. Set at: #297, "Landing and Review Policy" (a pull request opens as a
+    draft); `docs/DECISIONS.md`, "Landing", for how a pull request lands;
   - a change to an existing issue: the loop adds, edits and deletes no issue comment,
     and an edit or a close of an issue waits for the owner's approval of the exact
     change. Set at: #297, "Landing and Review Policy", which binds
@@ -44,10 +53,20 @@ request's branch and a new archive built from it.
     #297, OQ-2;
   - an exclusion: a property moved to `excluded`, and the approval of one listed
     there. Set at: #297, OQ-4;
-  - the freeze: the merge that fixes the contract, named by its full commit id. Set
-    at: #297, OQ-1 and "Out of Scope";
-  - an edit under `frozen_paths`. Set at: #297, KTD5 (a harness change makes every
-    receipt stale);
+  - the freeze: the merge that fixes the contract, named by its full commit id. It
+    waits for the route of the item on an edit under `frozen_paths` below in the
+    owner's place: the freeze is the merge that route ends in, and the record of that
+    merge names its full commit id as the freeze. Set at: #297, OQ-1 and "Out of
+    Scope"; `docs/DECISIONS.md`, "Guidance", the entry of 2026-12-10, for who merges;
+  - an edit under `frozen_paths`. It waits in the owner's place for a sitting of
+    three judges, of two model families or more, that approves the edit's exact diff
+    by name. The sitting has approved when its votes meet the vote rule of the entry
+    of 2026-12-10 under "Guidance" in `docs/DECISIONS.md`. The lead of the edit's
+    ticket then marks its pull request ready, and the driver of the campaign that
+    works the ticket merges it by hand, behind the driver's gate on `main`'s tip and
+    a passing secret scan of the pull request's exact head. Set at: #297, KTD5 (a
+    harness change makes every receipt stale); `docs/DECISIONS.md`, "Guidance", the
+    entry of 2026-12-10, for the route and its vote rule;
   - a change to an invariant or its number, a scenario outside an agreed scenario's
     envelope, and a change to a profile, its default counts, a control or a history
     that a scenario row's profiles run, whether the row names it or the sweep
@@ -57,10 +76,13 @@ request's branch and a new archive built from it.
     "Ships without asking" lists. Set at: this contract's proposal, listed for the
     owner;
   - a new or changed `probe.identity` or `probe.command` of a fence row, and a new
-    or changed file under `chaos/harness/`, before `probe_fence.py` runs: the script
-    starts both strings as written, with the campaign's credentials, and they start
-    `chaos/harness/reach.py` from the working tree in python3's isolated mode, so
-    that file runs with those credentials as the working tree holds it. A new
+    or changed file that the probe's launcher builds or runs (`scripts/tool.sh`,
+    the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`, `crates/kestrike-tools/`
+    and the workflow file that pins its toolchain), before `probe_fence.py` runs:
+    the script starts both strings as written, with the campaign's credentials, and
+    they start the tools `chaos-reach-probe` and `chaos-run-scenario`, which
+    `scripts/tool.sh` builds from the working tree, so those tools run with those
+    credentials as the working tree holds them. A new
     fence row, such as a later unit's harness fence, and a new or changed file
     there run once the reviewed pull request holds them, at the reviewed commit.
     Set at: this contract's proposal, listed for the owner.
@@ -68,8 +90,10 @@ request's branch and a new archive built from it.
   question, the run id and the receipts it rests on, the options with what each costs
   to undo, and one recommendation. The loop names the stop in its log and continues
   with the next scenario. Set at: this contract's proposal, listed for the owner.
-- **Review.** Each pull request opens as a draft and passes its review lanes before
-  the owner reads it. The owner merges. Set at: #297, "Landing and Review Policy".
+- **Review.** Each pull request opens as a draft and passes its review lanes. It is
+  marked ready and merged as the first item of "Stops for the owner" states, and this
+  item adds no stop for the owner to that. Set at: #297, "Landing and Review Policy";
+  that item, for how it is marked ready and merged.
 - **Findings.** Every broken invariant is reported in the form of
   `docs/agents/simulation.md`, "Report format", with the class, the agreed property
   and its citation. A result that breaks no agreed property is reported under its

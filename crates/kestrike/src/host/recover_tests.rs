@@ -1187,6 +1187,48 @@ fn unwound_restart(bomb: Option<Dropped>) {
     assert_eq!(shard_now(&store).attempts, 4);
 }
 
+/// When the driver's loss query unwinds during the pick that delivers the restart's last command, the restart exits
+/// with `Rerun(Unwound)`.
+#[test]
+fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
+    let run = |unwinds_at: Option<usize>| {
+        let store = store(shard_record(4), with_c());
+        let registry = own_holds();
+        registry.borrow_mut().lost_unwinds_at = unwinds_at;
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let recovery = recovered(Role::Restart, &store, driver(&registry).0, &arena, &clock);
+        let ending = match recovery {
+            Recovery::Tenure(_) => None,
+            Recovery::Ended(ended) => Some((
+                ended.exit,
+                matches!(ended.device, Release::Driver(_)),
+                class_of(ended.refusal),
+            )),
+            Recovery::Waits => panic!("the role waits"),
+        };
+        let queries = registry.borrow().lost_queries;
+        (ending, commands(&registry), queries)
+    };
+    let (acquired, issued, queries) = run(None);
+    assert_eq!(
+        (acquired, issued.len(), queries),
+        (None, 3, 6),
+        "premise: the restart acquires its tenure over three commands, each with one loss query behind its accepted submit and one behind the pick that delivers it: {issued:?}"
+    );
+    let (unwound, issued_unwound, asked) = run(Some(queries));
+    assert_eq!(
+        (issued_unwound, asked),
+        (issued, queries),
+        "premise: the unwinding query is the last of the same sequence"
+    );
+    assert_eq!(
+        unwound,
+        Some((Exit::Rerun(Rerun::Unwound), true, None)),
+        "the unwound query ends the recovery with no tenure and no refusal, and the idle table gives its driver back"
+    );
+}
+
 /// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
 /// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
 /// table, which still owns the Register, for the proven stop. The same holds when dropping the unwind's payload

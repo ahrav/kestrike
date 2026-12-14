@@ -1,5 +1,6 @@
 //! The custody tests check rows recorded by the script and the lookup error when an invariant
-//! names no listed mutant.
+//! names no listed mutant. The document holds the blob of `quint/custody_check.py`,
+//! `ef26dbf54343b1038f769933d89d88b35936eb8b`, which the tests compare with the frozen module's blob.
 
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::control;

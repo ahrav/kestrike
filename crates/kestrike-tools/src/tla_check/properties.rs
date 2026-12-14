@@ -5,11 +5,11 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::configuration::from_text;
+use super::configuration::configuration_from_text;
 use super::definitions::safety_conjuncts;
 use super::{Case, checked, completes, definitions, statements};
 use crate::json::{Object, Value};
-use crate::text::{Text, newlines};
+use crate::text::Text;
 
 const SOURCE_BYTES: u64 = 8 << 20;
 
@@ -94,7 +94,7 @@ pub(super) fn document(top: &Path, name: &OsStr, cases: &[Case]) -> Result<Value
                 .map_err(|error| format!("{} cannot be read: {error}", path.display()))
         });
         let config = match base {
-            Ok(base) => from_text(case, newlines(base)).map_err(|e| e.to_string())?,
+            Ok(base) => configuration_from_text(case, base).map_err(|e| e.to_string())?,
             Err(error) => return Ok(unreadable(error)),
         };
         let held = checked(&config).map_err(|e| e.to_string())?;

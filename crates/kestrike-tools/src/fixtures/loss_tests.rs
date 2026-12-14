@@ -2,13 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use sha1::Sha1;
-
 use super::{Class, Refusal, STATE, left_out, plain};
 use crate::heap;
 use crate::json::{self, Integer, MAX_DEPTH, Object, Value};
 use crate::paths::tests::on_main_thread_stack;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Value> = LazyLock::new(|| {
@@ -339,17 +336,16 @@ fn each_class_of_refusal_carries_the_module_s_words() {
 }
 
 #[test]
-fn the_recorded_document_names_the_blob_of_the_tree_s_loss_writer() {
+fn the_recorded_document_names_the_frozen_loss_writer_and_covers_its_rows() {
     let head = members(at(members(&RECORDED), "recorded"));
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "C.UTF-8");
     assert!(utf8(at(head, "command")).contains("python3 -I -B"));
-    let script = fs::read(top().join("quint/loss_fixtures.py")).expect("the loss writer reads");
     let blobs = members(at(head, "blobs"));
     assert_eq!(
-        blob_id::<Sha1>(&script),
-        utf8(at(blobs, "quint/loss_fixtures.py"))
+        utf8(at(blobs, "quint/loss_fixtures.py")),
+        "6090775aae059e5aebc25f1fd39c11fddb252a50"
     );
     let counts: Vec<usize> = ["calls", "rows", "deep", "plain", "traces"]
         .iter()

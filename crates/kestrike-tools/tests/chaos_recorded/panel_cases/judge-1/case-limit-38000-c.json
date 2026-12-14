@@ -1,0 +1,116 @@
+{
+ "case": "limit-38000-c",
+ "item": "limit row at 38,000 KiB under LC_ALL=C",
+ "checkout": {
+  "path": "<checkout>: the frozen checkout, at the commit below",
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"
+ },
+ "interpreter": "/usr/bin/python3.9 (Python 3.9.25)",
+ "script": "chaos/judges/core/validity.py",
+ "command": [
+  "prlimit",
+  "--as=38912000",
+  "/usr/bin/python3.9",
+  "-I",
+  "-B",
+  "chaos/judges/core/validity.py",
+  "ks-cluster-link-faults",
+  "--evidence",
+  "chaos/runs/cluster-stale-read",
+  "--receipt",
+  "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+ ],
+ "cwd": "<scratch>/tree, the planted tree's top",
+ "env": {
+  "LC_ALL": "C",
+  "PATH": "/usr/bin:/bin"
+ },
+ "env_note": "the environment is cleared and holds only these variables; standard input is /dev/null",
+ "address_space": {
+  "kib": 38000,
+  "bytes": 38912000,
+  "set_by": "prlimit --as=<bytes>"
+ },
+ "inputs": {
+  "plant": "sh plant.sh <checkout> \"<tree>\"",
+  "plant_sha256": "22f5ef705006190a5d6a5f832ed6417fc63be85d63e7eb70e4c1458aefa338c5",
+  "base": "stored:cluster-stale-read: chaos/judges, chaos/harness, chaos/ledger.json and the five files of chaos/runs/cluster-stale-read from the checkout; an empty chaos/receipts/cluster-stale-read",
+  "edits": [
+   {
+    "path": "chaos/runs/cluster-stale-read/run.json",
+    "splice": [
+     [
+      3855,
+      63,
+      "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+     ]
+    ]
+   }
+  ]
+ },
+ "host": {
+  "locale_archive_bytes": 223542144,
+  "uname": "6.12.116-143.222.amzn2023.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Dec  1 19:55:30 UTC 2026 x86_64"
+ },
+ "result": {
+  "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+  "stderr": "",
+  "exit": 2,
+  "written": [
+   {
+    "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+    "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {},\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"<time>\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n"
+   }
+  ],
+  "removed": []
+ },
+ "runs": [
+  {
+   "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+   "stderr": "",
+   "exit": 2,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "e37e1c5eaee5db968cb616f2211f17b6faae0d70d868659413c6188fa9670f8b",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {},\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:13:51Z\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  },
+  {
+   "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+   "stderr": "",
+   "exit": 2,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "e37e1c5eaee5db968cb616f2211f17b6faae0d70d868659413c6188fa9670f8b",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {},\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:13:51Z\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  }
+ ],
+ "runs_equal_bytes": true,
+ "runs_equal_with_judged_time_masked": true,
+ "host_dependent": "Where a limit falls depends on the interpreter's own footprint on the host (its mappings, the C library, the locale archive for a locale that maps it); the result is recorded as it falls on this host.",
+ "judged_note": "The receipt's run.judged member is the wall clock at the second the judge writes it; the two runs' stdout, stderr, exit and every other receipt byte are equal, and with judged masked as <time> the runs are byte-equal (runs_equal_with_judged_time_masked: True).",
+ "fault_stage_by_receipt": "ledger stage (rows_of had not returned: rows {}, evidence {})",
+ "recorded_row": {
+  "id": "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.address-space-38000",
+  "from": "p141/frozen/modules-p141/module-judges/judges.diff (the row as the earlier head held it)",
+  "start": {
+   "address_space": 38000
+  },
+  "env": {
+   "LC_ALL": "C"
+  },
+  "agrees": {
+   "stdout": true,
+   "stderr": true,
+   "exit": true,
+   "written": true
+  }
+ }
+}

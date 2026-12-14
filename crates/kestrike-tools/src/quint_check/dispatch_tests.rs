@@ -719,3 +719,41 @@ fn detect_and_route_keep_one_interleaved_generation_slot() {
         [forms::typecheck("route").unwrap()]
     );
 }
+
+#[test]
+fn a_sized_read_takes_a_file_of_its_size_and_refuses_one_byte_more_or_fewer() {
+    let scratch = Scratch::new("dispatch-read-sized");
+    let path = scratch.0.join("model.qnt");
+    std::fs::write(&path, "a\r\nb\n").unwrap();
+    let read = |size| read_sized(File::open(&path).unwrap(), size, crate::fixtures::close);
+    assert_eq!(read(5).unwrap(), "a\nb\n");
+    for size in [0, 4] {
+        let error = read(size).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "{size}");
+    }
+    for size in [6, u64::MAX] {
+        let error = read(size).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{size}");
+    }
+    let failing = |file: File| {
+        crate::fixtures::close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    for size in [4, 6] {
+        let error = read_sized(File::open(&path).unwrap(), size, failing).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{size}");
+    }
+
+    // A file of three read requests: each read fits a size that their sum passes.
+    let request = 1 << 16;
+    let long = "a".repeat(3 * request);
+    std::fs::write(&path, &long).unwrap();
+    let size = u64::try_from(long.len()).unwrap();
+    assert_eq!(read(size).unwrap(), long);
+    for less in [size - 1, size - 2, 2 * size / 3, size / 3] {
+        let error = read(less).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge, "{less}");
+    }
+    let error = read(size + 1).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+}

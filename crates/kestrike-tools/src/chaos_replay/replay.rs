@@ -1,15 +1,17 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
-use super::copy::copy;
+use super::copy::{copy, copy_file};
 use super::listing::{self, run_of};
 use super::receipt::{
     self, Failed, Judging, Ledger, Top, Unheld, effective_user, exposed, foreign, own, read_json,
 };
+use crate::judges;
+use crate::ownership::PathError;
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -41,8 +43,9 @@ pub fn replay(
     under: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
 ) -> Result<Vec<Text>, Stopped> {
-    replay_within(root, under, environ, interrupt, JUDGE_WAIT)
+    replay_within(root, under, environ, interrupt, program, JUDGE_WAIT)
 }
 
 pub(super) fn replay_within(
@@ -50,6 +53,7 @@ pub(super) fn replay_within(
     under: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
     limit: Duration,
 ) -> Result<Vec<Text>, Stopped> {
     interrupt.check().map_err(Stopped::Interrupted)?;
@@ -95,7 +99,7 @@ pub(super) fn replay_within(
         Ok(top) => top,
         Err(unheld) => return Err(unopened(&scratch, &unheld, interrupt)),
     };
-    let judged = judged(root, &top, &scratch, environ, interrupt, limit);
+    let judged = judged(root, &top, &scratch, environ, interrupt, program, limit);
     let shown = Text::from_os(scratch.as_os_str());
     let removed = top.found().and_then(|found| {
         if found {
@@ -161,7 +165,9 @@ fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {
 }
 
 /// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` to `scratch`, and
-/// replays the receipts whose `run_of` value differs from `"fences"`. A `ledger` error replaces all
+/// replays the receipts whose `run_of` value differs from `"fences"`. Ahead of the first judge it
+/// copies the files that the digest of `chaos_judges` hashes to `scratch`, once; a failed copy refuses
+/// each receipt whose judge would start. A `ledger` error replaces all
 /// accumulated refusals with one diagnostic. `Ok(Err)` carries the receipt-listing error.
 fn judged(
     root: &Path,
@@ -169,6 +175,7 @@ fn judged(
     scratch: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
     limit: Duration,
 ) -> Result<Result<Vec<Text>, Text>, Stopped> {
     let mut refusals = Vec::new();
@@ -185,12 +192,20 @@ fn judged(
         Ok(receipts) => receipts,
         Err(error) => return Ok(Err(unlisted(&error))),
     };
+    let copied = std::cell::OnceCell::new();
+    let copy_once = || {
+        copied
+            .get_or_init(|| sources(root, scratch).map_err(|error| Text::from(error.to_string())))
+            .clone()
+    };
     let judging = Judging {
         top,
         environ,
         interrupt,
         limit,
         ledger: &ledger,
+        program,
+        sources: &copy_once,
     };
     for receipt in receipts {
         if run_of(&receipt) == "fences" {
@@ -230,6 +245,26 @@ fn ledger(root: &Path, scratch: &Path, refusals: &mut Vec<Text>) -> Result<Ledge
     copy(&root.join("chaos"), &scratch.join("chaos"))
         .map_err(|error| Text::from(error.to_string()))?;
     Ok(ledger)
+}
+
+/// `sources` copies each path of `judges::files("chaos_judges")` from `root` to the same path under
+/// `scratch`, below [`judges::PACKAGE`], and makes the directories above each copy at mode 0700. A judge
+/// started in `scratch` then computes `judges::tree_digest` over the same bytes as over `root`.
+pub(super) fn sources(root: &Path, scratch: &Path) -> Result<(), PathError> {
+    let files = judges::files("chaos_judges").expect("the build hashes the judges' directory");
+    for file in files {
+        let relative = Path::new(judges::PACKAGE).join(file);
+        let target = scratch.join(&relative);
+        if let Some(parent) = target.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|error| PathError::new(parent, error))?;
+        }
+        copy_file(&root.join(&relative), &target)?;
+    }
+    Ok(())
 }
 
 /// `listed` accepts an unindented `out_of_scope:` header with optional trailing spaces or tabs when the

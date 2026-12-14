@@ -9,7 +9,7 @@ mod kani;
 mod rc11;
 mod tlc;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -24,8 +24,9 @@ use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
 use crate::fis_support::absent;
+use crate::planted_support::{WORD, holding, note, token, url};
 use crate::pre_push_checks::push::{Run, top};
-use crate::restart::bounded;
+use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane_workflows::workflow::{
     HARDWARE_WORKFLOW, Keyed, WORKFLOW, lane_commands, read,
@@ -33,14 +34,17 @@ use crate::rust_lane_workflows::workflow::{
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-const COPIED: [&str; 6] = [
+const COPIED: [&str; 7] = [
     "scripts",
     "verification",
     "crates/kestrike",
     "crates/spdk-sys",
+    GENMC_RECORD,
     "Cargo.toml",
     "Cargo.lock",
 ];
+
+const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 fn commands() -> Keyed {
@@ -224,6 +228,37 @@ fn cleared(path: &Path) {
     }
 }
 
+const ARCHIVED: &str = "{\"archived\":true}\n";
+
+fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
+    use std::os::unix::fs::symlink;
+
+    let archive = lane.path("archive");
+    made(&archive);
+    let record = archive.join("cargo-config.json");
+    written(&record, ARCHIVED);
+    let link = lane.path("linked");
+    symlink(&archive, &link).expect("the link is made");
+    for path in [link, lane.path("evidence/../archive")] {
+        let ran = run(path.as_os_str());
+        let shown = path.display();
+        assert_eq!(
+            fs::read(&record).ok().as_deref(),
+            Some(ARCHIVED.as_bytes()),
+            "{shown}: the archived record"
+        );
+        assert_eq!(names(&archive, "", ""), ["cargo-config.json"], "{shown}");
+        assert!(absent(&lane.path("evidence")), "{shown}");
+        assert_eq!((ran.code, ran.stdout.as_str()), (Some(2), ""), "{shown}");
+        assert_eq!(
+            ran.stderr,
+            format!(
+                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+            )
+        );
+    }
+}
+
 /// `private_top` copies each file that Git tracks under [`COPIED`] from the checkout to the same
 /// relative path under `lane.path("top")` and returns that directory. A lane started there writes
 /// to the same relative paths as a lane started from the checkout's top.
@@ -251,4 +286,215 @@ fn private_top(lane: &Lane) -> PathBuf {
             .unwrap_or_else(|error| panic!("{}: {error}", relative.display()));
     }
     root
+}
+
+fn planted_config() -> String {
+    format!(
+        r#"{{"registry":{{"token":"{}"}},"registries":{{"internal":{{"token":"{}"}}}},"http":{{"proxy":"{}"}},"target":{{"cfg(target_arch = \"aarch64\")":{{"rustflags":["-C","target-feature=+lse"],"rustdocflags":["-C","target-feature=+lse"]}}}}}}"#,
+        token("registry"),
+        token("internal"),
+        url("http", "alice", "proxy.example:3128")
+    )
+}
+
+const PLANTED_RECORD: &str = "{\"target\":{\"cfg(target_arch = \\\"aarch64\\\")\":{\"rustdocflags\":[\"-C\",\"target-feature=+lse\"],\"rustflags\":[\"-C\",\"target-feature=+lse\"]}}}\n";
+
+fn planted_note() -> String {
+    format!(
+        "note: The following environment variables may affect the loaded values.\n{}",
+        note()
+    )
+}
+
+/// The package's binary, which Cargo builds for this test executable and a stand-in
+/// `scripts/tool.sh` starts.
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// One start that a recording stand-in appended to its log: the stand-in's name, its physical
+/// working directory and the `CARGO_HOME` it read, `None` where the variable was unset.
+#[derive(Debug, PartialEq, Eq)]
+struct Start {
+    program: String,
+    directory: PathBuf,
+    home: Option<String>,
+}
+
+/// `recording` is the line of a stand-in named `program` that appends one [`Start`] to `log` and
+/// ends the stand-in with 96 where the working directory or the append fails.
+fn recording(program: &str, log: &Path) -> String {
+    format!(
+        "at=$(pwd -P) && printf '%s\\t%s\\t%s\\n' {program} \"$at\" \"${{CARGO_HOME+set:}}${{CARGO_HOME-unset}}\" >> {} || exit 96\n",
+        quoted(log)
+    )
+}
+
+/// `record_cargo` moves the stand-in `bin/cargo` of `lane` to `recorded-cargo` in the scratch
+/// directory. The `bin/cargo` it writes appends its start to `log` and then runs the moved
+/// stand-in with its own arguments.
+fn record_cargo(lane: &Lane, log: &Path) {
+    let cargo = lane.bin().join("cargo");
+    let kept = lane.path("recorded-cargo");
+    fs::rename(&cargo, &kept).unwrap_or_else(|error| panic!("{}: {error}", cargo.display()));
+    executable(
+        &cargo,
+        &format!(
+            "#!/usr/bin/env bash\n{}exec {} \"$@\"\n",
+            recording("cargo", log),
+            quoted(&kept)
+        ),
+    );
+}
+
+/// `record_launcher` replaces `scripts/tool.sh` under `root` with a stand-in that appends its
+/// start to `log` and then starts [`BINARY`] with `top` as its checkout. It removes the name
+/// first, so a launcher that is a link stays unwritten at its target.
+fn record_launcher(root: &Path, top: &Path, log: &Path) {
+    let launcher = root.join("scripts/tool.sh");
+    cleared(&launcher);
+    executable(
+        &launcher,
+        &format!(
+            "#!/usr/bin/env bash\n{}exec {} {} \"$@\"\n",
+            recording("launcher", log),
+            quoted(Path::new(BINARY)),
+            quoted(top)
+        ),
+    );
+}
+
+/// `starts` reads every [`Start`] of `log` in the order the stand-ins appended them.
+///
+/// # Panics
+///
+/// `starts` panics where `log` cannot be read, where its text ends without a line feed, and where
+/// a line holds other than three tab-separated fields, a program other than `cargo` and
+/// `launcher`, a directory that is no absolute path, or a third field other than `unset` and
+/// `set:` with a value.
+fn starts(log: &Path) -> Vec<Start> {
+    let recorded = read_file(log);
+    let lines = recorded
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("{}: the last line is cut: {recorded:?}", log.display()));
+    lines
+        .split('\n')
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [program, directory, home] = fields[..] else {
+                panic!("{}: {line:?} holds no three fields", log.display())
+            };
+            assert!(
+                ["cargo", "launcher"].contains(&program) && directory.starts_with('/'),
+                "{}: {line:?} names no stand-in in an absolute directory",
+                log.display()
+            );
+            let home = match home.strip_prefix("set:") {
+                Some(value) => Some(value.to_owned()),
+                None if home == "unset" => None,
+                None => panic!("{}: {line:?} states no CARGO_HOME", log.display()),
+            };
+            Start {
+                program: program.to_owned(),
+                directory: PathBuf::from(directory),
+                home,
+            }
+        })
+        .collect()
+}
+
+/// `assert_one_home` requires that the stand-ins of `log` started in exactly the `places`, each a
+/// program and its physical working directory, and that every start read `home` as its
+/// `CARGO_HOME`.
+#[track_caller]
+fn assert_one_home(log: &Path, places: &[(&str, PathBuf)], home: &str, row: &str) {
+    let recorded = starts(log);
+    let seen: BTreeSet<(&str, &Path)> = recorded
+        .iter()
+        .map(|start| (start.program.as_str(), start.directory.as_path()))
+        .collect();
+    let expected: BTreeSet<(&str, &Path)> = places
+        .iter()
+        .map(|(program, directory)| (*program, directory.as_path()))
+        .collect();
+    assert_eq!(seen, expected, "{row}: the places of the recorded starts");
+    let other: Vec<&Start> = recorded
+        .iter()
+        .filter(|start| start.home.as_deref() != Some(home))
+        .collect();
+    assert_eq!(
+        other,
+        Vec::<&Start>::new(),
+        "{row}: starts that read another CARGO_HOME than {home:?}"
+    );
+}
+
+/// `home_rows` gives the rows of a lane's `CARGO_HOME` case, each the value the lane starts with
+/// and the value every start reads: a relative name joined to `physical`, the lane's physical
+/// starting directory, and an empty and an absolute value as given.
+fn home_rows(lane: &Lane, physical: &Path) -> [(String, String); 3] {
+    let absolute = lane.path("absolute-home").display().to_string();
+    [
+        (
+            "homes/cargo".to_owned(),
+            format!("{}/homes/cargo", physical.display()),
+        ),
+        (String::new(), String::new()),
+        (absolute.clone(), absolute),
+    ]
+}
+
+/// `linked_start` makes `linked-top` in the scratch directory, a link to `top`, and returns the
+/// link with the directory it resolves to. A lane that starts in the link with `PWD` naming it
+/// has a logical working directory that differs from its physical one.
+fn linked_start(lane: &Lane, top: &Path) -> (PathBuf, PathBuf) {
+    let link = lane.path("linked-top");
+    std::os::unix::fs::symlink(top, &link)
+        .unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+    let physical =
+        fs::canonicalize(&link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+    assert_ne!(link, physical, "the link is its own physical path");
+    (link, physical)
+}
+
+/// `assert_unresolved_start_refused` starts the lane of `words` with a relative `CARGO_HOME` in a
+/// directory that is removed ahead of the start, and requires the exit 2, one line of the lane on
+/// standard error and no evidence directory. Bash writes lines of its own, each led by
+/// `shell-init: `, for a working directory it cannot read.
+fn assert_unresolved_start_refused(lane: &Lane, words: &[&str]) {
+    let gone = lane.path("gone");
+    made(&gone);
+    let mut command = lane.command("bash");
+    command
+        .args(["-c", "rmdir -- \"$1\" && exec bash \"${@:2}\"", "-"])
+        .arg(&gone)
+        .arg(checkout(SCRIPT))
+        .args(words)
+        .env("CARGO_HOME", "homes/cargo")
+        .current_dir(&gone);
+    let ran = lane.run_within(command, Duration::from_secs(120));
+    let own: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter(|line| !line.starts_with("shell-init: "))
+        .collect();
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), own),
+        (
+            Some(2),
+            "",
+            vec![
+                format!(
+                    "{}: the starting directory does not resolve, so the relative CARGO_HOME has no anchor: homes/cargo",
+                    words[0]
+                )
+                .as_str()
+            ]
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert!(absent(&gone), "the starting directory stands");
+    assert!(
+        absent(&lane.path("evidence")),
+        "the refused lane made its evidence directory"
+    );
 }

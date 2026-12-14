@@ -405,19 +405,33 @@ fn the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_
         json::parse(&fs::read_to_string(top.join("verification/asan/measurement.json")).unwrap())
             .unwrap();
     let minutes = |lane, step| captured(&["minutes", lane, step].map(OsString::from), &top);
-    let result = minutes("asan", "build-failover");
-    if let Some(figure) = object(&measure).get("build_failover_seconds") {
-        let seconds: f64 = json::text(figure).parse().unwrap();
-        assert_eq!(
-            result,
-            (
-                0,
-                format!("{:.0}\n", (seconds * 4.0 / 60.0).ceil()),
-                String::new()
-            )
-        );
-    } else {
-        assert_eq!(result,(1,String::new(),"qualified-envelope: the measurement lacks build_failover_seconds: the build-failover step is unmeasured and has no deadline\n".into()));
+    for (step, field) in [
+        ("build-failover", "build_failover_seconds"),
+        ("build-storage", "build_storage_seconds"),
+    ] {
+        let result = minutes("asan", step);
+        if let Some(figure) = object(&measure).get(field) {
+            let seconds: f64 = json::text(figure).parse().unwrap();
+            assert_eq!(
+                result,
+                (
+                    0,
+                    format!("{:.0}\n", (seconds * 4.0 / 60.0).ceil()),
+                    String::new()
+                )
+            );
+        } else {
+            assert_eq!(
+                result,
+                (
+                    1,
+                    String::new(),
+                    format!(
+                        "qualified-envelope: the measurement lacks {field}: the {step} step is unmeasured and has no deadline\n"
+                    )
+                )
+            );
+        }
     }
     assert_eq!(minutes("asan","build"),(1,String::new(),"qualified-envelope: the asan lane reads no deadline of a step 'build' from its measurement\n".into()));
     let (code, out, _) = minutes("qemu", "handshake");

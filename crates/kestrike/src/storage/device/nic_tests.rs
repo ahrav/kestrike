@@ -1,5 +1,9 @@
 //! Device reference counts on arena buffers: counts gate the free stack, returns match only their incarnation, incarnations retire before they wrap, and seeded histories conserve every custody partition against an independent per-buffer oracle.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::super::ledger::EngineBudget;

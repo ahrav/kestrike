@@ -12,13 +12,11 @@ use crate::quint_check::{Case, CaseFields, Depth, Refusal};
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
 
 static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
-    let tenure = include_bytes!("../../../../../quint/tenure_check.py");
-    let standbys = include_bytes!("../../../../../quint/standbys_check.py");
-    let families: [(&str, &[u8]); 2] = [
-        ("quint/tenure_check.py", tenure),
-        ("quint/standbys_check.py", standbys),
-    ];
-    recorded_tests::script_blobs_hold(DOCUMENT, &families).unwrap();
+    recorded_tests::frozen_modules_hold(
+        DOCUMENT,
+        &["quint/tenure_check.py", "quint/standbys_check.py"],
+    )
+    .unwrap();
 });
 
 fn member(name: &str) -> Vec<Value> {

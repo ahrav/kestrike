@@ -1,5 +1,6 @@
 //! The volume owner: attach, the read entries [`Volume::read`] and [`Volume::read_key`], cancel, close, release and its reports.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::allocation::AllocationId;
@@ -27,7 +28,7 @@ use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
 use super::config::{AttachError, TickConfig};
-use super::metadata::{Metadata, cells};
+use super::metadata::{Metadata, cells, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, JoinedRefusal, KeyRead, KeyReadError,
     MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
@@ -300,8 +301,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) closed: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
-    /// Set for the length of a tick and of `close`'s quiesce: an unwind through either leaves it set, which marks the volume lost.
-    pub(super) armed: bool,
+    /// The flag stays set during a tick, `close`'s quiesce, and each driver loss query outside a tick. If any of those operations unwinds, the flag stays set and marks the volume lost. [`is_lost`](Volume::is_lost) uses a `Cell` to set the flag through `&self`.
+    pub(super) armed: Cell<bool>,
     /// Set once the table proved a stop and delivered every record, or `close` reported `Quiesced`: no command can touch host memory again.
     pub(super) quiesced: bool,
     /// Write submits whose driver call unwound, each still counted in its set's `outstanding` until the first tick after the proven stop with every taken terminal applied, or `release`.
@@ -430,6 +431,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             area,
             storage.metadata_retries,
             cells(storage.metadata_commands),
+            authority.label,
         );
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
@@ -479,7 +481,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             clock: Clock::new(clock),
             closed: false,
             lost: false,
-            armed: false,
+            armed: Cell::new(false),
             quiesced: false,
             unwound_writes: 0,
             #[cfg(test)]
@@ -671,6 +673,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells(storage.metadata_commands)
                 .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             super::super::recovery::checkpoint::UNIT_LEN,
+            size_of::<super::metadata::Copies>(),
+            root_area_len(&area, authority.label),
             storage
                 .recovery
                 .input_bytes
@@ -1056,11 +1060,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.begin(request, buffer, deadline, None)
     }
 
-    /// Whether the volume is lost: its table's admission is `Lost`, a tick or a `close` unwound, or either was seen before.
+    /// `is_lost` returns `true` if the table's admission is `Lost` or the volume previously observed that admission. An unwind during a tick, `close`, or a loss query also leaves the volume lost.
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
+    /// `is_lost` arms the volume while the table queries its driver. A query that unwinds leaves the volume lost and its readiness withdrawn.
     pub fn is_lost(&self) -> bool {
-        let lost = self.lost || self.armed || self.table.lost();
+        let lost = self.lost || self.armed.get() || {
+            self.armed.set(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let lost = self.table.lost();
+            withdrawal.returned();
+            self.armed.set(false);
+            lost
+        };
         if lost {
             let _ = self
                 .storage
@@ -1354,7 +1366,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.read_free -= 1;
                 self.report.reads_submitted += 1;
-                self.observe_loss();
+                self.observe_recorded_loss();
                 Ok(())
             }
             Err(Rejected { refusal, .. }) => {
@@ -1513,7 +1525,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     pub fn close(&mut self) -> QuiesceProgress {
-        self.lost = self.is_lost();
+        let armed = self.armed.replace(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        self.lost = self.lost || armed || self.table.lost();
+        withdrawal.returned();
+        self.armed.set(armed);
+        if self.lost {
+            let _ = self.is_lost();
+        }
         let _ = self
             .storage
             .readiness
@@ -1524,10 +1543,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.closed = true;
             self.wake_waiting();
         }
-        self.armed = true;
+        self.armed.set(true);
         let progress = self.table.quiesce(&mut self.scratch);
-        self.armed = false;
-        self.observe_loss();
+        self.armed.set(false);
+        self.observe_recorded_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));
         progress
     }
@@ -1540,7 +1559,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The volume and its quiesce progress when the device is not proven quiet.
+    /// While `close` reports progress short of `Quiesced`, `release` returns the volume and that progress. Before each retry the caller calls `poll_storage` on the returned volume with at least two spare output slots: that poll applies the terminals `close` collected and so frees the scratch slots the next `close` collects into.
     pub fn release(self) -> Result<Quiesced, Box<(Self, QuiesceProgress)>> {
         self.release_driver().map(|(proof, _driver)| proof)
     }
@@ -1582,7 +1601,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// The disk retains ownership of the device lock throughout the loan:
+    /// `SpdkDisk` keeps its device lock in a private field, and `take_device_lock` exists in test builds alone, so Rust rejects this extraction through the loan:
     ///
     /// ```compile_fail,E0599
     /// use kestrike::storage::{Platform, SpdkDisk, Volume};
@@ -1592,7 +1611,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// On refusal, the caller keeps the returned volume, quiesces it further, and retries `release_driver`. The caller detaches the released driver only after proving the driver has stopped and undoing the registration through which the driver reached the arena.
+    /// After a proven stop, `close` collects as many outstanding terminals as fit in the scratch vector and reports `Delivering` while records remain. Whenever `release_driver` returns the volume with its close progress, the caller polls the volume with at least two spare output slots, so the poll applies the collected terminals and empties the scratch vector, then retries `release_driver`. Detaching the released driver requires a `Stopped` result from its `quiesce` and an `Unregistered` value matching its registration.
     ///
     /// ```
     /// use kestrike::native::Unregistered;
@@ -1655,8 +1674,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `service_disk` runs the driver's housekeeping after the attach gate passes and while the serving machine's withdrawal cause is `None`; see [`Disk::service`].
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
             self.table.service_disk();
-            self.observe_loss();
+            self.observe_driver_loss();
+            withdrawal.returned();
+            self.armed.set(armed);
         }
     }
 

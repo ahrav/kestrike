@@ -2,10 +2,9 @@
 //! check CI-visible output and exit status.
 
 use std::fs::{self, DirBuilder};
-use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 const WRAPPER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -53,23 +52,8 @@ impl Tree {
         }
     }
 
-    /// `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and another test
-    /// thread's child inherits the open writer at `fork` even when `FD_CLOEXEC` is set.
     fn draw(&self, text: &str) {
-        let mut writer = Command::new("sh")
-            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-            .arg(self.root.join("draws/od"))
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("the stand-in's writer starts");
-        writer
-            .stdin
-            .take()
-            .expect("the writer's standard input is a pipe")
-            .write_all(text.as_bytes())
-            .expect("the stand-in's text reaches the writer");
-        let status = writer.wait().expect("the stand-in's writer is reaped");
-        assert!(status.success(), "the stand-in draw is written: {status}");
+        crate::stand_in::executable(&self.root.join("draws/od"), text);
     }
 
     fn environment(&self) -> Option<Vec<u8>> {

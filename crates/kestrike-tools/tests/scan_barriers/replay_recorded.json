@@ -4785,7 +4785,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-trill3jn/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -4830,7 +4830,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1xpi443_/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
       },
       "exit": 1,
       "after": {},
@@ -4914,7 +4914,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5edootme/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -5579,7 +5579,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-5c3r661v/top/scripts/scan-barriers.py\", line 257, in load_declaration\n    declaration = json.loads(Path(path).read_text())\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 257, in load_declaration\n    declaration = json.loads(Path(path).read_text())\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
       },
       "exit": 1,
       "after": {},
@@ -5853,7 +5853,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-lb48w7aa/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},
@@ -5898,7 +5898,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-jng94qye/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'dict'\n"
       },
       "exit": 1,
       "after": {},
@@ -6598,7 +6598,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-udk4gw71/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -6628,7 +6628,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-9r_ho11o/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7234,7 +7234,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xxxoyixx/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 132, in artifact\n    target = message.get(\"target\", {})\nAttributeError: 'NoneType' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7264,7 +7264,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kt8vdu6r/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'int' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'int' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7294,7 +7294,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-7g8rlnjj/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'list' object has no attribute 'get'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 134, in artifact\n    and message.get(\"profile\", {}).get(\"test\") and target.get(\"name\") == \"kestrike\"\nAttributeError: 'list' object has no attribute 'get'\n"
       },
       "exit": 1,
       "after": {},
@@ -7324,7 +7324,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-vzstpr38/top/scripts/scan-barriers.py\", line 138, in artifact\n    if len(found) != 1 or not Path(executables[0]).is_file():\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1000, in __new__\n    self = cls._from_parts(args, init=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 625, in _from_parts\n    drv, root, parts = self._parse_args(args)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 609, in _parse_args\n    a = os.fspath(a)\nTypeError: expected str, bytes or os.PathLike object, not bool\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 138, in artifact\n    if len(found) != 1 or not Path(executables[0]).is_file():\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1000, in __new__\n    self = cls._from_parts(args, init=False)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 625, in _from_parts\n    drv, root, parts = self._parse_args(args)\n  File \"/usr/lib64/python3.9/pathlib.py\", line 609, in _parse_args\n    a = os.fspath(a)\nTypeError: expected str, bytes or os.PathLike object, not bool\n"
       },
       "exit": 1,
       "after": {},
@@ -7354,7 +7354,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-1g_l4i8s/top/scripts/scan-barriers.py\", line 129, in artifact\n    message = json.loads(line)\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 129, in artifact\n    message = json.loads(line)\n  File \"/usr/lib64/python3.9/json/__init__.py\", line 346, in loads\n    return _default_decoder.decode(s)\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 337, in decode\n    obj, end = self.raw_decode(s, idx=_w(s, 0).end())\n  File \"/usr/lib64/python3.9/json/decoder.py\", line 353, in raw_decode\n    obj, end = self.scan_once(s, idx)\nRecursionError: maximum recursion depth exceeded while decoding a JSON array from a unicode string\n"
       },
       "exit": 1,
       "after": {},
@@ -7384,7 +7384,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-omhyt2x2/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'int' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'int' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -7414,7 +7414,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-kpk1e22n/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'bool' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'bool' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -7444,7 +7444,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-xhdddz2p/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'NoneType' is not iterable\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 419, in main\n    print(select(Path(args.cargo_json).read_text(errors=\"replace\").splitlines()))\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 144, in select\n    return Path(artifact(lines)[\"executable\"])\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 135, in artifact\n    and \"lib\" in target.get(\"kind\", [])):\nTypeError: argument of type 'NoneType' is not iterable\n"
       },
       "exit": 1,
       "after": {},
@@ -9117,7 +9117,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 428, in main\n    code, report, extents = scan(args.executable, sites, args.demangler.split(), recorded)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 351, in scan\n    \"demangler\": {\"command\": demangler, \"version\": tool_version(demangler)},\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-96sojozp/top/scripts/scan-barriers.py\", line 249, in tool_version\n    result = subprocess.run([command[0], \"--version\"], capture_output=True, text=True, check=False)\nIndexError: list index out of range\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 428, in main\n    code, report, extents = scan(args.executable, sites, args.demangler.split(), recorded)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 351, in scan\n    \"demangler\": {\"command\": demangler, \"version\": tool_version(demangler)},\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 249, in tool_version\n    result = subprocess.run([command[0], \"--version\"], capture_output=True, text=True, check=False)\nIndexError: list index out of range\n"
       },
       "exit": 1,
       "after": {},
@@ -9680,7 +9680,7 @@
         "text": ""
       },
       "stderr": {
-        "text": "Traceback (most recent call last):\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"/data/tsw/checkout/target/tmp/scan-barriers-replay-8b1z_okv/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
+        "text": "Traceback (most recent call last):\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 444, in <module>\n    sys.exit(main())\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 426, in main\n    sites = load_declaration(args.declaration)\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in load_declaration\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\n  File \"<scratch>/top/scripts/scan-barriers.py\", line 266, in <genexpr>\n    or any(not named(site, \"symbol\") or not named(site, \"site\") or site.get(\"order\") not in SUFFICIENT\nTypeError: unhashable type: 'list'\n"
       },
       "exit": 1,
       "after": {},

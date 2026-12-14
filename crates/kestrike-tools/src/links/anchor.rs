@@ -20,15 +20,15 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::{End, live};
 use super::registry::decoded;
+use super::registry::{End, lease::live};
 use crate::json::{Object, Value};
 use crate::rust_text;
 use crate::text::{Text, is_space, text};
@@ -73,14 +73,19 @@ pub(super) fn anchor(
         )));
     }
     let no_file = || Ok(Some(text!(label, ": ", cited, " is no file of the tree")));
-    let Some(resolved) = resolved_under(root, cited) else {
+    let Some(resolved) =
+        resolved_under(root, cited).map_err(|error| unread(label, cited, &error.to_string()))?
+    else {
         return no_file();
     };
     let Some(joined) = cited.to_os().map(|path| root.join(path)) else {
         return no_file();
     };
-    if joined.canonicalize().ok().as_ref() != Some(&resolved) {
-        return no_file();
+    match joined.canonicalize() {
+        Ok(found) if found == resolved => {}
+        Ok(_) => return no_file(),
+        Err(error) if absent(&error) => return no_file(),
+        Err(error) => return Err(unread(label, cited, &error.to_string())),
     }
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
@@ -176,22 +181,52 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-/// `resolved_under` resolves `cited` under `root`, the caller's resolved root, and returns the
-/// resolved path where its components stand under `root` with the same root spelling. A NUL, a
-/// surrogate that no file name encodes and a resolve that fails give `None`. So does a walk that
-/// stops at a symlink cycle: the walk leaves the remaining components as written, and a remaining
-/// symlink can lead outside `root`. The walk follows every symlink that `lstat` reports and keeps
-/// a component whose `lstat` fails as written.
-pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
-    let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
+/// `resolved_under` resolves `cited` under `root` with each link followed and returns
+/// `Ok(Some(path))` when the resolved `path` lies under `root`. The walk keeps a component whose
+/// lookup fails as a plain name, so `path` is a candidate under `root` and can name no file;
+/// [`anchor`] looks the cited name up itself before it opens `path`.
+///
+/// It returns `Ok(None)`, which [`anchor`] refuses as no file of the tree, when:
+///
+/// - `cited` holds a surrogate that [`Text::to_os`] has no bytes for, or a NUL;
+/// - the walk stops at a link whose target leads back to a link still being resolved;
+/// - [`crate::paths::walks_whole`] or [`crate::paths::resolve`] returns an error of `ENOENT`,
+///   `ENOTDIR`, `ELOOP` or `ENAMETOOLONG`, or the [`crate::paths::Loop`] that `resolve` returns
+///   where the status lookup of the resolved path fails with `ELOOP`;
+/// - the resolved path lies outside `root`, or exactly two slashes lead one of the two paths and
+///   not the other.
+///
+/// # Errors
+///
+/// `resolved_under` returns every other error of those two calls, among them a link that `lstat`
+/// reports and `readlink` fails to read with another error number, and links that nest more than
+/// [`crate::paths::DEPTH`] deep. [`anchor`] ends the check at each of them.
+pub(super) fn resolved_under(root: &Path, cited: &Text) -> io::Result<Option<PathBuf>> {
+    let Some(file) = cited.to_os().filter(|file| !file.as_bytes().contains(&0)) else {
+        return Ok(None);
+    };
     let joined = root.join(file);
-    if !crate::paths::walks_whole(joined.as_os_str().as_bytes()).ok()? {
-        return None;
-    }
-    let resolved = crate::paths::resolve(&joined).ok()?;
+    let result = crate::paths::walks_whole(joined.as_os_str().as_bytes()).and_then(|whole| {
+        if whole {
+            crate::paths::resolve(&joined).map(Some)
+        } else {
+            Ok(None)
+        }
+    });
+    let resolved = match result {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(None),
+        Err(error)
+            if absent(&error)
+                || matches!(error.get_ref(), Some(reason) if reason.is::<crate::paths::Loop>()) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
         == crate::paths::root(root.as_os_str().as_bytes());
-    (same_root && resolved.starts_with(root)).then_some(resolved)
+    Ok((same_root && resolved.starts_with(root)).then_some(resolved))
 }
 
 /// `source` reads the Rust file `cited` at the path's first anchor and keeps its two texts in
@@ -219,17 +254,16 @@ fn source<'a>(
             )
         })?;
         let code = rust_text::code_text(&text, resolved).map_err(|open| {
-            let line = open.line();
-            End::Line(text!(
+            unread(
                 label,
-                ": ",
                 cited,
-                " cannot be read: ",
-                cited,
-                ":",
-                line,
-                " opens a block comment that never closes"
-            ))
+                &text!(
+                    cited,
+                    ":",
+                    open.line(),
+                    " opens a block comment that never closes"
+                ),
+            )
         })?;
         let points = Points {
             masked: code_points(&rust_text::masked_literals(&code)),
@@ -313,21 +347,24 @@ pub(super) enum Step {
 /// bound of its own: where a holder takes its write lease again inside each pause, `opened` retries
 /// until `stop` returns `true`.
 ///
-/// A failed open is [`Opened::NoFile`] where the name is missing, stands below a file, is a link
-/// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
-/// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
-/// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
-/// descriptor, a failed change of its status flags and a failed read are [`Opened::Failed`].
+/// A status lookup of the name, or an open, that fails with `ENOENT`, `ENOTDIR`, `ELOOP` or
+/// `ENAMETOOLONG` is [`Opened::NoFile`]. A status lookup of the name that fails with any other
+/// error is [`Opened::Failed`] with that error, as where a directory above the name may not be
+/// searched. After an open that fails with any other error, `EWOULDBLOCK` included, `opened`
+/// looks the name up again, and that lookup decides first: a name that is no regular file, or
+/// that fails with one of the four errors, is [`Opened::NoFile`], and a lookup that fails
+/// otherwise is [`Opened::Failed`] with the lookup's error. The open's own error decides only
+/// while the name still identifies a regular file: `EWOULDBLOCK` takes the lease rule above, and
+/// every other error is [`Opened::Failed`] with it. For the opened file, a nonregular status is
+/// [`Opened::NoFile`], and a failed status lookup, flag change or read is [`Opened::Failed`].
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
     step: &mut dyn FnMut(Step, Option<&File>),
 ) -> Opened {
-    let regular_by_name =
-        || std::fs::symlink_metadata(resolved).is_ok_and(|status| status.is_file());
     let mut file = loop {
-        if !regular_by_name() {
-            return Opened::NoFile;
+        if let Err(outcome) = regular_by_name(resolved) {
+            return outcome;
         }
         step(Step::Named, None);
         let open = OpenOptions::new()
@@ -336,15 +373,17 @@ pub(super) fn opened(
             .open(resolved);
         match open {
             Ok(file) => break file,
-            Err(error) => match error.raw_os_error() {
-                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG) => {
-                    return Opened::NoFile;
+            Err(error) if absent(&error) => return Opened::NoFile,
+            Err(error) => {
+                if let Err(outcome) = regular_by_name(resolved) {
+                    return outcome;
                 }
-                _ if !regular_by_name() => return Opened::NoFile,
-                Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
-                Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
-                _ => return Opened::Failed(error.to_string()),
-            },
+                match error.raw_os_error() {
+                    Some(libc::EWOULDBLOCK) if stop() => return Opened::Stopped,
+                    Some(libc::EWOULDBLOCK) => std::thread::sleep(LEASE_PAUSE),
+                    _ => return Opened::Failed(error.to_string()),
+                }
+            }
         }
     };
     step(Step::Opened, Some(&file));
@@ -364,17 +403,34 @@ pub(super) fn opened(
     }
 }
 
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG)
+    )
+}
+
+fn regular_by_name(path: &Path) -> Result<(), Opened> {
+    match std::fs::symlink_metadata(path) {
+        Ok(status) if status.is_file() => Ok(()),
+        Ok(_) => Err(Opened::NoFile),
+        Err(error) if absent(&error) => Err(Opened::NoFile),
+        Err(error) => Err(Opened::Failed(error.to_string())),
+    }
+}
+
 /// `blocking` clears `O_NONBLOCK` in the status flags of `file` and keeps its other flags.
 fn blocking(file: &File) -> std::io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: `file` keeps `fd` open across both calls, and `fcntl` with `F_GETFL` or `F_SETFL`
     // takes integer arguments and touches no memory of the process.
     let set = unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0 as libc::c_ulong);
         if flags == -1 {
             return Err(std::io::Error::last_os_error());
         }
-        libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK)
+        let blocking = libc::c_ulong::from((flags & !libc::O_NONBLOCK).cast_unsigned());
+        libc::fcntl(fd, libc::F_SETFL, blocking)
     };
     if set == -1 {
         return Err(std::io::Error::last_os_error());

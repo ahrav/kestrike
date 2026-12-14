@@ -1,5 +1,6 @@
-//! The Kani and `kani-compare` lane cases use a stand-in Kani install under the `Lane`'s home and a
-//! stand-in `cargo`.
+//! The Kani and `kani-compare` lane cases run with a stand-in Kani install under the `Lane`'s home, a
+//! stand-in `cargo` and a tree whose `scripts/tool.sh` starts this package's built binary on that
+//! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
 mod batches;
 mod fixture;
@@ -7,15 +8,17 @@ mod fixture;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
 
 use super::{
-    SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, items, made, member,
-    names, object, parsed, private_top, quoted, read_file, run_file, string, text, written,
+    BINARY, PLANTED_RECORD, SCRIPT, WORD, archive_kept, assert_one_home,
+    assert_unresolved_start_refused, borrowed, checkout, cleared, commands, count, env_dump,
+    exists, holding, home_rows, items, linked_start, made, member, names, object, parsed,
+    planted_config, planted_note, private_top, quoted, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
@@ -32,6 +35,21 @@ type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
 const KANI: &str = "0.68.0";
 
 const BANNER: &str = "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\n";
+
+/// `tools_in` writes `scripts/tool.sh` under `top`, a stand-in that starts [`BINARY`] with `top` as
+/// its checkout, and returns `top`.
+fn tools_in(top: PathBuf) -> PathBuf {
+    made(&top.join("scripts"));
+    executable(
+        &top.join("scripts/tool.sh"),
+        &format!(
+            "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+            quoted(Path::new(BINARY)),
+            quoted(&top)
+        ),
+    );
+    top
+}
 
 /// `kani_toolchain` creates a Kani cache under the `Lane`'s home in the layout the lane script's
 /// `kani_toolchain` reuses, and returns the environment each lane of the case starts in.
@@ -88,7 +106,7 @@ fn cancelled_kani_step_leaves_no_process() {
         ("KANI_JOBS", OsStr::new("")),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
-    let root = private_top(&lane);
+    let root = tools_in(private_top(&lane));
     let left = cancel(&lane, "kani", commands().get("kani"), &root, &env);
     assert_eq!(left, Vec::new());
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
@@ -109,7 +127,7 @@ fn cancelled_kani_step_leaves_no_process() {
 #[test]
 fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
     let lane = Lane::new();
-    let top = private_top(&lane);
+    let top = tools_in(private_top(&lane));
     for broken in ["complete", "toolchain"] {
         let env = kani_toolchain(&lane);
         let root = lane.path(&format!("home/.cache/kestrike-kani/{KANI}"));
@@ -183,7 +201,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
     let step = kani_lane(
         &lane,
-        &private_top(&lane),
+        &tools_in(private_top(&lane)),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
@@ -249,29 +267,17 @@ fn declared_cbmc() -> Vec<String> {
     .collect()
 }
 
-/// The case's fixture tree holds copies of the lane script and of the judges the Kani judge loads,
-/// with a declaration of one harness of each profile, so the real Kani judge runs one batch per
-/// profile under each worker bound.
+/// The case's fixture tree holds a copy of the lane script, the stand-in `scripts/tool.sh` and a
+/// declaration of one harness of each profile, so the tool `judge-kani` runs one batch per profile
+/// under each worker bound.
 #[test]
 fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let fixture = lane.path("worker-fixture");
-    made(&fixture.join("scripts"));
-    for script in [
-        "rust-lane.sh",
-        "judge-kani.py",
-        "judge-genmc.py",
-        "judge-rc11.py",
-        "judge-verus.py",
-        "hit-gate.py",
-    ] {
-        fs::copy(
-            checkout(&format!("scripts/{script}")),
-            fixture.join("scripts").join(script),
-        )
-        .unwrap_or_else(|error| panic!("{script}: {error}"));
-    }
+    let fixture = tools_in(fixture);
+    fs::copy(checkout(SCRIPT), fixture.join(SCRIPT))
+        .unwrap_or_else(|error| panic!("{SCRIPT}: {error}"));
     made(&fixture.join("crates/kestrike"));
     written(&fixture.join("Cargo.lock"), "");
     let cbmc = declared_cbmc();
@@ -467,7 +473,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
-    let root = private_top(&lane);
+    let root = tools_in(private_top(&lane));
     let step = kani_lane(&lane, &root, &words, &first, &removed);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
@@ -532,6 +538,50 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
 }
 
 #[test]
+fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
+    let lane = Lane::new();
+    let toolchain = kani_toolchain(&lane);
+    let run = run_file(&lane, "compared\n");
+    let declared = parsed(&checkout("verification/kani/expected.json"));
+    let harness = string(&items(member(&declared, "compared"))[0]);
+    let evidence = lane.path("evidence");
+    let mut env = borrowed(&toolchain);
+    env.extend([
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_RUN_EXIT", OsStr::new("125")),
+    ]);
+    let root = tools_in(private_top(&lane));
+    let words = ["kani-compare", harness.as_str()];
+    let step = kani_lane(
+        &lane,
+        &root,
+        &words,
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        (
+            read_file(&evidence.join("compare-without.txt")),
+            read_file(&evidence.join("compare-without.exit"))
+        ),
+        ("compared\n".to_owned(), "125\n".to_owned())
+    );
+    assert_eq!(
+        names(&evidence, "compare-with.", ""),
+        Vec::<String>::new(),
+        "the lane started the second arm"
+    );
+    let failure = read_file(&evidence.join("failure.txt"));
+    assert!(
+        failure.contains("the comparison refused: ")
+            && failure.contains("the run without the cbmc arguments exited 125"),
+        "{failure}"
+    );
+}
+
+#[test]
 fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
@@ -553,6 +603,10 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("RUSTC_WRAPPER", "sccache"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_ALIAS_KANI", "run --bin fake"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
+        ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
+        ("CARGO_HOST_LINKER", "/elsewhere/ld"),
+        ("CARGO_HOST_RUNNER", "/elsewhere/run"),
     ];
     let run = run_file(&lane, "listed\n");
     let dump = lane.path("cargo-env-dump.txt");
@@ -569,7 +623,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     ]);
     let step = kani_lane(
         &lane,
-        &private_top(&lane),
+        &tools_in(private_top(&lane)),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
@@ -601,10 +655,183 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
                     "CARGO_PROFILE_",
                     "CARGO_BUILD_RUSTC",
                     "CARGO_ALIAS_",
+                    "CARGO_HOST_",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
         })
         .collect();
     assert_eq!(survived, Vec::<(&String, &String)>::new());
+}
+
+#[test]
+fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_evidence() {
+    let lane = Lane::new();
+    let env = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let (config, note) = (planted_config(), planted_note());
+    let mut env = borrowed(&env);
+    env.extend([
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_CARGO_CONFIG", OsStr::new(&config)),
+        ("STUB_CARGO_NOTE", OsStr::new(&note)),
+    ]);
+    let step = kani_lane(
+        &lane,
+        &tools_in(private_top(&lane)),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "cargo kani list wrote no kani-list.json\n"
+    );
+    assert_eq!(lane.read("evidence/cargo-config.json"), PLANTED_RECORD);
+    assert_eq!(holding(&lane.path("evidence"), WORD), Vec::<PathBuf>::new());
+    assert!(!step.stdout.contains(WORD), "{}", step.stdout);
+    assert!(!step.stderr.contains(WORD), "{}", step.stderr);
+}
+
+#[test]
+fn the_kani_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+    let lane = Lane::new();
+    let env = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let top = tools_in(private_top(&lane));
+    archive_kept(&lane, "kani", |evidence| {
+        let mut env = borrowed(&env);
+        env.extend([("STUB_RUN", run.as_os_str()), ("EVIDENCE", evidence)]);
+        kani_lane(
+            &lane,
+            &top,
+            &["kani", "pr"],
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        )
+    });
+}
+
+/// The lane starts the launcher and each batch in its starting directory and reads the Cargo
+/// configuration and the listing in `crates/kestrike`. The lane starts in a link, so the home a
+/// relative `CARGO_HOME` is anchored to is the physical one.
+#[test]
+fn the_kani_lane_gives_every_start_of_the_launcher_and_of_cargo_one_cargo_home() {
+    let fixture = fixture::BatchLane::new();
+    let log = fixture.recording();
+    let (link, physical) = linked_start(&fixture.lane, &fixture.top);
+    let places = [
+        ("launcher", physical.clone()),
+        ("cargo", physical.clone()),
+        ("cargo", physical.join("crates/kestrike")),
+    ];
+    for (given, read) in home_rows(&fixture.lane, &physical) {
+        let row = format!("CARGO_HOME={given:?}");
+        cleared(&log);
+        let step = fixture.run_at(&link, "pr", &[("CARGO_HOME", &given)]);
+        assert_eq!(step.code, Some(0), "{row}: {step:?}");
+        assert_eq!(fixture.ran(), fixture.pr, "{row}: the batches that ran");
+        assert_one_home(&log, &places, &read, &row);
+    }
+}
+
+#[test]
+fn the_kani_lane_refuses_a_relative_cargo_home_where_its_starting_directory_does_not_resolve() {
+    assert_unresolved_start_refused(&Lane::new(), &["kani", "pr"]);
+}
+
+/// Bash passes an environment entry whose name is no shell name on to its children, and `unset`
+/// with the names `${!CARGO_HOST_@}` expands to leaves it set. The lane's check of what survived
+/// names the entry and ends the lane ahead of Kani's provision.
+#[test]
+fn the_kani_lane_refuses_a_host_override_that_its_unset_leaves_in_the_environment() {
+    let lane = Lane::new();
+    let toolchain = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let calls = lane.path("cargo-calls.txt");
+    let mut env = borrowed(&toolchain);
+    env.extend([
+        ("CARGO_HOST_A.B", OsStr::new("1")),
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_ENV", calls.as_os_str()),
+    ]);
+    let step = kani_lane(
+        &lane,
+        &tools_in(private_top(&lane)),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "ambient compiler, flag, target, profile or lock file overrides survived clearing: \
+         CARGO_HOST_A.B \n"
+    );
+    assert!(!calls.exists(), "{}", read_file(&calls));
+}
+
+/// The stand-in Cargo prints a configuration that sets `build.rustflags`. The lane records it,
+/// starts no `cargo kani list` and no batch, and ends with the judgment's refusal beside its
+/// report and receipt. With an empty configuration the lane starts `cargo kani list`.
+#[test]
+fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_the_listing() {
+    for (config, listed) in [
+        (r#"{"build":{"rustflags":["--cfg","x"]}}"#, false),
+        ("{}", true),
+    ] {
+        let lane = Lane::new();
+        let toolchain = kani_toolchain(&lane);
+        let run = run_file(&lane, "listed\n");
+        let calls = lane.path("cargo-calls.txt");
+        let mut env = borrowed(&toolchain);
+        env.extend([
+            ("RUNNER_TEMP", lane.dir().as_os_str()),
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_ENV", calls.as_os_str()),
+            ("STUB_CARGO_CONFIG", OsStr::new(config)),
+        ]);
+        let step = kani_lane(
+            &lane,
+            &tools_in(private_top(&lane)),
+            &["kani", "pr"],
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        );
+        assert_eq!(step.code, Some(1), "{config}: {}", step.stderr);
+        let started = read_file(&calls);
+        assert!(started.contains(" config get "), "{config}: {started}");
+        assert_eq!(
+            started.contains(" kani list "),
+            listed,
+            "{config}: {started}"
+        );
+        assert!(
+            !started.contains(" kani -p kestrike "),
+            "{config}: {started}"
+        );
+        let failure = lane.read("evidence/failure.txt");
+        if listed {
+            assert_eq!(failure, "cargo kani list wrote no kani-list.json\n");
+            assert_eq!(lane.read("evidence/config.txt"), "", "{config}");
+            continue;
+        }
+        assert!(
+            failure.starts_with("the Kani judgment refused: "),
+            "{config}: {failure}"
+        );
+        assert!(
+            lane.read("evidence/config.txt")
+                .contains("the cargo configuration sets build.rustflags"),
+            "{config}"
+        );
+        for record in ["report.json", "receipt.json"] {
+            assert!(
+                lane.path("evidence").join(record).is_file(),
+                "{config}: {record}"
+            );
+        }
+    }
 }

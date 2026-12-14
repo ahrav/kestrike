@@ -1,0 +1,113 @@
+//! The writer and publisher use the same staging directory even if its name moves.
+
+use std::ffi::OsStr;
+use std::fs::{File, Permissions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rustix::fs::{self, AtFlags, Mode, OFlags};
+
+const DIR: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+const READ: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
+const CREATE: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::CLOEXEC);
+const DIRECTORY_MODE: Mode = Mode::RWXU;
+const FILE_MODE: Mode = Mode::RUSR.union(Mode::WUSR);
+
+pub(super) struct Stage {
+    parent: File,
+    directory: File,
+    name: String,
+}
+
+impl Stage {
+    pub(super) fn beside(parent: &Path) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = File::from(fs::open(parent, DIR, Mode::empty())?);
+        for _ in 0..128 {
+            let index = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".stand-in-{}-{index}", std::process::id());
+            match fs::mkdirat(&parent, name.as_str(), DIRECTORY_MODE) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let directory = match fs::openat(
+                &parent,
+                name.as_str(),
+                DIR | OFlags::NOFOLLOW,
+                Mode::empty(),
+            ) {
+                Ok(directory) => File::from(directory),
+                Err(error) => {
+                    let _ = fs::unlinkat(&parent, name.as_str(), AtFlags::REMOVEDIR);
+                    return Err(error.into());
+                }
+            };
+            let stage = Self {
+                parent,
+                directory,
+                name,
+            };
+            fs::fchmod(&stage.directory, DIRECTORY_MODE)?;
+            return Ok(stage);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "staging names are occupied",
+        ))
+    }
+
+    pub(super) fn directory(&self) -> &File {
+        &self.directory
+    }
+
+    pub(super) fn create(&self, name: &str) -> io::Result<File> {
+        let file = fs::openat(&self.directory, name, CREATE, FILE_MODE)?;
+        fs::fchmod(&file, FILE_MODE)?;
+        Ok(file.into())
+    }
+
+    pub(super) fn read(&self, name: &str) -> io::Result<File> {
+        let file = File::from(fs::openat(&self.directory, name, READ, Mode::empty())?);
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "staged entry must be a regular file with one link",
+            ));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn publish(&self, leaf: &OsStr, mode: u32) -> io::Result<()> {
+        let executable = self.read("executable")?;
+        executable.set_permissions(Permissions::from_mode(mode))?;
+        fs::renameat(&self.directory, "executable", &self.parent, leaf)?;
+        Ok(())
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        for leaf in ["input", "diagnostic", "executable"] {
+            let _ = fs::unlinkat(&self.directory, leaf, AtFlags::empty());
+        }
+        if let (Ok(owned), Ok(named)) = (
+            fs::fstat(&self.directory),
+            fs::statat(&self.parent, self.name.as_str(), AtFlags::SYMLINK_NOFOLLOW),
+        ) && (owned.st_dev, owned.st_ino) == (named.st_dev, named.st_ino)
+        {
+            let _ = fs::unlinkat(&self.parent, self.name.as_str(), AtFlags::REMOVEDIR);
+        }
+    }
+}

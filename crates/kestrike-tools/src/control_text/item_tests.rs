@@ -10,7 +10,7 @@ use crate::paths::tests::Scratch;
 use crate::rust_text;
 
 use super::declarations::inline_spans;
-use super::items::{direct_items, fn_spans, headers};
+use super::items::{direct_items, fn_spans, header_end, headers};
 use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
 use super::{control_text, module_scopes};
 
@@ -233,52 +233,91 @@ fn violation_text_binds_to_the_named_control_not_its_module() {
     assert!(ids.len() >= 17);
 }
 
+/// The recording pins four counts per script, functions, assignments, classes and lines, and each pin
+/// holds a digest of 64 lowercase hexadecimal digits; the case checks them from the recording alone.
 #[test]
-fn recorded_item_rows_bind_the_definitions_they_exercise() {
+fn the_item_recording_names_its_script_its_commit_and_its_pinned_texts() {
     let d = doc();
     let header = field(&d, "item_recording");
-    use super::recorded_tests::{Pinned, pinned_text};
     let verifier = "scripts/verify-receipts.py";
     assert_eq!(string(field(header, "script")), verifier);
     let texts = field(header, "texts");
     assert_eq!(field(header, "commit"), field(texts, "commit"));
-    for (path, counts, line_count) in [
-        (verifier, [25, 10, 2], 8),
-        ("scripts/judge-rc11.py", [1, 2, 0], 1),
+    for (path, counts) in [
+        (verifier, [25, 10, 2, 8]),
+        ("scripts/judge-rc11.py", [1, 2, 0, 1]),
     ] {
-        let source = fs::read_to_string(checkout().join(path)).unwrap();
         let pins = field(texts, path);
-        let kinds = [
-            ("functions", Pinned::Function),
-            ("assignments", Pinned::Assignment),
-            ("classes", Pinned::Class),
-        ];
-        for ((member, kind), count) in kinds.into_iter().zip(counts) {
+        for (member, count) in ["functions", "assignments", "classes", "lines"]
+            .into_iter()
+            .zip(counts)
+        {
             let digests = object(field(pins, member));
-            assert_eq!(digests.len(), count);
+            assert_eq!(digests.len(), count, "{path} {member}");
             for (name, digest) in digests.iter() {
-                let body = pinned_text(&source, kind, name.to_str().unwrap());
-                assert_eq!(
-                    crate::python::hexdigest(body.as_bytes()),
-                    string(digest),
-                    "{path}: {name}"
+                assert!(
+                    crate::measure::sha256::is_hex(string(digest)),
+                    "{path}: {name:?}"
                 );
             }
         }
-        let lines = object(field(pins, "lines"));
-        assert_eq!(lines.len(), line_count);
-        for (line, digest) in lines.iter() {
-            let expected = format!("{line}\n");
-            let mut found = source.split_inclusive('\n').filter(|s| *s == expected);
-            let bytes = found
-                .next()
-                .unwrap_or_else(|| panic!("missing {line} in {path}"));
-            assert!(found.next().is_none(), "duplicate {line} in {path}");
-            assert_eq!(
-                crate::python::hexdigest(bytes.as_bytes()),
-                string(digest),
-                "{path}: {line}"
-            );
+    }
+}
+
+/// `at_every_line` runs the header pattern at every line start of `code` behind the last header's
+/// end, with no skip of a line start.
+pub(super) fn at_every_line(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
+    let word = !name.is_empty() && name.chars().all(crate::classes::is_word);
+    let mut ranges = Vec::new();
+    let mut ended = 0;
+    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(at, _)| at + 1)) {
+        if start < ended {
+            continue;
+        }
+        if let Some(offset) = header_end(&source[start..], &code[start..], name, word) {
+            ended = start + offset;
+            ranges.push(start..ended);
         }
     }
+    ranges
+}
+
+/// A header opens, behind spaces and tabs, with an attribute line, `pub`, `async` or `fn`. `headers`
+/// finds a header at each such line start, as the pattern run at every line start does, and none
+/// at a line that opens with another word.
+#[test]
+fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs() {
+    let source = concat!(
+        "fn a() {}\n",
+        " \tfn a() {}\n",
+        "pub fn a() {}\n",
+        "\tpub(crate) fn a() {}\n",
+        "async fn a() {}\n",
+        "  pub async fn a() {}\n",
+        "#[test]\nfn a() {}\n",
+        "  #[cfg(test)]\n  #[test]\n  pub fn a() {}\n",
+        "let fn a = 1;\n",
+        "xfn a() {}\n",
+        "fn b() {}\n",
+    );
+    let code = rust_text::code(source);
+    let found = headers(source, &code, "a");
+    assert_eq!(found, at_every_line(source, &code, "a"));
+    let starts: Vec<&str> = found
+        .iter()
+        .map(|header| source[header.start..].split('\n').next().unwrap())
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "fn a() {}",
+            " \tfn a() {}",
+            "pub fn a() {}",
+            "\tpub(crate) fn a() {}",
+            "async fn a() {}",
+            "  pub async fn a() {}",
+            "#[test]",
+            "  #[cfg(test)]",
+        ]
+    );
 }

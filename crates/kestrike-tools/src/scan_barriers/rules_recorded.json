@@ -1,5 +1,5 @@
 {
-"recorded": {"commit": "1cad3ee32ffa396e11a7f9ffa0c12f5ffc6d9359", "script": "6c6ed5860891f8249dce441bfd862da8540253dd", "test": "d54f8f020c7a641f519150dd8ef07fe8a9c46d82", "declaration": "46d4efd1279c4142d5dbb8fb621af3a5971c9df8", "python": "3.9.25", "command": "python3 -I -B -X utf8 record.py COMMIT, run in the top level of a checkout of this repository, with COMMIT the commit of member commit and record.py the recorder that pull request #1655 gives"},
+"recorded": {"commit": "1cad3ee32ffa396e11a7f9ffa0c12f5ffc6d9359", "script": "6c6ed5860891f8249dce441bfd862da8540253dd", "test": "d54f8f020c7a641f519150dd8ef07fe8a9c46d82", "declaration": "46d4efd1279c4142d5dbb8fb621af3a5971c9df8", "python": "3.9.25", "command": "python3 -I -B -X utf8 record.py COMMIT, run in the top level of a checkout of this repository, with COMMIT the commit of member commit and record.py the recorder of these rows"},
 "limits": [
 "function-level presence: a credited site has a sufficient barrier somewhere in its function's extent, not on any particular path through it",
 "physical clock: barrier presence says nothing about the publication counter's clock ordering, which the platform owner's proof covers"

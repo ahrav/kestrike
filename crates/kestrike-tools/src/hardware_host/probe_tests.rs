@@ -135,7 +135,7 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
             Ok(())
         });
     }
-    let mut child = command.spawn().expect("the role starts");
+    let mut child = crate::restart::exempt(|| command.spawn()).expect("the role starts");
     let stderr = child.stderr.take().expect("a pipe");
     let mut holder = Reaped(child);
     let line = within("the holder's line", move || {
@@ -283,29 +283,7 @@ fn launched(
     start.expect_taken();
 }
 
-/// [`program`] confines writable descriptors for `path` to the writer subprocesses to prevent
-/// `ETXTBSY` from descriptor inheritance across parallel cases.
-pub(crate) fn program(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    let mut input = writer.stdin.take().expect("a pipe");
-    input
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    drop(input);
-    let output = writer.wait_with_output().expect("the writer is reaped");
-    assert!(
-        output.status.success(),
-        "the program is written: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+pub(crate) use crate::stand_in::executable as program;
 
 /// A standard descriptor that a probe closes or replaces, with a duplicate of the file that stood
 /// on it, held at 3 or above and close-on-exec. The drop calls `dup2` once to put that file back on

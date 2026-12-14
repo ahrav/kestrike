@@ -3,7 +3,8 @@
 //! [`publish`] refuses an output that exists or that the loader's search
 //! path cannot carry, reads the program interpreter the executable
 //! requests and the libraries the interpreter resolves for it, all before
-//! it writes anything. It then creates the output directory, opens a store
+//! it writes anything. The listing starts the interpreter by the
+//! descriptor its digest was read through. It then creates the output directory, opens a store
 //! over it, and copies the executable, the lockfile and each library in
 //! through create-once. The build record is created last, so a build
 //! record exists only beside every file it names: a publication
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Archive, Error, Invalid, LIBRARIES, LOCK, RECORD, WORKER, elf, host, loader, name};
 use crate::record::{Build, Digest, Hashing, Loader, Provenance, Text};
-use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store, create_dir, remove_dir};
+use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store};
 use crate::sys;
 
 /// The executable's permission bits: owner read and execute.
@@ -71,9 +72,10 @@ pub fn archive(cargo: &Path, output: &Path) -> Result<Archive, Error> {
 ///
 /// # Errors
 ///
-/// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes, and for a refused output directory, which is removed.
+/// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes.
+/// - The function returns [`Error::Refused`] when the store refuses to open the output directory.
 /// - [`Error::Store`] for a store that fails to open for a reason other than a refusal, [`store::Error::Busy`] included, or fails after it opened, write failures included; the output directory stays in place.
-/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation/removal, library-directory lookup, an existing entry during create-once, or failed closing verification.
+/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation, library-directory lookup, an existing entry during create-once, a loaded build record that differs from the one written, or failed closing verification.
 pub fn publish(output: &Path, built: &Built) -> Result<Archive, Error> {
     let search = std::env::var_os("LD_LIBRARY_PATH");
     publish_with(output, built, search.as_deref())
@@ -101,7 +103,8 @@ fn publish_scoped(
     context: Option<&super::command::Context>,
 ) -> Result<Archive, Error> {
     checkpoint(context)?;
-    let output = super::vacant(output)?;
+    let vacant = super::vacant(output)?;
+    let output = vacant.path().to_owned();
     let vanished =
         |path: &Path, why| Error::Incomplete(format!("{} is unreadable: {why}", path.display()));
     let executable =
@@ -125,16 +128,22 @@ fn publish_scoped(
             let refused =
                 || Invalid::Elf(format!("the interpreter {path:?} is no printable ASCII"));
             let text = Text::new(&path).ok_or_else(refused)?;
-            let sha256 = Digest::read(host(Path::new(&path))?).map_err(|error| {
+            let failed = |error| {
                 Error::Incomplete(format!("the interpreter {path} failed its read: {error}"))
-            })?;
-            Some(Loader { path: text, sha256 })
+            };
+            let mut interpreter = host(Path::new(&path))?;
+            let sha256 = Digest::read(&mut interpreter).map_err(failed)?;
+            let interpreter = interpreter.pinned().map_err(failed)?;
+            Some((Loader { path: text, sha256 }, interpreter))
         }
     };
     let mut libraries = BTreeMap::new();
-    if let Some(loader) = &loader {
+    // The listing starts the interpreter by the descriptor its digest was
+    // read through, so the record's digest names the file that listed.
+    if let Some((loader, interpreter)) = &loader {
+        let (requested, executable) = (loader.path.as_str(), &built.executable);
         let resolved =
-            loader::resolve_publishing(loader.path.as_str(), &built.executable, search, context);
+            loader::resolve_publishing(interpreter, requested, executable, search, context);
         checkpoint(context)?;
         let found = resolved.map_err(|invalid| match invalid {
             Invalid::Io(error) => Error::Incomplete(format!("the loader listing failed: {error}")),
@@ -161,7 +170,7 @@ fn publish_scoped(
         Invalid::Io(io::Error::other(why))
     })?;
     checkpoint(context)?;
-    match create_dir(&output) {
+    let made = match vacant.create_dir() {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Invalid::Exists)?,
         made => made.map_err(|error| {
             Error::Incomplete(format!(
@@ -169,18 +178,9 @@ fn publish_scoped(
                 output.display()
             ))
         })?,
-    }
-    // A refusal precedes the store's first write, so the new directory is
-    // still empty and is removed; any other failure leaves it in place.
-    let store = match Store::open(&output) {
-        Err(refused @ store::Error::Refused(_)) => {
-            remove_dir(&output).map_err(|error| {
-                Error::Incomplete(format!(
-                    "the output was refused ({refused}); its removal failed: {error}"
-                ))
-            })?;
-            return Err(Invalid::store(refused).into());
-        }
+    };
+    let store = match Store::open_as(&output, made.identity()) {
+        Err(store::Error::Refused(refusal)) => return Err(Error::Refused(output, refusal)),
         opened => opened?,
     };
     let root = store.root();
@@ -212,7 +212,7 @@ fn publish_scoped(
     let build = Build {
         executable,
         libraries: digests,
-        loader,
+        loader: loader.map(|(loader, _)| loader),
         lock: Digest::of(&built.lock),
         machine,
         provenance: built.provenance.clone(),
@@ -228,7 +228,11 @@ fn publish_scoped(
     drop(store);
     let incomplete =
         |invalid: Invalid| Error::Incomplete(format!("the published archive: {invalid}"));
-    let mut archive = Archive::load(&output).map_err(incomplete)?;
+    let mut archive = Archive::load_as(&output, made.identity()).map_err(incomplete)?;
+    if archive.record() != &build {
+        let reason = "the published archive: its build record differs from the one written";
+        return Err(Error::Incomplete(reason.to_owned()));
+    }
     // The verification is the command's check after its writes; the
     // command runs nothing from the archive, so no use follows it.
     archive.verify().map(drop).map_err(incomplete)?;

@@ -1,0 +1,524 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{committed, derive, judge, judge_sources};
+use crate::genmc::refusal::lookup;
+use crate::json::{self, Object, Value};
+use crate::kani::RUN_RECORD;
+use crate::kani::declaration::{batch_files, batches, declaration};
+use crate::kani::identity::{Host, identity, sha256};
+use crate::kani::surface::compiled_sources;
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+pub(crate) const REVISION: &str = "0000000000000000000000000000000000000000";
+
+pub(crate) fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout resolves")
+}
+
+/// A Kani home with a bundle of the declared release, a `cargo-kani` stand-in that prints the
+/// identified version, and a path for the evidence directory, all under one scratch directory.
+pub(crate) struct Fixture {
+    pub(crate) scratch: Scratch,
+    pub(crate) home: PathBuf,
+    pub(crate) cargo_kani: PathBuf,
+    pub(crate) evidence: PathBuf,
+}
+
+impl Fixture {
+    pub(crate) fn new() -> Self {
+        let scratch = Scratch::new("kani-judge");
+        let base = scratch.0.clone();
+        let home = base.join("home");
+        let bundle = home.join("kani-0.68.0");
+        fs::create_dir_all(bundle.join("bin")).expect("the bundle is made");
+        for name in ["kani-compiler", "kani-driver", "cbmc"] {
+            fs::write(bundle.join("bin").join(name), format!("{name}\n"))
+                .expect("a program is written");
+        }
+        let named = "nightly-2026-08-21-aarch64-unknown-linux-gnu";
+        fs::write(bundle.join("rust-toolchain-version"), named).expect("the toolchain is named");
+        let toolchain = base.join("rustup/toolchains").join(named);
+        fs::create_dir_all(toolchain.join("lib")).expect("the toolchain is made");
+        fs::write(toolchain.join("lib/librustc_driver.so"), "driver\n")
+            .expect("the driver is written");
+        symlink(&toolchain, bundle.join("toolchain")).expect("the link is made");
+        let cargo_kani = base.join("cargo-kani");
+        crate::fixtures::tests::script(
+            &cargo_kani,
+            "#!/bin/sh\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
+        );
+        let evidence = base.join("evidence");
+        Self {
+            scratch,
+            home,
+            cargo_kani,
+            evidence,
+        }
+    }
+
+    pub(crate) fn host(&self) -> Host<'_> {
+        Host::Lane {
+            kani_home: &self.home,
+            cargo_kani: &self.cargo_kani,
+        }
+    }
+
+    pub(crate) fn identify(&self) {
+        identity(&checkout(), &self.home, &self.cargo_kani, &self.evidence)
+            .expect("the identity is taken");
+    }
+
+    /// `write_runs` writes the evidence of a complete run of `profile` as the lane writes it, with
+    /// `text` giving each batch's output from its harness names, and the run record.
+    pub(crate) fn write_runs(&self, profile: &str, text: impl Fn(&[String]) -> String) {
+        let expected = declaration(&checkout()).expect("the declaration loads");
+        fs::write(self.evidence.join("cargo-config.json"), "{}")
+            .expect("the configuration is written");
+        fs::write(
+            self.evidence.join("Cargo.lock"),
+            "[[package]]\nname = \"kestrike\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("the lock is written");
+        let names: Vec<Value> = expected.harnesses.keys().map(|name| string(name)).collect();
+        let mut listed = Object::new();
+        listed.insert("crates/kestrike/src/lib.rs", Value::Array(names));
+        let mut listing = Object::new();
+        listing.insert("standard-harnesses", Value::Object(listed));
+        fs::write(
+            self.evidence.join("kani-list.json"),
+            json::line(&Value::Object(listing)),
+        )
+        .expect("the listing is written");
+        let planned = batches(&expected, Some(profile)).expect("the profile cuts");
+        for (batch, files) in planned.iter().zip(batch_files(planned.len())) {
+            fs::write(
+                self.evidence.join(&files.argv),
+                format!("{}\n", command(&expected.cbmc, batch).join("\n")),
+            )
+            .expect("the argv is written");
+            fs::write(self.evidence.join(&files.txt), text(batch)).expect("the output is written");
+            fs::write(self.evidence.join(&files.exit), "0\n").expect("the exit is written");
+        }
+        self.write_record(profile);
+    }
+
+    /// `write_record` writes the run record in the lane's form for each planned batch whose argv
+    /// file reads as UTF-8. It marks each recorded batch clean at [`REVISION`] and sets `complete`
+    /// where the record holds every batch planned for `profile`.
+    pub(crate) fn write_record(&self, profile: &str) {
+        let expected = declaration(&checkout()).expect("the declaration loads");
+        let count = batches(&expected, Some(profile))
+            .expect("the profile cuts")
+            .len();
+        let lock = sha256(&self.evidence.join("Cargo.lock")).expect("the lock hashes");
+        let mut runs = Vec::new();
+        for (at, files) in batch_files(count).iter().enumerate() {
+            let argv = self.evidence.join(&files.argv);
+            let Ok(text) = fs::read_to_string(&argv) else {
+                continue;
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            let harnesses: Vec<Value> = lines
+                .windows(2)
+                .filter(|pair| pair[0] == "--harness")
+                .map(|pair| string(pair[1]))
+                .collect();
+            let mut digests = Object::new();
+            for (kind, name) in ["argv", "txt", "exit"].iter().zip(files.names()) {
+                digests.insert(
+                    *kind,
+                    string(&sha256(&self.evidence.join(name)).expect("a batch file hashes")),
+                );
+            }
+            let number = at as u64 + 1;
+            let mut entry = Object::new();
+            entry.insert("index", Value::Integer(number.into()));
+            entry.insert("harnesses", Value::Array(harnesses));
+            entry.insert("digests", Value::Object(digests));
+            entry.insert("revision", string(REVISION));
+            entry.insert("clean", Value::Bool(true));
+            entry.insert("lock", string(&lock));
+            entry.insert("start", Value::Float(10.0 * number as f64));
+            entry.insert("end", Value::Float(10.0 * number as f64 + 5.0));
+            runs.push(Value::Object(entry));
+        }
+        let complete = runs.len() == count;
+        let mut run = Object::new();
+        for (key, value) in [
+            ("invocation", string(&"a".repeat(32))),
+            ("profile", string(profile)),
+            ("revision", string(REVISION)),
+            ("clean", Value::Bool(true)),
+            ("lock", string(&lock)),
+            ("workers", Value::Integer(2u64.into())),
+            ("cap", Value::Null),
+            ("total", Value::Integer(1800u64.into())),
+            ("started", Value::Float(1.0)),
+            ("clock", Value::Float(1.0)),
+            ("count", Value::Integer((count as u64).into())),
+            ("runs", Value::Array(runs)),
+            ("timeout", Value::Null),
+            ("complete", Value::Bool(complete)),
+        ] {
+            run.insert(key, value);
+        }
+        fs::write(
+            self.evidence.join(RUN_RECORD),
+            json::line(&Value::Object(run)),
+        )
+        .expect("the record is written");
+    }
+}
+
+pub(crate) fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+pub(crate) fn command(cbmc: &[String], names: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--exact"]
+        .map(str::to_owned)
+        .to_vec();
+    for name in names {
+        argv.extend(["--harness".to_owned(), name.clone()]);
+    }
+    argv.extend(
+        [
+            "-j",
+            "2",
+            "--output-format",
+            "terse",
+            "--target-dir",
+            "/target",
+            "-Z",
+            "unstable-options",
+            "--cbmc-args",
+        ]
+        .map(str::to_owned),
+    );
+    argv.extend(cbmc.iter().cloned());
+    argv
+}
+
+/// `verified` returns stand-in terse `-j 2` output that reports each harness of `names` with its
+/// declared cover and unreachable counts, one check of `failing` failed where `failing` names one.
+pub(crate) fn verified(names: &[String], failing: Option<&str>) -> String {
+    let expected = declaration(&checkout()).expect("the declaration loads");
+    let mut lines = vec![
+        "Kani Rust Verifier 0.68.0 (cargo plugin)".to_owned(),
+        "CBMC 6.11.0".to_owned(),
+        "    Finished `dev` profile target(s) in 1.0s".to_owned(),
+    ];
+    for (at, name) in names.iter().enumerate() {
+        let declared = &expected.harnesses[name];
+        let unreachable: u64 = declared
+            .unreachable
+            .to_string()
+            .parse()
+            .expect("a small pin");
+        let failed = u8::from(failing == Some(name.as_str()));
+        lines.push(format!("Thread {}: Checking harness {name}...", at % 2));
+        lines.push(format!("Thread {}: ", at % 2));
+        lines.push("VERIFICATION RESULT:".to_owned());
+        let suffix = if unreachable > 0 {
+            format!(" ({unreachable} unreachable)")
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            " ** {failed} of {} failed{suffix}",
+            40.max(unreachable + 1)
+        ));
+        lines.push(format!(
+            " ** {0} of {0} cover properties satisfied",
+            declared.covers
+        ));
+        lines.push(
+            if failed == 1 {
+                "VERIFICATION:- FAILED"
+            } else {
+                "VERIFICATION:- SUCCESSFUL"
+            }
+            .to_owned(),
+        );
+        lines.push("Verification Time: 1.25s".to_owned());
+    }
+    lines.push("Manual Harness Summary:".to_owned());
+    lines.push(format!(
+        "Complete - {0} successfully verified harnesses, 0 failures, {0} total.",
+        names.len()
+    ));
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+#[test]
+fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge() {
+    let fixture = Fixture::new();
+    fixture.identify();
+    fixture.write_runs("pr", |names| verified(names, None));
+    let top = checkout();
+    let (report, receipt) = derive(
+        &top,
+        &fixture.evidence,
+        Some(REVISION),
+        Some("pr"),
+        &fixture.host(),
+    )
+    .expect("the judgment derives");
+    assert_eq!(
+        lookup(&report, "code").expect("an object"),
+        Some(&Value::Integer(0u64.into())),
+        "{}",
+        json::line(&report)
+    );
+    let Some(Value::Object(inputs)) = lookup(&receipt, "inputs").expect("an object") else {
+        panic!("the receipt binds its inputs");
+    };
+    let sources: Vec<String> = crate::judges::files("kani")
+        .expect("kani is a judge of the build")
+        .iter()
+        .map(|path| format!("crates/kestrike-tools/{path}"))
+        .collect();
+    assert!(!sources.is_empty());
+    assert_eq!(judge_sources(), sources);
+    for source in &sources {
+        let digest = sha256(&top.join(source)).expect("the source hashes");
+        assert_eq!(inputs.get(source), Some(&string(&digest)), "{source}");
+    }
+    let expected = declaration(&top).expect("the declaration loads");
+    let planned = batches(&expected, Some("pr")).expect("the profile cuts");
+    for files in batch_files(planned.len()) {
+        for name in files.names() {
+            let digest = sha256(&fixture.evidence.join(name)).expect("the batch file hashes");
+            assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
+        }
+    }
+    let files = committed(&top).expect("the committed files list");
+    let compiled: Vec<PathBuf> = compiled_sources(&top, &std::env::vars_os().collect(), &[])
+        .expect("the compiled sources list")
+        .into_iter()
+        .map(|path| top.join(path))
+        .collect();
+    let tail: Vec<String> = files[files.len() - sources.len()..]
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&top)
+                .expect("under the top")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(tail, sources);
+    assert_eq!(files[3..3 + compiled.len()], compiled[..]);
+    assert_eq!(files.len(), 3 + compiled.len() + sources.len());
+}
+
+type Plant = (&'static str, fn(&Path), &'static str);
+
+/// The test isolates each fault in otherwise creditable evidence. The judge refuses the profile
+/// with the fault's rule-specific reason and code 2. The receipt records zero executions.
+#[test]
+fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
+    let top = checkout();
+    let plants: [Plant; 6] = [
+        (
+            "pins absent",
+            |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
+            "the evidence holds no regular file pins.txt, which a credited receipt binds",
+        ),
+        (
+            "lock a directory",
+            |evidence| {
+                fs::remove_file(evidence.join("Cargo.lock")).expect("removed");
+                fs::create_dir(evidence.join("Cargo.lock")).expect("made");
+            },
+            "the evidence holds no regular file Cargo.lock, which a credited receipt binds",
+        ),
+        (
+            "pins not UTF-8",
+            |evidence| fs::write(evidence.join("pins.txt"), b"\xff\n").expect("written"),
+            "pins.txt is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid \
+             start byte",
+        ),
+        (
+            "pins other",
+            |evidence| fs::write(evidence.join("pins.txt"), "- other\n").expect("written"),
+            "pins.txt is not the provenance identity.json records",
+        ),
+        (
+            "listing a link",
+            |evidence| {
+                fs::rename(evidence.join("kani-list.json"), evidence.join("list.json"))
+                    .expect("moved");
+                symlink("list.json", evidence.join("kani-list.json")).expect("linked");
+            },
+            "kani-list.json is a symbolic link in the evidence directory",
+        ),
+        (
+            "record incomplete",
+            |evidence| {
+                let path = evidence.join(RUN_RECORD);
+                let text = fs::read_to_string(&path).expect("the record reads");
+                let changed = text.replace("\"complete\": true", "\"complete\": false");
+                assert_ne!(changed, text, "the record names complete");
+                fs::write(&path, changed).expect("written");
+            },
+            "the pr run record is not marked complete: the lane stopped before its last batch \
+             exited",
+        ),
+    ];
+    for (name, plant, reason) in plants {
+        let fixture = Fixture::new();
+        fixture.identify();
+        fixture.write_runs("pr", |names| verified(names, None));
+        let (report, _) = derive(
+            &top,
+            &fixture.evidence,
+            Some(REVISION),
+            Some("pr"),
+            &fixture.host(),
+        )
+        .expect("the judgment derives");
+        assert_eq!(
+            lookup(&report, "code").expect("an object"),
+            Some(&Value::Integer(0u64.into())),
+            "{name}: the control credits"
+        );
+        plant(&fixture.evidence);
+        let (report, receipt) = derive(
+            &top,
+            &fixture.evidence,
+            Some(REVISION),
+            Some("pr"),
+            &fixture.host(),
+        )
+        .expect("the judgment derives");
+        assert_eq!(
+            lookup(&report, "code").expect("an object"),
+            Some(&Value::Integer(2u64.into())),
+            "{name}"
+        );
+        assert_eq!(
+            lookup(&report, "reason").expect("an object"),
+            Some(&string(reason)),
+            "{name}"
+        );
+        assert_eq!(
+            lookup(&receipt, "executed").expect("an object"),
+            Some(&Value::Array(Vec::new())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_check_in_a_later_batch_is_a_mismatch_that_names_the_batch_and_credits_no_harness() {
+    let fixture = Fixture::new();
+    fixture.identify();
+    let expected = declaration(&checkout()).expect("the declaration loads");
+    let planned = batches(&expected, Some("pr")).expect("the profile cuts");
+    let failing = planned.last().expect("a batch")[0].clone();
+    fixture.write_runs("pr", |names| verified(names, Some(&failing)));
+    let refused = judge(
+        &checkout(),
+        &super::super::evidence::Evidence::new(&fixture.evidence),
+        &expected,
+        &crate::genmc::refusal::read_json(&fixture.evidence.join("identity.json"))
+            .expect("the identity reads"),
+        Some("pr"),
+        Some(REVISION),
+        &fixture.host(),
+    );
+    let count = planned.len();
+    match refused {
+        Err(crate::genmc::refusal::Error::Refusal(refusal)) => {
+            assert_eq!(refusal.code(), crate::genmc::refusal::Code::Mismatch);
+            assert_eq!(
+                refusal.reason(),
+                format!("{failing} fails 1 of 40 checks (batch {count} of {count})")
+            );
+        }
+        other => panic!(
+            "{:?}",
+            other
+                .map(|results| results.len())
+                .map_err(|error| error.to_string())
+        ),
+    }
+    let (report, receipt) = derive(
+        &checkout(),
+        &fixture.evidence,
+        Some(REVISION),
+        Some("pr"),
+        &fixture.host(),
+    )
+    .expect("the judgment derives");
+    assert_eq!(
+        lookup(&report, "credited").expect("an object"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        lookup(&receipt, "executed").expect("an object"),
+        Some(&Value::Array(Vec::new()))
+    );
+}
+
+#[test]
+fn a_judgment_away_from_the_host_reads_no_install_and_one_on_the_host_refuses_another_provisioned_pair()
+ {
+    let fixture = Fixture::new();
+    fixture.identify();
+    fixture.write_runs("pr", |names| verified(names, None));
+    fs::remove_dir_all(fixture.home.join("kani-0.68.0/bin")).expect("the programs go");
+    let top = checkout();
+    let (away, _) = derive(
+        &top,
+        &fixture.evidence,
+        Some(REVISION),
+        Some("pr"),
+        &Host::Away,
+    )
+    .expect("the judgment derives");
+    assert_eq!(
+        lookup(&away, "code").expect("an object"),
+        Some(&Value::Integer(0u64.into())),
+        "{}",
+        json::line(&away)
+    );
+    let (on, _) = derive(
+        &top,
+        &fixture.evidence,
+        Some(REVISION),
+        Some("pr"),
+        &fixture.host(),
+    )
+    .expect("the judgment derives");
+    let reason = lookup(&on, "reason").expect("an object").cloned();
+    assert_eq!(
+        reason,
+        Some(string(&format!(
+            "the Kani bundle at {} changed since the identity was taken",
+            fixture.home.join("kani-0.68.0").display()
+        )))
+    );
+    let other = fixture.scratch.0.join("other");
+    let host = Host::Lane {
+        kani_home: &other,
+        cargo_kani: &fixture.cargo_kani,
+    };
+    let (elsewhere, _) = derive(&top, &fixture.evidence, Some(REVISION), Some("pr"), &host)
+        .expect("the judgment derives");
+    let Some(Value::String(reason)) = lookup(&elsewhere, "reason").expect("an object") else {
+        panic!("a refusal");
+    };
+    assert!(
+        reason.to_string().starts_with("the Kani identity names "),
+        "{reason}"
+    );
+}

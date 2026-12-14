@@ -13,7 +13,7 @@ use super::elf::interpreter;
 use super::publish_tests::{assert_full, built_from, flip_keeping_mtime, reads, traced};
 use super::{Archive, Error, Invalid, Unfinished, publish};
 use crate::step::Step;
-use crate::store::fixture::{Case, observed, processes, stamped};
+use crate::store::fixture::{Case, observed, observed_stamped, processes, stamped};
 use crate::store::open_host;
 
 /// Under [`stamped`], every identity reports `STAMP` as its status-change
@@ -394,6 +394,447 @@ fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
         "{refused:?}"
     );
     assert!(!rewrite.rerun, "the rewritten interpreter does not run");
+}
+
+/// The indices of the read steps of one undisturbed verification of
+/// `archive`, which its next verification takes at the same indices.
+fn read_steps(archive: &mut Archive) -> Vec<usize> {
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    let reads = reached.iter().enumerate();
+    let reads: Vec<usize> = reads
+        .filter_map(|(index, &step)| (step == Step::Read).then_some(index))
+        .collect();
+    assert!(!reads.is_empty(), "a verification reads");
+    reads
+}
+
+/// Verifies `archive` with `act` run once, ahead of step `at`, and
+/// requires that the verification reached that step.
+fn verified_with_at(
+    archive: &mut Archive,
+    at: usize,
+    act: impl FnOnce() + 'static,
+) -> Result<(), Invalid> {
+    let fired = Rc::new(Cell::new(false));
+    let (noted, mut index, mut act) = (Rc::clone(&fired), 0, Some(act));
+    let result = observed(
+        move |_| {
+            if index == at {
+                act.take().expect("a step is reached once")();
+                noted.set(true);
+            }
+            index += 1;
+        },
+        || archive.verify().map(drop),
+    );
+    assert!(fired.get(), "the verification ended ahead of step {at}");
+    result
+}
+
+/// A test interpreter that appends a byte to `matched` for each listing
+/// of a file whose bytes are those of `kept`, and to `other` for each
+/// listing of another file.
+fn comparing(kept: &Path, matched: &Path, other: &Path) -> String {
+    format!(
+        "#!/bin/sh\nif cmp -s \"$2\" {kept:?}; then {}; else {}; fi\nexit 0\n",
+        count(matched),
+        count(other)
+    )
+}
+
+/// The listing starts the interpreter the verification read. Another file
+/// takes the interpreter's name ahead of each read of a verification in
+/// turn. The substitute never runs, and every such verification is
+/// refused as changed: one whose interpreter opens as the substitute
+/// before any listing, and one whose digest was read from the first file
+/// behind a listing that ran that file. The last read of a verification
+/// follows the interpreter's digest, so there the first file lists once,
+/// behind the replacement.
+#[test]
+fn an_interpreter_replaced_at_any_read_of_a_verification_does_not_run() {
+    let _processes = processes();
+    let mut index = 0;
+    loop {
+        let case = Case::new();
+        let (read, substituted) = (case.root.join("read"), case.root.join("substituted"));
+        let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&read));
+        let (loader, worker) = scripted_worker(&case, &script);
+        let output = case.root.join("archive");
+        publish(&output, &built_from(&worker)).expect("it publishes");
+        let mut archive = Archive::load(&output).expect("it loads");
+        let steps = read_steps(&mut archive);
+        let substitute = case.root.join("substitute");
+        let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&substituted));
+        fs::write(&substitute, script).expect("it is written");
+        fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+            .expect("it is chmodded");
+        let before = runs(&read);
+        let at_swap = Rc::new(Cell::new(None));
+        let (noted, counted) = (Rc::clone(&at_swap), read.clone());
+        let refused = verified_with_at(&mut archive, steps[index], move || {
+            noted.set(Some(runs(&counted)));
+            fs::rename(&substitute, &loader).expect("the substitute takes the name");
+        });
+        let row = format!("read {index} of {}", steps.len());
+        assert_eq!(
+            runs(&substituted),
+            0,
+            "{row}: the listing ran the substitute"
+        );
+        assert!(
+            matches!(refused, Err(Invalid::Changed)),
+            "{row}: {refused:?}"
+        );
+        assert_eq!(
+            at_swap.get(),
+            Some(before),
+            "{row}: a listing ahead of the read"
+        );
+        let listed = runs(&read) - before;
+        let last = index + 1 == steps.len();
+        assert!(
+            listed == u64::from(last) || !last && listed <= 1,
+            "{row}: {listed}"
+        );
+        if last {
+            break;
+        }
+        index += 1;
+    }
+}
+
+/// The listing lists the executable the verification read. Another
+/// executable takes the worker's name ahead of each read of a
+/// verification in turn. The interpreter is never given a file of other
+/// bytes than the published executable's, and every such verification is
+/// refused as changed. At the last read, which follows every digest, the
+/// interpreter lists the published executable once, behind the
+/// replacement.
+#[test]
+fn an_executable_replaced_at_any_read_of_a_verification_is_not_listed() {
+    let _processes = processes();
+    let mut index = 0;
+    loop {
+        let case = Case::new();
+        let (kept, matched, other) = (
+            case.root.join("kept"),
+            case.root.join("matched"),
+            case.root.join("other"),
+        );
+        let (_, worker) = scripted_worker(&case, &comparing(&kept, &matched, &other));
+        fs::copy(&worker, &kept).expect("the executable is copied");
+        let output = case.root.join("archive");
+        publish(&output, &built_from(&worker)).expect("it publishes");
+        let mut archive = Archive::load(&output).expect("it loads");
+        let steps = read_steps(&mut archive);
+        let substitute = case.root.join("substitute");
+        let mut bytes = fs::read(&kept).expect("it reads");
+        bytes.push(0);
+        fs::write(&substitute, bytes).expect("it is written");
+        fs::set_permissions(&substitute, fs::Permissions::from_mode(0o500))
+            .expect("it is chmodded");
+        let before = runs(&matched);
+        let at_swap = Rc::new(Cell::new(None));
+        let (noted, counted) = (Rc::clone(&at_swap), matched.clone());
+        let archived = output.join("worker");
+        let refused = verified_with_at(&mut archive, steps[index], move || {
+            noted.set(Some(runs(&counted)));
+            fs::rename(&substitute, &archived).expect("the substitute takes the name");
+        });
+        let row = format!("read {index} of {}", steps.len());
+        assert_eq!(
+            runs(&other),
+            0,
+            "{row}: the listing read another executable"
+        );
+        assert!(
+            matches!(refused, Err(Invalid::Changed)),
+            "{row}: {refused:?}"
+        );
+        assert_eq!(
+            at_swap.get(),
+            Some(before),
+            "{row}: a listing ahead of the read"
+        );
+        let listed = runs(&matched) - before;
+        let last = index + 1 == steps.len();
+        assert!(
+            listed == u64::from(last) || !last && listed <= 1,
+            "{row}: {listed}"
+        );
+        if last {
+            break;
+        }
+        index += 1;
+    }
+}
+
+/// A publication's listing starts the interpreter whose digest the record
+/// names. Another file takes the interpreter's name at the publication's
+/// last read ahead of its first directory creation, counted among its
+/// reads: that read follows the interpreter's digest and precedes the
+/// listing. The listing runs the
+/// first file once and the substitute never runs; the publication's
+/// closing verification then refuses the name's new file.
+#[test]
+fn an_interpreter_replaced_behind_a_publication_s_digest_does_not_run() {
+    let _processes = processes();
+    let dry = Case::new();
+    let (_, worker) = scripted_worker(&dry, "#!/bin/sh\nexit 0\n");
+    let (first, reached) = traced(|| publish(&dry.root.join("archive"), &built_from(&worker)));
+    first.expect("it publishes");
+    let created = reached
+        .iter()
+        .position(|&step| step == Step::Mkdir)
+        .expect("a publication creates its directory");
+    let reads = |steps: &[Step]| steps.iter().filter(|&&step| step == Step::Read).count();
+    let last = reads(&reached[..created]);
+    assert!(last > 0, "a publication reads the interpreter");
+    let case = Case::new();
+    let (read, substituted) = (case.root.join("read"), case.root.join("substituted"));
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&read));
+    let (loader, worker) = scripted_worker(&case, &script);
+    let substitute = case.root.join("substitute");
+    let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&substituted));
+    fs::write(&substitute, script).expect("it is written");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700)).expect("it is chmodded");
+    let built = built_from(&worker);
+    let at_swap = Rc::new(Cell::new(None));
+    let (noted, counted) = (Rc::clone(&at_swap), read.clone());
+    let (mut read_steps, output) = (0, case.root.join("archive"));
+    let published = observed(
+        move |step| {
+            read_steps += usize::from(step == Step::Read);
+            if step == Step::Read && read_steps == last {
+                noted.set(Some(runs(&counted)));
+                fs::rename(&substitute, &loader).expect("the substitute takes the name");
+            }
+        },
+        || publish(&output, &built).map(drop),
+    );
+    assert_eq!(
+        at_swap.get(),
+        Some(0),
+        "the replacement, ahead of the listing"
+    );
+    assert_eq!(runs(&substituted), 0, "the substitute ran: {published:?}");
+    assert_eq!(runs(&read), 1, "the first file's listing: {published:?}");
+    assert!(
+        matches!(&published, Err(Error::Incomplete(why)) if why.contains("the published archive")),
+        "{published:?}"
+    );
+}
+
+/// Each digest is read from the file the opening identities name. A file
+/// of the same bytes takes the worker's name ahead of one step of a
+/// verification, and the first file is back, with the directory's
+/// modification time restored, ahead of the next step, under
+/// [`observed_stamped`], so both readings of the identities agree. The
+/// case moves that pair of steps from the record's read to the end of
+/// the check's reads. The test interpreter records the inode of each file
+/// it lists: every listing is of the published worker's inode, and where
+/// the pair spans the worker's open the verification refuses the file it
+/// opened as changed.
+#[test]
+fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in(
+        "worker",
+        |reached| {
+            let last = reached.iter().rposition(|&step| step == Step::Read);
+            first_read(reached)..last.expect("it reads")
+        },
+        copied,
+    );
+    assert!(refusals > 0, "no pair of steps spanned the worker's open");
+}
+
+fn refusals_with_a_stand_in(
+    entry: &str,
+    steps: fn(&[Step]) -> std::ops::Range<usize>,
+    stand_in: fn(&Path, &Path),
+) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let (mut index, mut refusals) = (0, 0);
+    loop {
+        let case = Case::new();
+        let listed = case.root.join("listed");
+        let script = format!("#!/bin/sh\nstat -L -c %i \"$2\" >> {listed:?}\nexit 0\n");
+        let (_, worker) = scripted_worker(&case, &script);
+        let output = case.root.join("archive");
+        publish(&output, &built_from(&worker)).expect("it publishes");
+        let mut archive = Archive::load(&output).expect("it loads");
+        let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
+        first.expect("it verifies");
+        let steps: Vec<usize> = steps(&reached).collect();
+        let (archived, aside) = (output.join(entry), case.root.join("aside"));
+        let stood = case.root.join("stood");
+        let inode = fs::metadata(output.join("worker"))
+            .expect("it exists")
+            .ino();
+        fs::write(&listed, "").expect("the listings start empty");
+        let modified = fs::metadata(&output)
+            .expect("it exists")
+            .modified()
+            .expect("it has an mtime");
+        let (at, mut step, directory) = (steps[index], 0, output.clone());
+        let moved = Rc::new(Cell::new(0));
+        let noted = Rc::clone(&moved);
+        let refused = observed_stamped(
+            STAMP,
+            move |_| {
+                if step == at {
+                    fs::rename(&archived, &aside).expect("the entry moves aside");
+                    stand_in(&aside, &archived);
+                } else if step == at + 1 {
+                    fs::rename(&archived, &stood).expect("the stand-in moves away");
+                    fs::rename(&aside, &archived).expect("the entry moves back");
+                }
+                if step == at || step == at + 1 {
+                    let held = fs::File::open(&directory).expect("the directory opens");
+                    held.set_modified(modified).expect("its mtime is restored");
+                    noted.set(noted.get() + 1);
+                }
+                step += 1;
+            },
+            || archive.verify().map(drop),
+        );
+        assert_eq!(moved.get(), 2, "step {at}: both renames ran");
+        let listings = fs::read_to_string(&listed).expect("the listings read");
+        let other: Vec<&str> = (listings.lines())
+            .filter(|line| *line != inode.to_string())
+            .collect();
+        assert!(other.is_empty(), "step {at}: listed {other:?}, {refused:?}");
+        match refused {
+            Ok(()) => assert_eq!(listings.lines().count(), 1, "step {at}"),
+            Err(Invalid::Changed) => refusals += 1,
+            refused => panic!("step {at}: {refused:?}"),
+        }
+        index += 1;
+        if index == steps.len() {
+            break;
+        }
+    }
+    refusals
+}
+
+fn copied(aside: &Path, name: &Path) {
+    fs::copy(aside, name).expect("a copy takes the name");
+}
+
+fn first_read(reached: &[Step]) -> usize {
+    let reads = reached.iter().position(|&step| step == Step::Read);
+    reads.expect("it reads")
+}
+
+fn record_s_open(reached: &[Step]) -> std::ops::Range<usize> {
+    let read = first_read(reached);
+    let opened = &reached[read - 2..read];
+    assert_eq!(opened, [Step::Open, Step::Stat], "the record's open");
+    read - 2..read
+}
+
+#[test]
+fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in("build", record_s_open, copied);
+    assert_eq!(refusals, 1, "the pair that spans the record's open");
+}
+
+#[test]
+fn a_file_past_the_record_s_bound_at_the_record_s_name_is_refused_as_changed() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in("build", record_s_open, |_, name| {
+        let oversize = fs::File::create(name).expect("a file takes the name");
+        let past = crate::record::BOUND + 1;
+        oversize.set_len(past).expect("it grows past the bound");
+    });
+    assert_eq!(refusals, 1, "the pair that spans the record's open");
+}
+
+#[test]
+fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_open_of_the_name() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in(
+        "lib",
+        |reached| 0..reached.len() - 1,
+        |aside, name| {
+            let mode = fs::metadata(aside).expect("it exists").permissions();
+            fs::create_dir(name).expect("an empty directory takes the name");
+            fs::set_permissions(name, mode).expect("it is chmodded");
+        },
+    );
+    let opens = "each reading's lookup and open of the name, and the check's open";
+    assert_eq!(refusals, 5, "{opens}");
+}
+
+/// The executable's owner execute permission is read from its descriptor
+/// behind its digest and the libraries' reads. A permission removed at
+/// the check's listing of the library directory, which follows the
+/// executable's digest, is refused for the permission, ahead of the
+/// interpreter's listing.
+#[test]
+fn a_permission_removed_behind_the_worker_s_digest_is_refused_ahead_of_the_listing() {
+    let _processes = processes();
+    let case = Case::new();
+    let marker = case.root.join("ran");
+    let (_, output) = library_archive(&case, &count(&marker));
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    let listing = reached
+        .iter()
+        .rposition(|&step| step == Step::List)
+        .expect("the library directory is listed");
+    let before = runs(&marker);
+    let archived = output.join("worker");
+    let refused = verified_with_at(&mut archive, listing, move || {
+        fs::set_permissions(&archived, fs::Permissions::from_mode(0o400))
+            .expect("the permission is removed");
+    });
+    assert!(
+        matches!(&refused, Err(Invalid::Elf(why)) if why.contains("owner execute")),
+        "{refused:?}"
+    );
+    assert_eq!(runs(&marker), before, "the listing ran");
+}
+
+/// `verify` returns `Invalid::Changed` when the archived executable loses
+/// owner execute permission at the final read after `verify` first checks
+/// the mode.
+#[test]
+fn a_permission_removed_behind_the_check_s_reading_of_the_mode_is_refused_as_changed() {
+    let _processes = processes();
+    let case = Case::new();
+    let (_, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
+    let output = case.root.join("archive");
+    publish(&output, &built_from(&worker)).expect("it publishes");
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
+    first.expect("it verifies");
+    let reads = reached.iter().rposition(|&step| step == Step::Read);
+    let last = reads.expect("it reads");
+    let archived = output.join("worker");
+    let identity = || stamped(STAMP, || open_host(&archived).expect("it opens").identity());
+    let before = identity();
+    let (mut step, removed) = (0, Rc::new(Cell::new(false)));
+    let (noted, changed) = (Rc::clone(&removed), archived.clone());
+    let refused = observed_stamped(
+        STAMP,
+        move |_| {
+            if step == last {
+                fs::set_permissions(&changed, fs::Permissions::from_mode(0o400))
+                    .expect("the permission is removed");
+                noted.set(true);
+            }
+            step += 1;
+        },
+        || archive.verify().map(drop),
+    );
+    assert!(removed.get(), "premise: the verification reached that read");
+    assert_eq!(identity(), before, "premise: the change keeps the identity");
+    assert!(matches!(refused, Err(Invalid::Changed)), "{refused:?}");
 }
 
 /// `count` returns a shell line that appends one byte to `marker`, so

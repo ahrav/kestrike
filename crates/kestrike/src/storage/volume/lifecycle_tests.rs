@@ -1,5 +1,9 @@
 //! Deadlines, quarantine, loss and the per-tick census: every admitted read ends with exactly one `Done`, and nothing a command may still touch is freed before its terminal or a proven stop.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -612,11 +616,11 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             volume.table_report().pending,
         );
         assert_eq!(before.1, 1, "{at:?}");
-        let admission = match at {
-            Unwind::Pick => Admission::Open,
-            Unwind::Submit => Admission::Lost,
-        };
-        assert_eq!(volume.table_report().admission, admission, "{at:?}");
+        assert_eq!(
+            volume.table_report().admission,
+            Admission::Lost,
+            "{at:?}: a driver call of the table that unwinds loses its admission"
+        );
         assert_eq!(
             volume.read_raw(&long.read, u64::MAX),
             Err(ReadRefusal::Lost)
@@ -647,9 +651,10 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             progress = volume.close();
         }
         // After the unwound pick the read's own command returned, so nothing is outstanding.
-        let proof = match at {
-            Unwind::Pick => Quiesced::AllReturned,
-            Unwind::Submit => Quiesced::DeviceStopped,
+        let proof = if at == Unwind::Submit {
+            Quiesced::DeviceStopped
+        } else {
+            Quiesced::AllReturned
         };
         assert_eq!(progress, QuiesceProgress::Quiesced(proof), "{at:?}");
         assert_eq!(ended, [(op, ReadStatus::Lost)], "{at:?}");

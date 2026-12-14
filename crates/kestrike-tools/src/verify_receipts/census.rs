@@ -1,0 +1,182 @@
+//! [`census_judgment`] asks the tool `classify-atomics check` for the atomic-site census's
+//! judgment of the catalog's shape-valid records against the declared inventory.
+//!
+//! The census starts the tool through [`Starts::run`] under [`CENSUS`], inside a
+//! [`Terminations`] guard that the census acquires before creating its private input directory
+//! and releases after attempting to remove the directory.
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use super::fault::Fault;
+use super::records::records_of;
+use super::report::Refusal;
+use super::shapes::check_shape;
+use super::starts::{Ended, Limit, Starts};
+use super::terminations::Terminations;
+use super::values::{member, said};
+use crate::json::{self, Object, Text, Value};
+use crate::temp_dir::make_temp_dir;
+use crate::text::text;
+
+const TOOL: &str = "classify-atomics";
+
+/// The command that `document` names in the crash sentences it writes itself; a crash of
+/// [`Starts::run`] names the tool and its words.
+const SHOWN: &str = "bash scripts/tool.sh classify-atomics check";
+
+/// The bounds of one census: 60 seconds and a document of 1 MiB.
+pub(super) const CENSUS: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 1 << 20);
+
+fn crash(reason: String) -> Fault {
+    Fault::new("Crash", reason)
+}
+
+/// `admitted` is the catalog `classify-atomics` reads: each record [`check_shape`] passes, with
+/// its `id`, `job`, `tests` and the `test` of each of its controls.
+fn admitted(catalog: &Value, fuzz: &[Text]) -> Result<Value, Fault> {
+    let mut records = Vec::new();
+    for record in records_of(catalog)?.iter() {
+        if check_shape(record, fuzz).is_some() {
+            continue;
+        }
+        let mut kept = Object::new();
+        for name in ["id", "job", "tests"] {
+            kept.insert(name, member(record, name)?.clone());
+        }
+        let controls = super::values::items(member(record, "controls")?, "controls")?
+            .iter()
+            .map(|control| {
+                let mut test = Object::new();
+                test.insert("test", member(control, "test")?.clone());
+                Ok(Value::Object(test))
+            })
+            .collect::<Result<_, Fault>>()?;
+        kept.insert("controls", Value::Array(controls));
+        records.push(Value::Object(kept));
+    }
+    let mut catalog = Object::new();
+    catalog.insert("records", Value::Array(records));
+    Ok(Value::Object(catalog))
+}
+
+fn refusals_match(document: &Object, code: u8) -> bool {
+    let lists = ["refusals", "reported"]
+        .iter()
+        .all(|key| matches!(document.get(key), Some(Value::Array(_))));
+    let refused =
+        matches!(document.get("refusals"), Some(Value::Array(items)) if !items.is_empty());
+    (code == 0 || code == 1) && lists && (code == 1) == refused
+}
+
+/// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
+/// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
+/// --inventory=FILE` through `starts` under [`CENSUS`]. Each path stands in its option's own
+/// word, so the classifier reads a path that begins with `-` as the option's value.
+fn staged(
+    starts: &Starts,
+    directory: &Path,
+    catalog: &Value,
+    inventory: &Value,
+) -> Result<Ended, Fault> {
+    let mut words = vec![OsString::from("check")];
+    for (name, value) in [("catalog", catalog), ("inventory", inventory)] {
+        let path = directory.join(format!("{name}.json"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| Fault::system(&path, &error))?;
+        file.write_all(json::line(value).as_bytes())
+            .map_err(|error| Fault::system(&path, &error))?;
+        let mut word = OsString::from(format!("--{name}="));
+        word.push(path);
+        words.push(word);
+    }
+    Ok(starts.run(TOOL, &words, CENSUS, &[])?)
+}
+
+/// `document` installs a [`Terminations`] guard, makes a private directory under
+/// `std::env::temp_dir()`, runs [`staged`] on it, attempts to remove the directory and its
+/// files, ignoring the removal's error, and ends the guard. A signal the guard recorded ends
+/// the start, and the guard hands the signal on after the removal attempt.
+/// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
+/// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one.
+fn document(starts: &Starts, catalog: &Value, inventory: &Value) -> Result<Object, Fault> {
+    let terminations =
+        Terminations::install().map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))?;
+    let ran = make_temp_dir(&format!("{TOOL}-"), &std::env::temp_dir())
+        .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
+        .and_then(|directory| {
+            let ran = staged(starts, &directory, catalog, inventory);
+            let _ = fs::remove_dir_all(&directory);
+            ran
+        });
+    let handed = terminations.end();
+    handed.map_err(|error| crash(format!("{SHOWN} cannot be followed: {error}")))?;
+    let ended = ran?;
+    let code = ended.code();
+    let parsed = std::str::from_utf8(ended.stdout())
+        .ok()
+        .and_then(|out| json::parse(out).ok());
+    let errors = String::from_utf8_lossy(ended.stderr());
+    let last = errors.lines().last().unwrap_or_default();
+    match parsed {
+        Some(Value::Object(document)) if refusals_match(&document, code) => Ok(document),
+        Some(Value::Object(document)) if code == 2 => match document.get("error") {
+            Some(Value::String(error)) => Err(crash(format!("{SHOWN} exited 2: {error}"))),
+            _ => Err(crash(format!("{SHOWN} exited {code}: {last}"))),
+        },
+        _ => Err(crash(format!("{SHOWN} exited {code}: {last}"))),
+    }
+}
+
+/// `census_judgment` is [`judged`] with the tool started from the image this process runs.
+pub(super) fn census_judgment(
+    top: &Path,
+    catalog: &Value,
+    inventory: &Value,
+    fuzz: &[Text],
+) -> Result<(Vec<Refusal>, Value), Fault> {
+    judged(&Starts::own(top), catalog, inventory, fuzz)
+}
+
+/// `judged` returns each census refusal under the code `census`, recorded by its
+/// surface with the reason `<code>: <reason>`, and the needs-kernel obligations the census
+/// reports.
+///
+/// # Errors
+///
+/// `judged` returns a `Crash` fault for each crash of [`Starts::run`], for a guard or a private
+/// directory that cannot be made, and for a tool that exits outside 0 or 1 or prints anything
+/// but a JSON object whose `refusals` and `reported` are arrays, `refusals` nonempty exactly at
+/// exit 1. It returns the system's fault for an input file that cannot be written, and a
+/// `KeyError` fault for a refusal that lacks `surface`, `code` or `reason`.
+pub(super) fn judged(
+    starts: &Starts,
+    catalog: &Value,
+    inventory: &Value,
+    fuzz: &[Text],
+) -> Result<(Vec<Refusal>, Value), Fault> {
+    let document = document(starts, &admitted(catalog, fuzz)?, inventory)?;
+    let mut refusals = Vec::new();
+    if let Some(Value::Array(found)) = document.get("refusals") {
+        for refusal in found {
+            let reason = text!(
+                said(member(refusal, "code")?),
+                ": ",
+                said(member(refusal, "reason")?)
+            );
+            refusals.push(Refusal {
+                code: "census",
+                record: member(refusal, "surface")?.clone(),
+                reason,
+            });
+        }
+    }
+    let reported = document.get("reported").cloned().unwrap_or(Value::Null);
+    Ok((refusals, reported))
+}

@@ -434,10 +434,51 @@ fn expected(row: &Object) -> Value {
                 (None, Some(error)) => ("raised", error.clone()),
                 _ => panic!("a row holds returned or raised"),
             };
-            members(vec![ended, ("after", get(row, "after").clone())])
+            members(vec![ended, ("after", bound(get(row, "after")))])
         }
-        library => library.clone(),
+        library => {
+            let mut library = object(library).clone();
+            if let Some(after) = library.get("after") {
+                let after = bound(after);
+                library.insert("after", after);
+            }
+            Value::Object(library)
+        }
     }
+}
+
+fn bound(after: &Value) -> Value {
+    let mut after = object(after).clone();
+    let digest = crate::judges::digest("judge_quint").expect("the judge's digest");
+    let Some(Value::Object(evidence)) = after.get_mut("evidence") else {
+        return Value::Object(after);
+    };
+    let Some(Value::Object(entries)) = evidence.get_mut("entries") else {
+        return Value::Object(after);
+    };
+    let Some(Value::Object(identity)) = entries.get_mut("identity.json") else {
+        return Value::Object(after);
+    };
+    let Some(Value::String(text)) = identity.get_mut("text") else {
+        return Value::Object(after);
+    };
+    let Ok(Value::Object(mut record)) = json::parse_unique(text.to_str().expect("UTF-8")) else {
+        panic!("a recorded identity.json is a JSON object");
+    };
+    if let Some(Value::Object(models)) = record.get_mut("models") {
+        models.insert("judge_quint", Value::String(Text::from(digest)));
+    }
+    let mut written = json::indented_by_nonfinite(&Value::Object(record), 2);
+    written.push('\n');
+    *text = Text::from(written);
+    if let Some(Value::Object(pins)) = entries.get_mut("pins.txt")
+        && let Some(Value::String(text)) = pins.get_mut("text")
+    {
+        text.push_str(&format!(
+            "- crates/kestrike-tools/src/judge_quint sha256 {digest}\n"
+        ));
+    }
+    Value::Object(after)
 }
 
 fn difference(row: &Object) -> Option<&str> {

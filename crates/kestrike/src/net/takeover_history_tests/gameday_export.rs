@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -69,6 +69,29 @@ const OUTSIDE: [&str; 4] = [
 
 /// The evidence directory's files by their path under it.
 type Files = BTreeMap<String, Vec<u8>>;
+
+/// `ONE_BUILD` serializes launcher runs that can build tools from an empty build directory.
+/// libtest's case threads share `ONE_BUILD` within the test process.
+/// If a case panics while holding `ONE_BUILD`, the next case acquires the poisoned lock.
+static ONE_BUILD: Mutex<()> = Mutex::new(());
+
+static BUILDING: AtomicUsize = AtomicUsize::new(0);
+
+struct Building;
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        BUILDING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn one_build<T>(launch: impl FnOnce() -> T) -> T {
+    let _built = ONE_BUILD.lock().unwrap_or_else(PoisonError::into_inner);
+    let earlier = BUILDING.fetch_add(1, Ordering::SeqCst);
+    let _building = Building;
+    assert_eq!(earlier, 0, "two launcher runs overlap under ONE_BUILD");
+    launch()
+}
 
 fn host_name(host: Host) -> String {
     format!("h{}", host.get())
@@ -474,16 +497,18 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
     }
     let record_path = scratch.0.join("record.json");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = output_quiet(
-        Command::new("bash")
-            .arg(&launcher)
-            .arg("gameday-judge")
-            .arg("--evidence")
-            .arg(&evidence)
-            .arg("--record")
-            .arg(&record_path),
-    )
-    .expect("bash starts the launcher");
+    let output = one_build(|| {
+        output_quiet(
+            Command::new("bash")
+                .arg(&launcher)
+                .arg("gameday-judge")
+                .arg("--evidence")
+                .arg(&evidence)
+                .arg("--record")
+                .arg(&record_path),
+        )
+        .expect("bash starts the launcher")
+    });
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let Some(code) = output.status.code() else {
         panic!("the judge ended by {}: {stderr}", output.status);
@@ -1194,19 +1219,21 @@ fn admission(files: Files, state: impl FnOnce(&mut Value), pinned: &str, absent:
         std::fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
     }
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = output_quiet(
-        Command::new("bash")
-            .arg(&launcher)
-            .arg("readiness-admission")
-            .arg("--evidence")
-            .arg(&evidence)
-            .arg("--record")
-            .arg(&stated)
-            .arg("--seal")
-            .arg(pinned)
-            .env_remove("BASH_ENV"),
-    )
-    .expect("bash starts the launcher");
+    let output = one_build(|| {
+        output_quiet(
+            Command::new("bash")
+                .arg(&launcher)
+                .arg("readiness-admission")
+                .arg("--evidence")
+                .arg(&evidence)
+                .arg("--record")
+                .arg(&stated)
+                .arg("--seal")
+                .arg(pinned)
+                .env_remove("BASH_ENV"),
+        )
+        .expect("bash starts the launcher")
+    });
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "the admission ran: {stderr}");
     serde_json::from_slice(&output.stdout).expect("the admission prints JSON")
@@ -1232,18 +1259,20 @@ fn fresh_image() -> String {
     let build = top.join("build");
     std::fs::create_dir(&build).expect("the build directory is made");
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
-    let output = output_quiet(
-        Command::new("bash")
-            .arg(&launcher)
-            .arg("--fresh-build")
-            .arg(&build)
-            .args(["gameday-judge", "--identity", "--evidence"])
-            .arg(top.join("absent"))
-            .arg("--record")
-            .arg(top.join("record.json"))
-            .env_remove("BASH_ENV"),
-    )
-    .expect("bash starts the launcher");
+    let output = one_build(|| {
+        output_quiet(
+            Command::new("bash")
+                .arg(&launcher)
+                .arg("--fresh-build")
+                .arg(&build)
+                .args(["gameday-judge", "--identity", "--evidence"])
+                .arg(top.join("absent"))
+                .arg("--record")
+                .arg(top.join("record.json"))
+                .env_remove("BASH_ENV"),
+        )
+        .expect("bash starts the launcher")
+    });
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     let printed = String::from_utf8(output.stdout).expect("the tool writes UTF-8");
@@ -1334,4 +1363,31 @@ fn control_a_record_stating_a_verdict_the_rerun_does_not_reproduce_is_refused_by
         reason.contains("the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads COMPLETED DISPROVEN"),
         "{reason}"
     );
+}
+
+#[test]
+fn two_launcher_runs_under_one_build_do_not_overlap() {
+    let arrived = AtomicUsize::new(0);
+    let seen: Vec<usize> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    arrived.fetch_add(1, Ordering::SeqCst);
+                    one_build(|| {
+                        while arrived.load(Ordering::SeqCst) < 2 {
+                            std::thread::yield_now();
+                        }
+                        for _ in 0..1_000 {
+                            std::thread::yield_now();
+                        }
+                        BUILDING.load(Ordering::SeqCst)
+                    })
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("the run ends"))
+            .collect()
+    });
+    assert_eq!(seen, [1, 1]);
 }

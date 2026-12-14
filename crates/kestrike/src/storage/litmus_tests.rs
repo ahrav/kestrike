@@ -18,6 +18,10 @@
 //! attempts meet at varying offsets. Zero forbidden outcomes is a finite
 //! sample for one build on one CPU.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::hint::{black_box, spin_loop};
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

@@ -2,14 +2,10 @@
 //! the answers for the options it names and the expected truth or refusal. The `rule` of a formula
 //! row names the test that compares the library's result with that row.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
-
 use crate::json::{self, Value};
 
 use super::cfg::{Node, name_of};
-use super::recorded_tests::{Pinned, array, checkout, field, object, pinned_text, string};
+use super::recorded_tests::{array, field, object, string};
 use super::{Formula, Refusal, cfg_formula, cfg_truth};
 
 const SCRIPT: &str = "scripts/verify-receipts.py";
@@ -248,10 +244,9 @@ fn a_name_outside_ascii_is_read_in_its_nfc_form() {
     );
 }
 
-const PINNED: [(&str, Pinned, &[&str]); 3] = [
+const PINNED: [(&str, &[&str]); 3] = [
     (
         "functions",
-        Pinned::Function,
         &[
             "cfg_formula",
             "cfg_truth",
@@ -262,7 +257,6 @@ const PINNED: [(&str, Pinned, &[&str]); 3] = [
     ),
     (
         "assignments",
-        Pinned::Assignment,
         &[
             "CFG_DEPTH",
             "CFG_ESCAPE",
@@ -272,7 +266,7 @@ const PINNED: [(&str, Pinned, &[&str]); 3] = [
             "NEVER_RAW",
         ],
     ),
-    ("classes", Pinned::Class, &["Unparsed"]),
+    ("classes", &["Unparsed"]),
 ];
 
 fn pins<'a>(pinned: &'a Value, member: &str) -> Vec<(&'a str, &'a str)> {
@@ -287,49 +281,10 @@ fn pins<'a>(pinned: &'a Value, member: &str) -> Vec<(&'a str, &'a str)> {
         .collect()
 }
 
-fn changed_in(doc: &Value, source: &str) -> Vec<String> {
-    let pinned = field(field(field(doc, "recording"), "texts"), SCRIPT);
-    let mut changed = Vec::new();
-    for (member, kind, names) in PINNED {
-        let held = pins(pinned, member);
-        for &name in names {
-            let (_, recorded) = held.iter().find(|(pin, _)| *pin == name).unwrap();
-            let item = pinned_text(source, kind, name);
-            let decorated = source[..source.find(item).unwrap()]
-                .lines()
-                .rev()
-                .find(|line| !(line.trim().is_empty() || line.starts_with(['#', ' ', '\t'])))
-                .is_some_and(|line| line.starts_with('@'));
-            let digest = crate::python::hexdigest(item.as_bytes());
-            if digest != *recorded || decorated {
-                changed.push(name.to_owned());
-            }
-        }
-    }
-    changed
-}
-
-fn read_script(opened: io::Result<File>) -> Option<String> {
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return None,
-        Err(error) => panic!("{SCRIPT}: {error}"),
-    };
-    assert!(file.metadata().unwrap().is_file(), "{SCRIPT}");
-    let mut source = String::new();
-    file.read_to_string(&mut source).unwrap();
-    Some(source)
-}
-
-fn planted(source: &str, kind: Pinned, name: &str) -> String {
-    let item = pinned_text(source, kind, name);
-    let last = item.trim_end().len();
-    let changed = format!("{} {}", &item[..last], &item[last..]);
-    source.replacen(item, &changed, 1)
-}
-
+/// The recording pins the blob it loaded and one text of the recorded script for each name of
+/// [`PINNED`], and those names are the ones its walk reached outside the imports.
 #[test]
-fn the_script_s_cfg_texts_hold_their_recorded_digests() {
+fn the_recording_pins_a_text_for_each_name_of_its_walk() {
     let doc = recorded();
     let head = field(&doc, "recording");
     assert_eq!(string(field(head, "interpreter")), "3.9.25");
@@ -341,7 +296,7 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
         .map(|(name, _)| name.to_str().unwrap())
         .collect();
     let mut held: Vec<&str> = Vec::new();
-    for (member, _, names) in PINNED {
+    for (member, names) in PINNED {
         let mut recorded: Vec<_> = pins(pinned, member)
             .into_iter()
             .map(|(name, _)| name)
@@ -353,29 +308,4 @@ fn the_script_s_cfg_texts_hold_their_recorded_digests() {
     held.sort_unstable();
     walked.sort_unstable();
     assert_eq!(held, walked);
-
-    assert_eq!(read_script(Err(ErrorKind::NotFound.into())), None);
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(checkout().join(SCRIPT));
-    let Some(source) = read_script(opened) else {
-        return;
-    };
-    assert_eq!(changed_in(&doc, &source), Vec::<String>::new());
-    for (_, kind, names) in PINNED {
-        for &name in names {
-            let changed = planted(&source, kind, name);
-            assert_eq!(changed_in(&doc, &changed), [name]);
-        }
-    }
-    let decorated = source.replacen("class Unparsed(", "@final\n# kept\nclass Unparsed(", 1);
-    assert_eq!(changed_in(&doc, &decorated), ["Unparsed"]);
-    for gap in ["# kept\n", "\n"] {
-        let decorated =
-            source.replacen("def cfg_value(", &format!("@cache\n{gap}def cfg_value("), 1);
-        assert_eq!(changed_in(&doc, &decorated), ["cfg_value"], "{gap:?}");
-    }
-    let other = format!("{source}\ndef unpinned_probe():\n    return 0\n");
-    assert_eq!(changed_in(&doc, &other), Vec::<String>::new());
 }

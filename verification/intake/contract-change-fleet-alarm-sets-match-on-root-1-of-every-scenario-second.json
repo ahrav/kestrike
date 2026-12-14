@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-match-on-root-1-of-every-scenario-second",
+  "kind": "contract-change",
+  "changed": "The invariant of one record changes, fleet-alarm-sets-match-on-root-1-of-every-scenario. The standby-target scenario's member also passes F5 on the report that fires its set: alarm_tests::member reads the settle verdict of Report::judged once the scenario's required outcome and witnesses pass, since the scenario's stop condition and its witnesses read no blocker's refusal. The record gains a second control: the standby-target scenario's report with the refusal link of each of s5's logged blockers dropped fires its set and holds its outcome and witnesses, and its member fails by F5's rule text, a blocker was recorded with no typed refusal behind it, at shard 6 CensusFull. The scenario stays settled until a reconciler status lists s5's exception row past the zone's standby target of 400 rounds (Fleet::count_past_target), where the invariant said a status counts s5 past the target and the fleet read the zone-wide count of shards past the target, which names no shard.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+    "reason": "Its invariant states the F5 clause of the standby-target member, the control that drops the refusal link of s5's logged blockers, and the exception row that ends the scenario's settled state. alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root judges the member and runs the control, and alarm_tests::the_standby_target_witness_reads_the_exception_row_of_s5 holds the count to s5's own row past the target."
+  }
+}

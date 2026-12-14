@@ -2,10 +2,10 @@
   "id": "disagreement-deployed-owner-capture-policy",
   "kind": "disagreement",
   "sources": [
-    "tracker specification #255, requirement R1: \"A cache host runs recovery and serving for each of its shards through one production code path: the same-host restart, the named standby's takeover and the fresh first acquisition, then the warm attach, the owner endpoint, checkpoint publication and the mutation suffix.\", with decision D22: \"A tenure bound (the suffix bound, a capture with no free slot, a placement refusal) starts one cooperative same-host restart\"",
+    "failover-completion, requirement R1: \"A cache host runs recovery and serving for each of its shards through one production code path: the same-host restart, the named standby's takeover and the fresh first acquisition, then the warm attach, the owner endpoint, checkpoint publication and the mutation suffix.\", with decision D22: \"A tenure bound (the suffix bound, a capture with no free slot, a placement refusal) starts one cooperative same-host restart\"",
     "docs/runbooks/failover/RB-activation.md, step 3: \"Precondition: the change enables checkpoint capture on a host\" and \"confirm that every host that publishes checkpoints runs on a storage with no sequence arena\""
   ],
   "disagrees": "The specification gives every cache host checkpoint publication and gives a tenure bound one cooperative restart, so every deployed owner holds a capture policy. The runbook gates capture host by host, which leaves a deployed owner with no capture policy as a state an operator may choose, and no code refuses to serve without one: `Duties::new` builds serving duties and `Duties::capturing` is an optional builder.",
   "holds": "Source 1: the specification holds, as the factory watch ruled in its notice 187: every deployed owner publishes checkpoints, so every deployed owner's duties hold a capture policy, a roll cap and the request intake, and an owner with no capture policy is a composition of tests. Source 2 is corrected: RB-activation gains a blocking step that asks every place which builds serving duties for the three builders, and its step 3 binds every host and states the limit this sets: a deployed host runs on storage with no sequence arena, so it caches no object above 253,952 bytes until the multi-extent warm installer exists.",
-  "corrected": 2685
+  "corrected": true
 }

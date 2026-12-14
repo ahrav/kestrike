@@ -495,6 +495,12 @@
 //! production gates, by subject, are listed in the `net` module's
 //! documentation.
 
+// Descendant modules inherit `unit_test!` unless they define their own.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
+}
+
 mod block_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod blocked_reading_tests;
@@ -1096,9 +1102,9 @@ mod write_right_interval_tests;
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,
 };
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use config::PREFIX_UNIT_MAX;
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;
 pub use layout::{AllocationLayout, LayoutError};

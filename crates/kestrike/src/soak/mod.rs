@@ -46,6 +46,8 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+#[cfg(test)]
+mod scripted;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
@@ -53,12 +55,15 @@ mod writer_tests;
 pub use acceptance::{Judged, device_acceptance, exit_status};
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};
 #[cfg(test)]
-pub(crate) use open::{begin_replay, format, read_step, window_open};
+pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
+#[cfg(test)]
+pub(crate) use scripted::{FAULT, Fault};
 pub use store::STORE_DIR;
 #[cfg(test)]
 pub(crate) use store::{
-    Draw, Records, Tenancy, draw, recorded_tenure_authority, tenancy, tenure_authority,
+    Draw, Records, RecordsRefused, Tenancy, draw, gated_client, recorded_tenure_authority, tenancy,
+    tenure_authority,
 };
 
 use std::io::Write;

@@ -30,6 +30,7 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         reach: Reach::Instance,
         records: None,
         failed: None,
+        closed: 0,
         turn: None,
     });
     let storages = Storages::default();
@@ -84,6 +85,7 @@ fn single_reach<'a>(
         reach: crate::failover::records::Reach::Instance,
         records: None,
         failed: None,
+        closed: 0,
         turn: None,
     });
     rig
@@ -102,6 +104,10 @@ fn held(volume: &mut RigVolume<'_, '_, Capped<SimDisk>>, time: &Time) {
 
 /// Advancing the held clock by `READ_DUE_US` makes the tenancy's next shard read due.
 const READ_DUE_US: u64 = 1_000_000;
+
+const OTHER_ROOT_READS: usize = crate::failover::records::ROOT_UNITS as usize - 2;
+
+const _: () = assert!(OTHER_ROOT_READS == 6);
 
 /// If the window expires while the warm open waits at `waiting`, a shard read on the final allowed poll reopens the window and the open returns `Opened::Warm`.
 fn a_window_reopens_on_the_warm_wait_s_last_poll(waiting: crate::storage::Readiness) {
@@ -490,50 +496,54 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     );
 }
 
+/// A zeroing behind an enrolled tenure removes the rig's store, and the next open enrolls a label of its own in the store it makes, whether that store reads its own identity or repeats the removed store's.
 #[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::failover::records::LabelState;
     let _gated = crate::storage::gated();
-    let mut setup = crate::bind::authority_tests::Setup::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let state = setup.state.clone();
-    let store = state.join(crate::soak::STORE_DIR);
-    let mut rig = single_reach(&mut setup, &arena, &state, false);
-    let label = |rig: &mut Sim<'_>| {
-        let records = rig.records().expect("the tenure's store handle");
-        let label = records.enrolled().and_then(|read| read.value().label);
-        label.expect("the open enrolled a label")
-    };
-    let storages = Storages::default();
-    let (first, tenure) = opened(&mut rig, &state, &storages);
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    let earlier = label(&mut rig);
-    clean_stop(&mut rig, tenure).unwrap();
-    let enrolled = identity_of(&store);
-    assert_eq!(zero(&mut rig, &state, &shape()), Ok(()));
-    assert!(!store.exists(), "the zeroing removed the rig's store");
-    let storages = Storages::default();
-    let (second, tenure) = opened(&mut rig, &state, &storages);
-    assert_eq!(
-        (second.open, second.reason_code.as_str()),
-        (Opened::Cold, "Open"),
-        "{second:?}"
-    );
-    let fresh = label(&mut rig);
-    assert_eq!(
-        (earlier.state, fresh.state),
-        (LabelState::Committed, LabelState::Committed)
-    );
-    assert_ne!(fresh.id, earlier.id);
-    assert_ne!(identity_of(&store), enrolled);
-    clean_stop(&mut rig, tenure).unwrap();
+    for repeats in [false, true] {
+        let mut setup = crate::bind::authority_tests::Setup::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let state = setup.state.clone();
+        let store = state.join(crate::soak::STORE_DIR);
+        let mut rig = single_reach(&mut setup, &arena, &state, false);
+        let label = |rig: &mut Sim<'_>| {
+            let records = rig.records().expect("the tenure's store handle");
+            let label = records.enrolled().and_then(|read| read.value().label);
+            label.expect("the open enrolled a label")
+        };
+        let storages = Storages::default();
+        let (first, tenure) = opened(&mut rig, &state, &storages);
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let earlier = label(&mut rig);
+        clean_stop(&mut rig, tenure).unwrap();
+        let enrolled = identity_of(&store);
+        let repeating = repeats.then(|| owner::Repeating::of(&enrolled));
+        assert_eq!(zero(&mut rig, &state, &shape()), Ok(()), "{repeats}");
+        assert!(!store.exists(), "the zeroing removed the rig's store");
+        let storages = Storages::default();
+        let (second, tenure) = opened(&mut rig, &state, &storages);
+        drop(repeating);
+        assert_eq!(
+            (second.open, second.reason_code.as_str()),
+            (Opened::Cold, "Open"),
+            "{repeats}: {second:?}"
+        );
+        let fresh = label(&mut rig);
+        assert_eq!(
+            (earlier.state, fresh.state),
+            (LabelState::Committed, LabelState::Committed)
+        );
+        assert_ne!(fresh.id, earlier.id, "{repeats}");
+        clean_stop(&mut rig, tenure).unwrap();
+    }
 }
 
 #[test]
 fn a_damaged_warm_load_that_ends_on_the_wait_s_last_poll_takes_the_cold_fallback() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    const LOAD_POLLS: usize = 13;
+    const LOAD_POLLS: usize = 13 + OTHER_ROOT_READS;
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let scratch = Scratch::new();
@@ -583,7 +593,7 @@ fn the_device_rig_refuses_a_single_reach_mapping_at_its_admission_ahead_of_the_s
     use super::super::binding::{Check, OwnerLock, held};
     use super::super::device::attachable;
     use super::super::measure_steps_tests::{freed, made_host};
-    let _quiet = super::super::binding::spawn_quiet();
+    let _quiet = quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -637,7 +647,7 @@ fn sighted_open(
     (record, sighted.take())
 }
 
-/// Refusing a pre-zeroing store on single reach preserves the label-root invariant even if the removal's second directory sync fails: warm opens after settlement and after recovery load roots whose format ID equals the replacement store's committed label ID.
+/// Refusing a pre-zeroing store on single reach preserves the label-root invariant even if the removal's second directory sync fails: warm opens after settlement and after recovery load roots whose format ID equals the replacement store's committed label ID. Behind the cut removal the refused store stands at the staging name, so the replacement differs from it in identity; behind a whole removal the replacement commits a label of its own whether it reads its own identity or repeats the removed store's.
 #[test]
 fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_roots_it_formatted() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -645,7 +655,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
     use std::collections::VecDeque;
     let _gated = crate::storage::gated();
     let sync = RecordStep::DirectorySync;
-    for cut in [true, false] {
+    for (cut, repeats) in [(true, false), (false, false), (false, true)] {
         let mut setup = crate::bind::authority_tests::Setup::new();
         let dir = setup.state.clone();
         let store = dir.join(crate::soak::STORE_DIR);
@@ -676,6 +686,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             reach: Reach::Instance,
             records: None,
             failed: None,
+            closed: 0,
             turn: Some(Box::new(move |volume, records| {
                 let label = records.enrolled().and_then(|read| read.value().label);
                 noted.set(Some((volume.format_id(), label)));
@@ -701,12 +712,13 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
         let draw = || {
             calls += 1;
             if calls == 1 {
-                return VecDeque::from([Err(Refused::new("store"))]);
+                return VecDeque::from([Err(Refused::store(owner::RECORDS_REFUSED))]);
             }
             assert!(!store.exists() && !dir.join(owner::KEPT).exists());
             VecDeque::from([Ok(crate::soak::draw(&mut lock.borrow_mut(), pair))])
         };
         let behind = || owner::drawn_behind_zero(&dir, draw);
+        let repeating = repeats.then(|| owner::Repeating::of(&refusing));
         let (drawn, _) = scripted(script, Box::new(|_| {}), behind);
         assert_eq!((drawn.is_err(), calls), (cut, if cut { 1 } else { 2 }));
         assert!(!store.exists(), "{cut}");
@@ -714,19 +726,22 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             .borrow_mut()
             .extend(drawn.into_iter().flatten().flatten());
         let (second, fresh) = sighted_open(&mut rig, &dir, &sighted);
+        drop(repeating);
         assert_eq!(
             (second.open, second.reason_code.as_str()),
             (Opened::Cold, "Open"),
-            "{cut}: {second:?}"
+            "{cut} {repeats}: {second:?}"
         );
         let (fresh_roots, Some(fresh)) = fresh.unwrap() else {
             panic!("the second open committed a label");
         };
         assert_eq!(fresh.state, LabelState::Committed, "{cut}");
         assert_eq!(fresh_roots, Some(fresh.id), "{cut}");
-        assert_ne!(fresh.id, earlier.id, "{cut}");
+        assert_ne!(fresh.id, earlier.id, "{cut} {repeats}");
         let created = identity_of(&store);
-        assert_ne!(created, refusing, "{cut}");
+        if cut {
+            assert_ne!(created, refusing, "the refused store stands staged");
+        }
 
         type Step<'s> = (&'s str, &'s dyn Fn() -> Result<(), Cut>);
         let mut steps: [Step<'_>; 2] = [
@@ -877,7 +892,7 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
     assert_eq!(
         whole.steps.len(),
-        77,
+        77 + OTHER_ROOT_READS,
         "a run with no failure steps the rig as often as it did, its open included"
     );
     assert!(
@@ -937,12 +952,8 @@ fn a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_se
     );
 }
 
-#[test]
-fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_marker() {
-    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
-    use super::super::device::Sessions;
-    let scratch = super::super::device_tests::BuildScratch::new();
-    let dir = scratch.path();
+/// `single_reach_lock` writes the sample mappings over a device of single reach into `dir` and acquires the owner lock there. A draw under that lock is deferred: its take makes or opens the soak store.
+fn single_reach_lock(dir: &std::path::Path) -> OwnerLock {
     super::super::binding::Record::sample().write(dir);
     let path = super::super::binding::mappings_path(dir);
     let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
@@ -953,7 +964,108 @@ fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_mark
         ..nvme
     });
     single.write(&path).unwrap();
-    let mut lock = OwnerLock::acquire(dir).unwrap();
+    OwnerLock::acquire(dir).unwrap()
+}
+
+type Deferred = std::collections::VecDeque<Result<super::super::device::Queued, Refused>>;
+
+/// `deferred_behind_an_orphan_marker` enrolls a store under `lock`, queues `count` deferred draws and then cuts the store's removal at the marker's unlink. It returns the draws and the removed store's identity, which the marker left in `dir` holds with no entry at the live name.
+fn deferred_behind_an_orphan_marker(
+    lock: &mut OwnerLock,
+    dir: &std::path::Path,
+    count: usize,
+) -> (Deferred, String) {
+    use super::super::device::{Sessions, authorities};
+    let store = dir.join(crate::soak::STORE_DIR);
+    let mut sessions = Sessions::new(lock);
+    assert_eq!(sessions.draw(1), Ok(()));
+    let enrolled = sessions.take();
+    assert!(
+        enrolled.iter().all(Result::is_ok),
+        "premise: a take enrolls the store"
+    );
+    let removed = identity_of(&store);
+    let queued = authorities(lock, count);
+    assert!(
+        queued.iter().all(Result::is_ok),
+        "premise: the draws are queued"
+    );
+    let script = vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+    let (cut, _) = scripted(script, Box::new(|_| {}), || owner::remove_store(dir));
+    assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
+    assert!(
+        !store.exists() && !dir.join("soak-store.removed").exists(),
+        "premise: the removal ended behind the staging directory's removal"
+    );
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap().as_ref(),
+        Some(&removed),
+        "premise: the marker names the removed store"
+    );
+    (queued, removed)
+}
+
+/// A deferred draw makes the store at its take. Behind a removal that ended at its marker's unlink, `Sessions::take` removes the marker ahead of the first take's store, so both takes give their sessions though the store repeats the removed store's identity, and the store stands with no marker.
+#[test]
+fn a_deferred_take_removes_a_marker_that_names_no_directory_ahead_of_the_store_it_makes() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use super::super::device::Sessions;
+    let scratch = super::super::device_tests::BuildScratch::new();
+    let dir = scratch.path();
+    let mut lock = single_reach_lock(dir);
+    let store = dir.join(crate::soak::STORE_DIR);
+    let (queued, removed) = deferred_behind_an_orphan_marker(&mut lock, dir, 2);
+    let mut sessions = Sessions::new(&mut lock);
+    sessions.drawn = queued;
+
+    let repeating = owner::Repeating::of(&removed);
+    let taken: Vec<Option<Refused>> = (sessions.take().into_iter())
+        .map(Result::err)
+        .collect();
+    drop(repeating);
+    assert_eq!(taken, [None, None]);
+    assert!(store.exists(), "the takes made no store");
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+}
+
+/// The device rig's `authority` takes a deferred draw as `Sessions::take` does. Behind a removal that ended at its marker's unlink, a take whose removal of the marker fails is refused as `store` with the marker standing, no store made and no records installed. The next takes remove the marker ahead of the store, give their sessions and install the store's records.
+#[test]
+fn the_device_rig_s_deferred_take_removes_a_marker_that_names_no_directory_or_makes_no_store() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    let plan = super::super::phases_tests::plan();
+    let scratch = super::super::device_tests::BuildScratch::new();
+    let dir = scratch.path();
+    let mut lock = single_reach_lock(dir);
+    let store = dir.join(crate::soak::STORE_DIR);
+    let (queued, removed) = deferred_behind_an_orphan_marker(&mut lock, dir, 3);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let mut rig = super::super::device_tests::rig_under(&lock, &env, &arena, &plan, own, queued);
+
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (refused, reached) = scripted(vec![sync], Box::new(|_| {}), || rig.authority().err());
+    assert_eq!(refused, Some(Refused::new("store")));
+    let ahead = [(RecordStep::DirectoryOpen, None), (sync.0, Some(sync.1))];
+    assert_eq!(reached, ahead, "the take's steps through the failed sync");
+    assert!(!store.exists() && rig.records.is_none());
+    assert_eq!(state::read(dir, RETIRING).unwrap().as_ref(), Some(&removed));
+
+    for taken in 0..2 {
+        assert_eq!(rig.authority().err(), None, "{taken}");
+        assert!(store.exists() && rig.records.is_some(), "{taken}");
+        assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{taken}");
+    }
+    assert!(rig.authorities.is_empty());
+}
+
+#[test]
+fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_marker() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    use super::super::device::Sessions;
+    let scratch = super::super::device_tests::BuildScratch::new();
+    let dir = scratch.path();
+    let mut lock = single_reach_lock(dir);
     let store = dir.join(crate::soak::STORE_DIR);
     let mut sessions = Sessions::new(&mut lock);
     let refusals = |sessions: &mut Sessions<'_>| -> Vec<Option<Refused>> {
@@ -989,5 +1101,50 @@ fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_mark
     let refused = Some(Refused::new("store"));
     assert_eq!(refusals(&mut sessions), [refused.clone(), refused]);
     assert_eq!(records(), before, "a take wrote the marked store");
+}
+
+/// While the soak store answers each due shard-record read as unavailable, the record window stays closed and no read renews it. The rig counts those reads and fails its read step at the soak's bound of consecutive closed reads, so the exercise owner's serving loop ends with that failure inside a few turns, well ahead of the stop the case would request, and with the driver stopped.
+#[test]
+fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop() {
+    use std::os::unix::fs::PermissionsExt;
+    const REQUESTED_AT: usize = 256;
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let shard = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let time = Time::default();
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
+        held(volume, &time);
+        time.set(time.get() + READ_DUE_US);
+    }));
+    let turns = std::cell::Cell::new(0);
+    let requested = || {
+        turns.set(turns.get() + 1);
+        turns.get() > REQUESTED_AT
+    };
+    let served = super::super::exercise::serve(
+        &mut sim,
+        scratch.path(),
+        (&shape(), SEED),
+        (super::super::sim::RUN, super::super::sim::CYCLE),
+        tenure,
+        requested,
+        (|| Some(0), || true, 60),
+    );
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let cut = served.expect_err("the serving loop ran to the requested stop");
+    let bound = crate::soak::CLOSED_READS;
+    let reads = format!(" reads: {bound}, ");
+    let unrenewed = cut.what.starts_with("read-step Unrenewed ") && cut.what.contains(&reads);
+    assert!(unrenewed, "{cut:?}");
+    assert!(turns.get() < 32, "the loop ended at turn {}", turns.get());
+    assert!(!sim.attached(), "the driver is stopped");
 }
 }

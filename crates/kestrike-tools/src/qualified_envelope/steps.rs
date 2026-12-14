@@ -7,12 +7,20 @@ use crate::python::{less, repr};
 use crate::text::{Text, text};
 
 /// A (lane, step) selects its measured figure and a key in the deadline factor table.
-pub(super) const STEPS: &[(Domain, &str, &str, &str)] = &[(
-    Domain::Asan,
-    "build-failover",
-    "build_failover_seconds",
-    "build",
-)];
+pub(super) const STEPS: &[(Domain, &str, &str, &str)] = &[
+    (
+        Domain::Asan,
+        "build-failover",
+        "build_failover_seconds",
+        "build",
+    ),
+    (
+        Domain::Asan,
+        "build-storage",
+        "build_storage_seconds",
+        "build",
+    ),
+];
 
 /// Step checks report the first failure in order: unknown step, absent figure, value other
 /// than a positive number, then value at or above `FIGURE_BOUND`.

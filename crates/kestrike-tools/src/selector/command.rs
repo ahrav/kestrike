@@ -79,8 +79,8 @@ const HELP: &str = concat!(
     "  --output OUTPUT\n",
     "  --exit EXIT\n",
     "  --today TODAY\n\n",
-    "The commands check, samples, inventory, registry, summaries, harness and judged\n",
-    "each take their own options; -h after the word names them.\n",
+    "The commands check, samples, sections, inventory, registry, summaries, harness\n",
+    "and judged each take their own options; -h after the word names them.\n",
 );
 
 const OPTIONS: [Opt; 12] = [
@@ -153,6 +153,7 @@ pub fn serve(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn W
     match args.first().and_then(|word| word.to_str()) {
         Some("check") => super::check::command(top, rest, out, err),
         Some("samples") => super::samples::command(top, rest, out, err),
+        Some("sections") => super::sections::command(rest, out, err),
         Some(word) if super::documents::WORDS.contains(&word) => {
             super::documents::command(top, word, rest, out, err)
         }

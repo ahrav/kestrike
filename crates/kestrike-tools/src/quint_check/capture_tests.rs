@@ -1,7 +1,9 @@
-//! The capture tests check rows recorded by the script and the trace lengths `KILLS` gives.
+//! The capture tests check rows recorded by the script and the trace lengths `KILLS` gives. The document
+//! holds the blob of `quint/capture_check.py`, `0d0722ba4fba35dbe2148fe94f7424e4bdfb6e74`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::forms_tests::{checkout_quint, probe_unbound_argv, probe_unbound_replay};
-use super::super::recorded_tests::control;
+use super::super::recorded_tests::{control, retired};
 use super::*;
 
 const DOCUMENT: &str = include_str!("capture_recorded.json");
@@ -10,6 +12,11 @@ const DOCUMENT: &str = include_str!("capture_recorded.json");
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
     control(DOCUMENT, FAMILY_NAME, 18);
+}
+
+#[test]
+fn the_recording_holds_in_a_tree_without_the_family_module_and_refuses_another_module_blob() {
+    retired(DOCUMENT, FAMILY_NAME, 18);
 }
 
 #[test]

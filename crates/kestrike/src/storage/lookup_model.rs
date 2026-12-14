@@ -162,6 +162,10 @@
 //! proof. Run with
 //! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release lookup_model`.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 

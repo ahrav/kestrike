@@ -9,7 +9,7 @@ use super::{Case, Command, Refusal, forms, session_cases::witness_model};
 use crate::paths;
 
 const SEED: &str = "0x51";
-pub(super) const SAMPLES: &str = "400";
+pub(crate) const SAMPLES: &str = "400";
 pub(super) const STEPS: &str = "40";
 const REPLAY_TEST: &str = "net::q1_replay_tests::connect_replays_generated_q1_traces";
 

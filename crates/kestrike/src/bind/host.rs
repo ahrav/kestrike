@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use super::identity::ControllerIdentity;
-use super::identity::{IDENTITIES, IdentityRow};
+use super::identity::{IDENTITIES, IdentityRow, Mounts};
 use super::tool::Running;
 
 /// The search path of every tool the bind runs, as root.
@@ -29,8 +29,9 @@ const NETDEV_LISTINGS: u32 = 4;
 type Listing = Vec<(OsString, Option<String>)>;
 
 /// Writes the kernel's control files, whose success is the kernel's
-/// acceptance, runs the host's network tools, solicits neighbors, and opens
-/// and queries VFIO group files.
+/// acceptance, runs the host's network tools, solicits neighbors, opens
+/// and queries VFIO group files, and opens a namespace's block device,
+/// reads and sets its soft block size and syncs it.
 pub trait Kernel {
     /// # Errors
     ///
@@ -103,6 +104,56 @@ pub trait Kernel {
     ///
     /// The ioctl's error.
     fn group_status(&self, group: &File) -> io::Result<u32>;
+
+    /// Opens the block device node at `node` for reading, without blocking,
+    /// and with the exclusive claim when `claim`. The kernel counts the open
+    /// file on the device until its last reference is gone.
+    ///
+    /// # Errors
+    ///
+    /// The open's error: `EBUSY` for a claim while another holder claims
+    /// the device or one of its partitions.
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File>;
+
+    /// The logical block size and the size in bytes of the block device
+    /// `device` is open on, which fix the soft block size a first open
+    /// sets.
+    ///
+    /// # Errors
+    ///
+    /// The requests' error.
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)>;
+
+    /// The soft block size of the block device `device` is open on.
+    ///
+    /// # Errors
+    ///
+    /// The request's error.
+    fn block_size(&self, device: &File) -> io::Result<u32>;
+
+    /// Sets the soft block size of the block device `device` claims. Where
+    /// the size changes, the kernel writes the device's dirty pages back and
+    /// then drops its page cache. A store another holder of the device makes
+    /// through a shared mapping behind the write-back of its page and ahead
+    /// of that page's drop is dropped with the page, and no error is
+    /// recorded for it; so is a buffered write in that span on a kernel
+    /// that takes no lock around the write and the set, as Linux before
+    /// 6.15.
+    ///
+    /// # Errors
+    ///
+    /// The request's error: `EACCES` without `CAP_SYS_ADMIN`, `EINVAL` for
+    /// a size the device does not take, `EBUSY` for a descriptor without
+    /// the claim while another holder claims the device.
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()>;
+
+    /// Writes back every dirty page of the block device `device` is open
+    /// on and flushes the device.
+    ///
+    /// # Errors
+    ///
+    /// The sync's error.
+    fn sync_device(&self, device: &File) -> io::Result<()>;
 }
 
 /// A program [`Kernel::start`] started, waiting on its standard input.
@@ -217,6 +268,30 @@ impl Kernel for SysfsKernel {
 
     fn group_status(&self, group: &File) -> io::Result<u32> {
         super::group::status(group)
+    }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        let exclusive = if claim { libc::O_EXCL } else { 0 };
+        File::options()
+            .read(true)
+            .custom_flags(exclusive | libc::O_NONBLOCK)
+            .open(node)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        super::count::geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        super::count::soft_size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        super::count::set_soft_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        device.sync_all()
     }
 }
 
@@ -447,21 +522,21 @@ impl Host {
             .join(absolute.strip_prefix("/").unwrap_or(absolute))
     }
 
-    /// `proc_mounts` returns each `proc` mount point in this process's mount table as a host path under
-    /// [`root`](Self::root).
+    /// `proc_mounts` returns each `proc` mount point in the calling thread's mount table as a host path
+    /// under [`root`](Self::root).
     ///
     /// # Errors
     ///
-    /// `proc_mounts` propagates the mount table's read error and returns `InvalidData` for a `proc` row whose
-    /// mount point holds a malformed escape.
+    /// `proc_mounts` propagates the mount table's read error. It returns `InvalidData` for any record
+    /// that the table parser, `records`, rejects, of any file system type.
     pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
         let mut mounts = Vec::new();
-        for line in self.mount_table()?.lines() {
-            let mut fields = line.split(' ').skip(1);
-            let (Some(at), Some("proc")) = (fields.next(), fields.next()) else {
+        for record in super::identity::records(&self.mount_table()?) {
+            let record = record.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            if record.kind != "proc" {
                 continue;
-            };
-            let at = super::identity::unescaped(at)
+            }
+            let at = super::identity::unescaped(record.at)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
             mounts.push(self.under_root(&at));
         }
@@ -543,7 +618,8 @@ impl Host {
     /// `address`, `None` where it has none, in sorted order.
     fn listed_netdevs_with_mac(&self, mac: [u8; 6]) -> io::Result<(Vec<String>, Listing)> {
         let (mut found, mut listed) = (Vec::new(), Vec::new());
-        let mounts = self.mount_table()?;
+        let text = self.mount_table()?;
+        let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
         for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
             let entry = entry?;
@@ -591,12 +667,13 @@ impl Host {
         // The device's directory is the kernel's own, and so are the two
         // entries read through it, only where no mount covers them.
         let named = self.sys.join("class/net").join(netdev);
-        let mounts = self.mount_table().ok()?;
+        let text = self.mount_table().ok()?;
+        let mounts = Mounts::of(&text, self).ok()?;
         for entry in [attribute, "device"] {
             self.shown(&mounts, &named.join(entry)).ok()?;
         }
         let device = File::open(named).ok()?;
-        let held = PathBuf::from(format!("/proc/self/fd/{}", device.as_raw_fd()));
+        let held = PathBuf::from(format!("/proc/thread-self/fd/{}", device.as_raw_fd()));
         let found = read(&held.join(attribute))?;
         let function = fs::read_link(held.join("device")).ok()?;
         (function.file_name()?.to_str()? == bdf).then_some(found)
@@ -671,12 +748,13 @@ impl Host {
     /// `driver` link is absent, and `None` when the link cannot be read, a
     /// mount [covers](Self::kernel) it, or it names a driver outside UTF-8.
     pub(crate) fn driver_link(&self, bdf: &str) -> Option<Option<String>> {
-        self.driver_link_in(&self.mount_table().ok()?, bdf)
+        let text = self.mount_table().ok()?;
+        self.driver_link_in(&Mounts::of(&text, self).ok()?, bdf)
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
     /// table the caller's check holds.
-    pub(super) fn driver_link_in(&self, mounts: &str, bdf: &str) -> Option<Option<String>> {
+    pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
         match self.shown(mounts, &link).and_then(fs::read_link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),

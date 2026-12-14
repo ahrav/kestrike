@@ -28,7 +28,7 @@ use crate::hardware_host::marker::tests::{
     boot, decoded, files, listing, parsed, recorded, rows, text,
 };
 use crate::hardware_host::probe::{alone, chosen, finished, sigchld};
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::{Clocks, CustodyError, POLL};
 use crate::host_stop::{Interrupted, Record, Signal};
 use crate::json::{Integer, Object, Value};

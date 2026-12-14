@@ -207,7 +207,12 @@ fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
         .ok_or_else(|| Refusal(format!("{name}: names no projection")))
 }
 
-fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
+#[cfg(target_os = "linux")]
+pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
+    row_of(case, PROJECTIONS).map(|row| row.module)
+}
+
+pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
     let pattern = classes::compiled(&format!(
         r"(?ms)^module {} \{{\n.*?^\}}\n",
         regex::escape(module)

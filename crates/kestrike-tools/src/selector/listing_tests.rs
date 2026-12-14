@@ -288,8 +288,7 @@ fn refused_with(code: i32, words: &'static str) -> impl Fn(&Value) {
 }
 
 /// The head's `loaded` names the blob of `scripts/select-tests.py` that the rows were recorded from, as
-/// 40 lowercase hexadecimal digits; the file at that path holds the cut library, so the rows stand for
-/// the recorded blob.
+/// 40 lowercase hexadecimal digits.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
     let Value::Array(loaded) = at(at(&RECORDED, "recorded"), "loaded") else {

@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use crate::oracle::guard_tests::{
-    EXTERNAL_CRATES, FORBIDDEN_TOKENS, KEYWORDS, UNTERMINATED, attribute_names_path, depth,
+    EXTERNAL_CRATES, FORBIDDEN_TOKENS, UNTERMINATED, attribute_names_path, depth, ends_in_name,
     sources, tokens, use_tree_violations,
 };
 
@@ -51,13 +51,15 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         if token == "crate" && next == "::" && !tokens[i + 2..].starts_with(&HOME) {
             found.push(format!("{file}: crate path `crate::{}`", at(i + 2)));
         }
-        if next == "::" && token != HASHER && EXTERNAL_CRATES.contains(&token) {
+        if next == "::"
+            && token != HASHER
+            && EXTERNAL_CRATES.contains(&token)
+            && ends_in_name(&tokens[..=i])
+        {
             found.push(format!("{file}: external crate `{token}`"));
         }
         if token == "::" && !matches!(next, "std" | "core" | "alloc" | HASHER) {
-            let continues = i > 0
-                && !KEYWORDS.contains(&previous)
-                && (previous == ">" || previous.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            let continues = previous == ">" || ends_in_name(&tokens[..i]);
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
@@ -111,6 +113,28 @@ fn cut_core_sources_import_only_std_sha2_and_the_core() {
         .flat_map(|(name, source)| violations(name, source))
         .collect();
     assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_combining_mark_continues_an_identifier_before_a_path_separator() {
+    assert!(violations("identity.rs", "let item = a\u{301}::Thing;").is_empty());
+    assert!(violations("identity.rs", "break 'libc ::std::mem::drop(value);").is_empty());
+    assert_eq!(
+        violations("identity.rs", "let _ = libc::Thing;"),
+        ["identity.rs: external crate `libc`"]
+    );
+    for text in [
+        "let item = ::fixture::Thing;",
+        "break 'a ::fixture::Thing;",
+        "break 'á ::fixture::Thing;",
+        "break 'a\u{301} ::fixture::Thing;",
+    ] {
+        assert_eq!(
+            violations("identity.rs", text),
+            ["identity.rs: absolute path `::fixture`"],
+            "{text}"
+        );
+    }
 }
 
 #[test]

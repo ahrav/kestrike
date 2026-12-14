@@ -210,14 +210,13 @@ fn runtime(facts: &Facts<'_>) -> Result<String, RunFailure> {
         ),
     }
     .captured(LIMITS.log, "java -version output")?;
-    let log = normalized(log)?;
     if !status.success() {
         return Err(RunFailure::Runtime(format!(
             "java -version failed with exit {}",
             process::exit_code(status)
         )));
     }
-    Ok(log)
+    normalized(log)
 }
 
 fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
@@ -350,6 +349,11 @@ impl Write for EntryStream<'_> {
                 .check()
                 .map_err(|_| io::Error::other("the entry was interrupted"))
         };
+        let waiting = || {
+            #[cfg(test)]
+            tests::entry_waiting();
+            interrupted()
+        };
         interrupted()?;
         if self.1.is_none() {
             self.1 = Some(match open_pipe(self.0) {
@@ -367,7 +371,7 @@ impl Write for EntryStream<'_> {
             });
         }
         let Some(Some(pipe)) = self.1.as_mut() else {
-            writable(self.0, interrupted)?;
+            writable(self.0, waiting)?;
             interrupted()?;
             return Unbuffered(self.0).write(&bytes[..bytes.len().min(crate::stream::SLICE)]);
         };
@@ -375,7 +379,7 @@ impl Write for EntryStream<'_> {
             interrupted()?;
             match pipe.write(bytes) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    writable(pipe.as_fd(), interrupted)?
+                    writable(pipe.as_fd(), waiting)?
                 }
                 outcome => return outcome,
             }
@@ -436,7 +440,10 @@ fn command(
     }
 }
 
-/// `run` returns 120 if a standard-stream write or flush fails.
+/// A recorded signal takes precedence over exit 120 from a failed standard-stream write or flush.
+///
+/// The caller is the only waiter for the Java children a run starts and keeps SIGCHLD waitable
+/// until `run` returns, the premise `run_case` of `tla_check/run.rs` states.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     run_at(
         top,

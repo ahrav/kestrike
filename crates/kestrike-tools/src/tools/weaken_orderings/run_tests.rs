@@ -1649,49 +1649,14 @@ fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_f
     }
 }
 
-fn bound_by_the_quint_identity(top: &Path) -> Option<Vec<String>> {
-    let read = |path: &str| match fs::read_to_string(top.join(path)) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => panic!("{path}: {error}"),
-    };
-    let quint = read("scripts/judge-quint.py")?;
-    let kani = read("scripts/judge-kani.py").expect("the Quint judge loads scripts/judge-kani.py");
-    let listed = |text: &str, opening: &str| -> Vec<String> {
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with(opening))
-            .collect();
-        assert_eq!(lines.len(), 1, "{opening}");
-        let names = lines[0].split('"').skip(1).step_by(2);
-        names.map(str::to_owned).collect()
-    };
-    assert_eq!(quint.matches("kani.compiled_sources(WRITER)").count(), 1);
-    assert_eq!(kani.matches("return [*MANIFESTS, *sorted(").count(), 1);
-    let mut bound = listed(&quint, "WRITER = tuple(ROOT / name for name in (");
-    bound.extend(listed(&kani, "MANIFESTS = ("));
-    Some(bound)
-}
-
 #[test]
 fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
-    let Some(bound) = bound_by_the_quint_identity(&top()) else {
-        return;
-    };
+    let bound: Vec<&str> = crate::judge_quint::WRITER
+        .iter()
+        .chain(crate::kani::MANIFESTS.iter())
+        .copied()
+        .collect();
     for path in JUDGING {
-        assert!(bound.iter().any(|name| name == path), "{path}: {bound:?}");
+        assert!(bound.contains(&path), "{path}: {bound:?}");
     }
-}
-
-#[test]
-#[should_panic(expected = "the Quint judge loads scripts/judge-kani.py")]
-fn a_quint_judge_without_the_kani_judge_it_loads_fails_the_parity_case() {
-    let scratch = Scratch::new("parity");
-    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
-    fs::copy(
-        top().join("scripts/judge-quint.py"),
-        scratch.0.join("scripts/judge-quint.py"),
-    )
-    .expect("the Quint judge is copied");
-    bound_by_the_quint_identity(&scratch.0);
 }

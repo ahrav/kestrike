@@ -3,18 +3,17 @@
 //!
 //! # The record
 //!
-//! The record is `verification/measurement/acceptance.json` ([`RECORD`]). It pins the parent
-//! specification and contract by the frame's body digests and the acceptance ticket by
-//! `{issue, body_sha256}`, whose issue [`check`](fn@check) fixes, the committed frame, statistics
-//! and policy by their versions and digests and the bytes of the sizing worksheet, and holds:
+//! The record is `verification/measurement/acceptance.json` ([`RECORD`]). It pins the committed
+//! frame, statistics and policy by their versions and digests and the bytes of the sizing
+//! worksheet, and holds:
 //!
 //! - `columns`: [`COLUMNS`] in order, each a `meaning` and a `maps` list of distinct texts; the
 //!   lists together hold every property of [`PROPERTIES`].
-//! - `sources`: each evidence source, quoted apart from the others: its issue (a ticket `#N`, or an
-//!   issue [`ISSUES`] names), its evidence kind (a frame evidence kind), its judge, the classes and
+//! - `sources`: each evidence source, quoted apart from the others: its origin (the name of
+//!   the work it came from, as [`ORIGINS`] lists them), its evidence kind (a frame evidence kind), its judge, the classes and
 //!   columns it may credit and, for an `obligation` source, its catalog records and, for a model
 //!   source, the `verification/quint/expected.json` ([`QUINT`]) case families those records name;
-//!   the model source of the issue that [`ISSUES`] pairs with `model` names [`FAMILIES`]. An
+//!   the model source of the origin that [`ORIGINS`] pairs with `model` names [`FAMILIES`]. An
 //!   `obligation` source is model evidence of
 //!   Quint records, simulation evidence of [`JOBS`] records or store evidence of non-Quint records
 //!   whose catalog property names [`STORE`].
@@ -47,7 +46,6 @@
 //!   to 2⁶⁴ − 1, both included;
 //! - the record's pins match the committed records, and its sizing pin the worksheet's bytes;
 //! - its columns together map every property of [`PROPERTIES`];
-//! - its parent digests are the frame's, and its ticket pin is `{issue, body_sha256}`;
 //! - each source's judge produces evidence of the source's kind;
 //! - each citation stands under its source's kind (P-N-341: a hardware cell takes hardware
 //!   sources alone);
@@ -62,7 +60,7 @@
 //! - together, the classes and reopen requirements cite every source, the id of every record that
 //!   an obligation source lists stands as the item of a citation or under a reopen requirement, and
 //!   the cited sources quote a receipt of
-//!   each issue of [`ISSUES`] under its evidence kind;
+//!   each origin of [`ORIGINS`] under its evidence kind;
 //! - a class is cold exactly when its frame class is the volume-loss control, and one class is
 //!   cold;
 //! - retention citations stand in warm classes alone, and the cold refill in the cold class alone;
@@ -100,14 +98,14 @@
 //! - `revision`: the 40-hex commit that lane, package and comparison evidence must name; the sizing
 //!   evaluation reads the comparison receipt its inputs file cites whatever commit it names.
 //! - `lanes`: an array of `{job, module, evidence}` entries, each `evidence` naming the directory
-//!   that holds that lane's `receipt.json`. [`LaneAdapter::lane`] starts the lane verifier's
-//!   `credit` with the lane's job, the resolved evidence directory, the revision, `--receipt` and
+//!   that holds that lane's `receipt.json`. [`LaneAdapter::lane`] starts the tool `verify-receipts`
+//!   of this process's image, [`IMAGE`], with the checkout's top level and the words of
+//!   `credit`: the lane's job, the resolved evidence directory, the revision, `--receipt` and
 //!   `--read-only`, and `--module` for a nonempty module. The verifier derives the receipt again
 //!   from the evidence where the lane recorded it and judges it at the revision against the
 //!   committed catalog. `--read-only` skips the verifier's three writes: the creation of the
 //!   evidence directory, `credit.json` and the line of the step summary. The adapter removes
-//!   `GITHUB_STEP_SUMMARY` from the verifier's variables; the interpreter's bytecode cache follows
-//!   the interpreter's own settings.
+//!   `GITHUB_STEP_SUMMARY` from the verifier's variables.
 //!   [`LANE_TIMEOUT`] counts from the return of the spawn and covers the end of both of the
 //!   verifier's output streams and its exit, so a process that holds a stream open holds the lane to
 //!   the limit. Once both streams have ended, an exit the adapter sees ahead of its next clock
@@ -122,7 +120,7 @@
 //!   [`TREE_DEPTH`](crate::hit_gate::TREE_DEPTH) levels; where the receipt names an input by an
 //!   absolute or `..` path; where the catalog the run reads or its Quint manifest differs in its
 //!   bytes from the checkout's catalog or [`QUINT`], which the verifier reads, before the child or
-//!   after it; where the receipt or the verifier differs between the reads before and after the
+//!   after it; where the receipt differs between the reads before and after the
 //!   child; where the adapter observes [`LANE_TIMEOUT`] before it finishes waiting for both streams
 //!   and the verifier's exit; and where the first line of the child's
 //!   standard output is anything other than an object holding `obligations`, a refusal that gives
@@ -130,7 +128,8 @@
 //!   than [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels returns a fault that names the depth
 //!   alone, ahead of the test for `obligations`. A lane's identity holds
 //!   `receipt_sha256`, the SHA-256 of its
-//!   `receipt.json`, and `judge_sha256`, the SHA-256 of the verifier's bytes.
+//!   `receipt.json`, and `judge_sha256`, the digest [`lane_judge`] gives over the build's digests
+//!   of the modules [`LANE_JUDGES`], the verifier's and the walk's.
 //! - `packages`: `{package: campaign file}`.
 //!   [`recovery_packages::judge`](crate::recovery_packages::judge) judges each campaign file again.
 //! - `comparisons`: `{class: campaign file}`.
@@ -180,8 +179,8 @@
 //! # The receipt
 //!
 //! The receipt holds the envelope ([`ENVELOPE`]); the SHA-256 of the record, the inputs file, the
-//! manifest, the catalog and the Quint manifest, and the judge digest its caller gives; the parent
-//! and record pins, the revision, the population manifest and the statistics' status; the gates,
+//! manifest, the catalog and the Quint manifest, and the judge digest its caller gives; the
+//! record pins, the revision, the population manifest and the statistics' status; the gates,
 //! unrun domains, assumptions, excluded classes, retention rule and reopen claim; each judged
 //! evidence's identity; per class its columns, its budget row with that row's canonical SHA-256
 //! (both `null` for a class without a frame class), its H and F rows and its sizing entries; and
@@ -223,9 +222,9 @@ pub use command::run;
 pub use context::{RECORD, context};
 pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
 pub use judges::{Digests, ExistingJudges};
-pub use lane::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
+pub use lane::{IMAGE, LANE_JUDGES, LANE_TIMEOUT, LaneAdapter, QUINT, lane_judge, lane_pins};
 pub use record::{
-    CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
+    CLASS_KEYS, COLUMNS, Context, FAMILIES, JOBS, JUDGES, ORIGINS, ROWS, SOURCE_KEYS, STORE,
     SUBJECT, TERMS, Table, VERDICT, check_citation, check_class, check_source, need,
 };
 pub use verdict::{
