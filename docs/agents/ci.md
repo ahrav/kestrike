@@ -5074,7 +5074,11 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
-  `action` `none` with a `reason`. A disagreement holds two distinct
+  `action` `none` with a `reason`. A contract change's `id` names the record
+  it changes after `contract-change-`, with an ordinal or a few words behind
+  the name where that record has an earlier row; a row that changes several
+  records names what the change does. The `id` holds no tracker number.
+  A disagreement holds two distinct
   `sources`, and once the owner answers, `holds` (the owner's answer) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
