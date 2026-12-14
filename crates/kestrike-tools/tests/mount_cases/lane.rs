@@ -3,6 +3,8 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use kestrike_tools::python::hexdigest;
+
 use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
 use crate::pre_push_checks::push::BINARY;
 use crate::rust_lane::tool::supervising;
@@ -586,6 +588,25 @@ fn failing_tail(scratch: &Path) {
     stand_in(scratch, "tail", "#!/bin/sh\nexit 1\n");
 }
 
+/// `unread` formats the expected standard error line when `lane-read unheld-kept` fails to read
+/// `unheld.txt` as a regular file.
+fn unread(lane: &Lane, reason: &str) -> String {
+    let name = lane.evidence().join("unheld.txt");
+    format!("lane-read: {}: {reason}\n", name.display())
+}
+
+/// `other_bytes` formats the expected standard error line when `lane-read unheld-kept` reads
+/// `held` from `unheld.txt` and those bytes differ from the log bytes (`read`) the lane read.
+fn other_bytes(lane: &Lane, held: &str, read: &str) -> String {
+    let name = lane.evidence().join("unheld.txt");
+    format!(
+        "lane-read: {} holds bytes of the SHA-256 {}, not {}\n",
+        name.display(),
+        hexdigest(held.as_bytes()),
+        hexdigest(read.as_bytes())
+    )
+}
+
 /// The stand-in exits with status 1 for the opened log's argument-free digest call and delegates
 /// calls with arguments to `sha256sum`.
 fn failing_digest(scratch: &Path) {
@@ -897,11 +918,13 @@ fn a_link_at_failure_txt_behind_the_run_is_replaced_by_the_closing_refusal() {
     let plan = Plan {
         before: Some(&before),
         after,
-        ..Plan::printing(green)
+        ..Plan::printing(green.clone())
     };
     let lane = lane(&plan);
     let Ran { code, out, err } = &lane.ran;
-    assert_eq!((*code, err.as_str()), (Some(1), ""), "{out}");
+    let extended = format!("{green}test extra ... ok\n");
+    let line = other_bytes(&lane, &extended, &green);
+    assert_eq!((*code, err.as_str()), (Some(1), line.as_str()), "{out}");
     let reason = "unheld.txt in the evidence holds other bytes than the log the lane read for the \
                   run of the cases that mount outside the hold";
     assert_eq!(behind_the_run_s_line(out), format!("::error::{reason}\n"));
@@ -983,26 +1006,57 @@ fn an_opened_log_that_is_no_new_empty_file_ends_the_lane_ahead_of_the_run() {
 fn an_unheld_txt_whose_bytes_change_behind_the_read_ends_the_lane_behind_the_suite() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let rows = [
-        "rm -f -- \"$EVIDENCE/unheld.txt\"\n\
-         sed -n '/^test /p' \"$STAND_IN_OUTPUT\" > \"$EVIDENCE/unheld.txt\"",
-        "printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"",
-        "printf 'a line the reader passes\\n' >> \"$EVIDENCE/unheld.txt\"",
-        "rm -f -- \"$EVIDENCE/unheld.txt\"\nmkfifo -- \"$EVIDENCE/unheld.txt\"",
-        "cp -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/copy.txt\"\n\
-         rm -f -- \"$EVIDENCE/unheld.txt\"\nln -s copy.txt \"$EVIDENCE/unheld.txt\"",
-        "rm -f -- \"$EVIDENCE/unheld.txt\"",
+    let outcomes: String = green
+        .lines()
+        .filter(|line| line.starts_with("test "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let rows: [(&str, Result<String, &str>); 6] = [
+        (
+            "rm -f -- \"$EVIDENCE/unheld.txt\"\n\
+             sed -n '/^test /p' \"$STAND_IN_OUTPUT\" > \"$EVIDENCE/unheld.txt\"",
+            Ok(outcomes),
+        ),
+        (
+            "printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"",
+            Ok(format!("{green}test extra ... ok\n")),
+        ),
+        (
+            "printf 'a line the reader passes\\n' >> \"$EVIDENCE/unheld.txt\"",
+            Ok(format!("{green}a line the reader passes\n")),
+        ),
+        (
+            "rm -f -- \"$EVIDENCE/unheld.txt\"\nmkfifo -- \"$EVIDENCE/unheld.txt\"",
+            Err("it is no regular file"),
+        ),
+        (
+            "cp -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/copy.txt\"\n\
+             rm -f -- \"$EVIDENCE/unheld.txt\"\nln -s copy.txt \"$EVIDENCE/unheld.txt\"",
+            Err("[Errno 40] Too many levels of symbolic links"),
+        ),
+        (
+            "rm -f -- \"$EVIDENCE/unheld.txt\"",
+            Err("[Errno 2] No such file or directory"),
+        ),
     ];
     let reason = "unheld.txt in the evidence holds other bytes than the log the lane read for the \
                   run of the cases that mount outside the hold";
-    for after in rows {
+    for (after, held) in rows {
         let plan = Plan {
             after,
             ..Plan::printing(green.clone())
         };
         let lane = lane(&plan);
         let Ran { code, out, err } = &lane.ran;
-        assert_eq!((*code, err.as_str()), (Some(1), ""), "{after}: {out}");
+        let line = match held {
+            Ok(held) => other_bytes(&lane, &held, &green),
+            Err(kind) => unread(&lane, kind),
+        };
+        assert_eq!(
+            (*code, err.as_str()),
+            (Some(1), line.as_str()),
+            "{after}: {out}"
+        );
         assert_eq!(
             behind_the_run_s_line(out),
             format!("::error::{reason}\n"),

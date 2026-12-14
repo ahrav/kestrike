@@ -645,10 +645,8 @@ unheld_case() {
 # descriptor before `lane-read unheld`.
 unheld_kept() {
   local -
-  local held
   set -o noclobber
-  held=$(dd if="$EVIDENCE/unheld.txt" iflag=nonblock,nofollow status=none 2> /dev/null | sha256sum) || held=
-  [ -n "$held" ] && [ "$held" = "$MOUNT_LOG_SHA256" ] \
+  bash scripts/tool.sh lane-read unheld-kept "$EVIDENCE/unheld.txt" "${MOUNT_LOG_SHA256:0:64}" \
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 

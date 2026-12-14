@@ -1,11 +1,18 @@
 //! `unheld` checks the workspace lane's `unheld.txt` against the lane script's `MOUNT_CASE` list.
 //! Its exit 0 tells the lane that five listed tests each passed with their bodies run.
+//! `kept` checks that a regular file's bytes have a given SHA-256.
 
 use std::ffi::OsStr;
+use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
+use crate::python::hexdigest;
 use crate::text::newlines;
-use crate::tools::json_field::document::{Stop, read};
-use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
+use crate::tools::json_field::document::{Stop, read, read_error};
+use crate::verify_receipts::{
+    READ_LIMIT, bounded_read, case_lines, mount_cases, passed_once, repeated, stands_once,
+};
 
 const CASES: usize = 5;
 
@@ -76,6 +83,49 @@ pub fn unheld(script: &OsStr, file: &OsStr) -> Result<String, Stop> {
     match gap(&script, &read(file)?) {
         None => Ok(String::new()),
         Some(gap) => Err(Stop::exit(1, "").after(format!("{gap}\n"))),
+    }
+}
+
+/// `kept` returns an empty string when `file` opens as a regular file of at most [`READ_LIMIT`]
+/// bytes whose SHA-256 equals `digest`.
+///
+/// # Errors
+///
+/// `kept` returns a `Stop` when `digest` is not 64 lowercase hexadecimal digits, when the open of
+/// `file` fails, when [`bounded_read`] returns an error for the opened file, and when the bytes
+/// have another SHA-256.
+pub fn kept(file: &OsStr, digest: &OsStr) -> Result<String, Stop> {
+    kept_within(file, digest, READ_LIMIT)
+}
+
+/// `kept_within` validates `digest` before opening `file`. `O_NOFOLLOW` makes the open reject a
+/// symbolic link at the final path component, and `O_NONBLOCK` makes the open of a FIFO return at
+/// once.
+fn kept_within(file: &OsStr, digest: &OsStr, limit: u64) -> Result<String, Stop> {
+    let hexadecimal = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let named = (digest.to_str())
+        .filter(|digits| digits.len() == 64 && digits.bytes().all(hexadecimal))
+        .ok_or_else(|| {
+            Stop::refused(format!(
+                "the digest '{}' is not 64 lowercase hexadecimal digits",
+                Path::new(digest).display()
+            ))
+        })?;
+    let shown = Path::new(file).display();
+    let opened = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)
+        .map_err(|error| Stop::refused(read_error(&shown, &error)))?;
+    let bytes = bounded_read(opened, limit)
+        .map_err(|unread| Stop::refused(format!("{shown}: {unread}")))?;
+    let held = hexdigest(&bytes);
+    if held == named {
+        Ok(String::new())
+    } else {
+        Err(Stop::refused(format!(
+            "{shown} holds bytes of the SHA-256 {held}, not {named}"
+        )))
     }
 }
 
