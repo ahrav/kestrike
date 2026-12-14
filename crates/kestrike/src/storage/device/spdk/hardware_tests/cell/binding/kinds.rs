@@ -1,4 +1,4 @@
-//! With `KESTRIKE_CELL_SERIAL` set, the binder selects `nvme`, uses the stated serial, and reads `KESTRIKE_CELL_VOLUME` as the cache's name. With `KESTRIKE_CELL_SERIAL` unset, the binder selects `hdd` and reads `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The binder's host supplies the PCI pair from its identity row of the selected kind.
+//! `KESTRIKE_CELL_KIND` selects `nvme` or `hdd`. When `KESTRIKE_CELL_KIND` is unset, the binder defaults to `nvme` if `KESTRIKE_CELL_SERIAL` is set and `hdd` otherwise. With a stated serial, `KESTRIKE_CELL_VOLUME` names the cache for either kind. Without a stated serial, the binder requires `hdd` and interprets `KESTRIKE_CELL_VOLUME` as an `st1` volume ID. The binder takes the PCI pair from the host identity row matching the selected kind and serial rule.
 //!
 //! A release that moves the function back to the kernel driver itself writes the saved override once the stated serial resolves to the recorded address, namespace and geometry. It reads that identity again at each poll for the time its caller has left, and a release whose time passes refuses with the record in place.
 
@@ -25,22 +25,32 @@ use super::{
 };
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
-    MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, is_cache_volume,
-    is_serial, serial_of,
+    MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, format_pci,
+    is_cache_volume, is_serial, serial_of,
 };
 use crate::native::Environment;
+use crate::storage::device::{Assumed, assume_label};
 
 pub(crate) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
 pub(crate) const VOLUME: &str = "VOLUME";
 pub(crate) const SERIAL: &str = "SERIAL";
+pub(crate) const KIND: &str = "KIND";
 
 type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 
-/// `given` stores `KESTRIKE_CELL_VOLUME` as read and `volume` stores its `vol-` form. `serial` stores `KESTRIKE_CELL_SERIAL` for `nvme` or the volume ID's `vol` form for `hdd`.
+const fn unstated_kind(rule: SerialRule) -> DeviceKind {
+    match rule {
+        SerialRule::Stated => DeviceKind::Nvme,
+        SerialRule::VolumeId => DeviceKind::Hdd,
+    }
+}
+
+/// When `KESTRIKE_CELL_SERIAL` is set, `KESTRIKE_CELL_VOLUME` names the cache and `serial` holds the stated serial. When `KESTRIKE_CELL_SERIAL` is unset, the binder requires `hdd`, interprets `KESTRIKE_CELL_VOLUME` as an `st1` volume ID and derives `serial` from it. The host identity row matching `kind` and `rule` supplies `pci`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
     kind: DeviceKind,
+    rule: SerialRule,
     given: String,
     volume: String,
     serial: String,
@@ -55,7 +65,8 @@ impl Stated {
         let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
         let serial_rule = "1 to 20 printable ASCII characters with no space and no =";
         let stated = (reader.set(SERIAL)).map_err(|name| format!("{name}: {serial_rule}"))?;
-        let (kind, rule, serial, vol) = match stated {
+        let word = Self::kind_word(&reader)?;
+        let (rule, serial, vol) = match stated {
             Some(serial) if !is_serial(&serial) => {
                 return Err(format!("{}: {serial_rule}", Reader::name(SERIAL)));
             }
@@ -63,14 +74,18 @@ impl Stated {
                 let rule = "the cache's name, vol- and 1 to 17 lowercase hexadecimal digits";
                 let vol = serial_of(&given).filter(|_| is_cache_volume(&given));
                 let vol = vol.ok_or_else(|| named(rule))?;
-                (DeviceKind::Nvme, SerialRule::Stated, serial, vol)
+                (SerialRule::Stated, serial, vol)
+            }
+            None if word == Some(DeviceKind::Nvme) => {
+                return Err(format!("kind nvme: {} is unset", Reader::name(SERIAL)));
             }
             None => {
                 let vol = serial_of(&given);
                 let vol = vol.ok_or_else(|| named("the volume ID of an st1 volume"))?;
-                (DeviceKind::Hdd, SerialRule::VolumeId, vol.clone(), vol)
+                (SerialRule::VolumeId, vol.clone(), vol)
             }
         };
+        let kind = word.unwrap_or(unstated_kind(rule));
         let rows = host.0.identity_rows();
         let row = (rows.into_iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
@@ -79,6 +94,7 @@ impl Stated {
         let volume = format!("vol-{}", &vol["vol".len()..]);
         Ok(Self {
             kind,
+            rule,
             given,
             volume,
             serial,
@@ -86,9 +102,28 @@ impl Stated {
         })
     }
 
-    fn recorded(nvme: &NvmeBinding) -> Self {
+    fn kind_word(reader: &Reader<'_>) -> Result<Option<DeviceKind>, String> {
+        let refused = |name: String| format!("{name}: nvme or hdd");
+        match reader.set(KIND).map_err(refused)?.as_deref() {
+            None => Ok(None),
+            Some(word) => match DeviceKind::parse(word) {
+                Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Ok(Some(kind)),
+                _ => Err(refused(Reader::name(KIND))),
+            },
+        }
+    }
+
+    fn recorded(nvme: &NvmeBinding, host: &Host) -> Self {
+        let rows = host.0.identity_rows();
+        let row = (rows.iter()).find(|row| row.kind == nvme.kind && row.identity.pci == nvme.pci);
+        let rule = match (row, nvme.kind) {
+            (Some(row), _) => row.serial,
+            (None, DeviceKind::Nvme) => SerialRule::Stated,
+            (None, DeviceKind::Ebs | DeviceKind::Hdd) => SerialRule::VolumeId,
+        };
         Self {
             kind: nvme.kind,
+            rule,
             given: nvme.volume.clone(),
             volume: nvme.volume.clone(),
             serial: nvme.serial.clone(),
@@ -97,20 +132,29 @@ impl Stated {
     }
 
     pub(crate) fn named(&self, word: &str) -> Result<(), String> {
-        match DeviceKind::parse(word) {
-            Some(kind) if kind == self.kind => Ok(()),
-            Some(DeviceKind::Nvme) => Err(format!("kind nvme: {} is unset", Reader::name(SERIAL))),
-            Some(DeviceKind::Hdd) => Err(format!(
-                "kind hdd: {} is stated for nvme alone",
-                Reader::name(SERIAL)
+        let (serial, kind) = (Reader::name(SERIAL), Reader::name(KIND));
+        match (DeviceKind::parse(word), self.rule) {
+            (Some(named), _) if named == self.kind => Ok(()),
+            (Some(DeviceKind::Nvme), SerialRule::VolumeId) => {
+                Err(format!("kind nvme: {serial} is unset"))
+            }
+            (Some(DeviceKind::Nvme), SerialRule::Stated) => {
+                Err(format!("kind nvme: {kind} states hdd"))
+            }
+            (Some(DeviceKind::Hdd), _) => Err(format!(
+                "kind hdd: {serial} is stated for nvme unless {kind} states hdd"
             )),
             _ => Err(format!("kind {word}: these entries bind nvme or hdd alone")),
         }
     }
 
     pub(crate) fn request(&self) -> DeviceRequest<'_> {
-        let serial = (self.kind == DeviceKind::Nvme).then_some(self.serial.as_str());
+        let serial = (self.rule == SerialRule::Stated).then_some(self.serial.as_str());
         DeviceRequest::stated(Some(self.kind), &self.given, serial)
+    }
+
+    fn kind_passed(&self) -> Option<&'static str> {
+        (self.kind != unstated_kind(self.rule)).then(|| self.kind.name())
     }
 
     fn other_part(&self, nvme: &NvmeBinding) -> Option<&'static str> {
@@ -221,7 +265,7 @@ impl Local {
     }
 
     fn bound_as(&self, bound: Result<Mappings, BindError>) -> Result<Option<Recorded>, Unbound> {
-        let wrote = bound.map_err(|error| unbound(&error.to_string(), Some(&error)))?;
+        let wrote = bound.map_err(|error| unbound(&self.refused(&error), Some(&error)))?;
         match wrote.nvme.clone() {
             Some(nvme) if self.stated.other_part(&nvme).is_some() => {
                 Err(self.misbound(Recorded(nvme, wrote)))
@@ -234,7 +278,7 @@ impl Local {
     fn misbound(&self, record: Recorded) -> Unbound {
         let own = Self {
             binder: self.binder.clone(),
-            stated: Stated::recorded(&record.0),
+            stated: Stated::recorded(&record.0, self.binder.host()),
         };
         let released = OwnerLock::acquire(self.state_dir())
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))
@@ -318,7 +362,12 @@ impl Local {
             return Err(Unlocated::Stated(why));
         }
         let controller =
-            (self.host().0.resolve(&self.stated.request())).map_err(Unlocated::Identity)?;
+            (self.host().0.resolve(&self.stated.request())).map_err(|error| {
+                match self.other_kinds(&error) {
+                    Some(others) => Unlocated::Stated(format!("{error:?}: {others}")),
+                    None => Unlocated::Identity(error),
+                }
+            })?;
         let stated = (
             self.stated.kind,
             self.stated.pci,
@@ -330,6 +379,54 @@ impl Local {
                 let why = "the controller's kind, PCI pair or serial is not the stated one";
                 Err(Unlocated::Stated(why.to_owned()))
             }
+        }
+    }
+
+    fn other_kinds(&self, error: &IdentityError) -> Option<String> {
+        let rows = self.host().0.identity_rows();
+        let stated = self.stated.kind;
+        let (read, holders): (String, Vec<DeviceKind>) = match error {
+            IdentityError::KindModel {
+                read: Some(model), ..
+            } => {
+                let holds = rows.iter().filter(|row| row.identity.model == model);
+                (
+                    format!("model {model:?}"),
+                    holds.map(|row| row.kind).collect(),
+                )
+            }
+            IdentityError::KindPci {
+                read: Some(pci), ..
+            } => {
+                let holds = rows.iter().filter(|row| row.identity.pci == *pci);
+                let pair = format!("PCI pair {}", format_pci(*pci));
+                (pair, holds.map(|row| row.kind).collect())
+            }
+            _ => return None,
+        };
+        let mut others: Vec<String> = Vec::new();
+        for kind in holders.into_iter().filter(|kind| *kind != stated) {
+            let named = format!("kind {kind}");
+            if !others.contains(&named) {
+                others.push(named);
+            }
+        }
+        (!others.is_empty()).then(|| {
+            let others = others.join(" and ");
+            format!(
+                "the stated kind is {stated} and the identity table holds the {read} under {others}"
+            )
+        })
+    }
+
+    fn refused(&self, error: &BindError) -> String {
+        let others = match error {
+            BindError::Identity(identity) => self.other_kinds(identity),
+            _ => None,
+        };
+        match others {
+            Some(others) => format!("{error}: {others}"),
+            None => error.to_string(),
         }
     }
 }
@@ -493,7 +590,9 @@ impl Owner for Local {
         let volume = (Reader::name(VOLUME), self.stated.given.clone());
         let serial = self.stated.request().serial;
         let serial = serial.map(|serial| (Reader::name(SERIAL), serial.to_owned()));
-        [Some(volume), serial].into_iter().flatten().collect()
+        let kind = self.stated.kind_passed();
+        let kind = kind.map(|kind| (Reader::name(KIND), kind.to_owned()));
+        [Some(volume), serial, kind].into_iter().flatten().collect()
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -873,12 +972,19 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 const NOTE: &str = "\
-The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme) or an st1
-volume (kind hdd): run its own ignored case in place of the case that text names:
+The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme), an st1
+volume (kind hdd) or a directly attached rotating disk (kind hdd with a stated serial): run its own ignored
+case in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
-with that text's variables and two of its own:
-  KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
-  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
+with that text's variables and three of its own:
+  KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd of an st1 volume; the
+                             cache's name under hdd of a directly attached disk
+  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd of an st1 volume; the disk's
+                             serial under hdd of a directly attached disk
+  KESTRIKE_CELL_KIND         nvme or hdd, the kind this entry binds; hdd beside KESTRIKE_CELL_SERIAL names a
+                             directly attached disk. Where unset, a stated serial selects nvme and an unset
+                             serial hdd. The workload's kind must be the selected one, and the owner that
+                             start runs selects the same kind
 fill and check have one case for every kind, the case that text names, and read neither of these two
 variables.
 Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
@@ -903,8 +1009,14 @@ fn noted(status: i32, case: &str) -> i32 {
     status
 }
 
+fn labelled(var: Var<'_>) -> Option<Assumed> {
+    let stated = Stated::read(var, &Host::system()).ok()?;
+    Some(assume_label(stated.kind))
+}
+
 fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::said::entered();
+    let _labelled = labelled(&|name| std::env::var_os(name));
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => {
@@ -916,27 +1028,28 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+#[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
     super::super::said::entered();
+    let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));
     std::process::exit(noted(status, "measure"));
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme; start runs it as a unit"]
+#[ignore = "needs a cell: root, a bound local NVMe disk, directly attached HDD or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd; start runs it as a unit"]
 fn owner() {
     run("owner", owner_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk, directly attached HDD or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn start() {
     run("start", start_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk, directly attached HDD or st1 volume, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn stop() {
     run("stop", stop_command);
 }
