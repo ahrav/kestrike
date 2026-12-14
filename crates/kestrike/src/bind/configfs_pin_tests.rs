@@ -24,8 +24,8 @@ const DESCRIPTORS: u32 = 1024;
 
 pub(super) const NO_USER_NAMESPACE: i32 = 3;
 pub(super) const NO_ID_MAP: i32 = 4;
-pub(super) const NO_CHROOT: i32 = 5;
-pub(super) const NO_MOUNT: i32 = 6;
+pub(crate) const NO_CHROOT: i32 = 5;
+pub(crate) const NO_MOUNT: i32 = 6;
 const PIN_REFUSED: i32 = 10;
 const LISTING_READ: i32 = 11;
 const WALK_REACHED: i32 = 12;
@@ -101,7 +101,7 @@ fn aliased(alias: &str) -> Fixture {
 
 /// A new user namespace grants its creator the capabilities `chroot` and
 /// `mount` require.
-pub(super) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
+pub(crate) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
@@ -138,7 +138,7 @@ fn checked_under(root: &Path) -> i32 {
     }
 }
 
-pub(super) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
+pub(crate) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
     let copy = unsafe { libc::fork() };
     assert!(copy >= 0, "fork failed");
     if copy == 0 {
@@ -268,7 +268,7 @@ enum Alias {
     Rebound,
 }
 
-pub(super) fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
+pub(crate) fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
     let source = CString::new(source.as_os_str().as_bytes()).unwrap();
     let over = CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: the three strings are NUL-terminated and outlive the call,

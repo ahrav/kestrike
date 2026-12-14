@@ -1567,3 +1567,106 @@ fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standar
         remove(&state);
     });
 }
+
+const NO_LOCK: i32 = 20;
+const SAME_MOUNT_REFUSED: i32 = 21;
+const NO_MODE: i32 = 22;
+const TMPFS_ADMITTED: i32 = 23;
+const BIND_ADMITTED: i32 = 24;
+const OTHER_REFUSAL: i32 = 25;
+
+/// The forked process uses `root` as its filesystem root.
+fn stores_on_other_mounts(root: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{NO_CHROOT, NO_MOUNT, mounted, own_user_namespace};
+    use std::os::unix::ffi::OsStrExt;
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    let binds = libc::MS_BIND | libc::MS_REC;
+    if !mounted(Path::new("/proc"), &root.join("proc"), c"", binds) {
+        return NO_MOUNT;
+    }
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
+        return NO_CHROOT;
+    }
+    let Ok(lock) = OwnerLock::acquire(Path::new("/state")) else {
+        return NO_LOCK;
+    };
+    if store_dir(&lock).is_err() {
+        return SAME_MOUNT_REFUSED;
+    }
+    let store = Path::new("/state").join(STORE_DIR);
+    let refused = |admitted: i32| match store_dir(&lock) {
+        Ok(_) => admitted,
+        Err(refusal) if refusal.ends_with("stands on another mount than the state directory") => 0,
+        Err(_) => OTHER_REFUSAL,
+    };
+    if !mounted(Path::new("none"), &store, c"tmpfs", 0) {
+        return NO_MOUNT;
+    }
+    if fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).is_err() {
+        return NO_MODE;
+    }
+    let tmpfs = refused(TMPFS_ADMITTED);
+    if tmpfs != 0 {
+        return tmpfs;
+    }
+    if !mounted(Path::new("/beside"), &store, c"", libc::MS_BIND) {
+        return NO_MOUNT;
+    }
+    refused(BIND_ADMITTED)
+}
+
+/// A dedicated child isolates the fork from the test runner.
+#[test]
+fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
+    use crate::bind::configfs_pin_tests::{NO_MOUNT, in_a_copy};
+    let id = "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let root = state("mounts");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, mode) in [("state", 0o700), ("beside", 0o700), ("proc", 0o755)] {
+            DirBuilder::new()
+                .mode(mode)
+                .create(root.join(name))
+                .unwrap();
+        }
+        let outcome = in_a_copy(|| stores_on_other_mounts(&root));
+        let made = fs::symlink_metadata(root.join("state").join(STORE_DIR))
+            .map(|meta| meta.is_dir())
+            .map_err(|error| error.kind());
+        fs::remove_dir(root.join("proc")).unwrap();
+        fs::remove_dir(root.join("beside")).unwrap();
+        remove(&root.join("state"));
+        fs::remove_dir(&root).unwrap();
+        match outcome {
+            0 => assert_eq!(
+                made,
+                Ok(true),
+                "the store directory the same-mount call made stands in the state directory"
+            ),
+            NO_MOUNT => {
+                use std::io::Write;
+                let _written = writeln!(
+                    io::stderr(),
+                    "not run: this host refuses a mount in a user and mount namespace"
+                );
+            }
+            NO_LOCK => panic!("premise: the owner lock of `/state` is taken in the namespace"),
+            SAME_MOUNT_REFUSED => {
+                panic!("a store directory on the state directory's mount is refused")
+            }
+            NO_MODE => panic!("premise: the tmpfs root takes mode 0o700"),
+            TMPFS_ADMITTED => panic!("a tmpfs mounted at the store directory is admitted"),
+            BIND_ADMITTED => panic!(
+                "a directory of the state directory's file system bound at the store directory is admitted"
+            ),
+            OTHER_REFUSAL => {
+                panic!("a store directory on another mount is refused for another reason")
+            }
+            code => panic!("the copy exited {code}"),
+        }
+    });
+}

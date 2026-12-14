@@ -166,7 +166,7 @@ mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
-mod configfs_pin_tests;
+pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
 mod count_cut_tests;

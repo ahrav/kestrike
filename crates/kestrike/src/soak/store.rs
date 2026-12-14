@@ -317,7 +317,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     }
     #[cfg(test)]
     behind(Admission::State);
-    let named = state.at(STORE_DIR);
+    let named = lock.directory().anchored().join(STORE_DIR);
     match DirBuilder::new().mode(0o700).create(&named) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -341,6 +341,12 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     let meta = dir.0.metadata().map_err(failed)?;
     if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
+    }
+    if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
+        return Err(format!(
+            "soak store: {} stands on another mount than the state directory",
+            lock.state_dir().join(STORE_DIR).display()
+        ));
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
     Ok((dir, owner))
