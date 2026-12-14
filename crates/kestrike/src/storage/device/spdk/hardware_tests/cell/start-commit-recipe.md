@@ -559,7 +559,9 @@ else
   chmod 0644 /dev/fd/7 /dev/fd/8
   exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"; closure=
-  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
+  mv -T "$seeded" "$kind/start-form.lock" || {
+    if ! owned "$kind/start-form.lock" "$sown" && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
+    false; }
   trap - EXIT
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
@@ -1403,8 +1405,10 @@ as no pair.
   holds the whole listing. A block that ends between its staging and the lock file's rename removes each
   staging name that holds the file it staged there, by the device and inode it recorded from the file's
   descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
-  name the exclusive create was refused included, and removes the listing where the lock file's rename
-  failed. A block that ends behind both renames
+  name the exclusive create was refused included. Where the lock file's rename returns a failure, the block
+  removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
+  holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
+  file it staged, as a rename that took effect and then reported a failure leaves them. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names. The next
   run of this block then ends at `git worktree add`, since the start tree

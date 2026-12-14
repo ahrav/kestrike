@@ -1654,6 +1654,7 @@ const PAIRED: [&str; 2] = [
     r#"  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }"#,
 ];
 const SOWN: &str = r#"  trap 'owned "$seeded" "$sown" || seeded=; owned "$closure" "$noted" || closure=; rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#;
+const UNSEEDED: &str = r#"    if ! owned "$kind/start-form.lock" "$sown" && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#;
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
@@ -2039,7 +2040,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         ]);
         keys.extend(seeding);
         keys.extend([
-            r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
+            r#"  mv -T "$seeded" "$kind/start-form.lock" || {"#,
+            UNSEEDED,
+            "    false; }",
             "  trap - EXIT",
             SEEDING,
             HOLD_IN,
@@ -3027,6 +3030,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             true,
             "  noted=\"$(stat -L -c %d:%i /dev/fd/8)\"\n",
             "",
+            key,
+        ),
+        (
+            first,
+            true,
+            "    if ! owned \"$kind/start-form.lock\" \"$sown\" && owned ",
+            "    if owned ",
             key,
         ),
         (first, true, " sown= noted=\n", "\n", key),
@@ -10564,6 +10574,8 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         "mv() {\n  command mv \"$@\" || return\n",
         "  if test \"${@: -2:1}\" = \"$VACATED\"; then printf 'other\\n' > \"$VACATED\"; return 1; fi\n}\n",
     );
+    let reporting =
+        "mv() {\n  command mv \"$@\" || return\n  test \"${@: -2:1}\" != \"$VACATED\"\n}\n";
     let refusing =
         "mv() {\n  test \"${@: -2:1}\" != \"$VACATED\" || return 1\n  command mv \"$@\"\n}\n";
     let taken = |pattern: &str| {
@@ -10668,8 +10680,20 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
     ]
     .concat();
     let seeded = [("start-form.held", "lock"), ("closure.held", "listing")];
-    let listing = ("closure.txt", "listing");
+    let (lock, listing) = (("start-form.lock", "lock"), ("closure.txt", "listing"));
     for (stub, vacated, how, left) in [
+        (
+            vacating,
+            "start-form.held",
+            "the lock file's rename made and then reported as failed, with a file put at its staging name",
+            vec![listing, ("start-form.held", other), lock],
+        ),
+        (
+            reporting,
+            "start-form.held",
+            "the lock file's rename made and then reported as failed",
+            vec![listing, lock],
+        ),
         (
             refusing,
             "start-form.held",
