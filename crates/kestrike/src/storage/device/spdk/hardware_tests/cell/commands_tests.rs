@@ -1615,6 +1615,99 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
     }
 }
 
+/// If the first publish reports the open record's name replaced, `published` returns that error at once and the
+/// planted entry keeps its inode and bytes. A spare refused for a replaced name keeps the planted entry too. Behind
+/// a spare that fails otherwise, the cleanup removes this writer's own line and keeps other bytes.
+#[test]
+fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
+    use std::os::unix::fs::MetadataExt;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Row {
+        FirstReplaced,
+        SpareReplaced,
+        SpareFailedOverOwnLine,
+        SpareFailedOverOtherBytes,
+    }
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    const OTHER: &[u8] = b"another writer's open record\n";
+    for row in [
+        Row::FirstReplaced,
+        Row::SpareReplaced,
+        Row::SpareFailedOverOwnLine,
+        Row::SpareFailedOverOtherBytes,
+    ] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let name = record_name("open", 1);
+        let line = open_record(&base, 1, &opened(Opened::Warm));
+        let spare = open_record(&base, 1, &super::commands::refusal("publication"));
+        let planted = std::cell::Cell::new(None);
+        let plant = |dir: &Path, name: &str| {
+            let side = dir.join("side");
+            super::owner_tests::put(&side, OTHER).unwrap();
+            std::fs::rename(&side, dir.join(name)).unwrap();
+            planted.set(Some(identity(&dir.join(name))));
+        };
+        let mut calls = 0;
+        let mut publish = |dir: &Path, name: &str, bytes: &[u8]| {
+            calls += 1;
+            match (row, calls) {
+                (Row::FirstReplaced, 1) | (Row::SpareReplaced, 2) => {
+                    plant(dir, name);
+                    Err(state::another(dir, name))
+                }
+                (Row::SpareFailedOverOwnLine, 1) => {
+                    state::publish(dir, name, bytes)?;
+                    Err(std::io::Error::other("behind the rename"))
+                }
+                (Row::SpareFailedOverOtherBytes, 1) => {
+                    plant(dir, name);
+                    Err(std::io::Error::other("behind the rename"))
+                }
+                _ => Err(std::io::Error::other("ahead of the rename")),
+            }
+        };
+        let mut notes = Vec::new();
+        let lines = (line.as_str(), spare.as_str());
+        let published = super::commands::published(dir, &name, lines, &mut publish, &mut notes);
+        let error = published.expect_err("the first publish fails in every row");
+        let first = matches!(row, Row::FirstReplaced);
+        assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
+        assert_eq!(
+            calls,
+            if first { 1 } else { 2 },
+            "{row:?}: no spare behind a replaced name"
+        );
+        let held = state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
+        let stays = format!("{name} holds another writer's entry, which stays");
+        match row {
+            Row::SpareFailedOverOwnLine => {
+                assert_eq!(held, None, "{row:?}: this writer's line is removed");
+                assert_eq!(notes, [""; 0], "{row:?}");
+            }
+            _ => {
+                assert_eq!(
+                    held.as_deref(),
+                    Some(OTHER),
+                    "{row:?}: the other entry's bytes"
+                );
+                let stands = Some(identity(&dir.join(&name)));
+                assert_eq!(
+                    stands,
+                    planted.get(),
+                    "{row:?}: the other entry by its inode"
+                );
+                let noted = matches!(row, Row::FirstReplaced | Row::SpareReplaced);
+                let noted = noted.then_some(stays.as_str());
+                assert_eq!(notes, Vec::from_iter(noted), "{row:?}");
+            }
+        }
+    }
+}
+
 /// A clean end whose final publication fails on another file at the end name takes no text of that file as its confirmation. The file stays by its inode and its bytes, the clean line's own bytes included, and the owner's end reads 1. A publication that fails with an error that names no file leaves the writer of the entry unknown, and the end reads 1 too.
 #[test]
 fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation() {
@@ -11354,7 +11447,8 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
     ];
     let _quiet = super::binding::spawn_quiet();
     let allowance = (!super::device::no_iommu_allowed()).then_some("KESTRIKE_ALLOW_NO_IOMMU");
-    let launched = |change: &dyn Fn(&mut HashMap<String, OsString>)| {
+    let launched_as = |change: &dyn Fn(&mut HashMap<String, OsString>),
+                       (passed, reads): (&[(&str, &str)], &[&str])| {
         let bound = Bound::on("nvme");
         let (base, binding) = admitted_on(&bound);
         let starter = vars(&bound.state).into_iter();
@@ -11362,7 +11456,8 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
         change(&mut vars);
         let var = |name: &str| vars.get(name).cloned();
         let seams = Seams {
-            passed: &PAIRED,
+            passed,
+            reads,
             case: Some(PAIRED_CASE),
             ..Seams::default()
         };
@@ -11381,7 +11476,9 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
         );
         options(&units)
     };
-    let read = |ahead: &[String], unset: &[&str], row: &str| {
+    let launched =
+        |change: &dyn Fn(&mut HashMap<String, OsString>)| launched_as(change, (&PAIRED, &[]));
+    let read_as = |ahead: &[String], unset: &[&str], passed: &[(&str, &str)], row: &str| {
         let mut named: Vec<_> = (ahead.iter())
             .filter_map(|word| word.strip_prefix(UNSET))
             .collect();
@@ -11399,12 +11496,13 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
         };
         let both: Vec<_> = named.iter().filter(|name| set(name)).collect();
         assert!(both.is_empty(), "{row}: {both:?} unset and set: {ahead:?}");
-        for (name, value) in PAIRED {
+        for (name, value) in passed {
             let kind = format!("--setenv={name}={value}");
             let stands = ahead.iter().filter(|word| **word == kind).count();
             assert_eq!(stands, 1, "{row}: {kind}: {ahead:?}");
         }
     };
+    let read = |ahead: &[String], unset: &[&str], row: &str| read_as(ahead, unset, &PAIRED, row);
     let whole = |ahead: &[String], word: &str| ahead.iter().filter(|given| *given == word).count();
 
     let ahead = launched(&|_| ());
@@ -11431,6 +11529,33 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
     });
     let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_SEED"];
     read(&ahead, &unset, "a seed that is no UTF-8 text");
+
+    const VOLUME: &str = "KESTRIKE_CELL_VOLUME";
+    const SERIAL: &str = "KESTRIKE_CELL_SERIAL";
+    let reads = [VOLUME, SERIAL];
+    let hdd = [(VOLUME, "vol0123456789abcdef0")];
+    let ahead = launched_as(&|_| (), (&hdd, &reads));
+    let unset = ["KESTRIKE_CELL_KEYS", SERIAL];
+    read_as(
+        &ahead,
+        &unset,
+        &hdd,
+        "an hdd kind that reads the serial and passes none",
+    );
+    assert_eq!(whole(&ahead, &format!("{UNSET}{SERIAL}")), 1, "{ahead:?}");
+    let serial = format!("--setenv={SERIAL}=");
+    assert!(
+        !ahead.iter().any(|word| word.starts_with(&serial)),
+        "{ahead:?}"
+    );
+
+    let nvme = [(VOLUME, "kestrike-vol0123456789abcdef0"), (SERIAL, "S0123")];
+    let ahead = launched_as(&|_| (), (&nvme, &reads));
+    let unset = ["KESTRIKE_CELL_KEYS"];
+    read_as(&ahead, &unset, &nvme, "an nvme kind that passes both names");
+    for name in reads {
+        assert_eq!(whole(&ahead, &format!("{UNSET}{name}")), 0, "{ahead:?}");
+    }
 }
 
 fn options(units: &Recording<'_>) -> Vec<String> {
@@ -12546,6 +12671,7 @@ fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
 struct Seams<'h> {
     hook: Option<&'h dyn Fn()>,
     passed: &'h [(&'h str, &'h str)],
+    reads: &'h [&'h str],
     case: Option<&'static str>,
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
 }
@@ -12648,6 +12774,12 @@ impl super::commands::Owner for Told<'_> {
             (self.3.passed.iter()).map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
         passed.extend(own);
         passed
+    }
+
+    fn read_names(&self) -> Vec<String> {
+        let mut reads = super::commands::Owner::read_names(&self.0);
+        reads.extend(self.3.reads.iter().map(|name| (*name).to_owned()));
+        reads
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {

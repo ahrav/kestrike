@@ -221,6 +221,9 @@ pub(crate) trait Owner: Steps {
 
     fn passed(&self) -> Vec<(String, String)>;
 
+    /// `read_names` lists the full names of all unit variables the kind's owner reads.
+    fn read_names(&self) -> Vec<String>;
+
     fn recorded_serial(&self) -> Result<Option<String>, String>;
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
@@ -272,6 +275,10 @@ impl Owner for Binder {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn read_names(&self) -> Vec<String> {
         Vec::new()
     }
 
@@ -1266,8 +1273,11 @@ fn confirmed(
     read
 }
 
-/// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
-/// no driver runs.
+/// `published` appends diagnostics to `notes` and returns the original `line` error even if publishing `spare`
+/// succeeds. If `state::replaced` or `state::foreign_staging` matches either publish error, `published` preserves
+/// the other writer's entry at `name`. After any other `line` error, `published` tries `spare`; if that fails
+/// with an error matching neither predicate, `published` attempts removal only if the entry's bytes match `line`
+/// or `spare`.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1278,11 +1288,24 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
-    // another file there.
-    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
-    if !spared && let Err(kept) = state::remove(dir, name) {
-        notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
+    let another = |error: &std::io::Error| state::replaced(error) || state::foreign_staging(error);
+    let stays = |error: &std::io::Error| match state::foreign_staging(error) {
+        true => format!("{name}'s staging name holds another writer's entry, which stays"),
+        false => format!("{name} holds another writer's entry, which stays"),
+    };
+    if another(&error) {
+        notes.push(stays(&error));
+        return Err(error);
+    }
+    match publish(dir, name, spare.as_bytes()) {
+        Ok(()) => {}
+        Err(failed) if another(&failed) => notes.push(stays(&failed)),
+        Err(_) => {
+            let own = |bytes: &[u8]| bytes == line.as_bytes() || bytes == spare.as_bytes();
+            if let Err(kept) = state::remove_read(dir, name, state::TEXT_LIMIT, own) {
+                notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
+            }
+        }
     }
     Err(error)
 }
@@ -2133,7 +2156,7 @@ pub(crate) fn submit_bound(
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record.
+/// record. The unit unsets each name that start owns or the kind reads and the launch leaves unset.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -2151,6 +2174,7 @@ pub(crate) fn submitted(
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
     let unset: Vec<String> = owned_names()
+        .chain(binder.read_names())
         .filter(|name| env.iter().all(|(set, _)| set != name))
         .collect();
     let unit = unit_name(base, ordinal);

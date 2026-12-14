@@ -255,7 +255,7 @@ pub(crate) enum Recorded {
     /// The refused line's write failed and the entry's removal succeeded.
     Removed,
     /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`.
+    /// `Opened::Refused`; or another writer's entry remains at the name.
     Unresolved,
 }
 
@@ -383,6 +383,9 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
+    /// `foreign` holds whether a publish of the open record reported another writer's entry at its name; `refused`
+    /// then preserves that entry.
+    foreign: AtomicBool,
 }
 
 impl Scope<'_> {
@@ -467,7 +470,15 @@ impl Scope<'_> {
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
         let line = self.line(open, code, Some(session));
         let spare = self.line(Opened::Refused, "record", None);
-        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
+        let mut publish = |_: &Path, name: &str, bytes: &[u8]| {
+            let written = self.written(name, bytes);
+            if (written.as_ref())
+                .is_err_and(|error| state::replaced(error) || state::foreign_staging(error))
+            {
+                self.foreign.store(true, Ordering::Release);
+            }
+            written
+        };
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
         commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
@@ -479,6 +490,16 @@ impl Scope<'_> {
     fn refused(&self, code: &str) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None);
+        if self.foreign.load(Ordering::Acquire) {
+            return match state::lodged(self.dir, &name, line.as_bytes()) {
+                Ok(true) => (Recorded::Written, None),
+                Ok(false) => {
+                    let why = format!("{name} holds another writer's entry, which stays");
+                    (Recorded::Unresolved, Some(why))
+                }
+                Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
+            };
+        }
         let Err(error) = self.written(&name, line.as_bytes()) else {
             return (Recorded::Written, None);
         };
@@ -587,6 +608,7 @@ where
         publish: gated.publish,
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
+        foreign: AtomicBool::new(false),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
