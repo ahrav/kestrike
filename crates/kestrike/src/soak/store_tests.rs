@@ -1574,25 +1574,31 @@ const NO_MODE: i32 = 22;
 const TMPFS_ADMITTED: i32 = 23;
 const BIND_ADMITTED: i32 = 24;
 const OTHER_REFUSAL: i32 = 25;
+const ONE_MOUNT: i32 = 26;
+const SECOND_MOUNT_REFUSED: i32 = 27;
 
 /// The forked process uses `root` as its filesystem root.
-fn stores_on_other_mounts(root: &Path) -> i32 {
+fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
     use crate::bind::configfs_pin_tests::{NO_CHROOT, NO_MOUNT, mounted, own_user_namespace};
     use std::os::unix::ffi::OsStrExt;
-    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
-        return refused;
-    }
+    own_user_namespace(libc::CLONE_NEWNS)?;
     let binds = libc::MS_BIND | libc::MS_REC;
     if !mounted(Path::new("/proc"), &root.join("proc"), c"", binds) {
-        return NO_MOUNT;
+        return Err(NO_MOUNT);
     }
     let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
     // SAFETY: `path` is a NUL-terminated string that outlives the call.
     if unsafe { libc::chroot(path.as_ptr()) } != 0 || std::env::set_current_dir("/").is_err() {
-        return NO_CHROOT;
+        return Err(NO_CHROOT);
     }
-    let Ok(lock) = OwnerLock::acquire(Path::new("/state")) else {
-        return NO_LOCK;
+    OwnerLock::acquire(Path::new("/state")).map_err(|_| NO_LOCK)
+}
+
+fn stores_on_other_mounts(root: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{NO_MOUNT, mounted};
+    let lock = match locked_under(root) {
+        Ok(lock) => lock,
+        Err(code) => return code,
     };
     if store_dir(&lock).is_err() {
         return SAME_MOUNT_REFUSED;
@@ -1619,6 +1625,26 @@ fn stores_on_other_mounts(root: &Path) -> i32 {
     refused(BIND_ADMITTED)
 }
 
+fn store_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{NO_MOUNT, mounted};
+    let lock = match locked_under(root) {
+        Ok(lock) => lock,
+        Err(code) => return code,
+    };
+    let state = Path::new("/state");
+    if !mounted(state, state, c"", libc::MS_BIND) {
+        return NO_MOUNT;
+    }
+    let named = HeldDir::open(state).unwrap();
+    if lock.directory().shares_mount(&named.0).unwrap() {
+        return ONE_MOUNT;
+    }
+    match store_dir(&lock) {
+        Ok(_) => 0,
+        Err(_) => SECOND_MOUNT_REFUSED,
+    }
+}
+
 /// A dedicated child isolates the fork from the test runner.
 #[test]
 fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
@@ -1637,23 +1663,25 @@ fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
         let made = fs::symlink_metadata(root.join("state").join(STORE_DIR))
             .map(|meta| meta.is_dir())
             .map_err(|error| error.kind());
+        let behind = in_a_copy(|| store_behind_a_bind_of_the_state_directory_over_itself(&root));
         fs::remove_dir(root.join("proc")).unwrap();
         fs::remove_dir(root.join("beside")).unwrap();
         remove(&root.join("state"));
         fs::remove_dir(&root).unwrap();
+        if [outcome, behind].contains(&NO_MOUNT) {
+            use std::io::Write;
+            let _written = writeln!(
+                io::stderr(),
+                "not run: this host refuses a mount in a user and mount namespace"
+            );
+            return;
+        }
         match outcome {
             0 => assert_eq!(
                 made,
                 Ok(true),
                 "the store directory the same-mount call made stands in the state directory"
             ),
-            NO_MOUNT => {
-                use std::io::Write;
-                let _written = writeln!(
-                    io::stderr(),
-                    "not run: this host refuses a mount in a user and mount namespace"
-                );
-            }
             NO_LOCK => panic!("premise: the owner lock of `/state` is taken in the namespace"),
             SAME_MOUNT_REFUSED => {
                 panic!("a store directory on the state directory's mount is refused")
@@ -1667,6 +1695,20 @@ fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
                 panic!("a store directory on another mount is refused for another reason")
             }
             code => panic!("the copy exited {code}"),
+        }
+        match behind {
+            0 => {}
+            NO_LOCK => {
+                panic!("premise: the owner lock of `/state` is taken in the second namespace")
+            }
+            ONE_MOUNT => panic!(
+                "premise: behind a bind of the state directory over itself, its path leads to another mount \
+                 than the lock's descriptor stands on"
+            ),
+            SECOND_MOUNT_REFUSED => panic!(
+                "the store is refused where the state path leads to a second mount of the locked directory"
+            ),
+            code => panic!("the second copy exited {code}"),
         }
     });
 }
