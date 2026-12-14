@@ -199,8 +199,6 @@ fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_in
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
     // a copy of this stack, in a copy of the caller's memory.
-    // `CREATION` keeps `CLONE_VM` clear. The child's return path reads its
-    // own thread ID word and enters `executes`.
     let created = unsafe {
         called(
             libc::SYS_clone3,
@@ -1280,9 +1278,10 @@ pub(super) type Word = libc::c_long;
 /// that a safety invariant covers, such as a length that unsafe code
 /// trusts, the invariant holds again before any code relies on it.
 /// `number` names a call that either ends the process or returns at most
-/// once in the calling process, to its caller on the calling thread. A
-/// `clone3` that creates a process returns once more, in that process, and
-/// its caller also meets the rules [`called`] states for it. A handler,
+/// once, to its caller on the calling thread. The one exception is a
+/// `clone3` that creates a process: it returns once more, in that process,
+/// and the caller must satisfy the `clone3` requirements in [`called`]. A
+/// handler,
 /// callback or later kernel action that the call registers must be safe at
 /// each time it runs. The call's effect must leave each descriptor, mapping
 /// and thread that Rust code owns in the state its owner relies on, and
@@ -1314,10 +1313,14 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// process, on that process's one thread. Its caller must also meet these
 /// rules:
 ///
-/// - The creation keeps the `CLONE_VM` bit clear and its stack null, so
-///   the child returns on a copy of the calling thread's stack, in a copy
-///   of the caller's private memory. A shared mapping stays shared between
-///   the two processes.
+/// - The creation keeps the `CLONE_VM` and `CLONE_SETTLS` bits clear and
+///   the `clone3` stack field null, so the child returns on a copy of the
+///   calling thread's stack with that thread's thread pointer. The child
+///   inherits a copy of each private range except a range advised
+///   `MADV_DONTFORK`, which it lacks, or `MADV_WIPEONFORK`, which it reads
+///   as zeros. The caller must ensure that the child inherits, with their
+///   contents, the stack and each range its return path reads. A shared
+///   mapping stays shared between the two processes.
 /// - In each of the two processes, the contract of [`raw`] holds for the
 ///   memory the kernel writes there.
 /// - A lock in the copied private memory stays locked in the child if
@@ -1325,7 +1328,11 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 ///   can inherit a value that thread had partially updated. The caller
 ///   must keep the child's return path async-signal-safe: it reads the
 ///   calling thread's own values alone, calls async-signal-safe functions
-///   alone, and leaves the child through `execve` or `_exit`.
+///   alone, and leaves the child through `execve` or `_exit`. A signal
+///   handler that can run in the child before `execve` or `_exit` must
+///   satisfy the same restrictions. `create` meets this rule for a child
+///   whose thread ID word the kernel wrote; a child that read the word as
+///   0 would return into `create`'s caller.
 /// - Until that `execve` or `_exit`, the child's acts on a resource it
 ///   shares with the parent, such as an open file description or a shared
 ///   mapping, belong to the call's effect on the resources Rust code owns

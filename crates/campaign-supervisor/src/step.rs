@@ -113,24 +113,19 @@ pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
     measured
 }
 
-/// Callers pass the listing buffer's actual length. A test script's
-/// [`Script::overlong_listing`] puts the returned length past the range of
-/// `c_int`.
+/// Whether this thread's test script simulates an oversized buffer for
+/// each listing.
 #[inline(always)]
-pub(crate) fn listing_length(length: usize) -> usize {
+pub(crate) fn overlong_listing() -> bool {
     #[cfg(test)]
-    if SCRIPT.with(|cell| {
+    return SCRIPT.with(|cell| {
         cell.borrow()
             .as_ref()
             .is_some_and(|script| script.overlong_listing)
-    }) {
-        return OVERLONG;
-    }
-    length
+    });
+    #[cfg(not(test))]
+    false
 }
-
-#[cfg(test)]
-const OVERLONG: usize = libc::c_int::MAX as usize + 1;
 
 /// Whether this thread runs under a test script, which counts and scripts
 /// only this thread's steps. Work that could run on other threads stays on
@@ -230,9 +225,8 @@ pub(crate) struct Script {
     /// The status-change time [`changed`] returns in place of the
     /// measured one.
     pub(crate) changed: Option<(i64, i64)>,
-    /// Simulates an oversized buffer for each listing through
-    /// [`listing_length`], while the listing's actual buffer keeps its
-    /// size.
+    /// Simulates an oversized buffer for each listing, whose actual
+    /// buffer keeps its size.
     pub(crate) overlong_listing: bool,
     pub(crate) observe: Option<Box<dyn FnMut(Step)>>,
 }

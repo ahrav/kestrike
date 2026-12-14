@@ -584,14 +584,19 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 /// `buffer.len()` exceeds `c_int::MAX`, `entries` returns an error before
 /// it writes `buffer` or reads.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
-    let count = read_count(crate::step::listing_length(buffer.len()))?;
+    let length = match crate::step::overlong_listing() {
+        true => OVERLONG,
+        false => buffer.len(),
+    };
+    let count = read_count(length)?;
     // A reply that names a count and writes nothing then fails the
     // framing check on zeroed bytes.
     buffer.fill(0);
     // SAFETY: the kernel reads the descriptor, which `dir` keeps open for
     // the call, and writes at most the third word's count of bytes through
     // the second, the address of `buffer`, which is writable for that length
-    // during the call. The count is `buffer.len()`.
+    // during the call. The count is `buffer.len()`: `read_count` returns an
+    // error for `OVERLONG`, the one other length this function gives it.
     let filled = unsafe {
         raw(
             libc::SYS_getdents64,
@@ -623,6 +628,9 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     }
     Ok(filled)
 }
+
+/// A test script uses `OVERLONG` to exercise `read_count`'s error path.
+const OVERLONG: usize = libc::c_int::MAX as usize + 1;
 
 /// The count word of a `getdents64` read into `length` bytes. Linux keeps
 /// its remaining count in a signed `int`, so when `length` exceeds
@@ -2217,12 +2225,15 @@ pub(crate) mod tests {
 
     impl Drop for Held {
         fn drop(&mut self) {
-            let until = Instant::now() + self.1;
+            let begun = Instant::now();
             let mut killed = None;
             let left = loop {
                 match self.0.try_wait() {
-                    Ok(None) if Instant::now() < until => {
+                    Ok(None) => {
                         killed.get_or_insert_with(|| self.0.kill());
+                        if begun.elapsed() >= self.1 {
+                            break Ok(None);
+                        }
                         std::thread::yield_now();
                     }
                     left => break left,
@@ -2264,7 +2275,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// The filter refuses the guard's `kill` call, so the child runs past
+    /// The filter refuses each guard's `kill` call, so its child runs past
     /// the guard's bound.
     #[test]
     fn a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound() {
@@ -2274,51 +2285,63 @@ pub(crate) mod tests {
         if !enters(ID) {
             return;
         }
-        let child = quiet("/bin/sleep").arg("120").spawn().unwrap();
-        let id = child.id();
-        let pid = libc::pid_t::try_from(id).unwrap();
+        drop(Held(quiet("/bin/true").spawn().unwrap(), Duration::MAX));
+        let bounds = [Duration::ZERO, Duration::from_millis(200)];
+        let children = bounds.map(|_| quiet("/bin/sleep").arg("120").spawn().unwrap());
         answers(
             libc::SYS_kill,
             libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
         );
-        let bound = Duration::from_millis(200);
-        let held = Held(child, bound);
-        let begun = Instant::now();
-        let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(held)));
-        let waited = begun.elapsed();
-        let thread = libc::c_long::from(pid);
-        // SAFETY: `tgkill` takes a thread group, a thread and a signal by
-        // value. The child is unreaped, so `pid` names it.
-        let sent = unsafe {
-            let kill = super::Word::from(libc::SIGKILL);
-            super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
-        };
-        assert_eq!(sent, 0, "{}", io::Error::last_os_error());
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
-            let mut status = 0;
-            // SAFETY: `status` is a writable integer that outlives the call.
-            let reaped = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
-            if reaped == pid {
-                break;
+        for (child, bound) in children.into_iter().zip(bounds) {
+            let id = child.id();
+            let pid = libc::pid_t::try_from(id).unwrap();
+            let held = Held(child, bound);
+            let begun = Instant::now();
+            let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(held)));
+            let waited = begun.elapsed();
+            if let Ok(ended) = super::exited(id) {
+                if !ended {
+                    let thread = libc::c_long::from(pid);
+                    // SAFETY: `tgkill` takes a thread group, a thread and a
+                    // signal by value. `exited` just read `id` as a running
+                    // child of this process, so `pid` names it.
+                    let sent = unsafe {
+                        let kill = super::Word::from(libc::SIGKILL);
+                        super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
+                    };
+                    assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+                }
+                let begun = Instant::now();
+                loop {
+                    let mut status = 0;
+                    // SAFETY: `status` is a writable integer that outlives
+                    // the call.
+                    let reaped = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+                    if reaped == pid {
+                        break;
+                    }
+                    assert_eq!(reaped, 0, "{}", io::Error::last_os_error());
+                    assert!(
+                        begun.elapsed() < Duration::from_secs(20),
+                        "the killed child stays unreaped"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
-            assert_eq!(reaped, 0, "{}", io::Error::last_os_error());
-            assert!(Instant::now() < until, "the killed child stays unreaped");
-            std::thread::sleep(Duration::from_millis(1));
+            let report = report.expect_err("a guard dropped over a running child reports nothing");
+            let report = report
+                .downcast_ref::<String>()
+                .expect("the guard's report is a formatted message");
+            assert!(
+                report.starts_with(&format!("child {id} outlived its kill: Some(Err("))
+                    && report.contains("PermissionDenied"),
+                "{report}"
+            );
+            assert!(
+                waited >= bound && waited < Duration::from_secs(4),
+                "the guard polled for {waited:?} against a bound of {bound:?}"
+            );
         }
-        let report = report.expect_err("a guard dropped over a running child reports nothing");
-        let report = report
-            .downcast_ref::<String>()
-            .expect("the guard's report is a formatted message");
-        assert!(
-            report.starts_with(&format!("child {id} outlived its kill: Some(Err("))
-                && report.contains("PermissionDenied"),
-            "{report}"
-        );
-        assert!(
-            waited >= bound && waited < Duration::from_secs(20),
-            "the guard polled for {waited:?} against a bound of {bound:?}"
-        );
     }
 
     #[test]
