@@ -1034,7 +1034,7 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let launcher = lane.path("launcher.sh");
         let standing = format!(
             "exec > /dev/null 2>&1\nFIX=proc\necho $$ > {}\n{own}\nstop() {{ : > {}; exit {}; }}\n\
-             trap stop TERM\n: > {}\nwhile :; do sleep 0.05; : > {}; done\n",
+             trap stop TERM\n: > {}\nwhile :; do sleep 0.05; : > {} || exit; done\n",
             quoted_path(&tool),
             quoted_path(&stop_mark),
             termed.unwrap_or(143),
