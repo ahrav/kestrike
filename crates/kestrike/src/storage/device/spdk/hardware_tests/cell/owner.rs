@@ -2119,7 +2119,6 @@ pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
-/// `keep_store_with` publishes the keep marker, retires the previous store at `KEPT`, then renames the live store to `KEPT`. The marker's first line identifies the live store and its second line the previous kept store. An admission refusal from [`store_admitted`] or [`kept_admitted`], or a `true` result from [`condemned`], returns before the publication. [`identified`] compares the entry at the live name with the admitted store before the rename and the entry at `KEPT` with it after the rename; a mismatch returns a `Cut` after the marker's publication and before the directory sync that follows the rename.
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2144,7 +2143,8 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
     identified(dir, crate::soak::STORE_DIR, &live, mounted)?;
     state::aside(&store, &kept).map_err(failed)?;
     identified(dir, KEPT, &live, mounted)?;
-    state::sync_directory(dir).map_err(failed)
+    state::sync_directory(dir).map_err(failed)?;
+    identified(dir, KEPT, &live, mounted)
 }
 
 /// [`redrawn`] treats a first-draw refusal with reason [`STATE_REFUSED`] as a terminal error.
@@ -2398,8 +2398,16 @@ fn recover_store_by(
     let install = |replacement: &Store| {
         identified(dir, KEPT, replacement, mounted)?;
         state::aside(&kept, &store).map_err(failed)?;
-        let Err(cut) = identified(dir, crate::soak::STORE_DIR, replacement, mounted) else {
-            return state::sync_directory(dir).map_err(failed);
+        let installed = || identified(dir, crate::soak::STORE_DIR, replacement, mounted);
+        let cut = match installed() {
+            Ok(()) => {
+                state::sync_directory(dir).map_err(failed)?;
+                match installed() {
+                    Ok(()) => return Ok(()),
+                    Err(cut) => cut,
+                }
+            }
+            Err(cut) => cut,
         };
         // If rollback or directory sync fails, the `Cut` reports both the identification error and the recovery error.
         let back = state::aside(&store, &kept).and_then(|()| state::sync_directory(dir));

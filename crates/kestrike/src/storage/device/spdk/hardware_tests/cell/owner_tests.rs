@@ -6856,6 +6856,67 @@ fn a_recovery_beside_a_condemned_live_store_leaves_a_superseded_kept_store_to_th
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
+/// If a substitute takes the destination during the post-rename `DirectorySync`, recovery and keep return a `Cut` naming that destination. The keep marker still identifies the admitted store at `moved-store`. Only recovery beside a live store leaves the replaced store at `soak-store.removed` with its record in `RETIRING`. A subsequent recovery refuses the substitute at `soak-store.kept` and preserves the directory state.
+#[test]
+fn a_directory_that_takes_the_destination_at_the_sync_behind_a_rename_is_refused_behind_that_sync()
+{
+    let (live, kept, staged) = (crate::soak::STORE_DIR, owner::KEPT, "soak-store.removed");
+    let rows = [
+        ("a recovery beside a live store", 10, 13),
+        ("a recovery beside no live store", 1, 4),
+        ("a keep", 8, 9),
+    ];
+    for (case, place, steps) in rows {
+        let recovery = case != "a keep";
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (from, to) = if recovery { (kept, live) } else { (live, kept) };
+        match recovery {
+            true => kept_at(dir, b"the admitted store"),
+            false => store_at(&dir.join(live), b"the admitted store"),
+        }
+        if case == "a recovery beside a live store" {
+            store_at(&dir.join(live), b"the replaced store");
+        }
+        store_at(&dir.join("other-store"), b"another directory");
+        let admitted = held_at(dir, from);
+        let replaced = held_at(dir, live).filter(|_| recovery);
+        let substitute = held_at(dir, "other-store");
+        let observe = substituted(dir, to, place);
+        let call = || match recovery {
+            true => owner::recover_store(dir),
+            false => owner::keep_store(dir),
+        };
+        let (done, reached) = scripted(Vec::new(), observe, call);
+        let swapped = reached.get(place).map(|(step, _)| *step);
+        let sync = Some(RecordStep::DirectorySync);
+        assert_eq!(swapped, sync, "premise: the swap's step: {case}");
+        let refused = format!("{to} is another directory than the admitted store");
+        assert_eq!(done, Err(Cut::new(refused)), "{case}");
+        assert_eq!(reached.len(), steps, "{case}");
+        let mut left = vec!["moved-store", owner::KEEPING, kept];
+        if replaced.is_some() {
+            left.extend([staged, RETIRING]);
+        }
+        left.sort_unstable();
+        assert_eq!(named(dir), left, "{case}");
+        assert_eq!(held_at(dir, kept), substitute, "{case}");
+        assert_eq!(held_at(dir, "moved-store"), admitted, "{case}");
+        let line = admitted.map(|(_, line)| line);
+        assert_eq!(keep_marker(dir), line, "{case}");
+        if let Some(replaced) = replaced {
+            assert_eq!(held_at(dir, staged), Some(replaced.clone()), "{case}");
+            let retiring = state::read(dir, RETIRING).unwrap();
+            assert_eq!(retiring, Some(replaced.1), "{case}");
+        }
+        let before = standing(dir);
+        let again = owner::recover_store(dir);
+        let other = format!("{KEPT_REFUSED}: the keep marker names another directory");
+        assert_eq!(again, Err(Cut::new(other)), "{case}");
+        assert_eq!(standing(dir), before, "{case}");
+    }
+}
+
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
 #[test]
 fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one_owner_poll() {
