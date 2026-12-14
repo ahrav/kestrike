@@ -675,7 +675,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
-const REPLACEMENTS: [(&str, &str, &str); 46] = [
+const REPLACEMENTS: [(&str, &str, &str); 47] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
