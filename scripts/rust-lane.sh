@@ -5,6 +5,9 @@ if shopt -qo posix; then
   printf 'rust-lane.sh: POSIX mode stays on behind `set +o posix`; a timed read of the lane can lose its timeout there\n' >&2
   exit 2
 fi
+# With job control on, Bash's `wait` for a child returns when the child stops. The lane turns job
+# control off, so each `wait` for the tool returns at the tool's exit.
+set +m
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"

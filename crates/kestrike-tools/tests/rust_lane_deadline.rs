@@ -9,6 +9,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsRawFd;
@@ -23,6 +24,7 @@ use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
+use crate::process_support::{Pinned, Stat};
 use crate::restart::{executable, waitable};
 use crate::rust_lane::{Lane, scanned};
 
@@ -207,6 +209,81 @@ fn watched(
 fn settled<T>(sample: Option<T>, elapsed: Duration, limit: Duration, reason: &str) -> Option<T> {
     assert!(elapsed < limit, "{reason}: the wait passed {limit:?}");
     sample
+}
+
+/// `SETTLE` gives the shell time to exit after [`continued`] first observes the stand-in stopped.
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// `continued` pins the stand-in by the ID in `tool` through a pidfd, then sends the shell `TERM`
+/// once `ready` exists. At a poll that reads the stand-in stopped and the shell unreaped, with
+/// [`SETTLE`] passed since the first poll that read the stand-in stopped, `continued` sends the
+/// stand-in `CONT` through the pidfd. It returns once the shell has exited and both stream readers
+/// have finished.
+///
+/// # Panics
+///
+/// `continued` panics if shell startup or polling fails, if a poll reports shell exit before its
+/// `TERM`, if a poll reads [`PAUSED`] as elapsed, if the stand-in cannot be pinned or its record
+/// read, and if the pidfd's `CONT` reaches no process or fails.
+fn continued(lane: &Lane, mut command: Command, ready: &Path, reason: &str) -> Run {
+    let begun = Instant::now();
+    let mut shell = started(command.stdout(Stdio::piped()).stderr(Stdio::piped()));
+    let child = &mut shell.0;
+    let stdout = drained(child.stdout.take());
+    let stderr = drained(child.stderr.take());
+    let mut tool: Option<(libc::pid_t, Pinned)> = None;
+    let mut halted: Option<Instant> = None;
+    let mut resumed = false;
+    loop {
+        let status = child.try_wait().expect("the shell is waited for");
+        match (&tool, status) {
+            (None, Some(status)) => {
+                panic!("{reason}: the shell ended at {status} ahead of its stop")
+            }
+            (None, None) => {
+                let seen = settled(
+                    present(ready).then_some(()),
+                    begun.elapsed(),
+                    PAUSED,
+                    reason,
+                );
+                if seen.is_some() {
+                    let id: libc::pid_t =
+                        lane.read("tool").trim().parse().expect("the tool's number");
+                    let marker = OsStr::new(lane.marker());
+                    let pinned = Pinned::carrying(id, "RUNNER_TRACKING_ID", marker)
+                        .unwrap_or_else(|error| panic!("{reason}: the tool is pinned: {error}"));
+                    signal(child.id(), libc::SIGTERM);
+                    tool = Some((id, pinned));
+                }
+            }
+            (Some((id, pinned)), None) if !resumed => {
+                let record = Stat::read(*id).unwrap_or_else(|error| panic!("{reason}: {error}"));
+                let stands = !pinned.ended() && record.is_some_and(|record| record.state == b'T');
+                if stands && halted.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
+                    let sent = pinned.signal(libc::SIGCONT);
+                    assert!(
+                        matches!(sent, Ok(true)),
+                        "{reason}: the tool took CONT: {sent:?}"
+                    );
+                    resumed = true;
+                }
+            }
+            _ => {}
+        }
+        let read = [&stdout, &stderr]
+            .iter()
+            .all(|reader| reader.as_ref().is_none_or(JoinHandle::is_finished));
+        let complete = status.filter(|_| read);
+        if let Some(status) = settled(complete, begun.elapsed(), PAUSED, reason) {
+            return Run {
+                code: status.code(),
+                stdout: joined(stdout),
+                stderr: joined(stderr),
+            };
+        }
+        thread::sleep(LOOK);
+    }
 }
 
 /// `HeldChild` owns cleanup of a child started by a test case. Its drop sends `SIGKILL` after a
@@ -913,30 +990,51 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 
 #[test]
 fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_record() {
-    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
-    for (tool, ended) in [(125, 125), (143, 143), (124, 143), (1, 143)] {
+    let script = lane_script();
+    let (head, _) = script
+        .split_once("\nset -Eeuo pipefail\n")
+        .expect("the lane script sets its options");
+    let bodies = cut(&script, &["on_signal", "deadline"]);
+    let rows = [
+        ("a tool that exits 125", "exit 125", 125, false),
+        ("a tool that exits 143", "exit 143", 143, false),
+        ("a tool that exits 124", "exit 124", 143, false),
+        ("a tool that exits 1", "exit 1", 143, false),
+        (
+            "a tool that stops at TERM under job control and exits 125 once continued",
+            "kill -STOP $$; exit 125",
+            125,
+            true,
+        ),
+    ];
+    for (name, stop, ended, monitor) in rows {
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
+        let ready = lane.path("ready");
         let standing = format!(
-            "trap 'exit {tool}' TERM\n: > {}\nwhile :; do sleep 0.05; done\n",
-            quoted_path(&lane.path("ready"))
+            "exec > /dev/null 2>&1\necho $$ > {}\ntrap '{stop}' TERM\n: > {}\n\
+             while :; do sleep 0.05; done\n",
+            quoted_path(&lane.path("tool")),
+            quoted_path(&ready)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
-            "set -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
+            "{head}\nset -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
              trap on_signal TERM INT\ndeadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher)
         );
-        let ran = stopped(bash(&lane, &text), &lane.path("ready"), "the stopped lane");
-        assert_eq!(
-            (ran.code, ran.stderr.as_str()),
-            (Some(ended), ""),
-            "a tool that exits {tool}"
-        );
-        assert_eq!(lane.read("exit.txt"), "143\n", "a tool that exits {tool}");
+        let mut shell = bash(&lane, &text);
+        let ran = if monitor {
+            shell.env("SHELLOPTS", "monitor");
+            continued(&lane, shell, &ready, name)
+        } else {
+            stopped(shell, &ready, name)
+        };
+        assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
+        assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
         await_untracked(&lane, 0);
-        assert_eq!(tracked(&lane), Vec::new(), "a tool that exits {tool}");
+        assert_eq!(tracked(&lane), Vec::new(), "{name}");
     }
 }
 
