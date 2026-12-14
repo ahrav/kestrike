@@ -16,7 +16,7 @@ use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
-use super::record::{Provenance, Released, UNGENERATED, Unjudged, ended, identity, membered};
+use super::record::{Provenance, Released, Unjudged, ended, identity, membered};
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
@@ -620,12 +620,12 @@ pub(crate) fn provenance() -> Provenance {
         shape: None,
         cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
         install_run: 1 << 20,
-        generator: measured(),
+        generator: stated_generator(),
         hugepages: None,
     }
 }
 
-pub(crate) fn measured() -> serde_json::Value {
+fn stated_generator() -> serde_json::Value {
     let (compared_bytes, pattern_us, span_us) = (4160, 100_000, 1_000_000);
     let share = share_ppm(compared_bytes, pattern_us, span_us).unwrap();
     serde_json::json!({
@@ -830,7 +830,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// A whole run with `generator: null` skips the judge, records zero measures and exits 1 with the cut `generator`, where the same run with a stated generator exits 0. An earlier cut or a refusal takes precedence over `generator`. The record keeps `teardown`, `limit` and `unstopped` beside the cut `generator`. An open phase leaves `cut` null.
+/// After five uncut phases, `generator: null` sets `cut` to `generator`, skips the judge, records zero measures and yields exit 1, so a record of exit 0 holds a generator object. With a generator object, exit 0 requires the judge to exit 0. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the `generator` cut. An earlier cut, a drained hit or a run refusal takes precedence; an open phase leaves `cut` null. In those four cases, changing `generator` changes only that field.
 #[test]
 fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
     let scratch = Scratch::new();
@@ -842,20 +842,20 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 1));
     assert!(end.record["cut"].is_null());
-    assert_eq!(end.record["generator"], measured());
+    assert_eq!(end.record["generator"], stated_generator());
 
     let unmeasured = Provenance {
         generator: serde_json::Value::Null,
         ..provenance()
     };
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
-    let ends = |provenance: Provenance, ran: Result<&Ran, String>| {
-        ended((&inputs, "made"), ran, released(), unstarted, provenance)
+    let ends = |provenance: Provenance, ran: Result<&Ran, String>, released: Released| {
+        ended((&inputs, "made"), ran, released, unstarted, provenance)
     };
-    let end = ends(unmeasured.clone(), Ok(&ran));
+    let end = ends(unmeasured.clone(), Ok(&ran), released());
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     let record = &end.record;
-    assert_eq!(record["cut"], UNGENERATED);
+    assert_eq!(record["cut"], "generator");
     assert_eq!(
         (&record["exit"], &record["measures"], &record["kernel_read"]),
         (&1.into(), &0.into(), &"ok".into())
@@ -872,61 +872,61 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     for key in unset {
         assert!(record[key].is_null(), "{key}: {}", record[key]);
     }
-
-    let torn = Some("the environment stands".to_owned());
-    let stops = [
-        (
-            "teardown",
-            Provenance {
-                teardown: torn,
-                ..unmeasured.clone()
-            },
-        ),
-        (
-            "limit",
-            Provenance {
-                limit_reached: true,
-                ..unmeasured.clone()
-            },
-        ),
-        (
-            "unstopped",
-            Provenance {
-                unstopped: true,
-                ..unmeasured.clone()
-            },
-        ),
+    let usage = USAGE.replace('\n', " ");
+    let sentences = [
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null.",
+        "a phase was cut, generator is null behind five uncut phases (the cut generator),",
+        "Exit 0: every phase ran, generator is an object and the judge exited 0.",
     ];
-    for (key, provenance) in stops {
-        let stated = Provenance {
-            generator: measured(),
-            ..provenance.clone()
-        };
-        let base = ends(stated, Ok(&ran));
-        assert_eq!(
-            (base.exit, &base.record["cut"]),
-            (1, &serde_json::Value::Null),
-            "{key}"
-        );
-        assert!(base.record[key].is_string(), "{key}");
-        let end = ends(provenance, Ok(&ran));
-        assert_eq!((end.exit, end.measures.len()), (1, 0), "{key}");
-        assert_eq!(end.record["cut"], UNGENERATED, "{key}");
-        assert_eq!(end.record[key], base.record[key], "{key}");
+    for sentence in sentences {
+        assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
     }
 
-    ran.cut = Some(Cut::new("refill-cap"));
-    let end = ends(unmeasured.clone(), Ok(&ran));
-    assert_eq!((end.exit, &end.record["cut"]), (1, &"refill-cap".into()));
-    let end = ends(unmeasured.clone(), Err("tape: refused".to_owned()));
-    assert_eq!((end.exit, &end.record["cut"]), (1, &"tape: refused".into()));
+    let refused: Released = Err("release: refused".to_owned());
+    let end = ends(unmeasured.clone(), Ok(&ran), refused);
+    let (cut, release) = (&end.record["cut"], &end.record["release"]);
+    assert_eq!(
+        (end.exit, cut, release),
+        (1, &"generator".into(), &"release: refused".into())
+    );
+    type Stop = fn(&mut Provenance);
+    let stops: [(&str, Stop); 3] = [
+        ("teardown", |run| {
+            run.teardown = Some("the environment stands".to_owned())
+        }),
+        ("limit", |run| run.limit_reached = true),
+        ("unstopped", |run| run.unstopped = true),
+    ];
+    for (key, stop) in stops {
+        let mut stopped = unmeasured.clone();
+        stop(&mut stopped);
+        let end = ends(stopped, Ok(&ran), released());
+        assert_eq!((end.exit, end.measures.len()), (1, 0), "{key}");
+        assert_eq!(end.record["cut"], "generator", "{key}");
+        assert!(end.record[key].is_string(), "{key}");
+    }
 
+    let unchanged = |ran: Result<&Ran, String>| {
+        let stated = ends(provenance(), ran.clone(), released()).record;
+        let mut null = ends(unmeasured.clone(), ran, released()).record;
+        assert!(null["generator"].is_null());
+        null["generator"] = stated["generator"].clone();
+        assert_eq!(null, stated);
+        stated["cut"].clone()
+    };
+    ran.cut = Some(Cut::new("refill-cap"));
+    assert_eq!(unchanged(Ok(&ran)), "refill-cap");
+    assert_eq!(unchanged(Err("tape: refused".to_owned())), "tape: refused");
     ran.cut = None;
+    let drained = ran.drained.clone();
+    let hit = super::ops::Drained { hit: 1, other: 0 };
+    ran.drained = vec![("saturation", hit)];
+    let reported = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!(unchanged(Ok(&ran)), reported);
+    ran.drained = drained;
     ran.samples.begin("load", 1, None).unwrap();
     assert!(!ran.samples.whole());
-    let end = ends(unmeasured, Ok(&ran));
-    assert_eq!((end.exit, end.measures.len()), (1, 0));
-    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
+    assert!(unchanged(Ok(&ran)).is_null());
 }
 
 /// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
@@ -994,7 +994,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     assert_eq!(end.record["kernel_read"], "Uncategorized");
     let null = Some(&serde_json::Value::Null);
     let shares = (end.record.get("generator"), end.record.get("hugepages"));
-    assert_eq!(shares, (Some(&measured()), null));
+    assert_eq!(shares, (Some(&stated_generator()), null));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&0.into(), &1.into())
@@ -2994,7 +2994,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
     let workload = digest();
-    let generator = measured();
+    let generator = stated_generator();
     let ahead = format!(
         r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
