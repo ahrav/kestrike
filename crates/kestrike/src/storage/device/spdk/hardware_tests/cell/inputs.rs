@@ -262,16 +262,22 @@ other; a phase with none reads 0 for both. A phase that ran to its end with such
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside
-the limit and printed output the command takes, where none of the ends of exit 1 below stands.
+the limit with standard output the command takes, where none of the ends of exit 1 below stands. A judge that
+exits 0 with empty standard output ends the command with exit 0, no MEASURE line and a RECORD whose measures
+is 0 and whose verdict is none.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut, generator is null behind five uncut phases (the cut generator),
 an open or the release was refused, a step of the teardown failed or left a driver or the environment standing,
-the limit passed, the samples file was not published, the state directory's path did not name the locked
-directory at the judge or the tools binary's recheck behind it failed, the judge did not start, exited otherwise,
-or printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did
-not sync; no MEASURE line. Exit 1 also where a line of
+the limit passed at a reading of the command's clock, the last of which closes the judging step, the samples
+file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's
+head form the state directory's path did not name the locked directory at the judge (the start commit's build
+makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed,
+it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it
+refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last
+reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that
+run ends with exit 0 where no other end of exit 1 stands. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
 Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
