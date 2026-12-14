@@ -3,16 +3,16 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. |
 | Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs). The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log) and of the gate's host moves (`Gate::host_moves`), which the lost-reply rule, step 3 and step 7 need: `TBD - BLOCKS EXECUTION` (O-12). The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on retained shard format 4 needs, and its access: `TBD - BLOCKS EXECUTION`. The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. |
-| Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume and an abandon. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
-| Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume and an abandon. |
+| Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume, an abandon and the record of a shard's removal. |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); IRREVERSIBLE, TWO-PERSON-REQUIRED (step 8, the record of a shard's removal); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
+| Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume, an abandon and the record of a shard's removal. |
 | Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves, and each owner the wave restarted runs the target's executable at its new tenure: the read of that executable is `TBD - BLOCKS EXECUTION` (a host's report carries the digest of the process that seals it). A host of the color that owns no shard is outside the wave: read its digest apart. Where such a host stays on its build past step 3's timeout, the ending is confirmed only with step 3's record of the host, the digest it last reported or that none could be read, the withheld move and the escalation: the rollout is partial, and `Done` does not show the host on the target. Where a refused `HostMove` keeps such a host on its build past step 3's bound for a refused move, or at a refusal that stands for the gate's life, the ending is confirmed only with step 3's record of the host, the refusal's reason, the withheld move and the escalation: the rollout is partial. Where a later color stays unsent past step 3's bound, the ending is confirmed only with step 3's record of that color, the host, the shard and the unanswered escalation: the rollout is partial, and the hosts of that color stay on their builds. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. For the step 1 ending before any send: its evidence shows why the release's format comparison record, or a planned rollback's where the rollout plan names one, did not pass the check, that one of its two lists could not be read, or that a build of the first list declares writes of volume format 4 while volume format 4 lies outside the volume read range the target's set declares, or that a build of the first list declares writes of shard record format 4 while shard record format 4 lies outside the shard record read range the target's set declares, or that a shard record read in step 1 is stored in a format that lies outside that range, or that a build of the second list declares writes of recovery block version `0x8005` while `0x8005` lies outside the recovery block read range the target's set declares, or that a retained shard record is stored in format 4 while shard format 4 lies outside the shard record read range the target's set declares, or that a shard record's format could not be read, and no `Start` of the release was sent, so `gate.state` reads as it did before the step: `Idle` where no wave was installed. The current artifact stays in place. For a pending send stopped by step 2 or on its return to step 1: step 2's evidence shows which check stopped the send, that send was not made, and where a wave of the release was installed that evidence names its stop by RB-emergency-stop with each host that wave had restarted. For a wave stopped by step 3 ahead of a host's move outside the gate: step 3's evidence shows which check stopped it and that the host was not moved, and names the stop by RB-emergency-stop with each host that wave had restarted. A `Done` ending is confirmed for a color in which a host gained a shard behind `Done` only with step 3's record of that host, the shard and the escalation, and with the shard's owner and its build as read at this check: where the owner read at this check runs the target, by a settled handoff of step 3 or otherwise, record it so; where it runs another build or its build cannot be read, record that, and `Done` does not show the owner on the target. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
@@ -75,6 +75,29 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   (`Gate::color_done`). A host of the color that owns no shard takes no action and reads done at once, so `Done`
   says nothing of its build: its move to the target digest is the controller's own act outside the gate
   (`TBD - BLOCKS EXECUTION`: O-12 leaves the controller's contract to the owner).
+- COMPLETE: a color reads done only over every shard its wave started with. The gate keeps, for each shard, the
+  owner its record named at the shard's last listing. When the directory omits a shard whose kept owner is a
+  host of a color the release has yet to finish, the gate records the shard under that color for the rest of
+  the release (`Gate::note_omitted`); a kept owner whose host the view no longer lists records the shard under
+  every color. At a wave's install the gate holds the owners of the shards its last tick listed, so a shard the
+  directory omitted before that tick, or while no gate ran, is unknown to the wave. While a recorded shard
+  stays omitted its color does not read `Done`, and a `Start` of a later color reads `order`: once every listed
+  shard of the color holds full evidence and no action of the release is unreleased, the gate reads `Held` with
+  `inventory` (`Gate::advance`), with no candidate refused. The gate keeps the recorded shard's owner through
+  the omission, so the tick that lists the shard again compares its owner with the kept one and halts
+  `takeover` on a change that no transfer of the gate explains (`Gate::halt_input`); under the kept owner the
+  wave restarts the shard before its color reads `Done`. The record of a shard ends in two ways: the directory
+  lists the shard again, or the gate accepts the operator's record of the shard's removal from the zone,
+  `Command::Removed { shard }` (step 8). The gate refuses that command `unknown` while the directory lists the
+  shard, `stale` while a host of the zone has no fresh report, and `inventory` while a fresh report lists a
+  volume of the shard whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
+  included; for a shard it holds no record of, as for a copy of an accepted record, it answers `Accepted` and
+  changes nothing (`Gate::removed`). An accepted record ends the gate's keeping of the shard's owner on that
+  tick, so a directory that lists the shard again gives the gate a first reading of it. Elapsed time ends no
+  record. The gate records at most 4,096 omitted shards a release (`MAX_SLOTS`); a further omitted shard holds
+  every unfinished color of that release `inventory` until a `Start` or `Rollback` of another release id. An
+  install of another release id starts the record again from the kept owners, which still hold each recorded
+  shard.
 - The gate records a host's move outside the gate from an accepted `Command::HostMove` to the
   `Command::HostMoved` of the same move identity (OUTSIDE in `failover/rollout/gate.rs`). The controller mints
   one identity for each move, above each earlier identity of the same host, and names it in both commands: a
@@ -698,6 +721,23 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   stands until one of the two is released, and the gate's own retries release neither. Which action holds the
   host, and so which of the two cases stands, reads from the gate's action list (its readback:
   `TBD - BLOCKS EXECUTION`). Step 7 holds no proof for an abandon of either: escalate.
+  `inventory` with no refused candidate: every listed shard of the wave's color holds full evidence, no action
+  of the release is unreleased, and the directory omits a shard the gate recorded under that color (COMPLETE,
+  What the code does), so the color does not read `Done`. The reports can hold no entry of that shard, so the
+  read above can find nothing: compare the shard list that step 2 recorded ahead of the wave's `Start` with
+  the current directory's shard list, and take each shard the first holds and the second lacks. The readback of
+  the shards the gate recorded is `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). Escalate
+  at once with each such shard and both shard lists with their `directory_version`s, which this step keeps as
+  evidence: this hold clears by no act of the gate, and no bound of time counts an omission as a removal. The
+  way on is `{escalation_owner}`'s answer, one of two. Where the zone still holds the shard: the directory
+  change that lists it again, by the route above and under the hold stated below. The tick that lists the shard
+  again compares its owner with the one the gate kept and halts `takeover` on a change
+  ([step 5](#step-5-a-halted-wave)); under the kept owner the wave restarts the shard before its color reads
+  `Done`. Where the shard is removed from the zone for good: the record of its removal,
+  [step 8](#step-8-record-a-shards-removal-from-the-zone). Past 4,096 omitted shards in one release the gate
+  records no further shard and holds every unfinished color `inventory`, whatever is listed again or recorded
+  removed: the way on is a `Start` or `Rollback` of another release id behind
+  [RB-emergency-stop](RB-emergency-stop.md).
   The route that lists an omitted shard again keeps [RB-emergency-stop](RB-emergency-stop.md) step 4's hold
   through the change and the `Start`: the zone's dispatch stays stopped, and the directory is not changed,
   until each action abandoned in the zone holds one of that step's three proofs and each abandoned transfer's
@@ -947,6 +987,43 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   proof 4: the report entry (`entries.exit.operation` and `entries.exit.status`). For a transfer under proof 1: the
   report entry, or the shard record with its item's `ver`, its decoded `(g, owner, E)` and standby and the read's
   time, that shows its former owner's transfer write committed, refused or fenced.
+
+### Step 8: Record a shard's removal from the zone
+
+- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
+- **Precondition:** step 4 read `Held` with `inventory` with no refused candidate, for a shard the directory
+  omits, and `{escalation_owner}` answered the escalation: the shard is removed from the zone for good, and the
+  directory change that removed it is meant and final. A shard the zone still holds is listed again by step 4's
+  route and is never recorded removed.
+- **Target proof:** the shard, by its number in the shard list that step 2 recorded ahead of the wave's `Start`
+  and its absence from the current directory's shard list, with the current `directory_version`; a fresh report
+  of every host of the zone ([reading a host report](README.md#reading-a-host-report)); and in those reports no
+  entry whose `entries.shard` is the shard and whose `entries.volume_state` reads neither `retired` nor
+  `deleted`, an unread state included. `{approver}`, not the requester, checks the shard's number against
+  `{escalation_owner}`'s answer.
+- **Action:** send `Command::Removed { shard }` for that shard through `ZoneLoop::command`:
+  `TBD - BLOCKS EXECUTION` (the controller's command path, Required access). One command names one shard.
+- **Expected invariant:** the decision reads `Accepted`, and the gate holds the wave's color for that shard no
+  longer (`Gate::removed` in `failover/rollout/gate.rs`): where no other recorded shard and nothing else holds
+  the color, `gate.state` reads `Done` on that tick. The gate keeps the shard's owner no longer. Nothing takes
+  an accepted record back, and a color that read `Done` stays done.
+- **Timeout:** one tick for the decision.
+- **Deviation:** `Refused` with `unknown`: the directory lists the shard. Record no removal and return to step
+  4: the wave restarts the listed shard. `stale`: a host of the zone has no fresh report; send again only once
+  every host's report is fresh and the target proof is read again. `inventory`: a fresh report lists a volume
+  of the shard that reads neither `retired` nor `deleted`, so the shard is not removed: escalate to
+  `{escalation_owner}` with the entry. The hold stands through each refusal. `Accepted` while the hold stands:
+  another recorded shard holds the color, or the release met more than 4,096 omitted shards (What the code
+  does); return to step 4.
+- **Retry or reconcile:** the command is idempotent by shard: a copy of an accepted record reads `Accepted` and
+  changes nothing. After a lost reply, read the target proof again and send again.
+- **Rollback or roll-forward:** none. A directory that lists the shard again later gives the gate a first
+  reading of it: the wave restarts the shard where its color has not read `Done`, and the gate compares no
+  earlier owner for it. Where its color has read `Done`, record the shard and its owner's build and escalate,
+  as step 3 states for a host that gained a shard behind `Done`.
+- **Evidence:** the shard, the two shard lists with their `directory_version`s, `{escalation_owner}`'s answer,
+  each report read with its `writer.boot` and sequence, the command and its decision, the requester and the
+  approver.
 
 ## Rehearsal (game day GD-12)
 
