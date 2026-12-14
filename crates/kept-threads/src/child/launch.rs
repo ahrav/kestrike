@@ -801,9 +801,7 @@ impl Launched {
     /// the lesser of [`PACE`] and the time left. When `try_wait` returns
     /// `Ok(None)` and the deadline has arrived, `ended_by` calls
     /// [`Self::killed`] with `awaited` set; when a sleep between two waits
-    /// fails, it calls [`Self::killed`] with `awaited` clear. `ended_by`
-    /// calls [`Self::kept`] if `try_wait` or [`polled`]
-    /// returns an error.
+    /// fails, it calls [`Self::killed`] with `awaited` clear.
     fn ended_by(mut self, until: Instant) {
         let mut reported = false;
         loop {

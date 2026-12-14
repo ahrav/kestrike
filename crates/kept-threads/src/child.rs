@@ -120,9 +120,10 @@ const PIECE: usize = 8 * 1024;
 /// the readers of a child dropped before its end.
 static READERS: Kept<()> = Kept::new();
 
-/// [`ExactChild::finish`], the drop of an unsettled [`ExactChild`] and a
-/// launch's kill wait up to [`GRACE`] for the child to exit after a
-/// `SIGKILL` attempt, whether the kernel accepted or refused it.
+/// [`ExactChild::finish`] and the drop of an unsettled [`ExactChild`] wait
+/// up to [`GRACE`] for the child to exit after a `SIGKILL` attempt,
+/// whether the kernel accepted or refused it. A launch's kill waits up to
+/// [`GRACE`] only after a `SIGKILL` the kernel accepted.
 /// [`ExactChild::kill`] uses a blocking `waitid`, which returns once the
 /// child's exit record exists.
 pub const GRACE: Duration = Duration::from_secs(5);
