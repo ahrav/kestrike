@@ -2364,9 +2364,14 @@ measures. Each start is the command of [the tool lane-supervise](#the-tool-lane-
 and the bound `TOOL_SECONDS`, a positive integer, 1800 by default:
 `"$bash" scripts/tool.sh lane-supervise --drain "$tool_seconds" "$bash" scripts/tool.sh reach-measure ...`,
 with both launchers by the checkout's path. One Bash runs the supervisor's launcher and is the
-supervisor's command: `bash`, the first `bash` that Bash's own search of `PATH` finds (`type -P bash`),
-by its absolute pathname. The script ends with 2 and `measure.sh: the search path holds no bash` where
-that search finds none. The script reads no `$BASH`: Bash derives that value from its argument zero,
+supervisor's command: `bash`, the first `bash` that Bash's own search of `PATH` finds, by its
+absolute pathname. The search is `builtin type -P bash` in a subshell with hashing off
+(`builtin set +h`), so a location Bash remembers for `bash` and a function named `type` or `set`
+change nothing. The script ends with 2 and `measure.sh: the search path holds no bash` where that
+search finds none or its answer is no executable regular file. A relative answer is joined to the
+working directory, which the script reads whole with `pwd -P`, a line feed at the end of its name
+included, and the script ends with 2 and `measure.sh: the working directory cannot be read` where
+`pwd` fails. The script reads no `$BASH`: Bash derives that value from its argument zero,
 which can name a program that is no Bash. The supervisor searches no `PATH` for a command named with a `/`, so a search
 path with an entry of `PATH_MAX` bytes or more ahead of its last starts both words, where the
 supervisor's search for a bare name refuses such a path with 126. The script turns job control off at
@@ -2388,12 +2393,19 @@ signal to the group, and behind the start's own end or its bound for a signal to
 which reaches no supervisor. A signal that Bash reads ahead of a start's line ends the script with
 its code and starts no supervisor. One limit stands: a signal that arrives behind Bash's last look for
 a pending trap and ahead of the supervisor's start reaches no supervisor, so that start runs to its
-own end or its bound and the script then ends with the signal's code. Over a start each of the three traps reads the supervisor's status, which
+own end or its bound and the script then ends with the signal's code. A second limit is Bash's own:
+while Bash 5.2 waits for a foreground command or for a command substitution it keeps a SIGINT in a
+flag of that wait, and a SIGINT that arrives behind its last read of the flag queues no trap, so the
+script goes on as if that signal had not come. The capture of `mktemp`'s answer is such a wait under
+the traps of the first start; the script builds the argument of `batches` ahead of its traps, with
+no command substitution. Over a start each of the three traps reads the supervisor's status, which
 `$?` holds in a trap that Bash runs behind its foreground command: where the supervisor returns 125
 beside such a signal, its code for a stop that did not complete, the script ends with 125. Each exit
-trap of the script sets `HUP`, `INT` and `TERM` to ignored as its first command, so a signal that
-arrives behind that command leaves the status the script was ending with, the supervisor's 125
-among them. One limit stands: a signal that Bash reads behind the script's decision to exit and ahead
+trap of the script sets `:`, a handler that does nothing, for `HUP`, `INT` and `TERM` as its first
+command, so a signal that arrives behind that command leaves the status the script was ending with,
+the supervisor's 125 among them. The exit trap's `rm` starts with the three signals at their default
+action, unless the script inherited them as ignored, so a signal to the script's group ends a removal
+that blocks. One limit stands: a signal that Bash reads behind the script's decision to exit and ahead
 of that command runs its trap inside the exit trap, where `$?` holds the status the script was ending
 with. The script then ends at once, with 125 where it was ending with the supervisor's 125 and with
 the signal's code elsewhere, and the answer's directory stays. The answer of
