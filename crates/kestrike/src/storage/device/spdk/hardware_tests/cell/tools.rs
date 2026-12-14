@@ -151,9 +151,7 @@ pub(crate) fn imaged(
     if image.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
         return Err(Unpinned::File);
     }
-    let sha256 = (image.seek(SeekFrom::Start(0)))
-        .and_then(|_| sha256_through(&image))
-        .map_err(step("read"))?;
+    let sha256 = sha256_at(&image, meta.len()).map_err(step("read"))?;
     Ok((image, sha256))
 }
 
@@ -221,21 +219,20 @@ impl Pinned {
         Self::written(memory_file(anonymous)?, bytes)
     }
 
-    /// `copy` must admit seals. `written` writes `bytes` at its current offset, and the check of [`Pinned::sealed_as`] covers the whole file.
+    /// `copy` must admit seals. `written` writes at `copy`'s current offset, or at its end in append mode. Appending to a nonempty `copy` makes its length exceed `bytes.len()`, so [`Pinned::sealed_as`] returns `InvalidData`.
     pub(crate) fn written(mut copy: File, bytes: &[u8]) -> io::Result<Self> {
         copy.write_all(bytes)?;
         Self::sealed_as(copy, bytes)
     }
 
-    /// `sealed_as` seals `copy` and returns `InvalidData` on a length mismatch with `bytes` before it reads the copy's contents. For equal lengths, it hashes the whole copy through the sealed descriptor and returns `InvalidData` on a SHA-256 mismatch. On success, `Pinned` keeps the sealed copy and its checked digest.
-    pub(crate) fn sealed_as(mut copy: File, bytes: &[u8]) -> io::Result<Self> {
+    /// `sealed_as` seals `copy` and returns `InvalidData` before reading its contents if its length differs from `bytes.len()`. For equal lengths, it hashes the sealed copy at explicit offsets from 0 to its checked length, whatever offset another handle of the open file sets. A SHA-256 mismatch returns `InvalidData`; on success, `Pinned` keeps the sealed copy and its checked digest.
+    pub(crate) fn sealed_as(copy: File, bytes: &[u8]) -> io::Result<Self> {
         sealed(&copy)?;
-        if u64::try_from(bytes.len()).ok() != Some(copy.metadata()?.len()) {
+        let length = copy.metadata()?.len();
+        if u64::try_from(bytes.len()).ok() != Some(length) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let sha256 = copy
-            .seek(SeekFrom::Start(0))
-            .and_then(|_| sha256_through(&copy))?;
+        let sha256 = sha256_at(&copy, length)?;
         if sha256 != sha256_of(bytes) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -302,6 +299,22 @@ pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
         Hashed::Whole(digest) => Ok(digest),
         Hashed::Longer | Hashed::Late => Err(io::ErrorKind::FileTooLarge.into()),
     }
+}
+
+/// `sha256_at` hashes the first `length` bytes of `file` at explicit offsets starting at 0 and keeps the file offset that its handles share. A premature end of the file returns `UnexpectedEof`. When `length` is 0, `sha256_at` probes a read at offset 0: a read error propagates, and a successful probe yields the empty input's digest.
+fn sha256_at(file: &File, length: u64) -> io::Result<String> {
+    let (mut hasher, mut block, mut at) = (Sha256::new(), vec![0; BLOCK], 0);
+    if length == 0 {
+        file.read_at(&mut block[..1], 0)?;
+    }
+    while at < length {
+        let most = usize::try_from(length - at).map_or(BLOCK, |left| left.min(BLOCK));
+        let read = &mut block[..most];
+        file.read_exact_at(read, at)?;
+        hasher.update(&*read);
+        at += most as u64;
+    }
+    Ok(hex(&hasher.finalize()))
 }
 
 pub(crate) fn built() -> io::Result<String> {

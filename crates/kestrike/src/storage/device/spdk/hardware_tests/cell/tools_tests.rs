@@ -2787,7 +2787,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
     );
 }
 
-/// `offset` shares the file offset of `longer`, so `left == 1` shows that `Pinned::sealed_as` keeps the offset on a length mismatch.
+/// The write-only descriptor tells a length refusal (`InvalidData`) from a content read ahead of it (`EBADF`). On success, `Pinned::sealed_as` hashes the whole copy and leaves the offset that a retained clone set.
 #[test]
 fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
@@ -2816,15 +2816,17 @@ fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
         file
     };
     let kind = |made: io::Result<Pinned>| made.err().map(|error| error.kind());
-    let longer = filled(&[bytes, b" "].concat());
-    let mut offset = longer.try_clone().unwrap();
-    offset.seek(SeekFrom::Start(1)).unwrap();
+    let mut longer = reopened(OpenOptions::new().write(true));
+    longer.write_all(&[bytes, b" "].concat()).unwrap();
     let refused = kind(Pinned::sealed_as(longer, bytes));
-    let left = offset.stream_position().unwrap();
-    assert_eq!((refused, left), (Some(io::ErrorKind::InvalidData), 1));
+    assert_eq!(refused, Some(io::ErrorKind::InvalidData));
     let other: Vec<u8> = bytes.iter().map(|byte| byte ^ 1).collect();
     let refused = kind(Pinned::sealed_as(filled(&other), bytes));
     assert_eq!(refused, Some(io::ErrorKind::InvalidData));
-    let kept = Pinned::sealed_as(filled(bytes), bytes).map(|kept| kept.sha256().to_owned());
-    assert_eq!(kept.ok(), Some(sha256_of(bytes)));
+    let whole = filled(bytes);
+    let mut moved = whole.try_clone().unwrap();
+    moved.seek(SeekFrom::Start(3)).unwrap();
+    let digest = Pinned::sealed_as(whole, bytes).map(|pinned| pinned.sha256().to_owned());
+    let left = moved.stream_position().unwrap();
+    assert_eq!((digest.ok(), left), (Some(sha256_of(bytes)), 3));
 }
