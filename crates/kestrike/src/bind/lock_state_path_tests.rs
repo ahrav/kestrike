@@ -11,7 +11,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -250,20 +251,26 @@ struct Sleeper {
 }
 
 impl Sleeper {
-    /// Returns `None` when the `sigaction` call or the fork fails.
+    /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
+    /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
+    /// fails.
     fn forked() -> Option<Self> {
-        let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
         let parent = libc::pid_t::try_from(std::process::id()).ok()?;
+        let (mut ready, set) = io::pipe().ok()?;
+        let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
         // SAFETY: the child stays on the syscall path through `_exit`, so it cannot acquire a test-harness
         // lock held across `fork`.
         let copy = unsafe { libc::fork() };
         if copy == 0 {
-            // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies, and
-            // `_exit` ends the copy before the harness's exit handlers run.
+            // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies.
+            // `write` reads one byte of an array that lives through the call, and `_exit` ends the copy
+            // before the harness's exit handlers run.
             unsafe {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
-                if libc::getppid() == parent {
-                    libc::sleep(SLEEP_SECONDS);
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == 0 {
+                    libc::write(set.as_raw_fd(), [1_u8].as_ptr().cast(), 1);
+                    if libc::getppid() == parent {
+                        libc::sleep(SLEEP_SECONDS);
+                    }
                 }
                 libc::_exit(0);
             }
@@ -272,7 +279,9 @@ impl Sleeper {
             let _ = sigchld(Some(&earlier));
             return None;
         }
-        Some(Self { copy, earlier })
+        let sleeper = Self { copy, earlier };
+        drop(set);
+        ready.read_exact(&mut [0]).is_ok().then_some(sleeper)
     }
 
     /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
