@@ -3872,7 +3872,7 @@ fn a_settling_removes_no_record_where_the_original_left_corpus_at_one_of_its_loo
     use std::os::unix::fs::MetadataExt;
     let case = Case::new();
     let root = case.root.join("fuzz");
-    for lookup in 1..=3 {
+    for lookup in 1..=4 {
         let merged = merged_root(&root);
         let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
         let watched = root.clone();
