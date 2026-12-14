@@ -88,8 +88,12 @@ stand at the commits above.
 
 ## The cause
 
-The owner of this finding, the lead of cells-start-scan-parses, states the cause on
-14 December 2026. The import of the repository, `bf21339884be`, rewrote two kinds of
+The owner of this finding, the lead of cells-start-scan-parses, states the cause by this
+change. The lead's task of 14 December 2026, recorded outside the repository, which the
+session of cells-start-scan-parses that wrote this section read at 18:12 UTC, gives the
+cause and the counts below and asks that this change state them as the owner's; the same
+session measured them that day for its plan, which the lead's answer of 18:03 UTC took
+up. The import of the repository, `bf21339884be`, rewrote two kinds of
 bytes in the evidence files of the fifteen runs and no digest in their receipts:
 
 - In each `run.json`, the prefix `ic-` of the `scenario` value became `ks-`, as for
@@ -100,9 +104,12 @@ bytes in the evidence files of the fifteen runs and no digest in their receipts:
   runs `upload-live`, `upload-corrupted`, `cluster-live` and `cluster-stale-read`, and
   seven rows of each of the eleven runs whose ids end in `-1125b`.
 
-So each digest the receipts record is the SHA-256 of the file as the harness wrote it,
-before the import, and each committed file differs from those bytes in the lines above
-alone. The verdicts are bound to those bytes.
+So the bytes with both rewrites undone are the bytes each recorded digest names. Each
+committed `run.json` and `sweep-status.json` differs from them in the lines above alone,
+and the other three evidence files of each run equal their recorded digests as
+committed. On the receipt's form, a digest of each evidence file the judge read, the
+undone bytes are the files the harness wrote and the judges read before the import; no
+record of the runs' day shows it otherwise ("Unknown" above).
 
 The method. Read once on an aarch64 Linux worker on 14 December 2026, from the objects
 of `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, the commit named under Evidence.
@@ -111,7 +118,10 @@ undone in the copy: `"ks-` back to `"ic-` in `run.json`, and in `sweep-status.js
 each `known` row's number back to the earlier tracker's. That earlier number stands in
 the title of the merge whose diff removes the row of the same pin from `KNOWN` in
 `crates/campaign-supervisor/src/campaign/known.rs`, the fix that flipped the pin to a
-pass. The six merges hold the seven pins:
+pass: it is the number right after `fix-` in the branch name the title gives. The merge
+of the two `lw` pins gives two numbers there, the first for
+`lw1-waiter-submit-refused-twice` and the second for `lw2-waiter-receive-finds-no-buffer`.
+The six merges hold the seven pins:
 
 | Merge | Pin |
 | --- | --- |
@@ -129,10 +139,15 @@ The counts. Of the 170 comparisons under Evidence, 102 equal as committed, and a
 equal after the undo, so each of the 68 differences closes. The 30 files of the table
 above change under the undo, and the other 45 evidence files are the same bytes. The
 same `run.json` rewrite reaches the fixture runs under `chaos/tests/`, read once on
-14 December 2026 from the files of `main` `7f901c208b3e67ff15b8c29eb15bc25b3a170441`:
-16 of the 72 evidence digests that the fixture receipts record under `key.evidence` are
-of `run.json` and equal the file only after the same undo, and the other 56 equal their
-files as committed.
+14 December 2026 from the files of `main` `7f901c208b3e67ff15b8c29eb15bc25b3a170441`.
+Seven of the twelve fixture runs have receipts there: 16 of the 72 evidence digests
+those receipts record under `key.evidence` are of `run.json` and equal the file only
+after the same undo, and the other 56 equal their files as committed. The other five,
+the four ordering runs and `fixture-reach-live`, have no receipt there, so no recorded
+digest shows the bytes their files held before the import. Their `sweep-status.json`
+files carry `known` rows numbered as the retired runs' rows are after the import, one
+in each ordering run and seven in `fixture-reach-live`, which the campaign binary of
+`reach-live-1125b` swept.
 
 ## The twelve pairs retired on 13 December 2026: their evidence digests
 
