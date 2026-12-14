@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -236,7 +236,10 @@
   can stay in transit is the bound of
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound), which reads
   `TBD - BLOCKS EXECUTION`: until it is stated, escalate to `{escalation_owner}` once the state has stood for
-  `{wave_hold_alarm_us}`, and keep reading. Once the gate's record shows the retry refused `inventory`: the
+  `{wave_hold_alarm_us}`, and keep reading. The gate's record holds no reason of a refusal (`Admitted` in
+  `failover/rollout/gate.rs`), so the route for `inventory` takes two reads: the gate's record shows the retry
+  not admitted, and a fresh report of the owner host, or of the target of step 2's `Admitted` action, holds an
+  entry of such a volume, the cause the check refuses. On those two reads: the
   action stays unreleased and the gate
   checks its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the gate admits
   the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for `inventory`. The
