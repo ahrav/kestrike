@@ -9,17 +9,17 @@ use crate::storage::{
     QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
-/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns.
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
 }
 
 impl<D: Disk> Sampled<D> {
-    /// `sample` stores `true` when the inner driver's loss query unwinds.
+    /// `sample` stores `true` when the inner driver reports a loss or its loss query unwinds. A stored `true` stays.
     fn sample(&self) {
         let lost = crate::storage::contain(|| self.disk.lost()).unwrap_or(true);
-        self.lost.set(lost);
+        self.lost.set(self.lost.get() || lost);
     }
 }
 
@@ -27,6 +27,7 @@ impl<D: Disk> Sampled<D> {
 // cover the inner call.
 unsafe impl<D: Disk> Disk for Sampled<D> {
     fn geometry(&self) -> DeviceGeometry {
+        self.sample();
         self.disk.geometry()
     }
 
@@ -199,7 +200,9 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
         self.disk.service();
     }
 
+    /// `lost` triggers a sample through the cap's forwarded `geometry` call and returns `true` if any sample observed loss or the inner loss query unwound.
     fn lost(&self) -> bool {
+        let _ = self.disk.geometry();
         self.lost.get()
     }
 
