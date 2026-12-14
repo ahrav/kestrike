@@ -4190,7 +4190,8 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
                         return Ok(Some(value(0)));
                     }
                     Identity::Released => return Ok(Some(failure(libc::ESRCH))),
-                    Identity::Closed | Identity::Taken | Identity::Reaped => {}
+                    Identity::Reaped => return Ok(Some(failure(libc::EINVAL))),
+                    Identity::Closed | Identity::Taken => {}
                 },
                 libc::SYS_ioctl => {}
                 libc::SYS_read if armed => {
