@@ -199,16 +199,22 @@ abandoned action is accounted for.
      [RB-wave](RB-wave.md) step 7.
 
   Under any other status (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `restarting-*`) the request
-  is running or has moved the record: wait for 1 or 2. Elapsed time is no proof: a request's deadline counts from
+  is running or has moved the record and gives no proof 1: wait for 1 or 2, or obtain proof 3, which for a transfer
+  counts only with the write read below. Elapsed time is no proof: a request's deadline counts from
   its receipt. For an abandoned transfer, the proof also accounts for the transfer write its former owner may have
   submitted, as [RB-wave](RB-wave.md) step 7 states for its own proofs: the `resumed-*` report of proof 1 above ends
   the request in place before its withdrawal and so before any transfer write, and the record of proof 2 above, at
-  another generation or attempt counter than the action's, shows that the write can no longer commit, since it is
+  a tenure later than the action's (a higher generation, or the same generation at a higher attempt counter),
+  shows that the write can no longer commit, since it is
   an exact-version compare-and-swap on the record version its certify committed at the action's `(g, E)` and every
-  later write raises that version. The instance read of proof 3 above, RB-wave step 7's proof 1, counts for a
-  transfer only together with a shard-record read issued after it that names another generation or attempt
-  counter than the action's, or with the owner's report naming the operation id with
+  later write raises that version. A record at or below the action's tenure is no proof. The instance read of
+  proof 3 above, RB-wave step 7's proof 1, counts for a
+  transfer only together with a shard-record read issued after it that names a tenure later than the action's,
+  or with the owner's report naming the operation id with
   `restarting-transfer-refused`: the instance's state shows nothing of a write already in transit to the store.
+  Each report read of these proofs, `resumed-*` and `restarting-transfer-refused` alike, counts only from the
+  former owner's entry for the action's shard whose `entries.tenure` stands at the action's tenure; the same id on
+  another shard's entry or at another tenure is no proof.
   Then choose: a new wave of another release id, or a rollback ([RB-rollback](RB-rollback.md)). A
   `Start` of the same release with a new authorization continues the stopped wave only when no action was
   abandoned in the zone, by step 2 or by the controller, its canary included, after a `Resume` if the gate is

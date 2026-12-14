@@ -27,8 +27,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   the records of those shards. For a shard the directory omits, the gate refuses `inventory` a restart or a
   handoff whose host, or whose handoff's target, reports a volume of that shard whose last read record reads
   neither retired nor deleted, or that the host has not read (`Gate::check`). A named standby of such a shard
-  whose report lists no volume of it holds no live attach of it, so the gate admits its restart, and a handoff
-  onto it, beside the shard's owner in flight, and the owner loses no ready standby by it.
+  whose fresh report lists no volume of it shows the gate no counted volume of it, so the gate admits its restart,
+  and a handoff onto it, beside the shard's owner in flight. A missing entry does not show that the host holds
+  no live attach of the shard: where it still holds one, the owner can lose a ready standby by that restart.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
@@ -590,7 +591,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   configuration file takes no field for a controller, and the service opens no deploy phase (step 2).
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
   are never in flight together, beside the residual of a shard the directory omits that What the code does states.
-- **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a resumed first attempt has no bound, and its retry's bound runs from the retry's admission. A host kept in place ahead of its move outside the gate at a stale report, a report with no readable digest or an unverified set has `{wave_progress_us}` from the check that first kept it. A refused `HostMove` has `{wave_progress_us}` from the controller's recorded time of the first refusal of a `HostMove` for its host, and a refusal that stands for the gate's life ends the wait at once. A `Start` for a later color that waits for an escalation's answer has `{wave_progress_us}` from the escalation's record. Each bound reads the gate's clock, and a controller restart or a rebuilt gate starts it again.
+- **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a resumed first attempt has no bound, and its retry's bound runs from the retry's admission. A host kept in place ahead of its move outside the gate at a stale report, a report with no readable digest or an unverified set has `{wave_progress_us}` from the check that first kept it. A refused `HostMove` has `{wave_progress_us}` from the controller's recorded time of the first refusal of a `HostMove` for its host, and a refusal that stands for the gate's life ends the wait at once. A `Start` for a later color that waits for an escalation's answer has `{wave_progress_us}` from the escalation's record. The refused-move and later-color bounds read the gate's clock, and a controller restart or a rebuilt gate starts each of them again.
 - **Deviation:** `Held`: [step 4](#step-4-a-held-wave). `Halted`: [step 5](#step-5-a-halted-wave).
 - **Retry or reconcile:** the controller may send a refused `HostMove` again under the same identity, and after a
   refusal `unknown` it mints a new identity above the host's last ended one; after a lost reply of a `HostMove`
@@ -625,10 +626,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   refused candidate is `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
   and escalates, at once for `inventory`, whose input clears by no act of the gate: the way on is
   `{escalation_owner}`'s, by a procedure of its own, either a directory change that
-  lists the shard again, under the README's rules for editing the directory file, or the end of
+  lists the shard again, made only once the installed wave admits nothing, stopped by
+  [RB-emergency-stop](RB-emergency-stop.md) with its actions accounted for, and followed by a new `Start` under
+  step 2, whose pre-send checks read the amended directory's `directory_version` and shard list, or the end of
   that volume's attachment to the host, for a volume that holds no serving owner role, whose procedure is
   `TBD - BLOCKS EXECUTION`. The hold also clears by itself once that volume's record reads retired or deleted;
-  once no such entry stands, the wave goes on. The same check withholds the first copy, a resend or a rebuilt
+  once no such entry stands, the installed wave goes on. An entry that leaves a report while its volume's record
+  reads neither retired nor deleted and the shard stays omitted closes no escalation: the escalation stands until
+  the shard is listed again, the volume's record reads retired or deleted, or the end of its attachment is shown. The same check withholds the first copy, a resend or a rebuilt
   row's send of an admitted action not yet delivered whose host or target comes to list such a volume
   (`Gate::deliverable`): the gate reads no `inventory` for it, and past `{wave_progress_us}` the action can halt
   `progress-unverified` (step 5). The input of `roll` is
@@ -841,13 +846,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   withdrawal and the transfer write are one turn ([RB-handoff](RB-handoff.md), What the code does), so an owner
   that withdrew may have that write in transit to the store, whatever its instance reads now. Before the abandon,
   show that write committed, refused or fenced: a shard-record read
-  ([reading a store record](README.md#reading-a-store-record)) issued after the proof's own reads names another
-  generation or attempt counter than the action's `(g, E)`, which shows that the write can no longer commit: it
+  ([reading a store record](README.md#reading-a-store-record)) issued after the proof's own reads names a tenure
+  later than the action's `(g, E)`, a higher generation or the same generation at a higher attempt counter,
+  which shows that the write can no longer commit: it
   committed, or a later write fenced it, and the record does not say which
-  ([RB-unknown-write](RB-unknown-write.md) step 3). The write is an exact-version compare-and-swap on the record
+  ([RB-unknown-write](RB-unknown-write.md) step 3). A record at or below the action's tenure is no proof. The
+  write is an exact-version compare-and-swap on the record
   version its certify committed at the action's `(g, E)`, and every later write raises that version. Or the owner's
   report names the transfer's operation id in `entries.exit.operation` with
-  `restarting-transfer-refused`. Proofs 2 and 4 read the operation as `resumed-*`, which ends the request in place
+  `restarting-transfer-refused`. Each report read of these proofs, `resumed-*` and
+  `restarting-transfer-refused` alike, counts only from the former owner's entry for the action's shard whose
+  `entries.tenure` stands at the action's tenure; the same id on another shard's entry or at another tenure is no
+  proof. Proofs 2 and 4 read the operation as `resumed-*`, which ends the request in place
   before its withdrawal and so before any transfer write. Proof 1 shows nothing of such a write: for a transfer it
   counts only together with one of those reads. Where none shows the write committed, refused or fenced, do not
   abandon: escalate to `{escalation_owner}`.
@@ -855,7 +865,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   A missing record or the `moved` label alone is no proof. Where no proof holds, do not abandon: escalate to
   `{escalation_owner}`.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Command::Abandon { id }` through the controller's command
-  path.
+  path. An `Abandon` of a resumed action under proof 2, and its lost-reply resend, is also
+  `TBD - BLOCKS EXECUTION`: the gate can admit that action's retry between the proof's read and the `Abandon`'s
+  decision, and the `Abandon` then releases the retry, whose request the proof does not cover. It waits for an
+  `Abandon` that the gate refuses once the proved operation is replaced.
 - **Expected invariant:** the gate drops the action from flight, and under each proof the action's request can
   no longer withdraw its owner and no transfer write its former owner submitted can still commit. A terminated
   instance runs nothing. A stopped instance that starts again runs a new

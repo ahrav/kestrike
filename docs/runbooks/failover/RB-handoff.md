@@ -82,7 +82,8 @@
   (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
   owner; no production command reaches it and its signer is unnamed (GD-1's prerequisite).
 - **Expected invariant:** at most `{wave_handoffs}` transfers in flight; an owner and its standby are never in
-  flight together (APART in `failover/rollout/gate.rs`).
+  flight together (APART in `failover/rollout/gate.rs`), beside the residual of a shard the directory omits that
+  [RB-wave](RB-wave.md)'s What the code does states.
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
   it and stop. A refusal other than `unknown` shows that the gate admitted no action under this id. `unknown`
@@ -123,7 +124,8 @@
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
   included (`Gate::check`), so the gate cannot read that shard's pair. Record the decision, release
   `{directory_lock}`, read the reports and escalate as [RB-wave](RB-wave.md) step 4 states for `inventory`, and
-  once no such entry stands start again at step 1, under a fresh lock and read. The admitted target reads `draining`
+  once no such entry stands start again at step 1, under a fresh lock and read, while the escalation stands as
+  that step states. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off

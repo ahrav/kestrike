@@ -6,9 +6,9 @@
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target reports a volume of
-//!   that shard that may hold a role ([`Reason::Inventory`]). A restart of the omitted shard's named standby or a
-//!   transfer onto it passes the inventory check when the view includes `entry.shard` for every standby report
-//!   entry satisfying `may_hold_role(entry)`, even while the owner is in flight.
+//!   that shard that may hold a role ([`Reason::Inventory`]). The check reads the action host's fresh report and,
+//!   for a transfer, the target's too. A named standby whose fresh report lists no such volume passes this check
+//!   even while the owner is in flight. The standby's attachment to the shard remains uncertain.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
