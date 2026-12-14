@@ -1504,12 +1504,13 @@ fn standby_outcomes(reported: Reported, fresh: bool) -> (TickOutcome, TickOutcom
 fn the_standby_of_an_omitted_shard_is_refused_by_an_entry_that_may_hold_a_role() {
     use crate::failover::records::VolumeState::{Active, Deleted, Fresh, Provisioning, Retired};
     let standby = Some(RecordedRole::Standby);
-    let cases: [(Reported, bool); 8] = [
+    let cases: [(Reported, bool); 9] = [
         (None, false),
         (Some((Some(Retired), standby)), false),
         (Some((Some(Deleted), standby)), false),
         (Some((None, standby)), true),
         (Some((None, None)), true),
+        (Some((Some(Active), Some(RecordedRole::Unrecorded))), true),
         (Some((Some(Provisioning), standby)), true),
         (Some((Some(Fresh), standby)), true),
         (Some((Some(Active), standby)), true),
@@ -1543,6 +1544,23 @@ fn a_stale_standby_of_an_omitted_shard_keeps_its_stale_refusal() {
         (State::Held, Some(Reason::Stale), Vec::new())
     );
     assert_eq!(transfer.decisions, [Decision::Refused(Reason::Stale)]);
+}
+
+/// With the inventory present, the gate holds a host's restart with `Reason::Inventory` when the host reports an
+/// active volume of an unrecorded shard.
+#[test]
+fn a_report_of_a_shard_with_no_record_holds_inventory_on_a_view_with_the_inventory() {
+    let mut world = solo();
+    assert!(world.inputs.inventory);
+    let mut entry = standby_entry(&shard_record(6, 2, Some(1)));
+    entry.volume_state = Some(crate::failover::records::VolumeState::Active);
+    world.departed.push((host(1), entry));
+    let mut gate = gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
 }
 
 #[test]

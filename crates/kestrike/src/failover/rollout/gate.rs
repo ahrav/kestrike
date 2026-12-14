@@ -2555,9 +2555,8 @@ impl Gate {
         };
         let omitted = reports_omitted(report) || target_report.is_some_and(reports_omitted);
         #[cfg(test)]
-        if super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) {
-            return Ok(());
-        }
+        let omitted =
+            !super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) && omitted;
         if omitted {
             return Err(Reason::Inventory);
         }
