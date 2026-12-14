@@ -1904,7 +1904,8 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     std::fs::write(&live, "").unwrap();
     let units = Systemd::new(600);
     let words = ["-c".to_owned(), marked(&live, &ended)];
-    let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
+    let enclosing = clock_us().unwrap() + 300_000;
+    let late = units.ran("sh", &words, (false, enclosing)).unwrap_err();
     assert!(late.contains("unfinished at the limit"), "{late}");
     unended(&live, &ended);
 }
@@ -2106,8 +2107,74 @@ fn shell(script: &str) -> std::process::Command {
     command
 }
 
-fn within(millis: u64) -> u64 {
-    clock_us().unwrap() + millis * 1_000
+/// A clock for one call of `ran` that reads the microseconds since the child's start. `ran` reads its clock once
+/// ahead of its wait for the process's spawn guard and next behind the spawn. The returned clock reads 0 at both
+/// and `base`'s time since the second from then on, so the guard's wait takes nothing of the limit handed with
+/// it. A lock-holding case of another thread holds that guard for its own length.
+pub(crate) fn since_the_spawn(
+    mut base: impl FnMut() -> Option<u64>,
+) -> impl FnMut() -> Option<u64> {
+    let (mut ahead, mut spawned) = (true, None);
+    move || {
+        let now = base()?;
+        if std::mem::take(&mut ahead) {
+            return Some(0);
+        }
+        now.checked_sub(*spawned.get_or_insert(now))
+    }
+}
+
+/// `ran_since_the_spawn` measures `limit` from the first `base` reading after the child spawns.
+///
+/// # Panics
+///
+/// `ran_since_the_spawn` panics if `limit.as_micros()` exceeds `u64::MAX`.
+pub(crate) fn ran_since_the_spawn(
+    name: &str,
+    command: std::process::Command,
+    listing: bool,
+    (base, limit): (impl FnMut() -> Option<u64>, Duration),
+) -> Result<(ExitStatus, String), Ran> {
+    let limit_us = u64::try_from(limit.as_micros()).unwrap();
+    ran(
+        name,
+        command,
+        listing,
+        (&mut since_the_spawn(base), limit_us),
+    )
+}
+
+/// `ran_within` measures `limit` on the monotonic clock.
+pub(crate) fn ran_within(
+    name: &str,
+    command: std::process::Command,
+    listing: bool,
+    limit: Duration,
+) -> Result<(ExitStatus, String), Ran> {
+    ran_since_the_spawn(name, command, listing, (clock_us, limit))
+}
+
+#[test]
+fn a_child_s_clock_reads_zero_through_its_second_reading_and_the_time_since_it_from_then_on() {
+    let script = [
+        Some(700),
+        None,
+        Some(61_000_700),
+        Some(61_000_705),
+        None,
+        Some(121_000_700),
+    ];
+    let mut base = script.into_iter();
+    let mut clock = since_the_spawn(|| base.next().unwrap());
+    let read: Vec<Option<u64>> = (0..script.len()).map(|_| clock()).collect();
+    let since = [Some(0), None, Some(0), Some(5), None, Some(60_000_000)];
+    assert_eq!(
+        read, since,
+        "an unread clock stays unread and moves no reading"
+    );
+    let mut backwards = [Some(9), Some(9), Some(8)].into_iter();
+    let mut clock = since_the_spawn(|| backwards.next().unwrap());
+    assert_eq!([clock(), clock(), clock()], [Some(0), Some(0), None]);
 }
 
 fn outlasting(live: &Path) -> String {
@@ -2186,14 +2253,10 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
     let script = format!("yes & {}", marked(&live, &ended));
-    let (mut readings, mut begun, mut last) = (0, None::<Instant>, 0);
+    let (mut since, mut last) = (since_the_spawn(clock_us), None);
     let mut clock = || {
-        readings += 1;
-        if readings == 2 {
-            begun = Some(Instant::now());
-        }
-        last = begun.map_or(0, |begun| begun.elapsed().as_micros() as u64);
-        Some(last)
+        last = since();
+        last
     };
     let limit = 10_000_000;
     let ran = ran("sh", shell(&script), true, (&mut clock, limit));
@@ -2201,14 +2264,15 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
         matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
         "{ran:?}"
     );
-    assert!(last < limit, "the call ran to its limit: {last}");
+    let inside = last.is_some_and(|last| last < limit);
+    assert!(inside, "the call ran to its limit: {last:?}");
     unended(&live, &ended);
 }
 
 #[test]
 fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     let env = system_tool("env").unwrap();
-    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    let (status, text) = ran_within("env", env, true, Duration::from_secs(10)).unwrap();
     assert!(status.success());
     assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
     let absent = system_tool("no-such-systemd-tool").unwrap_err();
@@ -2216,30 +2280,52 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 }
 
 #[test]
+fn ran_reads_its_clock_once_ahead_of_its_spawn_and_next_behind_it() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    for listing in [false, true] {
+        let scratch = Scratch::new();
+        let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
+        let descriptor = mark.as_raw_fd();
+        let spawned = move || {
+            // SAFETY: `mark` keeps `descriptor` open, and the buffer pointer remains valid for a one-byte read throughout `libc::write`.
+            let wrote = unsafe { libc::write(descriptor, [1_u8].as_ptr().cast(), 1) };
+            if wrote == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        let mut command = shell("exit 0");
+        // SAFETY: Between fork and exec, the hook uses only async-signal-safe operations: it calls `libc::write` once and reads `errno` if `wrote != 1`.
+        unsafe { command.pre_exec(spawned) };
+        let (mut since, mut marked) = (since_the_spawn(clock_us), Vec::new());
+        let mut clock = || {
+            if marked.len() < 2 {
+                marked.push(mark.metadata().map(|mark| mark.len()).ok());
+            }
+            since()
+        };
+        let (status, _) = ran("sh", command, listing, (&mut clock, 10_000_000)).unwrap();
+        assert!(status.success(), "{status}");
+        assert_eq!(marked, [Some(0), Some(1)], "listing: {listing}");
+    }
+}
+
+#[test]
 fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
-    let limit = || within(10_000);
-    let (status, text) = ran(
-        "sh",
-        shell("echo listed; exit 3"),
-        true,
-        (&mut clock_us, limit()),
-    )
-    .unwrap();
+    let limit = Duration::from_secs(10);
+    let (status, text) = ran_within("sh", shell("echo listed; exit 3"), true, limit).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
-    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    let (status, text) = ran_within("sh", shell("echo listed"), false, limit).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(0), ""));
     let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
-    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    let over = ran_within("sh", shell(&over), true, limit);
     assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     let exact = format!("head -c {LISTING_BYTES} /dev/zero");
-    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    let (_, text) = ran_within("sh", shell(&exact), true, limit).unwrap();
     assert_eq!(text.len(), LISTING_BYTES);
-    let invalid = ran(
-        "sh",
-        shell("printf '\\377'"),
-        true,
-        (&mut clock_us, limit()),
-    );
+    let invalid = ran_within("sh", shell("printf '\\377'"), true, limit);
     assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
     let scratch = Scratch::new();
@@ -2277,39 +2363,26 @@ fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
 #[test]
 fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
     let missing = std::process::Command::new("/nonexistent/systemd-run");
-    let unstarted = ran(
-        "systemd-run",
-        missing,
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let limit = Duration::from_secs(10);
+    let unstarted = ran_within("systemd-run", missing, false, limit);
     assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
     assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
-    let refused = ran(
-        "sh",
-        shell("exit 1"),
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let refused = ran_within("sh", shell("exit 1"), false, limit);
     let status = ExitStatus::from_raw(256);
     assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
     assert_eq!(
         Unlaunched::Refused(status).to_string(),
         "systemd-run: exit status: 1"
     );
+    let mut passed = [0, 1].into_iter();
     let killed = ran(
         "sh",
         shell("exec sleep 4"),
         false,
-        (&mut clock_us, within(200)),
+        (&mut || passed.next(), 1),
     );
     assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
-    let started = ran(
-        "sh",
-        shell("exit 0"),
-        false,
-        (&mut clock_us, within(10_000)),
-    );
+    let started = ran_within("sh", shell("exit 0"), false, limit);
     assert_eq!(launched(started), Ok(()));
 }
 

@@ -1181,6 +1181,48 @@ fn a_block_of_144_to_151_bytes_with_the_root_magic_and_another_version_reads_inv
     );
 }
 
+/// The 144-byte head and 8-byte trailer need at least 152 bytes to occupy disjoint ranges.
+#[test]
+fn a_resealed_root_of_144_to_151_bytes_reads_invalid_through_the_atomic_openers() {
+    use super::block::{HEAD, Role, TRAILER, judged, verified};
+    let crc = Crc32c::detect();
+    let root = Root::reset(
+        5,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let mut whole = vec![0; 4096];
+    encode(crc, LAYOUT, FORMAT, &root, Slot::B, &mut whole);
+    let opened = |len: usize| {
+        let mut block = whole[..HEAD].to_vec();
+        block.resize(len, 0);
+        block[12..16].copy_from_slice(&(len as u32).to_le_bytes());
+        super::sealed_tests::reseal(&mut block);
+        let layout = Layout {
+            unit: len as u32,
+            ..LAYOUT
+        };
+        let index = Slot::B.block();
+        [
+            judged(crc, &block, BlockWrite::Atomic, index),
+            verified(crc, &block, BlockWrite::Atomic, index),
+            super::block::open(crc, layout, &block, Role::Root, index),
+        ]
+    };
+    for len in HEAD..HEAD + TRAILER {
+        assert_eq!(
+            opened(len),
+            [Err(Undecodable::Invalid); 3],
+            "a {len}-byte block"
+        );
+    }
+    assert_eq!(
+        opened(HEAD + TRAILER),
+        [Ok((FORMAT, 5, 0)); 3],
+        "a 152-byte block"
+    );
+}
+
 #[test]
 fn the_sealed_encoder_refuses_a_block_of_another_length_before_it_writes_a_byte() {
     use super::block::{Header, Role, seal_sectored};

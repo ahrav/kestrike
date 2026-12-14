@@ -110,12 +110,20 @@ fn claimed_line(variable: &str) -> String {
 }
 
 /// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
-/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+/// value of `module_path!()`, and the ID starts with the module path following the crate name:
+/// a test of the crate's root has its name as its ID.
 pub(crate) fn case_id(module: &str, name: &str) -> String {
-    let (_, path) = module
-        .split_once("::")
-        .expect("a test module lies under the crate");
-    format!("{path}::{name}")
+    match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
+#[test]
+fn a_case_id_holds_the_modules_below_the_crate_and_the_name() {
+    let nested = case_id("kestrike_tools::tools::lane_summary::tests", "probe");
+    assert_eq!(nested, "tools::lane_summary::tests::probe");
+    assert_eq!(case_id("kestrike_tools", "root_probe"), "root_probe");
 }
 
 #[test]
@@ -195,6 +203,89 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     assert!(
         !moved.unclaimed() && !moved.taken(),
         "another directory at the path, with a token of its own, is neither state of the start"
+    );
+}
+
+/// The child needs owner-read permission to read and claim the token. The thread sets the mask
+/// in a file system context of its own.
+/// A default ACL that grants owner read and write permissions could let the token's open yield
+/// mode 0600 even under umask 0400. The control file's mode of 0200 shows that the umask filters
+/// an open that requests mode 0600 in the scratch directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_has_mode_0600_and_is_claimed_under_a_umask_that_clears_the_owner_s_read_bit() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let place = Scratch::new("token-mode");
+    crate::paths::tests::clear_default_list(&place.0);
+    let claimed = std::thread::scope(|scope| {
+        let masked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0o400) };
+            let control = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(place.0.join("control"))
+                .and_then(|control| control.metadata());
+            let mode = control.expect("the control is made").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o200, "the control's mode is {mode:o}");
+            expect_child(&place.0);
+            let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+            let mode = token.expect("the token stands").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o600, "the token's mode is {mode:o}");
+            token::claimed_by(place.0.clone().into_os_string(), std::process::id())
+        };
+        let ended = scope.spawn(masked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(claimed, Some(place.0.clone()));
+}
+
+/// A process keeps an open descriptor through a later mode change, so the open that creates the
+/// token requests mode 0600. With umask 0, the token's initial mode equals the requested mode.
+/// `unshare(CLONE_FS)` preserves the umask of other test threads.
+/// A default ACL that grants the group and others no permission could let an open that requests
+/// mode 0666 yield mode 0600. The control file's mode of 0666 shows that a file made in the
+/// scratch directory keeps the mode its open requests.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_is_created_with_mode_0600_under_a_umask_of_0() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = Scratch::new("token-created");
+    crate::paths::tests::clear_default_list(&place.0);
+    let created = std::thread::scope(|scope| {
+        let unmasked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0) };
+            let control = std::fs::File::create_new(place.0.join("control"))
+                .and_then(|control| control.metadata());
+            let mode = control.expect("the control is made").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o666, "the control's mode is {mode:o}");
+            let created = std::cell::Cell::new(None);
+            token::expect_child_behind(&place.0, &|| {
+                let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+                let mode = token.expect("the token stands").permissions().mode();
+                created.set(Some(mode & 0o7777));
+            });
+            created.get()
+        };
+        let ended = scope.spawn(unmasked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(
+        created.map(|mode| format!("{mode:o}")).as_deref(),
+        Some("600"),
+        "the token's mode at its creation"
     );
 }
 
@@ -360,7 +451,10 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
 /// names a new [`Start`] to it in the variable `start`, and waits under [`bounded`] with a limit
-/// of [`RERUN`]. `launcher` ends in the test executable's path.
+/// of [`RERUN`]. `launcher` ends in the test executable's path. `rerun` honors explicit
+/// `launcher` settings for `RUST_TEST_NOCAPTURE`. By default, `rerun` removes
+/// `RUST_TEST_NOCAPTURE` from the child's environment, so libtest captures what the child's case
+/// prints.
 ///
 /// # Panics
 ///
@@ -417,6 +511,9 @@ pub(crate) fn rerun_failed(
 }
 
 #[cfg(target_os = "linux")]
+const CAPTURE: &str = "RUST_TEST_NOCAPTURE";
+
+#[cfg(target_os = "linux")]
 fn reran(
     mut launcher: Command,
     module: &str,
@@ -425,6 +522,9 @@ fn reran(
 ) -> (String, std::process::Output, Start) {
     let test = case_id(module, name);
     launcher.args(words(&test));
+    if !launcher.get_envs().any(|(name, _)| name == CAPTURE) {
+        launcher.env_remove(CAPTURE);
+    }
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)
@@ -680,5 +780,17 @@ fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_chil
     assert!(
         kept.ends_with(&Text::from(format!("\0\n{ERROR}\n\0\n"))),
         "{kept:?}"
+    );
+}
+
+/// With `RUST_TEST_NOCAPTURE=1`, libtest prints a failed case's lines outside the
+/// `---- <test> stdout ----` block in a failed rerun's report.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture() {
+    passes_under(
+        module_path!(),
+        "a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
+        &["RUST_TEST_NOCAPTURE=1"],
     );
 }

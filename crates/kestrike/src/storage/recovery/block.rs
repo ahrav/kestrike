@@ -208,11 +208,7 @@ fn frame(version: u16, layout: Layout, header: Header, block: &mut [u8]) {
 ///
 /// # Errors
 ///
-/// `Invalid` for a block of another length or a wrong magic; for another version `Foreign` when the role byte is `role` and the crc checks, else `Unsupported`; `ForeignLayout` for another recorded layout; then `Invalid` for a wrong crc, role, zero format ID, zero generation or self-index.
-///
-/// # Panics
-///
-/// When a block of `layout.unit` bytes is shorter than [`HEAD`] and a check reads past its end: the magic, version and layout checks read its first 24 bytes in that order, and a block that passes them, or whose version differs, is read through the head.
+/// `open` returns `Invalid` if `block.len()` is below [`HEAD`] + [`TRAILER`] or differs from `layout.unit`, or the magic is wrong. For a version mismatch, `open` returns `Foreign` if the role byte matches `role` and the crc checks, and `Unsupported` otherwise. A recorded layout mismatch yields `ForeignLayout`. After those checks, a failed crc, a role mismatch, a zero format ID or generation, or a self-index different from `index` yields `Invalid`.
 pub(crate) fn open(
     crc: Crc32c,
     layout: Layout,
@@ -220,7 +216,10 @@ pub(crate) fn open(
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
-    if block.len() != layout.unit as usize || block[..VERSION_AT] != MAGIC {
+    if block.len() < HEAD + TRAILER
+        || block.len() != layout.unit as usize
+        || block[..VERSION_AT] != MAGIC
+    {
         return Err(Undecodable::Invalid);
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
@@ -246,9 +245,11 @@ pub(crate) fn open(
     fields(block, role, index)
 }
 
-/// Returns the format ID of a root of another layout. The caller reads slot `index` at that layout's offset and block
-/// length: the sealed layout when `write` is `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
-/// passes.
+/// `verified` returns the format ID, writer generation and role sequence from the other layout's root header. The caller
+/// reads slot `index` at that layout's offset and block length: the sealed layout when `write` is
+/// `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix passes. `verified`
+/// checks the header, the crc and, under `Sealed`, each sector's write identity; the caller applies the payload rule of
+/// [`root::decode`](super::root::decode) to a block it admits.
 ///
 /// # Errors
 ///
@@ -256,25 +257,40 @@ pub(crate) fn open(
 /// and `Unsupported` otherwise. `Invalid` covers framing and root-field errors: a wrong magic, the other layout's
 /// version, a recorded unit other than `block.len()`, a failed crc, a sealed sector without the header's write
 /// identity, or a role, format ID, generation or self-index that `open` refuses.
+///
+/// A block shorter than [`HEAD`] + [`TRAILER`] is `Invalid`, since its trailer would overlap its head.
 pub(crate) fn verified(
     crc: Crc32c,
     block: &[u8],
     write: BlockWrite,
     index: u64,
-) -> Result<FormatId, Undecodable> {
+) -> Result<(FormatId, u64, u64), Undecodable> {
     if excluded(block, block.len(), write) {
         return Err(Undecodable::Invalid);
     }
     judged(crc, block, write, index)
 }
 
+/// `judged` reads the root header of `block`, the whole block at a root position, under any recorded unit and prefix,
+/// and on success returns the same fields as [`verified`]. `write` selects the version: [`VERSION`] for `Atomic`,
+/// [`SECTORED`] for `Sealed`.
+///
+/// # Errors
+///
+/// A block shorter than [`HEAD`] + [`TRAILER`] or with a wrong magic is `Invalid`. For any version other than the one
+/// `write` selects, `judged` stops parsing at the role byte and returns `Invalid` if the crc fails, `Foreign` if the crc
+/// checks and the role byte names the root, and `Unsupported` if the crc checks and the role byte names another role.
+/// These rules also classify the other layout's version, for which `verified` returns `Invalid`. For the selected
+/// version, a failed crc, under `Sealed` a length other than one checkpoint unit or a sector without the header's write
+/// identity, a role other than the root, a zero format ID or generation, and a self-index other than `index` are
+/// `Invalid`.
 pub(crate) fn judged(
     crc: Crc32c,
     block: &[u8],
     write: BlockWrite,
     index: u64,
-) -> Result<FormatId, Undecodable> {
-    if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
+) -> Result<(FormatId, u64, u64), Undecodable> {
+    if block.len() < HEAD + TRAILER || block[..VERSION_AT] != MAGIC {
         return Err(Undecodable::Invalid);
     }
     let (sealed, own) = match write {
@@ -297,7 +313,7 @@ pub(crate) fn judged(
     if !framed {
         return Err(Undecodable::Invalid);
     }
-    fields(block, Role::Root, index).map(|(format, _, _)| format)
+    fields(block, Role::Root, index)
 }
 
 /// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with

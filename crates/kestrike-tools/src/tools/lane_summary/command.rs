@@ -40,13 +40,14 @@ pub fn answer(args: &[OsString], host: &Host<'_>) -> Result<String, Stop> {
 
 /// `run` ends as [`finish`] ends [`answer`] on `args`, with the working directory, this
 /// process's environment and the commands of its `PATH` as the summary's surroundings.
+///
+/// An empty [`Host::top`] preserves relative paths, so lookups resolve from the working directory.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    let top = Path::new(".");
     let environ: Environ = std::env::vars_os().collect();
     let host = Host {
-        top,
+        top: Path::new(""),
         env: &|name| std::env::var_os(name),
-        run: &|words| command(top, &environ, words),
+        run: &|words| command(Path::new("."), &environ, words),
     };
     finish(NAME, || answer(args, &host))
 }
