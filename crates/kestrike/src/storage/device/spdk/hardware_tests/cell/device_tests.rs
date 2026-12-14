@@ -116,8 +116,18 @@ impl BuildScratch {
     }
 
     /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
+    /// `with_state` compares the device and inode of the opened `state`'s parent with the root's, so a calling thread whose table holds another directory at the root's number gets an error and `write` does not run.
     pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
         let state = Self::directory(&within(&self.root).join("state"))?;
+        let parent = Self::directory(&within(&state).join(".."))?.metadata()?;
+        let found = (parent.dev(), parent.ino());
+        let own = (self.device, self.inode);
+        if found != own {
+            return Err(std::io::Error::other(format!(
+                "the opened state directory's parent is device {} inode {}, and the fixture holds device {} inode {}",
+                found.0, found.1, own.0, own.1
+            )));
+        }
         Ok(write(&within(&state)))
     }
 
@@ -573,6 +583,72 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     assert_eq!(named, Some((other.device, other.inode)), "{kept}");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(other.path()), nothing, "the leader's directory");
+}
+
+#[test]
+fn a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing",
+        std::time::Duration::from_secs(60),
+        written_where_another_directory_holds_the_roots_number,
+    );
+}
+
+fn written_where_another_directory_holds_the_roots_number() {
+    use std::os::fd::AsRawFd;
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    for held in [&scratch, &other] {
+        std::fs::create_dir(held.path().join("state")).unwrap();
+    }
+    let made = |name: &'static str| move |dir: &Path| put(&dir.join(name), b"made");
+    let replaced = || {
+        let _quiet = super::binding::spawn_quiet();
+        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+        let alone = unsafe { libc::unshare(libc::CLONE_FILES) };
+        let refused = std::io::Error::last_os_error();
+        assert_eq!(
+            alone, 0,
+            "premise: the thread unshares its descriptor table: {refused}"
+        );
+        let own = scratch.with_state(made("own"));
+        assert!(
+            matches!(own, Ok(Ok(()))),
+            "the thread's write through the held root: {own:?}"
+        );
+        let number = scratch.root.as_raw_fd();
+        // SAFETY: `dup3` takes both descriptors and its flags by value. On success, `number` in the thread's private table names the other fixture's root, and the leader's table keeps the held root at `number`.
+        let placed = unsafe { libc::dup3(other.root.as_raw_fd(), number, libc::O_CLOEXEC) };
+        let refused = std::io::Error::last_os_error();
+        assert_eq!(
+            placed, number,
+            "premise: the thread places the other root: {refused}"
+        );
+        let named = std::fs::metadata(within(&scratch.root));
+        let named = named.map(|meta| (meta.dev(), meta.ino())).ok();
+        let elsewhere =
+            "premise: the root's number names the other directory in the thread's table";
+        assert_eq!(named, Some((other.device, other.inode)), "{elsewhere}");
+        scratch
+            .with_state(made("elsewhere"))
+            .map_err(|error| error.kind())
+    };
+    let written = std::thread::scope(|scope| scope.spawn(replaced).join().unwrap());
+    let refused = matches!(written, Err(std::io::ErrorKind::Other));
+    assert!(
+        refused,
+        "a write through another directory at the root's number: {written:?}"
+    );
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(
+        listed(&other.path().join("state")),
+        nothing,
+        "the other directory's state"
+    );
+    assert_eq!(
+        listed(&scratch.path().join("state")),
+        ["own"],
+        "the held directory's state"
+    );
 }
 
 #[test]
