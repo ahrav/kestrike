@@ -2527,7 +2527,7 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
         match opens.fetch_add(1, Ordering::AcqRel) {
             0 => {
                 let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-                script(vec![sync, unlinks()], Box::new(|_| {}));
+                script(vec![sync], Box::new(|_| {}));
                 state::publish(dir, name, bytes)
             }
             1 => refused(),
@@ -2581,8 +2581,7 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line
         }
         if opens.fetch_add(1, Ordering::AcqRel) == 0 {
             let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-            let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
-            script(vec![sync, unlink], Box::new(|_| {}));
+            script(vec![sync], Box::new(|_| {}));
             return state::publish(dir, name, bytes);
         }
         Err(io::Error::other("ahead of the rename"))

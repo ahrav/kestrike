@@ -1675,6 +1675,33 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
 }
 
 #[test]
+fn a_removal_s_aside_name_beside_the_open_records_is_passed_over_by_the_ordinal_scan() {
+    use super::exercise::ordinals;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    std::fs::write(dir.join(record_name("open", 2)), "").unwrap();
+    std::fs::write(dir.join("cell-open.2.tmp"), "").unwrap();
+    let aside = format!("cell-open.1.{}.aside", std::process::id());
+    std::fs::write(dir.join(&aside), "").unwrap();
+    assert_eq!(ordinals(dir, "open").unwrap(), [2], "{aside}");
+    std::fs::remove_file(dir.join(&aside)).unwrap();
+    for name in [
+        "cell-open.1.aside",
+        "cell-open.1..aside",
+        "cell-open.01.7.aside",
+        "cell-open.1.7x.aside",
+        "cell-open.1.7.aside.tmp",
+        "cell-open.1.7.aside.aside",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+        let refused = ordinals(dir, "open").unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    assert_eq!(ordinals(dir, "open").unwrap(), [2]);
+}
+
+#[test]
 fn a_foreign_answer_to_the_read_behind_a_refill_ends_check_with_no_result() {
     let (cycle, arena) = (Cycle::new(), arena());
     let mut rig = rig(&arena);

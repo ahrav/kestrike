@@ -526,7 +526,7 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
         return Ok(None);
     };
-    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
+    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() || aside_of(rest).is_some() {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -538,6 +538,15 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
         )));
     }
     Ok(Some(ordinal))
+}
+
+/// `aside_of` returns the ordinal from the `<ordinal>.<pid>.aside` suffix following `cell-<kind>.`.
+fn aside_of(rest: &[u8]) -> Option<u64> {
+    let rest = rest.strip_suffix(b".aside")?;
+    let at = rest.iter().rposition(|byte| *byte == b'.')?;
+    let pid = &rest[at + 1..];
+    let digits = !pid.is_empty() && pid.iter().all(u8::is_ascii_digit);
+    digits.then(|| canonical(&rest[..at])).flatten()
 }
 
 fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io::Result<u64> {
