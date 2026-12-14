@@ -627,7 +627,10 @@ const MAXNODE: libc::c_long = MAX_NODES as libc::c_long + 1;
 
 const MASK_WORDS: usize = (MAXNODE as usize - 1).div_ceil(64);
 
-const _: fn(&NodeMask) -> &[u64; MASK_WORDS] = NodeMask::words;
+const MBIND_WORDS: usize = (MAXNODE as usize - 1) / 64 + 1;
+
+const _: () = assert!(MBIND_WORDS == MASK_WORDS + 1);
+const _: fn(&NodeMask) -> &[u64; MBIND_WORDS] = NodeMask::words;
 const _: fn(&mut NodeMask) -> &mut [u64; MASK_WORDS] = NodeMask::words_mut;
 
 /// Largest sysfs node list accepted; sysfs attributes never exceed one page.
@@ -779,17 +782,25 @@ fn map_anonymous(len: usize, flags: libc::c_int) -> Result<NonNull<u8>, OsCode> 
 /// # Safety
 ///
 /// `base..base + len` is a live mapping.
+///
+/// The mask's [`MBIND_WORDS`] words cover every word the kernel reads. A
+/// kernel with the `get_nodes` indexing defect reads mask word
+/// `(MAXNODE - 1) / 64` first, immediately after the [`MASK_WORDS`] node
+/// words. The kernel returns `EINVAL` if that word is nonzero or `EFAULT`
+/// if it is unmapped. A `NodeMask` holds that word at zero.
 unsafe fn mbind(
     base: NonNull<u8>,
     len: usize,
     nodes: &NodeMask,
     flags: libc::c_long,
 ) -> Result<(), OsCode> {
-    // SAFETY: the caller guarantees a live mapping at `base..base + len`;
-    // the mask buffer holds `MAX_NODES` bits, one fewer than `MAXNODE`.
-    // The kernel reads the mask through its address and takes the mode,
-    // the bit count and the flags by value. The policy the call installs
-    // governs later faults on that mapping alone.
+    // SAFETY: the caller guarantees a live mapping at `base..base + len`.
+    // The kernel reads the mask through its address: the `MASK_WORDS` node
+    // words and, with the `get_nodes` indexing defect, mask word
+    // `(MAXNODE - 1) / 64`. `nodes.words()` spans those `MBIND_WORDS`
+    // words. The kernel takes the mode, the bit count and the flags by
+    // value. The policy the call installs governs later faults on that
+    // mapping alone.
     let result = unsafe {
         raw(
             libc::SYS_mbind,

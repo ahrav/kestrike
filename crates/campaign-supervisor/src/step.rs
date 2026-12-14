@@ -113,6 +113,20 @@ pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
     measured
 }
 
+/// Whether this thread's test script simulates an oversized buffer for
+/// each listing.
+#[inline(always)]
+pub(crate) fn overlong_listing() -> bool {
+    #[cfg(test)]
+    return SCRIPT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|script| script.overlong_listing)
+    });
+    #[cfg(not(test))]
+    false
+}
+
 /// Whether this thread runs under a test script, which counts and scripts
 /// only this thread's steps. Work that could run on other threads stays on
 /// this one while it does.
@@ -211,6 +225,9 @@ pub(crate) struct Script {
     /// The status-change time [`changed`] returns in place of the
     /// measured one.
     pub(crate) changed: Option<(i64, i64)>,
+    /// Simulates an oversized buffer for each listing, whose actual
+    /// buffer keeps its size.
+    pub(crate) overlong_listing: bool,
     pub(crate) observe: Option<Box<dyn FnMut(Step)>>,
 }
 
