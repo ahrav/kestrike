@@ -1035,6 +1035,11 @@ impl SlotLoad {
     pub(crate) fn refused_by_final_set(&self) -> bool {
         self.final_set
     }
+
+    #[cfg(test)]
+    pub(crate) fn mark_final_set(&mut self) {
+        self.final_set = true;
+    }
 }
 
 /// One destination's share of the load guard: its slots and payload units through one bit each, and the whole entries
