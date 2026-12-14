@@ -6,6 +6,13 @@ if shopt -qo posix; then
   exit 2
 fi
 set -Eeuo pipefail
+# Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
+# Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
+# If `BASH_ENV` or `ENV` is readonly, `unset` fails and the lane exits with status 2.
+unset BASH_ENV ENV || {
+  printf 'rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would run the file it names\n' >&2
+  exit 2
+}
 
 : "${EVIDENCE:=$PWD/evidence}"
 # Lanes and the processes they start may change directory, so a relative

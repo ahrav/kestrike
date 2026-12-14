@@ -404,6 +404,66 @@ fn a_failed_read_of_the_environment_or_of_miri_env_txt_ends_the_miri_lane_with_t
     assert_eq!(lane.read("evidence/failure.txt"), format!("{SURVIVED}\n"));
 }
 
+#[test]
+fn a_startup_file_named_in_bash_env_runs_in_the_lane_s_own_shell_alone() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let startup = lane.path("startup.sh");
+    let text = "printf 'ran\\n' >> \"$STARTUP_RECORD\"\n\
+                export RUSTFLAGS='--cfg planted' CARGO_BUILD_RUSTFLAGS='--cfg planted'\n";
+    lane.tree()
+        .create(Path::new("startup.sh"), text.as_bytes())
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", &startup)
+        .env("ENV", &startup)
+        .env("STARTUP_RECORD", lane.path("startup-record.txt"))
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
+    assert_eq!(lane.read("startup-record.txt"), "ran\n");
+    let dump = lane.read("cargo-env-dump.txt");
+    let restored = ["BASH_ENV=", "ENV=", "RUSTFLAGS=", "CARGO_BUILD_RUSTFLAGS="];
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| restored.iter().any(|name| line.starts_with(name)))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+}
+
+#[test]
+fn a_bash_env_the_lane_cannot_unset_ends_the_lane_ahead_of_its_first_command() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let startup = lane.path("startup.sh");
+    lane.tree()
+        .create(Path::new("startup.sh"), b"readonly BASH_ENV\n")
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", &startup)
+        .env("STUB_ENV", lane.path("cargo-env.txt"));
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(2), "{got:?}");
+    let line = "rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts would \
+                run the file it names\n";
+    assert!(got.stderr.ends_with(line), "{got:?}");
+    assert!(
+        !lane.path("cargo-env.txt").exists(),
+        "the stand-in Cargo ran"
+    );
+    assert!(
+        !lane.path("evidence").exists(),
+        "the lane made its evidence"
+    );
+}
+
 /// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.
 /// The lane reads 125, the code `deadline` returns for a command whose exit it could not read, as
 /// an unread exit.
