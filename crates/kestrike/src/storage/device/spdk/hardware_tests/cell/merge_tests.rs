@@ -3603,16 +3603,28 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         let refusal = refused(&pair, None);
         assert_eq!(refusal, "units 1 and 2 hold one device", "{kind}");
     }
+    let mut pair = Pair::golden();
+    recast(&mut pair, 1, "kind", super::binding::KIND.into());
+    identified_as(&pair, 0, "vol0a", "nvme0n1");
+    identified_as(&pair, 1, "vol-0a", "nvme2n1");
+    let refusal = refused(&pair, None);
+    assert_eq!(
+        refusal, "units 1 and 2 hold one device",
+        "unit 2's kind reads unit 2's serial"
+    );
 }
 
 #[test]
 fn units_whose_identities_differ_in_bytes_are_refused() {
-    let pair = identified(1, |identity| {
-        let more = identity["bytes"].as_u64().unwrap() + 4096;
-        identity["bytes"] = more.into();
-    });
-    let why = "differs from unit 1 in bytes";
-    assert_eq!(refused(&pair, None), unit_named(&pair, 1, why));
+    for more in [true, false] {
+        let pair = identified(1, |identity| {
+            let bytes = identity["bytes"].as_u64().unwrap();
+            let other = if more { bytes + 4096 } else { bytes - 4096 };
+            identity["bytes"] = other.into();
+        });
+        let why = "differs from unit 1 in bytes";
+        assert_eq!(refused(&pair, None), unit_named(&pair, 1, why), "{more}");
+    }
 }
 
 /// A shared device or owner CPU takes refusal precedence over unit 2's samples_sha256 mismatch, and the run's record
@@ -3724,7 +3736,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     let merge_s: Value = serde_json::from_str(&earlier_record()).unwrap();
     assert_eq!(keys_of(&merge_s).len(), 17);
     let form = merge_s["form"].as_u64().unwrap();
-    let changes: [(&str, Value); 13] = [
+    let changes: [(&str, Value); 17] = [
         ("exit", "0".into()),
         ("units", 5.into()),
         ("samples_sha256", "x".repeat(64).into()),
@@ -3738,6 +3750,10 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         ("run", 5.into()),
         ("shape", "x".into()),
         ("exit", 2.into()),
+        ("bound_ppm", 0.into()),
+        ("bound_ppm", 1_000_001.into()),
+        ("run", "made-run-1".into()),
+        ("seed", 0.into()),
     ];
     for (key, value) in changes {
         let mut changed = merge_s.clone();
@@ -3791,6 +3807,36 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
     assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()));
     let kept = read(run, CELL_SAMPLES);
     assert_eq!(kept.as_deref(), Some("a unit's samples\n"));
+}
+
+#[test]
+fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_the_lock_stays() {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let mut changed: Value = serde_json::from_str(&earlier_record()).unwrap();
+    changed["exit"] = "0".into();
+    let text = format!("{changed}\n");
+    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    let units = [pair.units[0].path(), pair.units[1].path()];
+    let mut locked = 0;
+    let mut claiming = |dir: &Path| {
+        locked += 1;
+        state::publish(dir, RECORD, text.as_bytes())?;
+        OwnerLock::acquire(dir)
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut claiming,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let (exit, printed) = merging_with(run, &units, None, effects);
+    assert_eq!((exit, printed, locked), (2, Value::Null, 1));
+    assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()));
+    let kept = read(run, CELL_SAMPLES);
+    assert_eq!(kept.as_deref(), Some("earlier samples\n"));
 }
 
 fn merge_record_of(length: usize) -> String {
@@ -4852,10 +4898,15 @@ fn shares_whose_sum_passes_the_largest_64_bit_count_are_refused_as_past_the_free
 #[test]
 fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_them() {
     let file = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
-    let shaped = super::shape::Record::parse(file).unwrap().json();
+    let read = super::shape::Record::parse(file).unwrap();
+    let shaped = read.json();
     assert_eq!(input_refusal(&shaped), None);
     let share = 1u64 << 20;
-    let pages = hugepaged(Some(share), &plan().shape, |_| Some(4 * share));
+    let measured = Shape {
+        record: Some(read),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &measured, |_| Some(4 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);

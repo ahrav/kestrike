@@ -700,7 +700,21 @@ impl Merged {
             Some(text) => exit == 0 && hex(text, 64),
             None => exit == 1,
         };
-        self.exit == exit && digest
+        let listed = !self.units.is_empty();
+        let compared = [
+            self.run.is_some(),
+            self.cycle.is_some(),
+            self.kind.is_some(),
+            self.class.is_some(),
+            self.seed.is_some(),
+            self.commit.is_some(),
+            self.executable_sha256.is_some(),
+            self.tools_sha256.is_some(),
+            self.workload_sha256.is_some(),
+        ];
+        let stated =
+            compared.iter().all(|&stated| stated == listed) && (listed || self.shape.is_none());
+        self.exit == exit && digest && stated && (1..=1_000_000).contains(&self.bound_ppm)
     }
 }
 
@@ -799,10 +813,10 @@ impl Record {
                 &self.samples_sha256,
                 &self.executable_sha256,
                 &self.tools_sha256,
+                &self.wc_manifest_sha256,
             ]
             .into_iter()
             .all(digest)
-            && (self.wc_manifest_sha256.as_deref()).is_some_and(|text| hex(text, 64))
             && self.shape.as_ref().is_none_or(shaped);
         held.then(|| header_line(&header, &self.run))
     }
@@ -1065,17 +1079,13 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
     Ok((locks, heads))
 }
 
-/// Two units hold one device where their namespaces match or their serials do. If the first unit's record names a
-/// kind in [`VOLUME_KINDS`], `distinct` applies `serial_normal` to every serial before comparison; otherwise it
-/// compares the recorded serials verbatim.
 fn distinct(heads: &[(PathBuf, Head)]) -> Result<(), String> {
-    let volume = heads.first().is_some_and(|(_, first)| {
-        let kind = &first.listed.record["kind"];
-        VOLUME_KINDS.iter().any(|volume| kind == *volume)
-    });
-    let serial = |listed: &Listed| match volume {
-        true => serial_normal(&listed.serial),
-        false => listed.serial.clone(),
+    let serial = |listed: &Listed| {
+        let kind = &listed.record["kind"];
+        match VOLUME_KINDS.iter().any(|volume| kind == *volume) {
+            true => serial_normal(&listed.serial),
+            false => listed.serial.clone(),
+        }
     };
     let serials: Vec<String> = heads.iter().map(|(_, head)| serial(&head.listed)).collect();
     for (k, (_, unit)) in heads.iter().enumerate() {
