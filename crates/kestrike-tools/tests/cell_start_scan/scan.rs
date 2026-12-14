@@ -249,6 +249,23 @@ fn guard(local: &Local) -> Option<String> {
     (plain && unmarked && ascii && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
+/// A `let` such as `let g = g;` moves a guard into a new binding of the guard's name, and that
+/// binding keeps the guard's record.
+fn moved(local: &Local) -> Option<String> {
+    let init = local.init.as_ref().filter(|init| init.diverge.is_none())?;
+    let bound = match &local.pat {
+        Pat::Type(typed) => &*typed.pat,
+        bound => bound,
+    };
+    let (Pat::Ident(bound), Expr::Path(from)) = (bound, &*init.expr) else {
+        return None;
+    };
+    let plain = bound.by_ref.is_none() && bound.subpat.is_none();
+    let from = from.path.get_ident().filter(|_| from.attrs.is_empty() && from.qself.is_none());
+    let from = from.filter(|_| plain).map(name)?;
+    (from == name(&bound.ident)).then_some(from)
+}
+
 fn held(local: &Local) -> Option<String> {
     let init = local.init.as_ref().filter(|init| init.diverge.is_none())?;
     let bound = match &local.pat {
@@ -597,7 +614,11 @@ impl<'ast> Visit<'ast> for Scan {
                     let named = |guard: &&mut (String, bool, bool)| {
                         sure.holds(&guard.0) || opaque.holds(&guard.0)
                     };
+                    let moved = moved(local);
                     for guard in own.filter(named) {
+                        if moved.as_ref() == Some(&guard.0) {
+                            continue;
+                        }
                         if !gated(&local.attrs) && sure.holds(&guard.0) {
                             guard.0.clear();
                         } else {
