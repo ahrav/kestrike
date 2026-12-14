@@ -380,8 +380,11 @@ and approvals.
     the two holds by construction: `TBD - BLOCKS EXECUTION`.
   - Each place that calls `bring_up` also calls `fall_back` on each `Unbrought` that the call returns. Under a
     verdict of drop the bring-up keeps the held load's final status for the fallback, and the fallback alone
-    settles it: a clear that commits puts no held status out, and an attempt that ends with the clear not
-    committed moves the status to `Unbrought::unpublished` for the supervisor's hand-over. A place that calls
+    settles it. Where the fallback's one attempt establishes that the clear did not commit (the drop writer's
+    refusal before any request, a write the store denies, a withdrawn store client, a hold behind the verdict, a
+    custody with no owner or a read the custody no longer holds), it moves the status to
+    `Unbrought::unpublished` for the supervisor's hand-over. A committed clear, an unanswered write, a log write
+    that failed behind the commit and a regression put no held status out. A place that calls
     `bring_up` and not `fall_back` hands over no held final status for a refusal the fallback covers, so no entry
     of that incarnation reads `unloadable`, and the shard record keeps the checkpoint. On an `Unbrought` that
     holds no verdict of drop, `fall_back` issues no store request. On this tree the cases of the crate's test
