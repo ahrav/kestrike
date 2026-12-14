@@ -2290,6 +2290,59 @@ fn a_release_refuses_at_its_caller_s_deadline_behind_its_own_bind() {
     assert_eq!(parting_end(Some(0), u64::MAX), None);
 }
 
+/// After its own bind, the release retries the identity read only if the settle returns before the deadline. If the controller appears during a settle that ends at or after the deadline, the release returns an error, preserves the record, and leaves the override set to `nvme`.
+#[test]
+fn a_release_admits_the_recorded_device_only_at_a_read_that_starts_inside_its_window() {
+    let _quiet = spawn_quiet();
+    let rows = [
+        (200, 10, 3, true),
+        (200, 10, 4, false),
+        (200, 0, 3, true),
+        (200, 0, 4, false),
+        (1000, 0, 19, true),
+        (1000, 0, 20, false),
+    ];
+    for (window, over, listed_at, admitted) in rows {
+        let row = format!("{window} ms, {over} ms over, listed at settle {listed_at}");
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let state = &handed.cell.state;
+        let before = (handed.cell.record(), listing(state));
+        let settles = std::cell::Cell::new(0);
+        let listed = |settle: u32| {
+            settles.set(settle);
+            if settle == listed_at {
+                (1..=3).for_each(|step| late.step(step));
+            }
+        };
+        let left = || Duration::from_millis(window);
+        let kernel = Moved {
+            overshoot: Duration::from_millis(over),
+            ..handed.settling(true, &listed)
+        };
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let released = (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &left));
+        assert_eq!(settles.get(), listed_at, "{row}: {released:?}");
+        if admitted {
+            assert_eq!(released.as_ref(), Ok(&handed.recorded), "{row}");
+            let back = handed.device();
+            assert_eq!((back.0, back.2.as_str()), (None, "\n"), "{row}");
+            continue;
+        }
+        let refused = released.unwrap_err();
+        let spent = window + over;
+        let named = format!(
+            "release: override failed: {UNSHOWN} inside the {window} ms its caller had left behind the release's own bind, in {spent} ms of waiting: the last read answered NotFound; device now"
+        );
+        assert!(refused.starts_with(&named), "{row}: {refused}");
+        assert!(before.0.is_some(), "{row}");
+        assert_eq!((handed.cell.record(), listing(state)), before, "{row}");
+        assert_eq!(handed.device().2, "nvme", "{row}");
+    }
+}
+
 /// Behind its own bind the guard reads the driver link again behind each read of the identity. A link that left the kernel driver ends the wait at that poll with words of its own, whether the controller's listing completed at the same poll or is still missing, and the saved override stays unwritten with the record in place.
 #[test]
 fn a_release_ends_its_wait_where_the_driver_link_leaves_the_kernel_driver_behind_its_own_bind() {
@@ -2755,38 +2808,102 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
     }
 }
 
+/// `Hand::released` rechecks the clock after release removes the mapping record. If the clock returns `END` or `None`, `Hand::released` returns the unread-node error before reading the block node.
+#[test]
+fn a_parting_whose_end_passes_during_its_release_reads_no_node_behind_it() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    const END: u64 = 60_000_000;
+    for unread in [false, true] {
+        let handed = Handed::new();
+        let state = &handed.cell.state;
+        let base = handed.cell.inputs("nvme1n1").base();
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let clock = || match (handed.cell.record().is_some(), unread) {
+            (true, _) => Some(0),
+            (false, false) => Some(END),
+            (false, true) => None,
+        };
+        let reads = std::cell::Cell::new(0);
+        let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
+            reads.set(reads.get() + 1);
+            Some(answering("ok"))
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &handed.local,
+            early: false,
+            clock: &clock,
+            read: &counted,
+            stop_asked: &|| false,
+            pause: &std::thread::sleep,
+        };
+        let released = hand.released(handed.cell.lock(), &handed.recorded, Some(END));
+        let unread_node = "the block node is unread: the parting's end has passed or is unread";
+        assert_eq!(released.err().as_deref(), Some(unread_node), "{unread}");
+        assert_eq!(reads.get(), 0, "{unread}: no read of the node");
+        let back = handed.device();
+        assert_eq!((back.0, back.2.as_str()), (None, "\n"), "{unread}");
+    }
+}
+
 #[test]
 fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let folded = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (shared, note) = (folded(super::USAGE), folded(super::NOTE));
+    let shared = folded(super::USAGE);
+    let (measured, exercised) = (
+        folded(&super::note("measure")),
+        folded(&super::note("owner")),
+    );
+    for case in ["owner", "start", "stop"] {
+        let noted = super::note(case);
+        assert!(
+            noted.ends_with(&format!("\n{}", super::PARTING)),
+            "{case}: {noted}"
+        );
+    }
+    assert_eq!(
+        super::note("measure"),
+        super::NOTE.replace("<case>", "measure")
+    );
     let own = "The owner's release of the device behind its stop has no deadline of its own";
     assert!(shared.contains(own), "{shared}");
+    let read = [
+        "Behind its release the owner reads the returned block node inside one whole limit from its first clock reading behind the release, and exits 1 where that reading cannot be made or the read gives no answer inside that limit, returns fewer than 4096 bytes or fails.",
+        "Behind a stop request that limit outlasts the unit's stop timeout: where the read has given no answer by that timeout, the service manager ends the owner and the owner writes no end record.",
+    ];
+    for sentence in read {
+        assert!(shared.contains(sentence), "{sentence}: {shared}");
+        assert!(!exercised.contains(sentence), "{sentence}: {exercised}");
+    }
     let parting = [
-        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
-        "Behind its release the owner reads the returned block node until that end and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails.",
-        "A stop requested before or behind the owner's serve, and a clock that cannot be read where that end is counted, leave that read no time.",
-        "A read with no answer by that end stays in the kernel on a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past the unit's stop timeout.",
+        "Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The owner's release behind its stop also waits for the device, until 100 ms ahead of that end, and the owner reads the returned block node until that end in place of the shared text's whole limit.",
+        "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
+        "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
+        "Where that end has passed or is unread at the owner's check ahead of its release, the owner makes no device step, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.",
+        "Where the end passes during a release that returns, the record is gone and the owner exits 1 with the block node unread.",
+        "An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the service manager can list the unit as failed.",
+        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit.",
     ];
     for sentence in parting {
-        assert!(shared.contains(sentence), "{sentence}: {shared}");
-        assert!(!note.contains(sentence), "{sentence}: {note}");
+        assert!(exercised.contains(sentence), "{sentence}: {exercised}");
+        assert!(!shared.contains(sentence), "{sentence}: {shared}");
     }
-    assert!(!note.contains("one sixteenth"), "{note}");
-    let stated = [
-        "Under these two kinds the owner's release behind its stop also waits for the device, until 100 ms ahead of the parting's end that the shared text states.",
-        "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
-        "Where that end has passed or is unread, or the stop was requested before or behind the owner's serve, the owner makes no device step",
-    ];
-    for sentence in stated {
-        assert!(note.contains(sentence), "{sentence}: {note}");
+    assert!(!shared.contains("one sixteenth"), "{shared}");
+    for word in ["parting", "100 ms", "sixteenth"] {
+        assert!(!measured.contains(word), "{word}: {measured}");
     }
-    let early = [
-        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit",
-        "keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1",
-    ];
-    for sentence in early {
-        assert!(note.contains(sentence), "{sentence}: {note}");
-    }
+    let binding = "KESTRIKE_CELL_SERIAL the disk's serial under nvme; unset under hdd";
+    assert!(measured.contains(binding) && exercised.contains(binding));
+    let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::measure --nocapture";
+    assert!(measured.contains(case), "{measured}");
     let shared_early = [
         "An owner that fails ahead of its serve hands the device back by the same release",
         "A release the owner left undone is the stop case's, storage::device::spdk::hardware_tests::cell::commands::stop",

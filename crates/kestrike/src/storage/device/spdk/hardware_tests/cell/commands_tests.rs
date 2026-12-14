@@ -465,6 +465,12 @@ fn admitted_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
     (base, admitted.unwrap())
 }
 
+fn parting_on(bound: &Bound) -> (super::inputs::Base, Recorded) {
+    let (mut base, admitted) = admitted_on(bound);
+    base.limit_s = 8;
+    (base, admitted)
+}
+
 fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
     now.set(now.get() + 1_000_000);
     Some(now.get())
@@ -583,7 +589,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
     }
 
     let bound = Bound::on("nvme");
-    let (base, binding) = admitted_on(&bound);
+    let (base, binding) = parting_on(&bound);
     let (binder, state) = (bound.binder(), bound.state.as_path());
     let (_, boot) = bound.mappings.pair();
     let now = std::cell::Cell::new(0);
@@ -768,39 +774,90 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
-    const UNRETURNED: &str = "the volume's block node did not return inside the limit";
-    const UNREAD: &str = "the block node is unread: the parting's end has passed or is unread";
+    const WINDOW_END: u64 = 9_000_000;
+    const UNRETURNED: &str = "the volume's block node did not return by the end of its limit";
+    const UNREAD: &str = "the block node is unread: the clock is unread behind the release";
+    const UNTIMED: &str = "the clock is unread behind the block node's read";
+    const SHORT: &str = "the block node's read answered Short 512";
     let _quiet = super::binding::spawn_quiet();
     let rows = [
-        ("an answer", Some(END), Some(WHOLE_READ), None, Some((1, 5))),
-        ("no node", Some(END), None, Some(UNRETURNED), Some((4, 10))),
+        (
+            "an answer",
+            Some(END),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "no node",
+            Some(END),
+            None,
+            None,
+            Some(UNRETURNED),
+            Some((4, 10)),
+        ),
         (
             "a short read",
             Some(END),
             Some("Short 512"),
-            Some("the block node's read answered Short 512"),
+            None,
+            Some(SHORT),
             Some((1, 4)),
         ),
         (
             "an unread end",
             None,
             Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "a zero end",
+            Some(0),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "an end the release passes",
+            Some(1_000_000),
+            Some(WHOLE_READ),
+            None,
+            None,
+            Some((1, 5)),
+        ),
+        (
+            "no reading behind the release",
+            Some(END),
+            Some(WHOLE_READ),
+            Some(1),
             Some(UNREAD),
             Some((0, 1)),
         ),
         (
-            "a passed end",
-            Some(0),
+            "no reading behind the read",
+            Some(END),
             Some(WHOLE_READ),
-            Some(UNREAD),
-            Some((0, 1)),
+            Some(5),
+            Some(UNTIMED),
+            Some((1, 5)),
         ),
-        ("the owner's read", Some(END), None, Some(UNRETURNED), None),
+        (
+            "the owner's read",
+            Some(END),
+            None,
+            None,
+            Some(UNRETURNED),
+            None,
+        ),
     ];
-    for (row, until, answer, said, figures) in rows {
+    for (row, until, answer, unread_at, said, figures) in rows {
         for through_parted in [true, false] {
             let bound = Bound::on("nvme");
-            let (base, binding) = admitted_on(&bound);
+            let (base, binding) = parting_on(&bound);
             let state = bound.state.as_path();
             let (_, boot) = bound.mappings.pair();
             let binder = Told(
@@ -810,7 +867,14 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 Seams::default(),
             );
             assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
-            let now = std::cell::Cell::new(0);
+            let (now, readings) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let clock = || {
+                readings.set(readings.get() + 1);
+                match Some(readings.get()) == unread_at {
+                    true => None,
+                    false => stepped(&now),
+                }
+            };
             let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
                 binder.2.borrow_mut().push("read");
                 let read = (serial, whole);
@@ -828,7 +892,7 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 serial: SERIAL,
                 binder: &binder,
                 early: false,
-                clock: &|| stepped(&now),
+                clock: &clock,
                 read: match row {
                     "the owner's read" => &kernel_node,
                     _ => &planted,
@@ -864,13 +928,13 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             let steps = binder.2.take();
             let (release, behind) = steps.split_first().expect("the parting's steps");
             assert_eq!(*release, "release_under", "{row}: {steps:?}");
-            let Some((reads, seconds)) = figures else {
+            let Some((reads, counted)) = figures else {
                 assert!(!behind.is_empty(), "{row}: {steps:?}");
                 let resolved = behind.iter().all(|step| *step == "resolved");
                 assert!(resolved, "{row}: {steps:?}");
                 assert!(
-                    now.get() >= END,
-                    "{row}: the polls ran to the parting's end"
+                    now.get() >= WINDOW_END,
+                    "{row}: the polls ran to the end of the read's limit"
                 );
                 continue;
             };
@@ -879,13 +943,15 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
                 behind.iter().all(|step| *step == "read"),
                 "{row}: {steps:?}"
             );
-            assert_eq!(
-                now.get(),
-                seconds * 1_000_000,
-                "{row}: the clock's readings"
-            );
+            assert_eq!(readings.get(), counted, "{row}: the clock's readings");
         }
     }
+    let source = include_str!("commands.rs");
+    let released = &source[source.find("    pub(crate) fn released(").unwrap()..];
+    let released = &released[..released.find("\n    }\n").unwrap()];
+    let read = "let node = (self.read)(self.binder, self.serial, &admitted)?;";
+    assert_eq!(released.matches(read).count(), 1, "{released}");
+    assert_eq!(released.matches("(self.read)(").count(), 1, "{released}");
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -9086,7 +9152,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         super::owner_tests::private(&owner);
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);
@@ -9185,7 +9251,7 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     if let Some(root) = stalled_child_root(ROOT) {
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);
@@ -13837,7 +13903,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         super::owner_tests::private(&owner);
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
+        let (base, binding) = parting_on(&bound);
         let (binder, state) = (bound.binder(), bound.state.as_path());
         let (_, boot) = bound.mappings.pair();
         let now = std::cell::Cell::new(0);

@@ -653,17 +653,27 @@ const UNLINKED: &str =
     "the driver link of the recorded address shows no kernel driver behind the identity's read";
 const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
-const ENDED: &str = "the caller's end has passed ahead of the release's first write";
-const ENDED_BOUND: &str = "the caller's end has passed behind the release's own bind";
+const ENDED: &str = "the caller's end has passed or is unread ahead of the release's first write";
+const ENDED_BOUND: &str = "the caller's end has passed or is unread behind the release's own bind";
+
+fn past((within, waited): (Duration, Duration), last: &str) -> String {
+    let (ms, spent) = (within.as_millis(), waited.as_millis());
+    format!(
+        "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
+    )
+}
 
 impl<K: Kernel> Restoring<'_, K> {
-    /// `shown` returns `Ok` when one read resolves the stated serial to the recorded address, namespace and geometry and a read of the driver link behind it still shows the kernel driver. The kernel driver lists a controller and its namespace after the bind's write returns, so behind `self`'s own bind `shown` reads again while the answer is one of a listing in progress, and sleeps `NODE_POLL` of the kernel seam's clock, or what `window` leaves, between two reads. Its last read starts when the window has passed. For a function that `self` found on the kernel driver, `shown` reads once.
+    /// `shown` checks once if the function was already bound to `KERNEL_DRIVER`. After its own bind, `shown` retries while `sighted` reports that the driver is still listing the controller or namespace. Between attempts, `shown` waits for the shorter of `NODE_POLL` and the remaining window. Success requires `sighted` to match the serial to the recorded address, namespace, and geometry, followed by a driver-link read showing `KERNEL_DRIVER`. `shown` starts a retry only where the clock reads strictly before the window's end.
     ///
     /// # Errors
     ///
     /// The refusal's words: `UNLINKED` where the link left the kernel driver, else `UNSHOWN` with the last read's answer, and with the window's length where it passed.
     fn shown(&self) -> Result<(), String> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
+        let spent = |(opened, within): (Instant, Duration)| {
+            (within, self.kernel.now().saturating_duration_since(opened))
+        };
         loop {
             let sighted = self.local.sighted(self.record);
             if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
@@ -676,16 +686,15 @@ impl<K: Kernel> Restoring<'_, K> {
             if !(self.bound.get() && listing) {
                 return Err(format!("{UNSHOWN}: the read answered {answer}"));
             }
-            let (opened, within) = self.window();
-            let waited = self.kernel.now().saturating_duration_since(opened);
-            let left = within.saturating_sub(waited);
-            if left.is_zero() {
-                let (ms, spent) = (within.as_millis(), waited.as_millis());
-                return Err(format!(
-                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: the last read answered {answer}"
-                ));
+            let last = format!("the last read answered {answer}");
+            let (within, waited) = spent(self.window());
+            if waited < within {
+                self.kernel.settle((within - waited).min(NODE_POLL));
             }
-            self.kernel.settle(left.min(NODE_POLL));
+            let (within, waited) = spent(self.window());
+            if waited >= within {
+                return Err(past((within, waited), &last));
+            }
         }
     }
 
@@ -880,21 +889,38 @@ with that text's variables and two of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
 fill and check have one case for every kind, the case that text names, and read neither of these two
-variables.
-Under these two kinds the owner's release behind its stop also waits for the device, until 100 ms ahead of the
-parting's end that the shared text states. The owner
+variables.";
+
+const PARTING: &str = "\
+Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
+unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner's
+release behind its stop also waits for the device, until 100 ms ahead of that end, and the owner reads the
+returned block node until that end in place of the shared text's whole limit. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
 comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
-end. Where that end has passed or is unread, or the stop was
-requested before or behind the owner's serve, the owner makes no device step, keeps the record for this entry's stop case,
-storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.
+end. The end has no time left where the owner reads the stop request first ahead of its serve or behind it,
+and is unread where the clock cannot be read. Where that end has passed or is unread at the owner's check
+ahead of its release, the owner makes no device step, keeps the record for this entry's stop case,
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Where the end passes
+during a release that returns, the record is gone and the owner exits 1 with the block node unread.
+An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the
+owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's
+stop timeout, while the service manager can list the unit as failed.
 An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
 one whole limit.";
 
+fn note(case: &str) -> String {
+    let note = NOTE.replace("<case>", case);
+    match case {
+        "measure" => note,
+        _ => format!("{note}\n{PARTING}"),
+    }
+}
+
 fn noted(status: i32, case: &str) -> i32 {
     if status == 2 {
-        super::super::said::written(&NOTE.replace("<case>", case));
+        super::super::said::written(&note(case));
     }
     status
 }
