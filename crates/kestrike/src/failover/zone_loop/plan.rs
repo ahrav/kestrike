@@ -180,14 +180,6 @@
 //! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
 //!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
 //!   for a volume.
-//!   Start: a debt starts when this loop writes an attach record, at the write of `ZoneLoop::record_replacement`
-//!   that returns `Ok`, and when a survey reads a pending receipt whose created volume's record
-//!   `reconcile::unused` admits under the host of its one attach event: each survey reads the receipts of the
-//!   shards the directory lists (`Debts::observe`), and a new loop's restart read those of the shards it omits.
-//!   A pass of that read also starts the debt of a volume from the volume's record alone, on the host of the
-//!   record's one attach event, while the records of the shard that record names are unread
-//!   (Restart). Nothing else starts one. One attach record starts one debt: an ended debt's entry stays in the
-//!   memory while a survey reads the record so, or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
