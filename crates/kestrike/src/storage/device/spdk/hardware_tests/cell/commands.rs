@@ -1234,9 +1234,9 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
 }
 
 /// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
-/// driver runs. Behind a refused publication it installs `over` by `state::lodged`, which links a file that has
-/// no name, and its removal unlinks the entry at `name` alone, so a file that stands at the staging name keeps
-/// its bytes.
+/// driver runs. Behind a refused publication it installs `over`, where the name stands empty, by `state::lodged`,
+/// which links a file that has no name. It removes no entry: an entry at `name` that is no publication of this
+/// call stays as it stands, and the call returns `Held::Other` for it.
 fn confirmed(
     dir: &Path,
     name: &str,
@@ -1271,15 +1271,13 @@ fn confirmed(
     let stays = "holds an entry of no confirmed publication, which stays";
     let cleared =
         match (&read, over) {
-            (Held::Other, Some(_)) => Some(Ok(stays)),
-            (Held::Other, None) if foreign => Some(Ok(stays)),
+            (Held::Other, _) => Some(Ok(stays)),
             (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
                 |own| match own {
                     true => "holds the failed record",
                     false => "holds an entry that arrived behind the read, which stays",
                 },
             )),
-            (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
             (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
         };
     notes.push(format!(
