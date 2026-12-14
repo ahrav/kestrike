@@ -194,7 +194,8 @@ fn identities(roots: &[&Path]) -> std::io::Result<Vec<(u64, u64)>> {
     Ok(identities)
 }
 
-/// `volatile` returns whether `path`, an absolute path in canonical form, lies in a volatile root.
+/// `volatile` returns whether the absolute path `path` lies in a volatile root. Both checks use `path` as written.
+/// The identity check looks up `path` and each ancestor.
 ///
 /// The prefix check matches when `path` starts with all path components of a root. The identity check matches
 /// when `path` or one of its ancestors has the same device and inode as a root. Both metadata lookups follow
@@ -212,48 +213,52 @@ fn identities(roots: &[&Path]) -> std::io::Result<Vec<(u64, u64)>> {
 /// After a miss of the prefix check, `volatile` returns the first root lookup error other than `NotFound`. During
 /// its scan of `path` and the directories above it, it returns the first lookup error it meets.
 pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
-    over_roots(|roots| {
-        if roots.iter().any(|root| path.starts_with(root)) {
+    if named_volatile(path) {
+        return Ok(true);
+    }
+    let identities = over_roots(identities)?;
+    for ancestor in path.ancestors() {
+        let meta = fs::metadata(ancestor)?;
+        if identities.contains(&(meta.dev(), meta.ino())) {
             return Ok(true);
         }
-        let identities = identities(roots)?;
-        for ancestor in path.ancestors() {
-            let meta = fs::metadata(ancestor)?;
-            if identities.contains(&(meta.dev(), meta.ino())) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    })
+    }
+    Ok(false)
+}
+
+pub(super) fn named_volatile(path: &Path) -> bool {
+    over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
 }
 
 /// `held_volatile` returns whether `directory`, or a directory above it, has the same device and inode as a
 /// volatile root.
-///
-/// The scan reads each directory above through `..` from the descriptor below it, so it follows the held
-/// directory's own ancestry whatever directory a path names. `..` at the root of a mount leads to the directory
-/// above the mount point. The scan returns `Ok(false)` when the directory and its `..` have equal
-/// [`place`](HeldDirectory::place) values. When a directory is bind-mounted over its own child, the mount root
-/// and its `..` share a device and inode across mounts. Each `..` lookup observes the parent at the time of that
-/// lookup.
 pub(super) fn held_volatile(directory: &HeldDirectory) -> std::io::Result<bool> {
     held_within(directory, DEEPEST)
 }
 
 pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::Result<bool> {
+    held_by(directory, levels, HeldDirectory::parent)
+}
+
+pub(super) fn held_by(
+    directory: &HeldDirectory,
+    levels: usize,
+    mut parent: impl FnMut(&HeldDirectory) -> std::io::Result<HeldDirectory>,
+) -> std::io::Result<bool> {
     let identities = over_roots(identities)?;
     let mut place = directory.place()?;
-    let mut above = directory.parent()?;
+    let mut above: Option<HeldDirectory> = None;
     for _ in 0..levels {
         if identities.contains(&(place.dev, place.ino)) {
             return Ok(true);
         }
-        let up = above.place()?;
+        let opened = parent(above.as_ref().unwrap_or(directory))?;
+        let up = opened.place()?;
         if up == place {
             return Ok(false);
         }
         place = up;
-        above = above.parent()?;
+        above = Some(opened);
     }
     Err(std::io::Error::from_raw_os_error(libc::ENAMETOOLONG))
 }

@@ -4943,13 +4943,62 @@ fn the_authority_rule_skips_an_absent_root_and_refuses_on_any_other_failed_looku
 
 #[test]
 fn the_authority_rule_names_run_and_var_run() {
-    use super::authority::volatile;
-    let named = ["/run/kestrike", "/var/run/kestrike"]
-        .map(|path| volatile(Path::new(path)).map_err(|error| error.kind()));
+    use super::authority::{named_volatile, volatile};
+    let under = [
+        "/run",
+        "/run/kestrike",
+        "/var/run",
+        "/var/run/kestrike/state",
+    ];
+    let outside = [
+        "/",
+        "/var",
+        "/var/lib/kestrike",
+        "/runx",
+        "/runx/kestrike",
+        "/var/runx",
+        "/var/runx/kestrike",
+    ];
+    let named = (
+        under.map(|path| named_volatile(Path::new(path))),
+        outside.map(|path| named_volatile(Path::new(path))),
+    );
     assert_eq!(
         named,
-        [Ok(true); 2],
-        "with no stand-in root, the place of a path under each root's name"
+        ([true; 4], [false; 7]),
+        "with no stand-in root, the prefix check of (each root and a path under it, the directories above \
+         the roots, a path under `/var` outside `/var/run`, and names that start with a root's text)"
+    );
+    let placed = under.map(|path| volatile(Path::new(path)).map_err(|error| error.kind()));
+    assert_eq!(
+        placed,
+        [Ok(true); 4],
+        "with no stand-in root, the place of each root and of a path under it"
+    );
+}
+
+#[test]
+fn the_authority_rule_admits_a_directory_whose_name_starts_with_the_text_of_a_root_s_name() {
+    use super::authority::volatile;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let below = scratch.state("volatile");
+    let named = scratch.base.join("run/state");
+    let beside = scratch.state("runx");
+    let roots = scratch.named();
+    let judged = [&named, &below, &beside].map(|path| {
+        (
+            volatile(path).map_err(|error| error.kind()),
+            super::authority_directory(path),
+        )
+    });
+    drop(roots);
+    let refused = (Ok(true), Err(AdmissionError::StateDirectory));
+    assert_eq!(
+        judged,
+        [refused, refused, (Ok(false), Ok(owner))],
+        "with `run` registered, (the place, the rule) of (a path spelled through `run`, the same directory \
+         spelled through `volatile`, a directory under `runx` beside `run`)"
     );
 }
 
@@ -4968,11 +5017,22 @@ fn the_held_reading_matches_a_root_s_directory_and_the_directories_below_it() {
     let roots = scratch.named();
     let registered = read();
     drop(roots);
+    scratch.state("elsewhere");
+    let roots = Roots::named(vec![
+        scratch.base.join("elsewhere"),
+        scratch.base.join("run"),
+    ]);
+    let second = read();
+    drop(roots);
     assert_eq!(
-        (unregistered, registered),
-        ([Ok(false); 3], [Ok(true), Ok(true), Ok(false)]),
-        "(with no stand-in root, with `run` registered) the places of (`volatile` itself, a directory below \
-         it, a directory outside it)"
+        (unregistered, registered, second),
+        (
+            [Ok(false); 3],
+            [Ok(true), Ok(true), Ok(false)],
+            [Ok(true), Ok(true), Ok(false)]
+        ),
+        "(with no stand-in root, with `run` registered, with `run` registered behind a root that leads to \
+         another directory) the places of (`volatile` itself, a directory below it, a directory outside it)"
     );
 }
 
@@ -4985,12 +5045,15 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
     let roots = Roots::named(vec![scratch.base.join("absent")]);
     let bounded = held_within(&held, 2).map_err(|error| error.raw_os_error());
     let whole = held_volatile(&held).map_err(|error| error.kind());
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
-    let searched = fs::symlink_metadata(state.join("absent"))
-        .map(drop)
-        .map_err(|error| error.kind());
-    let sealed = held_volatile(&held).map_err(|error| error.kind());
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let sealed = [state.as_path(), state.parent().unwrap()].map(|directory| {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o000)).unwrap();
+        let searched = fs::symlink_metadata(directory.join("absent"))
+            .map(drop)
+            .map_err(|error| error.kind());
+        let read = held_volatile(&held).map_err(|error| error.kind());
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        (searched, read)
+    });
     drop(roots);
     assert_eq!(
         (bounded, whole),
@@ -4998,22 +5061,64 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
         "a directory three or more directories below the root: (its place read over two directories, its \
          place read to the root)"
     );
+    let searched = sealed.map(|(searched, _)| searched);
     // SAFETY: `geteuid` has no caller-side safety preconditions.
-    if unsafe { libc::geteuid() } == 0 && searched == Err(io::ErrorKind::NotFound) {
+    if unsafe { libc::geteuid() } == 0 && searched == [Err(io::ErrorKind::NotFound); 2] {
         let _written = writeln!(
             io::stderr(),
             "not run: root searches a directory of mode 0o000, so no lookup from the held directory fails"
         );
         return;
     }
+    let denied = (
+        Err(io::ErrorKind::PermissionDenied),
+        Err(io::ErrorKind::PermissionDenied),
+    );
     assert_eq!(
-        (searched, sealed),
-        (
-            Err(io::ErrorKind::PermissionDenied),
-            Err(io::ErrorKind::PermissionDenied)
-        ),
-        "a held directory of mode 000: (the premise, this process's lookup of a name in it, the held \
-         directory's place)"
+        sealed, [denied; 2],
+        "with (the held directory, the directory above it) at mode 000: (the premise, this process's lookup \
+         of a name in that directory, the held directory's place)"
+    );
+}
+
+#[test]
+fn the_held_reading_opens_one_parent_for_each_level_and_returns_a_refused_open() {
+    use super::authority::held_by;
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("durable");
+    let held = super::HeldDirectory::open(&state).unwrap();
+    let roots = Roots::named(vec![scratch.base.join("absent")]);
+    let bounded = [0, 1, 2].map(|levels| {
+        let mut opens = 0;
+        let read = held_by(&held, levels, |directory| {
+            opens += 1;
+            directory.parent()
+        });
+        (read.map_err(|error| error.raw_os_error()), opens)
+    });
+    let refused = [1, 2].map(|at| {
+        let mut opens = 0;
+        let read = held_by(&held, usize::MAX, |directory| {
+            opens += 1;
+            if opens == at {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            directory.parent()
+        });
+        read.map_err(|error| error.kind())
+    });
+    drop(roots);
+    let full = Err(Some(libc::ENAMETOOLONG));
+    assert_eq!(
+        bounded,
+        [(full, 0), (full, 1), (full, 2)],
+        "a directory three or more directories below the root, read over (no level, one, two): (its place, \
+         the opens of `..`)"
+    );
+    assert_eq!(
+        refused,
+        [Err(io::ErrorKind::PermissionDenied); 2],
+        "the place where the (first, second) open of `..` is refused"
     );
 }
 
