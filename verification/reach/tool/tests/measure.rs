@@ -233,6 +233,13 @@ impl Host {
         self.ahead_where(&format!("\"$1 $2\" = 'reach-measure {word}'"), ahead);
     }
 
+    /// The supervisor launcher receives `word` as `$7` after
+    /// `lane-supervise --drain`, the bound, the shell, the launcher, and
+    /// `reach-measure`.
+    fn ahead_of_supervisor(&self, word: &str, ahead: &str) {
+        self.ahead_where(&format!("\"$1 $7\" = 'lane-supervise {word}'"), ahead);
+    }
+
     fn ahead_where(&self, test: &str, ahead: &str) {
         let launcher = self.root.join("repo/scripts/tool.sh");
         let forward = std::fs::read_to_string(&launcher).expect("the launcher");
@@ -1437,4 +1444,66 @@ fn a_search_path_with_an_overlong_entry_ahead_of_its_last_starts_both_words() {
         String::from_utf8_lossy(&output.stdout).contains("upload: 50 of 50 roots pass"),
         "{stderr}"
     );
+}
+
+/// The launcher call that starts the supervisor of `campaign-executable`
+/// leaves a child that holds the start's standard output and sleeps 120
+/// seconds, and the supervisor refuses the bound with 125. The script
+/// reads the start's answer from a file behind an exit of 0, so it ends
+/// with 125 while the child still runs, and it leaves no file behind.
+#[test]
+fn a_holder_of_a_start_s_output_holds_no_script_behind_the_supervisor_s_125() {
+    let host = Host::new("holder");
+    host.ahead_of_supervisor(
+        "campaign-executable",
+        "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null &\n  \
+         until [ -n \"$(ls \"$REACH_FIXTURE/held\")\" ]; do sleep 0.05; done",
+    );
+    let began = Instant::now();
+    let output = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "99999999999999999999")
+        .output()
+        .expect("the script runs");
+    let elapsed = began.elapsed();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{stderr}");
+    let held = host.held();
+    assert_eq!(held.len(), 1, "the holders: {held:?}");
+    assert!(
+        elapsed.as_secs() < 60 && unended(&held[0]).is_some(),
+        "the script waited {elapsed:?} for the holder of the start's output: {stderr}"
+    );
+    assert!(!host.root.join("state").exists());
+    assert_eq!(host.temporary(), [] as [&str; 0], "the script's files");
+}
+
+/// A stand-in for the supervisor names itself in the held directory, waits
+/// for SIGHUP, SIGINT or SIGTERM and exits 125, the supervisor's code for
+/// a stop that did not complete. A signal to the script's group during
+/// either start ends the script with that 125, ahead of its next phase
+/// and with no file left.
+#[test]
+fn a_stop_that_the_supervisor_did_not_complete_ends_the_script_with_125() {
+    for word in ["campaign-executable", "batches"] {
+        for (name, signal, _) in SIGNALS {
+            let mut host = Host::new(&format!("unstopped-{word}-{name}"));
+            host.ahead_of_supervisor(
+                word,
+                "  trap 'exit 125' HUP INT TERM\n  : > \"$REACH_FIXTURE/held/$$\"\n  \
+                 while :; do sleep 1; done",
+            );
+            started_at(&mut host, word, name);
+            let script = host.script.as_ref().expect("the script");
+            assert!(send_to_group(signal, script), "{word} {name}");
+            assert_eq!(ended(&mut host, 60), Some(125), "{word} {name}");
+            let next = if word == "batches" {
+                "scratch/export.json"
+            } else {
+                "state"
+            };
+            assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
+            assert_eq!(host.temporary(), [] as [&str; 0], "{word} {name}");
+        }
+    }
 }
