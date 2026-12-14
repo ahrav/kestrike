@@ -3362,55 +3362,114 @@ fn a_launch_waits_for_no_child_that_another_launch_created() {
     });
 }
 
+/// Each variant specifies the report outcome the start observes in
+/// [`forged_start`].
+#[derive(Clone, Copy, PartialEq)]
+enum Forged {
+    /// The start's poll finds the report ended.
+    Ended,
+    /// After the start's polls fail, a report read returns EOF.
+    Refused,
+    /// After the start's polls fail, a report read returns a whole thread
+    /// ID other than the creation's result.
+    Retold,
+}
+
 /// `forged_start` answers a start's `clone3` through a listener with the
 /// process ID of another supervised child and writes that child's
 /// descriptor number into the call's descriptor word, and with `thread`
-/// the ID into the parent's thread ID word. With `refused_poll`, a filter
-/// returns `EPERM` for each call in [`POLLS`] that the starting thread
-/// makes, so the start's read of the thread ID fails. The start fails
+/// the ID into the parent's thread ID word. Under `Forged::Refused` and
+/// `Forged::Retold`, a filter returns `EPERM` for each call in [`POLLS`]
+/// that the starting thread makes, so the start's read of the thread ID
+/// fails. Under `Forged::Retold`, the listener also answers the starting
+/// thread's `pid_t`-sized `read` with that thread's own ID. The start fails
 /// with `kind` and the text `told` gives for the ID and the number. The
-/// descriptor table and the signal count are unchanged, and the other
+/// descriptor table, the signal count and the count of [`unreaped`]
+/// children are unchanged, and the other
 /// supervisor still kills and reaps its child through its own descriptor.
 fn forged_start(
     id: &str,
     thread: bool,
-    refused_poll: bool,
+    report: Forged,
     kind: io::ErrorKind,
     told: fn(u32, RawFd) -> String,
 ) {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         let (pid, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
-        let before = (open_descriptors(), signals_sent());
+        let before = (open_descriptors(), signals_sent(), unreaped());
+        let this = caller();
         let block = u32::try_from(CREATION_BLOCK).unwrap();
-        let mut filter = comparison(
-            libc::SYS_clone3,
-            1,
-            (libc::BPF_JEQ, block),
-            libc::SECCOMP_RET_USER_NOTIF,
-            libc::SECCOMP_RET_ALLOW,
-        );
-        let forger = answering(
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let mut filter = reporting(&[
+            (
+                libc::SYS_clone3,
+                &[Arg::Low {
+                    index: 1,
+                    word: block,
+                }],
+            ),
+            (
+                libc::SYS_read,
+                &[Arg::Low {
+                    index: 2,
+                    word: size,
+                }],
+            ),
+        ]);
+        let answers = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let counted = Arc::clone(&answers);
+        let mut forge = forging(this, pid, held, thread);
+        let attended = serving(
             id,
-            listener(&mut filter),
-            libc::SYS_clone3,
-            1,
-            forging(caller(), pid, held, thread),
+            || listener(&mut filter),
+            move |_, notice| {
+                let Some(notice) = notice else {
+                    return Ok(None);
+                };
+                let [creations, reads] = &*counted;
+                let retold = report == Forged::Retold && notice.pid == this.cast_unsigned();
+                match libc::c_long::from(notice.data.nr) {
+                    libc::SYS_clone3 => {
+                        creations.fetch_add(1, Ordering::SeqCst);
+                        forge(notice)
+                    }
+                    libc::SYS_read if retold => {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        let room = notice.data.args[1] as usize as *mut libc::pid_t;
+                        // SAFETY: the case's thread stays in its `read`
+                        // until the answer, and the call's second
+                        // argument addresses the four bytes of a thread
+                        // ID in its frame.
+                        unsafe { room.write_unaligned(this) };
+                        Ok(Some(value(i64::from(size))))
+                    }
+                    _ => Ok(Some(continued())),
+                }
+            },
         );
-        if refused_poll {
+        if report != Forged::Ended {
             let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
             answered(POLLS, refusal);
         }
 
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
-        let answered = forger.join().unwrap();
-        assert_eq!(answered, Ok(()), "premise: the listener answers the start");
+        assert_eq!(
+            attended.ended(),
+            Ok(()),
+            "premise: the listener answers the start"
+        );
         let Err(error) = started else {
             panic!("a start owns descriptor {held}, which another supervisor owns");
         };
-        let after = (open_descriptors(), signals_sent());
+        let after = (open_descriptors(), signals_sent(), unreaped());
         assert_eq!((error.kind(), error.to_string()), (kind, told(pid, held)));
         assert_eq!(after, before, "{error}");
+        assert_eq!(
+            answers.each_ref().map(|count| count.load(Ordering::SeqCst)),
+            [1, usize::from(report == Forged::Retold)],
+            "premise: the listener answers one creation, and one read where the case forges it"
+        );
         let outcome = stalled.kill();
         assert!(
             matches!(
@@ -3430,7 +3489,7 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
     forged_start(
         "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id",
         false,
-        false,
+        Forged::Ended,
         io::ErrorKind::InvalidData,
         |pid, held| {
             format!(
@@ -3449,7 +3508,7 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id() {
     forged_start(
         "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id",
         true,
-        false,
+        Forged::Ended,
         io::ErrorKind::InvalidData,
         |pid, held| {
             format!(
@@ -3469,15 +3528,33 @@ fn a_start_whose_thread_id_read_fails_kills_no_child_through_a_descriptor_that_a
     forged_start(
         "child::tests::a_start_whose_thread_id_read_fails_kills_no_child_through_a_descriptor_that_an_answer_wrote",
         true,
-        true,
+        Forged::Refused,
         io::ErrorKind::PermissionDenied,
-        |pid, held| {
-            let eperm = io::Error::from_raw_os_error(libc::EPERM);
-            format!(
-                "the creation of child {pid} wrote the descriptor {held}, and the read of its \
-                 child's thread ID failed: {eperm}"
-            )
-        },
+        unread,
+    );
+}
+
+fn unread(pid: u32, held: RawFd) -> String {
+    let eperm = io::Error::from_raw_os_error(libc::EPERM);
+    format!(
+        "the creation of child {pid} wrote the descriptor {held}, and the read of its child's \
+         thread ID failed: {eperm}"
+    )
+}
+
+/// The answer writes the descriptor word and the parent's thread ID word,
+/// and the start's report polls fail. The start's
+/// `pid_t`-sized read returns the starting thread's own ID, which differs
+/// from the creation's result. The start fails with `PermissionDenied` and
+/// owns nothing.
+#[test]
+fn a_start_whose_second_read_returns_another_thread_id_owns_no_descriptor_that_an_answer_wrote() {
+    forged_start(
+        "child::tests::a_start_whose_second_read_returns_another_thread_id_owns_no_descriptor_that_an_answer_wrote",
+        true,
+        Forged::Retold,
+        io::ErrorKind::PermissionDenied,
+        unread,
     );
 }
 
