@@ -294,8 +294,8 @@ it ends.
 set -e -o pipefail
 hash -r
 shopt -u nocasematch
-set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside \
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -480,13 +480,19 @@ fresh() {
   test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
+owned() {
+  test -n "$2" && test "$(stat -c %d:%i -- "$1" 2>/dev/null)" = "$2"
+}
 undo() {
-  if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \
-    && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then
+  if owned "$copy" "$made" && ! owned "$kept" "$mated"; then
     if test -z "$earlier"; then rm -f -- "$copy" || :
-    elif test -n "$aside" && test "$(stat -c %d:%i -- "$earlier" 2>/dev/null)" = "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
+  owned "$staged" "$made" || staged=
+  owned "$paired" "$mated" || paired=
+  owned "$summed" "$filed" || summed=
+  owned "$counted" "$tallied" || counted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 configured() {
@@ -537,14 +543,16 @@ else
   (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
   cargo metadata --format-version 1 > /dev/null
   adapted
-  seeded= closure=
-  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
+  seeded= closure= sown= noted=
+  trap 'owned "$seeded" "$sown" || seeded=; owned "$closure" "$noted" || closure=; rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
   seeded="$(mktemp -u "$kind/start-form.XXXXXX")"
   closure="$(mktemp -u "$kind/closure.XXXXXX")"
   set -C; exec 7> "$seeded"; set +C
   fresh "$seeded" 7
+  sown="$(stat -L -c %d:%i /dev/fd/7)"
   set -C; exec 8> "$closure"; set +C
   fresh "$closure" 8
+  noted="$(stat -L -c %d:%i /dev/fd/8)"
   cp Cargo.lock /dev/fd/7
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
@@ -581,7 +589,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated= aside=
+staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
@@ -618,12 +626,14 @@ plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
 set -C; exec 6> "$summed"; set +C
 fresh "$summed" 6
+filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
 counted="$(mktemp -u "$kind/units.XXXXXX")"
 set -C; exec 6> "$counted"; set +C
 fresh "$counted" 6
+tallied="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  codegen-units=1\n' "${digest%% *}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
@@ -667,8 +677,8 @@ stands beside the kind's directory as the first build's checkout does:
 set -e -o pipefail
 hash -r
 shopt -u nocasematch
-set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside \
+set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -789,13 +799,19 @@ fresh() {
   test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
+owned() {
+  test -n "$2" && test "$(stat -c %d:%i -- "$1" 2>/dev/null)" = "$2"
+}
 undo() {
-  if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \
-    && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then
+  if owned "$copy" "$made" && ! owned "$kept" "$mated"; then
     if test -z "$earlier"; then rm -f -- "$copy" || :
-    elif test -n "$aside" && test "$(stat -c %d:%i -- "$earlier" 2>/dev/null)" = "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
+  owned "$staged" "$made" || staged=
+  owned "$paired" "$mated" || paired=
+  owned "$summed" "$filed" || summed=
+  owned "$counted" "$tallied" || counted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
 depends() {
@@ -877,7 +893,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated= aside=
+staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
@@ -913,12 +929,14 @@ plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
 set -C; exec 6> "$summed"; set +C
 fresh "$summed" 6
+filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
 counted="$(mktemp -u "$kind/units.XXXXXX")"
 set -C; exec 6> "$counted"; set +C
 fresh "$counted" 6
+tallied="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  codegen-units=1\n' "${digest%% *}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
@@ -1382,9 +1400,11 @@ as no pair.
   `$kind/closure.txt` and the one at the lock file's last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
-  holds the whole listing. A block that ends between its staging and the lock file's rename removes the
-  entry at each staging name, the file it staged or an entry that the exclusive open refused there, and the
-  listing where the lock file's rename failed. A block that ends behind both renames
+  holds the whole listing. A block that ends between its staging and the lock file's rename removes each
+  staging name that holds the file it staged there, by the device and inode it recorded from the file's
+  descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
+  name the exclusive create was refused included, and removes the listing where the lock file's rename
+  failed. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -1496,7 +1516,7 @@ as no pair.
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
-  a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the entry at the staging name, so a refused
+  a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the file it staged at the staging name, so a refused
   probe puts no file under the final name, and an earlier copy of that name stays as it stood. Behind a pass
   it takes the SHA-256 of that file through `/dev/fd/7` and, behind the binder's build and the second read, renames the entry at the staging name to
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
@@ -1515,8 +1535,9 @@ as no pair.
   block at the first open it is refused, ahead of the next write. The open waits where the staging name
   holds a FIFO with no reader, ahead of `fresh` and with the kind's lock held, until a reader opens it or
   a signal ends the block's shell, the `bash` process that runs the block's lines. A `TERM` sent to that
-  shell's process id interrupts the open, and the shell runs its `EXIT` trap, which removes the entry at
-  each staging name the block has recorded, the FIFO included, and ends with status 143, which closes
+  shell's process id interrupts the open, and the shell runs its `EXIT` trap, which removes each staging
+  name that holds a file the block recorded there and leaves the FIFO, whose device and inode the block never
+  recorded, and ends with status 143, which closes
   descriptor 9 and so releases the kind's lock; the final names stand as they stood. The function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   which a FIFO or a device the open admitted is, where the staging name, read once without following a
@@ -1529,7 +1550,8 @@ as no pair.
   mode the block opens each again through `/dev/fd/<N>`, read-only, on the same descriptor, which closes
   its open for writing; the measure copy needs that close, since Linux refuses to execute a file that a
   descriptor holds open for writing.
-  Behind `fresh` it records each copy's device and inode from its descriptor, for the rollback; it lists and probes the measure copy as
+  Behind `fresh` it records the device and inode of each file it stages from the file's descriptor, for the
+  rollback and for the trap's removal of the staging names; it lists and probes the measure copy as
   `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
   digests read the files the block wrote whatever entry the staging names then hold. The count file and
   the pair file each close their descriptor ahead of the next file; a first build checks the lock file and
