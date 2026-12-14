@@ -993,7 +993,9 @@ with that text's variables and three of its own:
                              owner the selected kind
 fill and check have one case for every kind, the case that text names, and read none of these three
 variables. While the record of a directly attached disk stands, from start's bind to the release behind stop,
-fill and check exit 2: their read of the record holds a record of kind hdd to the serial of its volume ID.
+fill and check exit 2 unless the disk's stated serial is the serial of its cache name: their read of the record
+holds a record of kind hdd to the serial of its volume ID, and a cache name's serial is the name without its
+hyphen.
 A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
 measure's zeroing refuse it at the persistence profile.
 An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment: start hands its owner

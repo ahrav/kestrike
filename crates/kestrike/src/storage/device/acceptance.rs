@@ -333,7 +333,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Either [`Assumption`] gives the selected kind's S4 its label at open on the selecting thread.
+/// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
 #[cfg(test)]
 fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)

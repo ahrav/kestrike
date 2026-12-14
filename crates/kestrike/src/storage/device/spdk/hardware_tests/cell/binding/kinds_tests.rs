@@ -5001,7 +5001,8 @@ fn the_entries_note_states_the_kind_variable_and_the_directly_attached_disk() {
     let note = note.join(" ");
     for limit in [
         "and read none of these three variables.",
-        "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check exit 2",
+        "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check exit 2 unless the disk's stated serial is the serial of its cache name:",
+        "and a cache name's serial is the name without its hyphen.",
         "its volume's open and the measure's zeroing refuse it at the persistence profile.",
         "An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment",
         "a serial there selects the directly attached disk's row and the owner refuses the volume's record before it serves.",
@@ -5070,6 +5071,32 @@ fn a_serial_the_manager_holds_selects_the_direct_disk_s_row_for_the_owner_of_an_
     let refused = cell.local(owner).recorded_serial();
     let another = "the mappings file records another serial";
     assert_eq!(refused, Err(another.to_owned()));
+}
+
+#[test]
+fn the_exercise_s_read_admits_a_direct_disk_s_record_where_its_stated_serial_is_its_cache_name_s() {
+    let cell = Exercised::of(DIRECT_SERIAL);
+    Record::direct().write(cell.state());
+    let other = "the mappings file records a serial of another volume ID";
+    assert_eq!(cell.read("a stated serial"), refused_as(other));
+
+    let named = crate::bind::serial_of(CACHE_NAME).unwrap();
+    assert_eq!(named, CACHE_NAME.replacen('-', "", 1));
+    let pairs = [
+        (VOLUME, CACHE_NAME),
+        (SERIAL, named.as_str()),
+        (KIND, "hdd"),
+    ];
+    let stated = read_stated(&var(&pairs)).unwrap();
+    assert_eq!(
+        (stated.kind, stated.rule, stated.serial.as_str()),
+        (DeviceKind::Hdd, SerialRule::Stated, named.as_str())
+    );
+    let record = changed(&Record::direct(), |nvme| nvme.serial = named.clone());
+    assert_eq!(stated.other_part(record.0.nvme.as_ref().unwrap()), None);
+    let cell = Exercised::of(&named);
+    record.write(cell.state());
+    assert_eq!(cell.read("the cache name's serial"), read_as(&named));
 }
 
 /// A bind whose record is a directly attached disk's and is not of the command's parts is released through that record's own identity row: the release resolves the record's stated serial under kind `hdd`, hands the device back and removes the record. The rows vary the command: the disk's own statement under another cache name, and an `st1` statement, whose serial rule is the other one of kind `hdd`.
