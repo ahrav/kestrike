@@ -101,6 +101,8 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    /// The callback runs once, before the loop's next read of the stored key.
+    pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
     pub(super) unwritten: Vec<Key>,
 }
@@ -144,6 +146,11 @@ impl Store for Probe {
             return Err(Unavailable);
         }
         drop(faults);
+        let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
+        let armed = self.faults.borrow_mut().before.take_if(|_| due);
+        if let Some((_, then)) = armed {
+            then();
+        }
         self.inner.read(key)
     }
 
