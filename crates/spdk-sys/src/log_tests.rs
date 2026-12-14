@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn rte_log(level: u32, logtype: u32, format: *const c_char, ...) -> c_int;
     fn register_printf_specifier(spec: c_int, render: Render, arguments: Arguments) -> c_int;
     fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
+    fn dup2(from: c_int, to: c_int) -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -471,6 +472,47 @@ fn printing_with_the_conversion() {
     assert_eq!(registered, 0);
     hold();
     release();
+}
+
+const WRITE_CHILD: &str = "log_tests::a_write_child_prints_a_line_within_the_limit_outside_a_hold";
+
+#[test]
+fn a_write_child_prints_a_line_within_the_limit_outside_a_hold() {
+    use std::os::fd::{AsFd, AsRawFd};
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    read.set_nonblocking(true).unwrap();
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { dup2(write.as_raw_fd(), 2) }, 2);
+    said(ERROR, c"one line");
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { dup2(saved.as_raw_fd(), 2) }, 2);
+    let mut part = [0u8; 2048];
+    let first = read.recv(&mut part).unwrap();
+    let text = std::str::from_utf8(&part[..first]).unwrap();
+    assert_eq!(
+        text.get(STAMP..),
+        Some(&*format!("{SAID}one line\n")),
+        "the first write to standard error"
+    );
+    let second = read.recv(&mut part).map_err(|error| error.kind());
+    assert_eq!(
+        second,
+        Err(std::io::ErrorKind::WouldBlock),
+        "a second write"
+    );
+}
+
+/// The child's datagram socket preserves write boundaries, so a single datagram containing both the prefix and text identifies a single write to descriptor 2.
+#[test]
+fn a_line_within_the_limit_outside_a_hold_reaches_standard_error_in_one_write() {
+    assert_eq!(child_stderr(WRITE_CHILD), "");
 }
 
 const ONCE_CHILD: &str = "log_tests::a_long_child_prints_a_line_above_the_limit_outside_a_hold";

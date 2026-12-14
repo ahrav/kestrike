@@ -129,6 +129,12 @@ static void logged(int level, const char *file, const int line, const char *func
 		if (size < 0) {
 			whole = NULL;
 			len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, again), &cut);
+		} else if (!cut && (size_t)size < LINE_BYTES - prefix) {
+			/* If the line fits in text and remains unheld, logged writes the prefix and message to stderr in one fwrite call. */
+			memcpy(text + prefix, whole, (size_t)size);
+			len = prefix + (size_t)size;
+			free(whole);
+			whole = NULL;
 		}
 		va_end(again);
 	} else {
