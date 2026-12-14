@@ -23,11 +23,11 @@ use super::super::volume_fixture::{BUFFER, Device, ample_io, device_with, fixtur
 use super::bootstrap_tests::{arena as plain_arena, attach, attach_with, run, writes};
 use super::fence::gated;
 use super::gate_fixture::{
-    Latching, OwnerClock, Strategy, ZeroClock, arena as reserving_arena, attach_reserving,
-    bounds_with, limits, own, storage as reserving_storage, ticks,
+    Latching, OwnerClock, Registry, Strategy, ZeroClock, arena as reserving_arena,
+    attach_reserving, bounds_with, foreign, limits, own, storage as reserving_storage, ticks,
 };
 use super::metadata::Phase;
-use super::volume_tests::storage as plain_storage;
+use super::volume_tests::{TestVolume, storage as plain_storage};
 use super::{Basis, Fenced, ServingAuthority};
 use crate::failover::serving::{self, Machine, Outcome};
 
@@ -40,12 +40,11 @@ const NAMING_READING: usize = 1;
 const ADMISSION_READING: usize = 1;
 const PAYLOAD: usize = 2 * BUFFER as usize + 1000;
 
-/// Each cold-volume test row selects a `Grant`.
+/// The readiness step a replay row grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Grant {
-    BeginReplay,
-    CompleteReplay,
-    Format,
+enum Step {
+    Begin,
+    Complete,
 }
 
 type Window = (Option<u64>, Option<u64>, Option<u64>);
@@ -81,21 +80,6 @@ fn exact(now: &Rc<Cell<u64>>) -> Box<OwnerClock> {
     })
 }
 
-fn tick_until<D: super::super::device::Disk>(
-    volume: &mut super::Volume<'_, '_, TestPlatform, D>,
-    control: &SimControl,
-    what: &str,
-    done: impl Fn(&super::Volume<'_, '_, TestPlatform, D>) -> bool,
-) {
-    for _ in 0..8 {
-        if done(volume) {
-            return;
-        }
-        ticks(volume, control, 1);
-    }
-    assert!(done(volume), "premise: {what} within eight ticks");
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Renewal {
     window: Window,
@@ -129,9 +113,16 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
     // A zero completion budget keeps the periodic Report pending so the latched case can arm `gone_at_pick` before completion.
     registry.borrow_mut().budget = Some(0);
     now.set(REPORTED);
-    tick_until(&mut volume, &control, "a periodic Report", |volume| {
-        volume.authority.report.is_some()
-    });
+    for _ in 0..8 {
+        if volume.authority.report.is_some() {
+            break;
+        }
+        ticks(&mut volume, &control, 1);
+    }
+    assert!(
+        volume.authority.report.is_some(),
+        "premise: a periodic Report within eight ticks"
+    );
     now.set(CERTIFIED);
     match latch {
         ReportLatch::Clear => {}
@@ -161,11 +152,82 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnwoundReport {
+    unwound: bool,
+    window: Window,
+    machine: serving::State,
+    reads_lost: bool,
+}
+
+/// When `unwinds` is set, the periodic Report terminal's loss query unwinds. The poll behind the delivering pick asks
+/// the driver first and finds no loss, so the terminal's query is the tick's second. When `deposed` is set, a foreign
+/// holder registers ahead of the Report, and the Report's verdict withdraws the window.
+fn unwound_report(deposed: bool, unwinds: bool) -> UnwoundReport {
+    use crate::failover::evidence::Registrant;
+    let (arena, storage) = (reserving_arena(), reserving_storage());
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    let now = Rc::new(Cell::new(10));
+    volume.set_serving_clock(exact(&now));
+    ticks(&mut volume, &control, 16);
+    assert!(
+        volume.authority.report.is_none() && volume.serving_window().0 == Some(10),
+        "premise: the gate's Report renewed the window and no Report is outstanding"
+    );
+    registry.borrow_mut().budget = Some(0);
+    now.set(REPORTED);
+    for _ in 0..8 {
+        if volume.authority.report.is_some() {
+            break;
+        }
+        ticks(&mut volume, &control, 1);
+    }
+    assert!(
+        volume.authority.report.is_some(),
+        "premise: a periodic Report within eight ticks"
+    );
+    now.set(CERTIFIED);
+    {
+        let mut registry = registry.borrow_mut();
+        if deposed {
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+            for entry in &mut registry.entries {
+                entry.holder = entry.pair == foreign();
+            }
+        }
+        registry.budget = None;
+        if unwinds {
+            registry.lost_unwinds_at = Some(registry.lost_queries + 2);
+        }
+    }
+    let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1))).is_err();
+    assert!(
+        volume.authority.report.is_none()
+            && matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED)
+            && registry.borrow().lost_unwinds_at.is_none()
+            && !volume.table.recorded_loss(),
+        "premise: deposed {deposed}, unwinds {unwinds}: the tick judged the Report, and its poll recorded no loss"
+    );
+    UnwoundReport {
+        unwound,
+        window: volume.serving_window(),
+        machine: volume.authority.machine.state(),
+        reads_lost: volume.is_lost(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NamingLatch {
     Clear,
     Gone,
     Adoption,
     Unwound,
+    Serving,
+    ServingGone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,10 +295,29 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
         "premise: the gate passed on the driver's statement"
     );
     now.set(10);
-    let naming = naming_of(&volume, 10);
+    let mut naming = naming_of(&volume, 10);
+    if matches!(latch, NamingLatch::Serving | NamingLatch::ServingGone) {
+        let opened = volume.authority_renewal(naming);
+        assert!(
+            matches!(opened, Outcome::Moved { .. }),
+            "premise: the first naming read opened the window: {opened:?}"
+        );
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+        volume
+            .format_from(fixture_format)
+            .expect("premise: formats");
+        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+        let live = volume.begin_replay(storage.feed_contract(), 0);
+        assert!(
+            live == Ok(State::Live) && volume.authority.machine.state() == serving::State::Serving,
+            "premise: replay brought the volume live and the tenure serving: {live:?}"
+        );
+        now.set(20);
+        naming = naming_of(&volume, 20);
+    }
     match latch {
-        NamingLatch::Clear => {}
-        NamingLatch::Gone => control.set_gone(),
+        NamingLatch::Clear | NamingLatch::Serving => {}
+        NamingLatch::Gone | NamingLatch::ServingGone => control.set_gone(),
         NamingLatch::Adoption => armed.set(Some((0, NAMING_READING))),
         NamingLatch::Unwound => {
             unwind.set(true);
@@ -296,104 +377,151 @@ fn pre_boundary_renewal(latched: bool) -> PreBoundary {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
-    Replay {
-        answer: Result<State, ReadinessError>,
-        readiness: State,
-        latched: bool,
-    },
-    Format {
-        answer: Result<(), MetadataOutcome>,
-        reset_staged: bool,
-        readiness: State,
-        writes: Vec<u64>,
-        latched: bool,
-    },
+struct Replayed {
+    answer: Result<State, ReadinessError>,
+    readiness: State,
+    latched: bool,
 }
 
-/// `grant` on a cold volume over fresh media: a format at `Unformatted`, a replay step once the volume opened.
-fn cold_grant(grant: Grant, latched: bool) -> Seen {
-    let (arena, storage) = (plain_arena(), plain_storage(2));
+#[derive(Debug, PartialEq, Eq)]
+struct Formatted {
+    answer: Result<(), MetadataOutcome>,
+    drew: bool,
+    reset_staged: bool,
+    readiness: State,
+    writes: Vec<u64>,
+    latched: bool,
+}
+
+/// Bootstrap reaches `Unformatted` on fresh media.
+fn unformatted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a super::super::BufferArena<TestPlatform>,
+) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
-    let mut volume = attach(&storage, &arena, disk);
+    let mut volume = attach(storage, arena, disk);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    if grant != Grant::Format {
-        volume
-            .format_from(fixture_format)
-            .expect("premise: formats");
-        assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
-        assert_eq!(volume.readiness(), State::Loaded, "premise: loaded");
-    }
-    if grant == Grant::CompleteReplay {
-        // `BeginReplay` gives `complete_replay` an active replay to finish.
-        let began = (volume.storage.readiness).apply(Event::BeginReplay {
-            matches: true,
-            rows: 1,
-        });
-        assert_eq!(began, Ok(State::Replaying), "premise: replaying");
-    }
-    if grant == Grant::Format {
-        let before = writes(&control).len();
-        if latched {
-            control.set_gone();
+    (volume, control)
+}
+
+/// `Step::Begin` starts at `Loaded`; `Step::Complete` starts at `Replaying` so `complete_replay` has an active replay
+/// to finish.
+fn replaying<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a super::super::BufferArena<TestPlatform>,
+    step: Step,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (mut volume, control) = unformatted(storage, arena);
+    volume
+        .format_from(fixture_format)
+        .expect("premise: formats");
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert_eq!(volume.readiness(), State::Loaded, "premise: loaded");
+    match step {
+        Step::Begin => {}
+        Step::Complete => {
+            let began = (volume.storage.readiness).apply(Event::BeginReplay {
+                matches: true,
+                rows: 1,
+            });
+            assert_eq!(began, Ok(State::Replaying), "premise: replaying");
         }
-        let answer = volume.format_from(fixture_format);
-        let reset_staged = matches!(volume.metadata.phase, Phase::Reset { .. });
-        let readiness = volume.readiness();
-        let latched = volume.lost;
-        ticks(&mut volume, &control, 8);
-        return Seen::Format {
-            answer,
-            reset_staged,
-            readiness,
-            writes: writes(&control)[before..].to_vec(),
-            latched,
-        };
     }
+    (volume, control)
+}
+
+fn replay(
+    volume: &mut TestVolume<'_, '_>,
+    storage: &Storage<TestPlatform>,
+    step: Step,
+) -> Result<State, ReadinessError> {
+    match step {
+        Step::Begin => volume.begin_replay(storage.feed_contract(), 0),
+        Step::Complete => volume.complete_replay(),
+    }
+}
+
+fn format(volume: &mut TestVolume<'_, '_>, control: &SimControl) -> Formatted {
+    let before = writes(control).len();
+    let drew = Cell::new(false);
+    let answer = volume.format_from(|drawn| {
+        drew.set(true);
+        fixture_format(drawn)
+    });
+    let reset_staged = matches!(volume.metadata.phase, Phase::Reset { .. });
+    let (readiness, latched) = (volume.readiness(), volume.lost);
+    ticks(volume, control, 8);
+    Formatted {
+        answer,
+        drew: drew.get(),
+        reset_staged,
+        readiness,
+        writes: writes(control)[before..].to_vec(),
+        latched,
+    }
+}
+
+fn cold_replay(step: Step, latched: bool) -> Replayed {
+    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (mut volume, control) = replaying(&storage, &arena, step);
     if latched {
         control.set_gone();
     }
-    let answer = match grant {
-        Grant::BeginReplay => volume.begin_replay(storage.feed_contract(), 0),
-        _ => volume.complete_replay(),
-    };
-    Seen::Replay {
+    let answer = replay(&mut volume, &storage, step);
+    Replayed {
         answer,
         readiness: volume.readiness(),
         latched: volume.lost,
     }
 }
 
+fn cold_format(latched: bool) -> Formatted {
+    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (mut volume, control) = unformatted(&storage, &arena);
+    if latched {
+        control.set_gone();
+    }
+    format(&mut volume, &control)
+}
+
 #[derive(Debug, PartialEq, Eq)]
-struct UnwoundReplay {
+struct Unwound<T> {
     unwound: bool,
     readiness: State,
-    again: Result<State, ReadinessError>,
+    again: T,
     latched: bool,
 }
 
-fn unwound_replay() -> UnwoundReplay {
-    let (arena, storage) = (plain_arena(), plain_storage(2));
-    let (disk, control) = device_with(7, BUFFER);
-    let mut volume = attach(&storage, &arena, disk);
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    volume
-        .format_from(fixture_format)
-        .expect("premise: formats");
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
-    assert_eq!(volume.readiness(), State::Loaded, "premise: loaded");
-    let feed = storage.feed_contract();
+fn unwound<'s, 'a, T>(
+    volume: &mut TestVolume<'s, 'a>,
+    control: &SimControl,
+    mut grant: impl FnMut(&mut TestVolume<'s, 'a>) -> T,
+) -> Unwound<T> {
     control.unwind_next(Some(Unwind::LossQuery));
-    let unwound = catch_unwind(AssertUnwindSafe(|| volume.begin_replay(feed, 0))).is_err();
+    let unwound = catch_unwind(AssertUnwindSafe(|| grant(volume))).is_err();
     control.unwind_next(None);
     let readiness = volume.readiness();
-    let again = volume.begin_replay(feed, 0);
-    UnwoundReplay {
+    let again = grant(volume);
+    Unwound {
         unwound,
         readiness,
         again,
         latched: volume.lost,
     }
+}
+
+fn unwound_replay(step: Step) -> Unwound<Result<State, ReadinessError>> {
+    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (mut volume, control) = replaying(&storage, &arena, step);
+    unwound(&mut volume, &control, |volume| {
+        replay(volume, &storage, step)
+    })
+}
+
+fn unwound_format() -> Unwound<Formatted> {
+    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (mut volume, control) = unformatted(&storage, &arena);
+    unwound(&mut volume, &control, |volume| format(volume, &control))
 }
 
 /// After the driver latches a loss, a Report's terminal ends the window at the latest sample, a naming read leaves
@@ -426,6 +554,33 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 ] {
                     rows.check(row(site, kind), report_renewal(latch), ended);
                 }
+            }
+        }
+        match latched {
+            false => {
+                let deposed = unwound_report(true, false);
+                rows.check(
+                    row("1 Report deposing the holder", kind),
+                    (deposed.unwound, deposed.machine),
+                    (false, serving::State::Withdrawn),
+                );
+            }
+            true => {
+                let renewing = unwound_report(false, true);
+                rows.check(
+                    row("1 Report renewal whose loss query unwinds", kind),
+                    (renewing.unwound, renewing.window, renewing.reads_lost),
+                    (true, ended.window, true),
+                );
+                let deposed = unwound_report(true, true);
+                rows.check(
+                    row(
+                        "1 Report deposing the holder, its loss query unwinding",
+                        kind,
+                    ),
+                    (deposed.unwound, deposed.machine, deposed.reads_lost),
+                    (true, serving::State::Withdrawn, true),
+                );
             }
         }
         let refused = NamingSeen {
@@ -470,6 +625,32 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
             }
         }
         rows.check(
+            row("2 naming renewal of a serving tenure's open window", kind),
+            naming_renewal(match latched {
+                false => NamingLatch::Serving,
+                true => NamingLatch::ServingGone,
+            }),
+            match latched {
+                false => NamingSeen {
+                    outcome: Outcome::Moved {
+                        to: serving::State::Serving,
+                        effect: serving::Effect::Renew { until: 20 + WINDOW },
+                    },
+                    window: (Some(20), Some(20 + WINDOW), None),
+                    readiness: State::Live,
+                    latched: false,
+                },
+                true => NamingSeen {
+                    outcome: Outcome::Rejected(serving::Rejection::Unsupported {
+                        state: serving::State::Serving,
+                    }),
+                    window: (Some(10), Some(10 + WINDOW), None),
+                    readiness: State::Withheld,
+                    latched: true,
+                },
+            },
+        );
+        rows.check(
             row("2 naming renewal before the crossing", kind),
             pre_boundary_renewal(latched),
             PreBoundary {
@@ -487,52 +668,70 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 latched,
             },
         );
-        for (site, grant) in [
-            ("3 begin_replay", Grant::BeginReplay),
-            ("4 complete_replay", Grant::CompleteReplay),
+        for (site, step) in [
+            ("3 begin_replay", Step::Begin),
+            ("4 complete_replay", Step::Complete),
         ] {
             let expected = match latched {
-                false => Seen::Replay {
+                false => Replayed {
                     answer: Ok(State::Live),
                     readiness: State::Live,
                     latched,
                 },
-                true => Seen::Replay {
+                true => Replayed {
                     answer: Err(ReadinessError::Ended(State::Withheld)),
                     readiness: State::Withheld,
                     latched,
                 },
             };
-            rows.check(row(site, kind), cold_grant(grant, latched), expected);
+            rows.check(row(site, kind), cold_replay(step, latched), expected);
         }
+        let refused_format = || Formatted {
+            answer: Err(MetadataOutcome::Unformatted),
+            drew: false,
+            reset_staged: false,
+            readiness: State::Withheld,
+            writes: Vec::new(),
+            latched: true,
+        };
         rows.check(
             row("5 format", kind),
-            cold_grant(Grant::Format, latched),
+            cold_format(latched),
             match latched {
-                false => Seen::Format {
+                false => Formatted {
                     answer: Ok(()),
+                    drew: true,
                     reset_staged: true,
                     readiness: State::Loading,
                     writes: vec![0, 4096],
                     latched: false,
                 },
-                true => Seen::Format {
-                    answer: Err(MetadataOutcome::Unformatted),
-                    reset_staged: false,
-                    readiness: State::Withheld,
-                    writes: Vec::new(),
-                    latched: true,
-                },
+                true => refused_format(),
             },
         );
         if latched {
+            for (site, step) in [
+                ("3 begin_replay whose loss query unwinds", Step::Begin),
+                ("4 complete_replay whose loss query unwinds", Step::Complete),
+            ] {
+                rows.check(
+                    row(site, kind),
+                    unwound_replay(step),
+                    Unwound {
+                        unwound: true,
+                        readiness: State::Withheld,
+                        again: Err(ReadinessError::Ended(State::Withheld)),
+                        latched: true,
+                    },
+                );
+            }
             rows.check(
-                row("3 begin_replay whose loss query unwinds", kind),
-                unwound_replay(),
-                UnwoundReplay {
+                row("5 format whose loss query unwinds", kind),
+                unwound_format(),
+                Unwound {
                     unwound: true,
                     readiness: State::Withheld,
-                    again: Err(ReadinessError::Ended(State::Withheld)),
+                    again: refused_format(),
                     latched: true,
                 },
             );
@@ -635,20 +834,7 @@ fn extent_boundary(latched: bool) -> (Boundary, usize) {
     let payload = payload(2, 9);
     let mut fill = reserve(&storage, &key(3), &payload);
     let end = EXTENT_PAYLOAD as usize;
-    let mut out = Vec::with_capacity(16);
-    for _ in 0..4096 {
-        let taken = fill.received() as usize;
-        if taken == end - 1 {
-            break;
-        }
-        let piece = &payload[taken..(taken + BUFFER as usize).min(end - 1)];
-        match fill.receive(&mut dev.volume, piece, &mut ample_io()) {
-            Ok(_) | Err(ReceiveError::TableFull | ReceiveError::PoolExhausted) => {}
-            Err(refusal) => panic!("premise: the first extent streams: {refusal:?}"),
-        }
-        super::super::volume_fixture::step(&mut dev.volume, &dev.control, &mut out);
-        out.clear();
-    }
+    super::super::writable_tests::receive_plain(&mut dev, &mut fill, &payload[..end - 1]);
     assert_eq!(
         fill.received() as usize,
         end - 1,
@@ -661,18 +847,14 @@ fn extent_boundary(latched: bool) -> (Boundary, usize) {
         last == Ok(1) && fill.submit_refused() && fill.received() == end as u64,
         "premise: the first extent's header is staged behind its budget: {last:?}"
     );
-    let live_pool = storage.live_pool().expect("premise: a pool");
-    let held = live_pool
-        .try_lock_quiet()
-        .expect("premise: the pool gate is free");
     if latched {
         dev.control.latch_gone_at_accept();
     }
     let before = accepted_writes(&dev.control);
-    let retry = fill.receive(&mut dev.volume, &payload[end..], &mut ample_io());
+    let retry = storage
+        .with_pool_gate_held(|| fill.receive(&mut dev.volume, &payload[end..], &mut ample_io()));
     let accepted = accepted_writes(&dev.control) - before;
     let received = fill.received();
-    drop(held);
     let released = (fill.receive(&mut dev.volume, &payload[end..], &mut ample_io())).map(|n| n > 0);
     let seen = Boundary {
         retry,
@@ -774,6 +956,46 @@ fn restart_gate(latched: bool) -> Gate {
     assert!(
         registry.gone_at_reach.is_none() && volume.authority.pending_fence.is_none(),
         "premise: the gate step took the pending value, and its reach query took the latch"
+    );
+    Gate {
+        admissions: registry.admissions.len(),
+        outcome: volume.metadata_outcome(),
+        readiness: volume.readiness(),
+        machine: volume.authority.machine.state(),
+        basis: volume.window_basis(),
+        latched: volume.lost,
+        medium: registry.medium > 0,
+    }
+}
+
+/// When `latched` is true, the reach query for the gate's `Report` verdict consumes `gone_at_reach`.
+fn judged_gate(latched: bool) -> Gate {
+    use super::super::device::ReservationCommand;
+    let (arena, storage) = (reserving_arena(), reserving_storage());
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    let reported = |registry: &Registry| {
+        (registry.log.iter()).any(|command| matches!(command, ReservationCommand::Report { .. }))
+    };
+    for _ in 0..16 {
+        if reported(&registry.borrow()) {
+            break;
+        }
+        ticks(&mut volume, &control, 1);
+    }
+    assert!(
+        reported(&registry.borrow())
+            && volume.authority.machine.state() == serving::State::PreBoundary,
+        "premise: the gate submitted its Report before the crossing"
+    );
+    if latched {
+        registry.borrow_mut().gone_at_reach = Some(control.clone());
+    }
+    ticks(&mut volume, &control, 8);
+    let registry = registry.borrow();
+    assert!(
+        registry.gone_at_reach.is_none() && volume.authority.report.is_none(),
+        "premise: the gate's Report was judged, and its verdict's reach query took the latch"
     );
     Gate {
         admissions: registry.admissions.len(),
@@ -899,6 +1121,30 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
             },
         };
         rows.check(row("7 gate", kind), restart_gate(latched), expected);
+        rows.check(
+            row("7 gate judged by its own Report", kind),
+            judged_gate(latched),
+            match latched {
+                false => Gate {
+                    admissions: 1,
+                    outcome: MetadataOutcome::Unformatted,
+                    readiness: State::Loading,
+                    machine: serving::State::Recovering,
+                    basis: Some(Basis::Report),
+                    latched: false,
+                    medium: true,
+                },
+                true => Gate {
+                    admissions: 0,
+                    outcome: MetadataOutcome::Bootstrapping,
+                    readiness: State::Withheld,
+                    machine: serving::State::PreBoundary,
+                    basis: None,
+                    latched: true,
+                    medium: false,
+                },
+            },
+        );
         if !latched {
             let published = Published {
                 published: Ok(()),

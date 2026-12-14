@@ -1226,7 +1226,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 self.authority.refusal = telemetry;
             }
         }
-        let device_lost = self.observe_driver_loss();
+        // If `observe_driver_loss` unwinds, the turn treats the device as lost before resuming the panic.
+        let loss_read =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observe_driver_loss()));
+        let device_lost = !matches!(loss_read, Ok(false));
         match (trigger, refusal, own) {
             (Some(_), ..) if let Some(cause) = hold => {
                 self.authority_apply(Event::Withdraw(cause));
@@ -1248,6 +1251,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 });
             }
             _ => {}
+        }
+        if let Err(payload) = loss_read {
+            std::panic::resume_unwind(payload);
         }
         true
     }

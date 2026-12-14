@@ -251,7 +251,7 @@
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "39d3748f2e19883cafdc7374136ac609bf0df0f375951e7289a9f7d21d87e3a3"}
       ],
-      "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current."
+      "note": "The progress pass's arm publishes the successor once its fill is ready, and `WritableFill::publish` replaces the incumbent object of the key through `install`, once `check` under the shard gate finds the successor's attempt current. The action reads no device loss: on a lost volume the code refuses the successor's publication `Lost` at the precheck or `Closed` inside the visibility bracket, which the model, with `Loss` and `Successor` both TRUE, would let publish."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OLose",
