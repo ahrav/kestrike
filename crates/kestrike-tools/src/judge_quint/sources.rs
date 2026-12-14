@@ -5,7 +5,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -23,7 +22,7 @@ use crate::ownership::PathError;
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
 use crate::red_green::tree::{
-    EXECUTABLE, Entries, Entry, FILE, LINK, Malformed, blob_id, named_entries, tree_difference,
+    EXECUTABLE, Entries, Entry, FILE, Malformed, blob_id, named_entries, tree_difference,
 };
 use crate::text::{Text, strip_str, text};
 
@@ -157,54 +156,57 @@ fn unread(error: PathError) -> Error {
     ))
 }
 
-fn stands(path: &Path) -> Result<bool, Error> {
+fn looked_up(path: &Path) -> Result<Option<fs::Metadata>, Error> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if missing(&error) => Ok(false),
+        Ok(status) => Ok(Some(status)),
+        Err(error) if missing(&error) => Ok(None),
         Err(error) => Err(unread(PathError::new(path, error))),
     }
 }
 
+/// `differing` returns the first path in [`BUILT`] whose worktree state differs from `named`, the
+/// commit's entries keyed relative to `top`. It uses `blob_differs` when `named` contains the path,
+/// expects a worktree directory when `named` contains descendants only, and expects no worktree
+/// entry when `named` contains neither.
 fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
     for built in BUILT {
         let full = top.join(built);
         let path = Text::from(built);
-        let inside = text!(built, "/");
-        let below: Entries = named
-            .iter()
-            .filter(|(key, _)| key.starts_with(&inside))
-            .map(|(key, entry)| {
-                let mut relative = Text::new();
-                relative.push_range(key, inside.len()..key.len());
-                (relative, entry.clone())
-            })
-            .collect();
         if let Some(entry) = named.get(&path) {
             if blob_differs(&full, entry).map_err(|error| unread(PathError::new(&full, error)))? {
                 return Ok(Some(path));
             }
             continue;
         }
-        if below.is_empty() {
-            if stands(&full)? {
+        let inside = text!(built, "/");
+        let inner: Entries = named
+            .range(inside.clone()..)
+            .take_while(|(key, _)| key.starts_with(&inside))
+            .map(|(key, entry)| {
+                let mut relative = Text::new();
+                relative.push_range(key, inside.as_bytes().len()..key.as_bytes().len());
+                (relative, entry.clone())
+            })
+            .collect();
+        let status = looked_up(&full)?;
+        if inner.is_empty() {
+            if status.is_some() {
                 return Ok(Some(path));
             }
             continue;
         }
-        match fs::symlink_metadata(&full) {
-            Ok(status) if status.is_dir() => {}
-            Ok(_) => return Ok(Some(path)),
-            Err(error) if missing(&error) => return Ok(Some(path)),
-            Err(error) => return Err(unread(PathError::new(&full, error))),
+        if !status.is_some_and(|status| status.is_dir()) {
+            return Ok(Some(path));
         }
-        if let Some(found) = tree_difference(&full, &below).map_err(unread)? {
+        if let Some(found) = tree_difference(&full, &inner).map_err(unread)? {
             return Ok(Some(if found == "." {
                 path
             } else {
                 text!(built, "/", found)
             }));
         }
-        if stands(&full.join(".git"))? {
+        // `tree_difference` excludes the path `.git` at the top of the tree it walks.
+        if looked_up(&full.join(".git"))?.is_some() {
             return Ok(Some(text!(built, "/.git")));
         }
     }
@@ -212,43 +214,33 @@ fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
 }
 
 fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
-    let data = if entry.mode == LINK {
-        match fs::read_link(full) {
-            Ok(target) => target.into_os_string().into_vec(),
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
-                return Ok(true);
-            }
-            Err(error) => return Err(error),
-        }
-    } else if entry.mode == FILE || entry.mode == EXECUTABLE {
-        let executable = entry.mode == EXECUTABLE;
-        let differs = |status: &fs::Metadata| {
-            !status.file_type().is_file()
-                || (status.permissions().mode() & 0o100 != 0) != executable
-        };
-        let opened = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(full);
-        let mut file = match opened {
-            Ok(file) => file,
-            Err(error) => {
-                return match fs::symlink_metadata(full) {
-                    Ok(status) if differs(&status) => Ok(true),
-                    Err(lookup) if missing(&lookup) => Ok(true),
-                    _ => Err(error),
-                };
-            }
-        };
-        if differs(&file.metadata()?) {
-            return Ok(true);
-        }
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
-        data
-    } else {
+    if entry.mode != FILE && entry.mode != EXECUTABLE {
         return Ok(true);
+    }
+    let executable = entry.mode == EXECUTABLE;
+    let differs = |status: &fs::Metadata| {
+        !status.file_type().is_file() || (status.permissions().mode() & 0o100 != 0) != executable
     };
+    let open = |flags| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(flags | libc::O_NOFOLLOW | libc::O_NOCTTY)
+            .open(full)
+    };
+    let mut file = match open(libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) => match fs::symlink_metadata(full) {
+            Ok(status) if differs(&status) => return Ok(true),
+            Ok(_) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => open(0)?,
+            Err(lookup) if missing(&lookup) => return Ok(true),
+            _ => return Err(error),
+        },
+    };
+    if differs(&file.metadata()?) {
+        return Ok(true);
+    }
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
     let id = if entry.id.len() == 40 {
         blob_id::<Sha1>(&data)
     } else {

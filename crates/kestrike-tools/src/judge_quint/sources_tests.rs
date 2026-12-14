@@ -1,6 +1,6 @@
 //! The cases exercise [`sources`] against a scratch Git repository.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
@@ -16,6 +16,7 @@ use crate::git::{REPOSITORY_VARIABLES, git_spawned};
 use crate::kani::{COMPILED, MANIFESTS};
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
+use crate::red_green::evidence::tests::mkfifo;
 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
@@ -109,6 +110,10 @@ fn host_git() -> PathBuf {
 }
 
 fn unborn() -> Checkout {
+    initialized(&[])
+}
+
+fn initialized(options: &[&str]) -> Checkout {
     let scratch = Scratch::new("sources");
     let top = scratch.0.join("top");
     DirBuilder::new()
@@ -129,12 +134,15 @@ fn unborn() -> Checkout {
         environ,
         scratch,
     };
-    checkout.git(&["init", "--quiet", "--template="]);
+    checkout.git(&[&["init", "--quiet", "--template="][..], options].concat());
     checkout
 }
 
 fn committed() -> Checkout {
-    let checkout = unborn();
+    committed_in(unborn())
+}
+
+fn committed_in(checkout: Checkout) -> Checkout {
     for file in FILES {
         checkout.write(file, "one\n");
     }
@@ -679,6 +687,24 @@ impl Checkout {
             .and_then(|file| file.set_modified(time))
             .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
+
+    /// Under `core.trustctime=false` and `core.checkStat=minimal` Git's status trusts the index
+    /// entry of `file` while the file keeps its size and the old modification time set here.
+    fn cached(&self, file: &str) {
+        self.git(&["config", "core.trustctime", "false"]);
+        self.git(&["config", "core.checkStat", "minimal"]);
+        self.dated(file, past());
+        self.git(&["update-index", "--refresh"]);
+    }
+}
+
+fn past() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+fn moded(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 /// Git can report a clean status while a built file's bytes differ from the committed blob: a clean
@@ -687,7 +713,6 @@ impl Checkout {
 /// file.
 #[test]
 fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_bytes() {
-    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     for file in FILES {
         for row in ["clean filter", "stat cache"] {
             let checkout = committed();
@@ -697,12 +722,9 @@ fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_byte
                 checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
                 checkout.write(file, "two\n");
             } else {
-                checkout.git(&["config", "core.trustctime", "false"]);
-                checkout.git(&["config", "core.checkStat", "minimal"]);
-                checkout.dated(file, past);
-                checkout.git(&["update-index", "--refresh"]);
+                checkout.cached(file);
                 checkout.write(file, "two\n");
-                checkout.dated(file, past);
+                checkout.dated(file, past());
             }
             assert_eq!(checkout.status(), "", "{row}: {file}");
             assert_eq!(
@@ -744,13 +766,6 @@ fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase
     }
 }
 
-fn fifo(path: &Path) {
-    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
-    // SAFETY: `name` is a NUL-terminated path that lives across the call.
-    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
-}
-
 /// Git reports a clean status with a nested repository's `.git` below a built directory or directly
 /// in one, with an empty directory and with a FIFO, all of which the commit lacks.
 #[test]
@@ -770,7 +785,7 @@ fn an_entry_the_commit_lacks_that_git_s_status_leaves_out_is_refused_by_its_path
             fs::create_dir(&full).expect("the directory is made");
             full
         } else if made == "quint/pipe" {
-            fifo(&full);
+            mkfifo(&full);
             full
         } else if made == "quint/.git" {
             fs::write(&full, "gitdir: ../elsewhere\n").expect("the link file is written");
@@ -794,4 +809,100 @@ fn an_entry_the_commit_lacks_that_git_s_status_leaves_out_is_refused_by_its_path
     fs::create_dir(checkout.top.join(MODELS)).expect("the directory is made");
     assert_eq!(checkout.status(), "");
     assert_eq!(refusal(checkout.checked("")), blobs(MODELS));
+}
+
+#[test]
+fn a_built_file_the_check_cannot_read_is_a_refusal_that_names_it() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the superuser reads a file of any mode");
+        return;
+    }
+    for file in ["scripts/tool.sh", "quint/session.qnt"] {
+        let checkout = committed();
+        let head = checkout.head();
+        checkout.cached(file);
+        let full = checkout.top.join(file);
+        moded(&full, 0o000);
+        let status = checkout.status();
+        let checked = checkout.checked(&head);
+        moded(&full, 0o644);
+        assert_eq!(status, "", "{file}");
+        assert_eq!(
+            refusal(checked),
+            format!(
+                "the sources the Quint lane builds could not be compared with the commit's blobs: \
+                 {}: Permission denied (os error 13)",
+                full.display()
+            ),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_single_built_file_whose_execute_bit_differs_from_its_mode_is_refused() {
+    let checkout = committed();
+    let tool = checkout.top.join("scripts/tool.sh");
+    moded(&tool, 0o755);
+    checkout.git(&["add", "--", "scripts/tool.sh"]);
+    checkout.git(&["commit", "--quiet", "-m", "executable"]);
+    let head = checkout.head();
+    checkout
+        .checked(&head)
+        .expect("an executable entry with its execute bit passes");
+    checkout.git(&["config", "core.fileMode", "false"]);
+    moded(&tool, 0o644);
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs("scripts/tool.sh"));
+    moded(&tool, 0o755);
+    checkout
+        .checked(&head)
+        .expect("the execute bit back on passes");
+    moded(&checkout.top.join("Cargo.toml"), 0o755);
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"));
+}
+
+#[test]
+fn built_names_outside_ascii_compare_under_their_own_paths() {
+    let checkout = committed();
+    let names: [&[u8]; 3] = [b"quint/\xc3\xa9.qnt", b"quint/\xc3\xa9", b"quint/\xff.qnt"];
+    let at = |name: &[u8]| checkout.top.join(OsStr::from_bytes(name));
+    for name in names {
+        fs::write(at(name), "one\n").expect("the file is written");
+    }
+    checkout.git(&["add", "--", MODELS]);
+    checkout.git(&["commit", "--quiet", "-m", "names"]);
+    let head = checkout.head();
+    checkout
+        .checked(&head)
+        .expect("the names at the commit's bytes pass");
+    checkout.write(".gitattributes", "*.qnt filter=same\n");
+    checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+    for (name, shown) in [
+        (names[0], "quint/\u{e9}.qnt"),
+        (names[2], "quint/\\udcff.qnt"),
+    ] {
+        fs::write(at(name), "two\n").expect("the file is written");
+        assert_eq!(checkout.status(), "", "{shown}");
+        assert_eq!(refusal(checkout.checked(&head)), blobs(shown));
+        fs::write(at(name), "one\n").expect("the file is written");
+    }
+    checkout
+        .checked(&head)
+        .expect("the names at the commit's bytes pass");
+}
+
+#[test]
+fn the_built_files_of_a_sha_256_repository_compare_by_their_sha_256_blobs() {
+    let checkout = committed_in(initialized(&["--object-format=sha256"]));
+    let head = checkout.head();
+    assert_eq!(head.len(), 64);
+    checkout.checked(&head).expect("the commit's files pass");
+    checkout.write(".gitattributes", "Cargo.toml filter=same\n");
+    checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+    checkout.write("Cargo.toml", "two\n");
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"));
 }
