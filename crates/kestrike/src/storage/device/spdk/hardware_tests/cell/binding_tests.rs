@@ -1676,7 +1676,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 8] = [
+const PLACED: [&str; 9] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen; the head form also uses one unit, and both measured executables are ",
@@ -1709,6 +1709,12 @@ const PLACED: [&str; 8] = [
         "removes each staging name that holds a file the block recorded there and leaves the FIFO, whose device ",
         "and inode the block never recorded, and ends with status 143, which closes descriptor 9 and so releases ",
         "the kind's lock; the final names stand as they stood.",
+    ),
+    concat!(
+        "Ahead of its removal the trap clears each variable whose staging name holds another entry than the file ",
+        "whose device and inode the block recorded for it, or holds no entry, so the trap removes no entry that ",
+        "another party puts at a name the block has vacated, by a rename that took effect and then reported a ",
+        "failure included, or at a name whose exclusive create was refused.",
     ),
     concat!(
         "A link planted at a staging name therefore takes no byte and no mode change at its target: the open ends ",

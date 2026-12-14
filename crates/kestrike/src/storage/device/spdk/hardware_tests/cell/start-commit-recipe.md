@@ -1605,7 +1605,10 @@ as no pair.
   new copy stays under its final name; in each case the trap goes on to remove the staging files. Behind
   the put-back, whatever its status, and behind the rename of each staging file but the pair file and the
   first build's lock file, whose renames the trap's disarm follows, the block clears the variable that
-  holds the name, so the trap removes no entry that another party puts at a name the block has vacated. Behind both renames the block
+  holds the name. Ahead of its removal the trap clears each variable whose staging name holds another
+  entry than the file whose device and inode the block recorded for it, or holds no entry, so the trap removes no
+  entry that another party puts at a name the block has vacated, by a rename that took effect and then
+  reported a failure included, or at a name whose exclusive create was refused. Behind both renames the block
   renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
   `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
   `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
