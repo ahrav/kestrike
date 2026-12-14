@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -52,7 +52,7 @@ The report tells a warm load from a cold start by the retention account, not by 
 (`failover/report/contract.json`). `entries.times.loaded_us` is the time the attach left `detached` and `loading`,
 whether its load completed, withheld or closed, so a cold start and a load that refused carry it. A tenure whose
 record names no checkpoint runs no warm load and starts cold (`bring_up` in `host/serve.rs`), and its
-`entries.retention` stays null. A warm load writes the account when it commits, also when it installs no entry:
+`entries.retention` stays null. A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none. A warm load writes the account when it commits, also when it installs no entry:
 `entries.retention.installed` then reads 0, and `entries.times.retained_us`, the time the attach reached `live`
 over restored bindings, reads null. A warm load that refuses withholds the volume's readiness, and the bring-up
 ends the tenure short of `live`, so its entry never reads `serving`.
