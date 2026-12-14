@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -4089,6 +4089,15 @@ enum Identity {
     /// `pid_t`-sized write until the other supervisor kills and reaps its
     /// child and closes the descriptor.
     Closed,
+    /// As in `Closed`, the other supervisor kills and reaps its child and
+    /// closes the descriptor. The listener's worker then places
+    /// `/dev/null` at the descriptor's number. The kernel answers
+    /// `ENOTTY`, and a wait through the number returns `EBADF`.
+    Taken,
+    /// At the point where `Closed` closes the descriptor, the other
+    /// supervisor kills and reaps its child and keeps the descriptor
+    /// open. A wait through the descriptor returns `ECHILD`.
+    Reaped,
 }
 
 /// A listener writes the number of another supervisor's descriptor into
@@ -4128,15 +4137,16 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
             (libc::SYS_read, &sized),
             (libc::SYS_write, &sized),
         ];
-        let closes = identity == Identity::Closed;
-        let mut filter = reporting(if closes { &calls } else { &calls[..3] });
+        let ends = !matches!(identity, Identity::Other | Identity::Released);
+        let mut filter = reporting(if ends { &calls } else { &calls[..3] });
         let rewrites = Arc::new(AtomicBool::new(false));
         let rewriting = Arc::clone(&rewrites);
         let named_by = u64::try_from(held).unwrap();
         let stalled = Arc::new(Mutex::new(Some(stalled)));
-        let killed = Arc::new(Mutex::new(None::<Outcome>));
+        let killed = Arc::new(Mutex::new(None::<bool>));
         let (supervisor, killing) = (Arc::clone(&stalled), Arc::clone(&killed));
         let (mut creation, mut created, mut writing) = (0_usize, false, None::<u64>);
+        let mut ended = false;
         let serve = move |listener: &OwnedFd, notice: Option<&libc::seccomp_notif>| {
             let Some(notice) = notice else {
                 return Ok(None);
@@ -4144,8 +4154,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
             let armed = rewriting.load(Ordering::SeqCst);
             let call = libc::c_long::from(notice.data.nr);
             if notice.pid != this {
-                let supervised = supervisor.lock().unwrap().is_some();
-                if call == libc::SYS_write && armed && supervised {
+                if call == libc::SYS_write && armed && !ended {
                     writing = Some(notice.id);
                     return Ok(None);
                 }
@@ -4181,13 +4190,45 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
                         return Ok(Some(value(0)));
                     }
                     Identity::Released => return Ok(Some(failure(libc::ESRCH))),
-                    Identity::Closed => {}
+                    Identity::Closed | Identity::Taken | Identity::Reaped => {}
                 },
                 libc::SYS_ioctl => {}
                 libc::SYS_read if armed => {
-                    let supervised = supervisor.lock().unwrap().take();
-                    if let Some(supervised) = supervised {
-                        *killing.lock().unwrap() = Some(supervised.kill());
+                    if !std::mem::replace(&mut ended, true) {
+                        let mut supervised = supervisor.lock().unwrap();
+                        let crashed = if identity == Identity::Reaped {
+                            supervised.as_mut().is_some_and(|supervised| {
+                                let child = supervised.child();
+                                let status = child.kill().and_then(|()| child.wait());
+                                status.is_ok_and(|status| status.signal() == Some(libc::SIGKILL))
+                            })
+                        } else {
+                            let outcome = supervised.take().map(ExactChild::kill);
+                            matches!(
+                                outcome,
+                                Some(Outcome::Crashed {
+                                    signal: libc::SIGKILL,
+                                    ..
+                                })
+                            )
+                        };
+                        *killing.lock().unwrap() = Some(crashed);
+                        if identity == Identity::Taken {
+                            let null = fs::File::open("/dev/null").map_err(|error| {
+                                format!("the case opens no `/dev/null`: {error}")
+                            })?;
+                            // SAFETY: the other supervisor freed `held`. If
+                            // opening `/dev/null` reused `held`, `dup2`
+                            // leaves `held` unchanged; otherwise, `dup2`
+                            // installs `/dev/null` at the vacant `held`.
+                            let placed = unsafe { libc::dup2(null.as_raw_fd(), held) };
+                            if placed != held {
+                                return Err(format!("the case places no file at number {held}"));
+                            }
+                            if null.as_raw_fd() == held {
+                                let _ = null.into_raw_fd();
+                            }
+                        }
                     }
                     if let Some(id) = writing.take() {
                         let mut released = libc::seccomp_notif_resp { id, ..continued() };
@@ -4235,13 +4276,18 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
             (before.1, before.2),
             "the refused start sent a signal or kept a child in the list: {told}"
         );
+        let refusal = |told: &str, errno: libc::c_int| {
+            let error = io::Error::from_raw_os_error(errno);
+            format!("{told}: {error}")
+        };
+        let unnamed = "which names no process";
+        let unwaited = "through which a second wait finds no child";
         let names = match identity {
             Identity::Other => format!("which names process {other} of thread group {other}"),
-            Identity::Released | Identity::Closed => {
-                let errno = if closes { libc::EBADF } else { libc::ESRCH };
-                let unnamed = io::Error::from_raw_os_error(errno);
-                format!("which names no process: {unnamed}")
-            }
+            Identity::Released => refusal(unnamed, libc::ESRCH),
+            Identity::Closed => refusal(unnamed, libc::EBADF),
+            Identity::Taken => refusal(unwaited, libc::EBADF),
+            Identity::Reaped => refusal(unwaited, libc::ECHILD),
         };
         assert_eq!(
             (error.kind(), told),
@@ -4257,28 +4303,47 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
         };
         let closed: BTreeSet<RawFd> = before.0.difference(&after).copied().collect();
         let others: BTreeSet<RawFd> = before.0.difference(&alone).copied().collect();
-        assert_eq!(
-            closed,
-            if closes { others } else { BTreeSet::new() },
-            "the refused start closed a descriptor, or the other supervisor kept one"
-        );
-        names_process(written, created);
-        let supervised = stalled.lock().unwrap().take();
-        let outcome = match supervised {
-            Some(supervised) => supervised.kill(),
-            None => killed.lock().unwrap().take().unwrap_or_else(|| {
-                panic!("premise: the other supervisor's kill returns its child's end")
-            }),
+        let stand = match identity {
+            Identity::Other | Identity::Released => closed.is_empty(),
+            Identity::Closed => closed == others,
+            Identity::Taken => closed.len() + 1 == others.len() && !closed.contains(&held),
+            Identity::Reaped => !closed.contains(&held),
         };
         assert!(
+            closed.is_subset(&others) && stand,
+            "the refused start closed a descriptor, or the other supervisor's descriptors \
+             {others:?} stand otherwise than the row sets them: {closed:?} are closed"
+        );
+        names_process(written, created);
+        if identity == Identity::Taken {
+            let names = fs::read_link(format!("/proc/thread-self/fd/{held}"));
+            assert!(
+                names
+                    .as_ref()
+                    .is_ok_and(|names| names.as_os_str() == "/dev/null"),
+                "the file at number {held} names {names:?}"
+            );
+            // SAFETY: if opening `/dev/null` reused `held`, `into_raw_fd`
+            // released that number to the case. Otherwise `dup2` created a
+            // separately owned descriptor at `held`. The new `OwnedFd`
+            // takes ownership of `held` in either case.
+            drop(unsafe { OwnedFd::from_raw_fd(held) });
+        }
+        let crashed = killed.lock().unwrap().take();
+        let supervised = stalled.lock().unwrap().take();
+        let crashed = crashed.unwrap_or_else(|| {
+            let outcome = supervised.map(ExactChild::kill);
             matches!(
                 outcome,
-                Outcome::Crashed {
+                Some(Outcome::Crashed {
                     signal: libc::SIGKILL,
                     ..
-                }
-            ),
-            "{outcome:?}"
+                })
+            )
+        });
+        assert!(
+            crashed,
+            "the other supervisor's child ends otherwise than by its supervisor's `SIGKILL`"
         );
         // SAFETY: `written` names the process descriptor that the kernel
         // wrote for the creation and that the refused start left unowned,
@@ -4343,6 +4408,26 @@ fn a_start_whose_first_poll_is_refused_owns_no_descriptor_that_its_owner_closed_
         "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_that_its_owner_closed_behind_the_creation",
         true,
         Identity::Closed,
+    );
+}
+
+#[test]
+fn a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_number_another_file_took_behind_the_creation()
+ {
+    misnamed_start(
+        "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_number_another_file_took_behind_the_creation",
+        true,
+        Identity::Taken,
+    );
+}
+
+#[test]
+fn a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_child_its_owner_reaped_behind_the_creation()
+ {
+    misnamed_start(
+        "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_child_its_owner_reaped_behind_the_creation",
+        true,
+        Identity::Reaped,
     );
 }
 

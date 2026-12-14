@@ -36,7 +36,8 @@
 //! the thread ID. During confirmation and cleanup, a descriptor
 //! that the kernel's `PIDFD_GET_INFO` request names as another process
 //! stays open and unowned, as does a descriptor for which that request
-//! fails with `ESRCH` or `EBADF`. If the launch's read of the report
+//! fails with `ESRCH` or `EBADF`, or through which a second wait fails.
+//! If the launch's read of the report
 //! ends, times
 //! out or fails with an incomplete thread ID, the descriptor also stays
 //! open and unowned, and the child can keep running: the launch and the

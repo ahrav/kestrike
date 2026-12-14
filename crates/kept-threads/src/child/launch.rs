@@ -27,6 +27,8 @@
 //! result, the launch leaves descriptor ownership unchanged. The launch
 //! also leaves it unchanged when [`named`] returns an error, or a
 //! process ID or thread-group ID that differs from the `clone3` result.
+//! The launch preserves descriptor ownership if the second [`waits`]
+//! call fails.
 //! The
 //! report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
@@ -692,7 +694,8 @@ impl Launch {
     /// pipes are made. Where `filled` returns `Filled::Late` for a whole
     /// thread ID equal to the creation's result, `confirmed` returns
     /// `InvalidData` if `named` reports another process or returns an
-    /// error, and otherwise owns
+    /// error, or if a second wait through the descriptor fails, and
+    /// otherwise owns
     /// the creation's descriptor, kills the child through
     /// `Launched::abandoned`, and returns `TimedOut`.
     ///
@@ -701,7 +704,8 @@ impl Launch {
     /// read that fails at or past the deadline, and `retold` reads the
     /// report again. If `retold` returns a thread ID equal to the
     /// creation's result, `confirmed` returns `InvalidData` if `named`
-    /// reports another process or returns an error, and otherwise owns the
+    /// reports another process or returns an error, or if that second wait
+    /// fails, and otherwise owns the
     /// creation's
     /// descriptor and kills the child through `Launched::abandoned`. For
     /// every other `retold` result, the launch leaves descriptor ownership
@@ -729,8 +733,11 @@ impl Launch {
     /// returns `InvalidData` with the descriptor open and unowned: after a
     /// thread ID that `filled` read before the deadline, after a thread ID
     /// that `filled` read past the deadline, and after a thread ID that
-    /// `retold` read. For every other error of the request,
-    /// the launch rests on the child's thread ID report alone.
+    /// `retold` read. The launch also returns `InvalidData` if the second
+    /// wait through the descriptor, with `WNOHANG` and `WNOWAIT`, fails.
+    /// For every other error of the request,
+    /// the launch claims the descriptor only if the reported thread ID
+    /// matches the `clone3` result and that second wait succeeds.
     ///
     /// The child reports a setup error as four bytes on a pipe, fewer than
     /// `PIPE_BUF`, so its write lands whole or not at all, and the launch
@@ -1235,11 +1242,13 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// or when [`filled`] returns `TimedOut`. For any other error of
 /// [`filled`], `confirmed` preserves the error kind. After a thread ID
 /// read before `until`, `confirmed` returns `InvalidData` if [`named`]
-/// returns a pair other than `(pid, pid)` or an error.
+/// returns a pair other than `(pid, pid)` or an error, or if [`waits`]
+/// then fails for `descriptor`.
 ///
 /// Where [`filled`] reads a whole thread ID equal to `pid` past `until`,
 /// or fails and [`retold`] then reads that ID from `report`: if [`named`]
-/// returns a pair other than `(pid, pid)` or an error, `confirmed` returns
+/// returns a pair other than `(pid, pid)` or an error, or if [`waits`]
+/// then fails for `descriptor`, `confirmed` returns
 /// `InvalidData`. Otherwise, `confirmed` takes ownership of `descriptor`
 /// and passes [`Launched::abandoned`] a new error with the read error's
 /// kind or, for the late match, `TimedOut`. Where [`filled`] fails, for
@@ -1264,11 +1273,14 @@ fn confirmed(
     let told = libc::pid_t::from_ne_bytes(thread);
     let misnamed = || {
         let named = match named(descriptor) {
-            Ok(Some(named)) if named == (pid, pid) => return None,
-            Ok(Some((process, group))) => {
+            Ok(Some(named)) if named != (pid, pid) => {
+                let (process, group) = named;
                 format!("which names process {process} of thread group {group}")
             }
-            Ok(None) => return None,
+            Ok(_) => match waits(descriptor) {
+                Ok(()) => return None,
+                Err(error) => format!("through which a second wait finds no child: {error}"),
+            },
             Err(error) => format!("which names no process: {error}"),
         };
         Some(refused(io::ErrorKind::InvalidData, named))
@@ -1334,7 +1346,8 @@ fn confirmed(
     }
     // `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`. For all
     // remaining request errors, `named`
-    // returns `Ok(None)` and the launch rests on the thread ID report alone.
+    // returns `Ok(None)` and the launch rests on the thread ID report and
+    // on a second [`waits`] through `descriptor`.
     if let Some(misnamed) = misnamed() {
         return Err(misnamed);
     }
@@ -1352,6 +1365,8 @@ fn confirmed(
     // the checks above. A responder that writes both words and also writes the
     // report's write end satisfies the same checks; constructing the
     // `OwnedFd` requires that `clone3` created the descriptor.
+    // A second [`waits`] call confirmed that `descriptor` names a process
+    // the caller can wait on.
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
