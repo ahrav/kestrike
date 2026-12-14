@@ -1548,7 +1548,8 @@ impl SlotReader {
         if planted(Plant::AllOrNothing) {
             let mut slot = self.decode.finish()?;
             if let Some(damage) = &slot.damage {
-                (slot.verdict, slot.cause) = (Err(damage.alarm()), None);
+                let alarm = damage.alarm();
+                slot.replace_verdict(alarm, None);
             }
             return Some(slot);
         }

@@ -47,7 +47,7 @@ enum Unstopped {
     AtConnect,
 }
 
-struct Doubled {
+pub(super) struct Doubled {
     registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
@@ -56,7 +56,7 @@ struct Doubled {
 }
 
 impl Doubled {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             registry: registry(),
             limits: ReservationLimits::new(8, 2, 1_000_000, 1_000_000).unwrap(),
@@ -68,7 +68,7 @@ impl Doubled {
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Doubled {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         self.limits
@@ -107,7 +107,7 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     }
 }
 
-fn shape() -> Shape {
+pub(super) fn shape() -> Shape {
     Shape {
         bytes: 64 << 20,
         keys: 24,
@@ -127,7 +127,7 @@ fn shape() -> Shape {
     }
 }
 
-const PATTERN: Pattern = Pattern {
+pub(super) const PATTERN: Pattern = Pattern {
     fills: 24,
     invalidations: 8,
 };
@@ -164,7 +164,7 @@ impl Drop for Flag {
     }
 }
 
-fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
+pub(super) fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     let mut rig = Sim::new(arena, shape().bytes);
     let drivers = Rc::new(Cell::new(0));
     let counted = Rc::clone(&drivers);
@@ -176,52 +176,69 @@ fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     (rig, drivers)
 }
 
-struct Run<'r> {
-    ordinal: u64,
-    pair: Pair,
-    pattern: Pattern,
-    stopped: bool,
-    patience_us: u64,
-    opened: &'r dyn Fn(&Setup),
-    ticks_ns: &'r dyn Fn() -> Option<u64>,
-    publish: &'r Publisher<'r>,
-    shape: Shape,
-    stop: Option<&'r AtomicBool>,
-    local: Option<FreshRecords<'r>>,
-    stops_at_open: bool,
+pub(super) struct Run<'r> {
+    pub(super) ordinal: u64,
+    pub(super) pair: Pair,
+    pub(super) pattern: Pattern,
+    pub(super) stopped: bool,
+    pub(super) patience_us: u64,
+    pub(super) limit_s: u64,
+    pub(super) opened: &'r dyn Fn(&Setup),
+    pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) timed: bool,
+    pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
+    pub(super) publish: &'r Publisher<'r>,
+    pub(super) shape: Shape,
+    pub(super) stop: Option<&'r AtomicBool>,
+    pub(super) requested: Option<&'r AtomicBool>,
+    pub(super) local: Option<FreshRecords<'r>>,
+    pub(super) stops_at_open: bool,
 }
 
+pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
+pub(super) const LIMIT_S: u64 = 60;
+
 impl Run<'_> {
-    fn of(ordinal: u64) -> Self {
+    pub(super) fn of(ordinal: u64) -> Self {
         Self {
             ordinal,
             pair: own(),
             pattern: PATTERN,
             stopped: false,
             patience_us: 10_000_000,
+            limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            timed: true,
+            clock_us: &super::super::cell::measure::clock_us,
             publish: &state::publish,
             shape: shape(),
             stop: None,
+            requested: None,
             local: None,
             stops_at_open: true,
         }
     }
 }
 
-fn tenured_by<'a, R, W>(rig: &mut R, doubled: &mut W, setup: &Setup, run: Run<'_>) -> Tenured
+pub(super) fn tenured_by<'a, R, W>(
+    rig: &mut R,
+    doubled: &mut W,
+    setup: &Setup,
+    run: Run<'_>,
+) -> Tenured
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
 {
-    let owned = AtomicBool::new(run.stopped);
+    let (owned, asked) = (AtomicBool::new(run.stopped), AtomicBool::new(false));
     let stop = run.stop.unwrap_or(&owned);
+    let requested = run.requested.unwrap_or(&asked);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let opened = || {
         (run.opened)(setup);
         if run.stops_at_open {
-            stop.store(true, Ordering::Release);
+            requested.store(true, Ordering::Release);
         }
     };
     let shape = run.shape.clone();
@@ -232,6 +249,7 @@ where
             while !done.load(Ordering::Acquire) {
                 if started.elapsed() > WATCHDOG {
                     fired.store(true, Ordering::Release);
+                    requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
                     return;
                 }
@@ -247,10 +265,15 @@ where
                 local: run.local.unwrap_or_else(|| owner_records(setup)),
                 shape: &shape,
                 pattern: run.pattern,
+                seed: SEED,
+                requested,
                 stop,
+                limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
                 ticks_ns: run.ticks_ns,
+                clock_us: run.clock_us,
+                timed: &|| run.timed,
                 publish: run.publish,
             },
         );
@@ -268,7 +291,7 @@ fn tenure_of(rig: &mut Sim<'_>, doubled: &mut Doubled, setup: &Setup, ordinal: u
     tenured_by(rig, doubled, setup, Run::of(ordinal))
 }
 
-fn record(setup: &Setup, name: &str) -> serde_json::Value {
+pub(super) fn record(setup: &Setup, name: &str) -> serde_json::Value {
     let text = state::read(&setup.state, name).unwrap().expect(name);
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
 }
@@ -313,12 +336,17 @@ fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn shard_record(setup: &Setup) -> ShardRecord {
+pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     *client
         .read::<ShardRecord>(Key::Shard(shard))
         .unwrap()
         .value()
+}
+
+pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    client.read::<ShardRecord>(Key::Shard(shard)).unwrap()
 }
 
 fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
@@ -434,6 +462,39 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert!(open["session"].as_u64() > Some(named.session));
     let named = shard_record(&setup).checkpoint.expect("a named checkpoint");
     assert_eq!(Some(named.session), open["session"].as_u64());
+}
+
+#[test]
+fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let requested = AtomicBool::new(true);
+    let run = Run {
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Refused, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.starts_with("Exit::")),
+        "the withdrawn storage ends the bring-up: {tenured:?}"
+    );
+    assert_eq!((rig.stops, drivers.get(), rig.contained), (1, 1, 0));
+    assert_eq!(
+        record(&setup, "cell-gated.1")["first_publish"],
+        serde_json::Value::Null
+    );
+    let open = record(&setup, "cell-open.1");
+    assert_eq!(
+        (&open["open"], &open["reason_code"]),
+        (&"refused".into(), &tenured.code.clone().into())
+    );
+    assert_eq!(shard_record(&setup).checkpoint, None);
 }
 
 #[test]
@@ -701,6 +762,75 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
 }
 
 #[test]
+fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_object() {
+    let keyed = |keys| Shape { keys, ..shape() };
+    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    let largest = shape().largest().unwrap() as u64;
+    let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
+    for keys in [1, shape().keys, 100] {
+        let slots = sizing::object_slots(&keyed(keys)).unwrap();
+        assert!(slots > keys + puts + retired, "{keys} keys: {slots} slots");
+    }
+
+    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    assert!(sizing::storage(&shape(), PATTERN, &sized.layout).is_ok());
+    let needed = sizing::object_slots(&shape()).unwrap();
+    let short = crate::failover::records::Layout {
+        entries: u32::try_from(needed - 1).unwrap(),
+        ..sized.layout
+    };
+    let refused = sizing::storage(&shape(), PATTERN, &short)
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("the layout's entry cap"), "{refused}");
+    let wide = Shape {
+        bytes: 128 << 20,
+        keys: 128,
+        ..shape()
+    };
+    let layout = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout;
+    let recorded = u64::from(layout.entries);
+    assert!(
+        recorded > sizing::object_slots(&wide).unwrap(),
+        "{layout:?}"
+    );
+    let built = sizing::storage(&wide, PATTERN, &layout).unwrap();
+    let pool = built.pool_report().unwrap().descriptor.slot_count;
+    assert_eq!(pool as u64, recorded, "{layout:?}");
+    let packed = Shape {
+        keys: 300,
+        ..shape()
+    };
+    let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
+    let refused = sizing::storage(&packed, PATTERN, &sized.layout)
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("the resident pattern"), "{refused}");
+    let roomy = Shape {
+        bytes: 128 << 20,
+        ..shape()
+    };
+    let within = Pattern {
+        fills: retired - 1,
+        invalidations: 1,
+    };
+    let layout = sizing::sized(&roomy, within, &BOUNDS).unwrap().layout;
+    assert!(sizing::storage(&roomy, within, &layout).is_ok());
+    let past = Pattern {
+        fills: retired,
+        ..within
+    };
+    let refusals = [
+        sizing::sized(&roomy, past, &BOUNDS).map(|_| ()),
+        sizing::storage(&roomy, past, &layout).map(|_| ()),
+    ];
+    for refused in refusals {
+        let refused = refused.err().unwrap_or_default();
+        assert!(refused.contains("slots for retired objects"), "{refused}");
+    }
+}
+
+#[test]
 fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger_pattern() {
     let class = |body| Shape {
         classes: vec![Class { metadata: 64, body }],
@@ -712,7 +842,7 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
     assert!(refused.contains("passes one extent's payload"), "{refused}");
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
     let larger = Pattern {
-        fills: PATTERN.fills * 64,
+        fills: 100 - PATTERN.invalidations,
         ..PATTERN
     };
     let more = sizing::sized(&shape(), larger, &BOUNDS).unwrap();
@@ -1184,6 +1314,94 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
     );
 }
 
+/// A retirement marker beside no store names no directory, and the tenure removes it ahead of the store's making. The store the first tenure makes repeats the identity the marker held, as a filesystem can give a directory made behind a removal the removed directory's inode number and birth time, and the second tenure opens it. With the marker put back beside the store, a tenure ends as `store` while the identity repeats and opens the store once it reads its own.
+#[test]
+fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_repeats_the_marker_s_identity()
+ {
+    use super::super::cell::owner::Repeating;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let marker = "7 11\n";
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let repeating = Repeating::of(marker);
+    let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    assert_eq!(
+        (first.open, second.open),
+        (Opened::Cold, Opened::Warm),
+        "{first:?} {second:?}"
+    );
+    assert!(absent(&setup.state.join("soak-store.retiring")));
+
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let named = refused_with_no_driver(&setup, Run::of(3), "store");
+    assert!(
+        (named.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "premise: a tenure reads the store as the one the marker names: {named:?}"
+    );
+    drop(repeating);
+    let own = tenure_of(&mut rig, &mut doubled, &setup, 4);
+    assert_eq!(
+        own.open,
+        Opened::Warm,
+        "premise: the store's own identity differs from the marker's: {own:?}"
+    );
+}
+
+/// The tenure removes a marker that names no directory ahead of the store's making. A tenure whose unlink of that marker fails ends as `store` with the marker standing, no store made and no driver started. The next tenure reaches the marker's unlink and the sync behind it with the live name absent at both, the marker standing at the first and gone at the second, and opens a new store.
+#[test]
+fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_store_with_none_made()
+ {
+    let setup = owner_setup();
+    let retiring = setup.state.join("soak-store.retiring");
+    let live = setup.state.join(crate::soak::STORE_DIR);
+    let marker = "7 11\n";
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    assert!(no_store(&setup), "premise: the marker names no directory");
+
+    let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    script(vec![unlink], Box::new(|_| {}));
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
+    unscripted();
+    assert_eq!(
+        tenured.reason.as_deref(),
+        Some("soak-store InputOutputError")
+    );
+    assert!(
+        no_store(&setup),
+        "a tenure that ended as store made a store"
+    );
+    let stands = state::read(&setup.state, "soak-store.retiring").unwrap();
+    assert_eq!(stands.as_deref(), Some(marker));
+
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let noted = Rc::clone(&seen);
+    let observe = Box::new(move |step| {
+        if matches!(step, RecordStep::Unlink | RecordStep::DirectorySync) {
+            let standing = (absent(&retiring), absent(&live));
+            noted.borrow_mut().push((step, standing.0, standing.1));
+        }
+    });
+    script(Vec::new(), observe);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    unscripted();
+    assert_eq!(second.open, Opened::Cold, "{second:?}");
+    let removal = [
+        (RecordStep::Unlink, false, true),
+        (RecordStep::DirectorySync, true, true),
+    ];
+    let seen = seen.borrow();
+    assert!(
+        seen.windows(2).any(|pair| pair == removal),
+        "the marker's removal ahead of the store: {seen:?}"
+    );
+    assert!(absent(&setup.state.join("soak-store.retiring")));
+}
+
 #[test]
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();
@@ -1210,7 +1428,9 @@ fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_th
 #[test]
 fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_store_write() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let bound = sizing::CAPTURE_SLOTS as u64;
+    let overhead = sizing::object_slots(&keyed(0)).unwrap();
+    let capture = sizing::CAPTURE_SLOTS as u64;
+    let bound = (capture - overhead + 1).min(capture / 2 + 1);
     let past = sizing::sized(&keyed(bound), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
     let below = sizing::sized(&keyed(bound - 1), PATTERN, &BOUNDS);
@@ -1293,6 +1513,60 @@ fn a_failed_turn_clock_advances_each_reading_past_the_patience_and_raises_the_st
     }
 }
 
+fn undrained() -> Stopped {
+    Stopped::Unfinished("the serving loop ended with no drain".to_owned())
+}
+
+/// `clock_ended` returns `true` if the open's submission preceded the clock's failure.
+///
+/// It treats a numeric `first_publish.turn_us` in the start record as evidence of the open's submission. A numeric
+/// turn requires a cold open whose `ended` is `clock` or starts with `clock, `. A null turn requires an open refused
+/// with code `clock`. Both require one stop or one containment of the driver.
+fn clock_ended(setup: &Setup, rig: &Sim<'_>, tenured: &Tenured, what: &str) -> bool {
+    let start = record(setup, "cell-gated.1");
+    let first = &start["first_publish"];
+    assert!(
+        first.is_null() || first["cause"] == "time-ceiling",
+        "{what}: {start}"
+    );
+    let turn = &first["turn_us"];
+    assert!(turn.is_null() || turn.is_u64(), "{what}: {start}");
+    let submitted = turn.is_u64();
+    let open = record(setup, "cell-open.1");
+    let recorded = (open["open"].as_str(), open["reason_code"].as_str());
+    let returned = (tenured.open, tenured.code.as_str());
+    if submitted {
+        assert_eq!(
+            returned,
+            (Opened::Cold, "opened fresh"),
+            "{what}: {tenured:?}"
+        );
+        assert_eq!(recorded, (Some("cold"), Some("opened fresh")), "{what}");
+        let ended = tenured.ended.as_deref();
+        assert!(
+            ended.is_some_and(|ended| ended == "clock" || ended.starts_with("clock, ")),
+            "{what}: {tenured:?}"
+        );
+    } else {
+        assert_eq!(returned, (Opened::Refused, "clock"), "{what}: {tenured:?}");
+        assert_eq!(recorded, (Some("refused"), Some("clock")), "{what}");
+    }
+    assert_eq!(tenured.record, Recorded::Written, "{what}: {tenured:?}");
+    match (rig.stops, rig.contained) {
+        (1, 0) if submitted => assert!(
+            [Stopped::Clean, undrained()].contains(&tenured.stopped),
+            "{what}: {tenured:?}"
+        ),
+        (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{what}: {tenured:?}"),
+        (0, 1) => assert!(
+            matches!(tenured.stopped, Stopped::Unproven(_)),
+            "{what}: {tenured:?}"
+        ),
+        other => panic!("{what}: one stop or one containment, not {other:?}: {tenured:?}"),
+    }
+    submitted
+}
+
 #[test]
 fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog() {
     let setup = owner_setup();
@@ -1305,22 +1579,11 @@ fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog(
     };
     let run = Run {
         ticks_ns: &ticks,
+        stops_at_open: false,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-    assert_eq!(
-        (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "clock"),
-        "{tenured:?}"
-    );
-    match (rig.stops, rig.contained) {
-        (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}"),
-        (0, 1) => assert!(
-            matches!(tenured.stopped, Stopped::Unproven(_)),
-            "{tenured:?}"
-        ),
-        other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
-    }
+    clock_ended(&setup, &rig, &tenured, "from the 40th reading");
 }
 
 #[test]
@@ -1334,10 +1597,8 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
-    assert_eq!(
-        (tenured.open, &tenured.stopped),
-        (Opened::Cold, &Stopped::Clean)
-    );
+    let undrained = Stopped::Unfinished("the serving loop ended with no drain".to_owned());
+    assert_eq!((tenured.open, &tenured.stopped), (Opened::Cold, &undrained));
     assert_eq!(
         tenured.ended.as_deref(),
         Some("Exit::Rerun(Unwound)"),
@@ -1558,6 +1819,32 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
 }
 
 #[test]
+fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_store() {
+    let members = serde_json::json!({
+        "read_ops": 1,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16_384,
+        "table_depth": 8,
+        "metadata_commands": 1,
+    });
+    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let single = Shape {
+        concurrency: 1,
+        record: Some(record.unwrap()),
+        ..shape()
+    };
+    let setup = owner_setup();
+    let run = Run {
+        shape: single,
+        ..Run::of(1)
+    };
+    let tenured = refused_with_no_driver(&setup, run, "sizing-pattern");
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("no request slot for a PUT"), "{tenured:?}");
+}
+
+#[test]
 fn a_shape_past_the_rig_s_cap_or_over_a_saturated_page_is_refused_ahead_of_the_driver() {
     let setup = owner_setup();
     let wide = Shape {
@@ -1769,7 +2056,7 @@ struct Shifting {
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Shifting {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         match self.reads.replace(self.reads.get() + 1) {
@@ -2786,7 +3073,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
 }
 
 impl<'a> Inside<'a, Replanned<'a>> for Doubled {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         Inside::<Sim<'a>>::limits(self)
@@ -2868,7 +3155,7 @@ fn arena_of(
 #[test]
 fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_of_the_store() {
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&shape(), &sized.layout).unwrap();
+    let storage = sizing::storage(&shape(), PATTERN, &sized.layout).unwrap();
     let (fills, chunk) = (storage.fill_records as u32, storage.record.chunk_len());
     let bytes = shape().values().buffer_bytes;
     assert!(bytes.is_multiple_of(chunk) && chunk > IO_UNIT as u32);
@@ -2971,7 +3258,9 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
     assert!(no_store(&setup));
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 
-    for behind in [0_u32, 1, 8, 64] {
+    // A failure at the first, second or ninth reading behind the driver's start must refuse the open. A failure at
+    // the 65th reading may come ahead of the open's submission or behind it.
+    for (behind, strict) in [(0_u32, true), (1, true), (8, true), (64, false)] {
         let setup = owner_setup();
         let mut rig = Sim::new(&arena, shape().bytes);
         let started = Rc::new(Cell::new(false));
@@ -2990,22 +3279,39 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
         };
         let run = Run {
             ticks_ns: &ticks,
+            stops_at_open: false,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-        assert_eq!(
-            (tenured.open, tenured.code.as_str()),
-            (Opened::Refused, "clock"),
-            "{behind}: {tenured:?}"
+        let submitted = clock_ended(&setup, &rig, &tenured, &format!("behind {behind}"));
+        assert!(
+            !(strict && submitted),
+            "{behind}: the open was submitted ahead of the failure: {tenured:?}"
         );
-        match (rig.stops, rig.contained) {
-            (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{behind}: {tenured:?}"),
-            (0, 1) => assert!(
-                matches!(tenured.stopped, Stopped::Unproven(_)),
-                "{behind}: {tenured:?}"
-            ),
-            other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
+    }
+
+    let setup = owner_setup();
+    let (mut rig, _) = self::rig(&arena);
+    let accepted = Cell::new(false);
+    let ticks = || {
+        if accepted.get() {
+            panic!("the clock fails behind the accepted open");
         }
+        boot_ticks()
+    };
+    let run = Run {
+        opened: &|_| accepted.set(true),
+        ticks_ns: &ticks,
+        stops_at_open: false,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert!(
+        clock_ended(&setup, &rig, &tenured, "behind the accepted open"),
+        "{tenured:?}"
+    );
+    if rig.stops == 1 {
+        assert_eq!(tenured.stopped, undrained(), "{tenured:?}");
     }
 }
 
@@ -3131,4 +3437,570 @@ fn a_report_that_fills_its_buffer_and_a_page_cap_at_the_item_limit_are_admitted(
         (Opened::Cold, "opened fresh"),
         "{tenured:?}"
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suffix {
+    Recorded,
+    Certified,
+    Unreadable,
+}
+
+fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
+    use crate::failover::records::{Ancestry, Suffix};
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let [last] = read.value().ancestry.as_slice() else {
+        panic!("the record names one suffix: {:?}", read.value());
+    };
+    assert!(
+        last.certified < last.end,
+        "premise: the tenure left blocks above its certified end: {last:?}"
+    );
+    let certified = Suffix {
+        certified: last.end,
+        ..*last
+    };
+    let next = ShardRecord {
+        ancestry: Ancestry::new(&[certified]).unwrap(),
+        ..*read.value()
+    };
+    client.replace(&read, next).unwrap()
+}
+
+fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(suffix, None);
+    let written = behind.version().get() - named.version().get();
+    match suffix {
+        Suffix::Certified => assert_eq!(
+            written, 2,
+            "{suffix:?}: the refusing tenure committed two writes of the shard record, its bump and its one clear"
+        ),
+        Suffix::Unreadable => assert_eq!(
+            written, 1,
+            "{suffix:?}: the held tenure committed one write of the shard record, its bump"
+        ),
+        Suffix::Recorded => {}
+    }
+    (refusing, [*named.value(), *behind.value()], successor)
+}
+
+type Reads = [crate::storage::store::Read<ShardRecord>; 2];
+
+fn a_tenure_over_a_suffix(
+    suffix: Suffix,
+    fault: Option<crate::soak::Fault>,
+) -> (Tenured, Reads, Tenured) {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(
+        (fresh.open, fresh.code.as_str()),
+        (Opened::Cold, "opened fresh")
+    );
+    let named = match suffix {
+        Suffix::Recorded | Suffix::Unreadable => shard_read(&setup),
+        Suffix::Certified => certified_to_its_end(&setup),
+    };
+    assert!(
+        named.value().checkpoint.is_some(),
+        "premise: {:?}",
+        named.value()
+    );
+    if suffix == Suffix::Unreadable {
+        let failed = crate::storage::DeviceStatus::Nvme(0x02 << 1);
+        rig.fault = Some(crate::storage::device::sim::Fault::Status(failed));
+    }
+    if let Some(fault) = fault {
+        super::owner::UNBROUGHT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || crate::soak::FAULT.set(Some(fault))));
+        });
+    }
+    let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        crate::soak::FAULT.take(),
+        None,
+        "premise: {fault:?}: the fallback's one attempt reached the scripted call"
+    );
+    let behind = shard_read(&setup);
+    rig.fault = None;
+    let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
+    let open = record(&setup, "cell-open.2");
+    assert_eq!(
+        open["open"],
+        serde_json::json!(refusing.open.word()),
+        "the open record of the second tenure: {open}"
+    );
+    assert_eq!(
+        open["fallback"],
+        match (suffix, fault) {
+            (Suffix::Certified, Some(crate::soak::Fault::RaiseFails)) =>
+                serde_json::json!("dropped-log-error"),
+            (Suffix::Certified, Some(crate::soak::Fault::WriteRefused)) =>
+                serde_json::json!("refused"),
+            (Suffix::Certified, Some(_)) => serde_json::json!("unknown"),
+            (Suffix::Certified, None) => serde_json::json!("dropped"),
+            (Suffix::Unreadable, _) => serde_json::json!("held"),
+            (Suffix::Recorded, _) => serde_json::Value::Null,
+        },
+        "{suffix:?}, {fault:?}: the fallback's result in the open record: {open}"
+    );
+    (refusing, [named, behind], successor)
+}
+
+#[test]
+fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropped_with_a_log_error()
+ {
+    let fault = Some(crate::soak::Fault::RaiseFails);
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    assert_eq!(
+        (refusing.open, refusing.code.as_str(), &refusing.stopped),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean
+        ),
+        "the open result stays refused under its own code: {refusing:?}"
+    );
+    let cleared = ShardRecord {
+        attempts: named.value().attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..*named.value()
+    };
+    assert_eq!(
+        (*behind.value(), behind.version().get()),
+        (cleared, named.version().get() + 2),
+        "the store committed the tenure's bump and its one clear"
+    );
+    assert_eq!(
+        successor.open,
+        Opened::Cold,
+        "the next tenure opens cold over the committed clear: {successor:?}"
+    );
+}
+
+/// The store refuses the clear, so the open record names `refused` and the shard record keeps its checkpoint. The
+/// gated owner takes the held final status from the link's cell.
+#[test]
+fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_final_status() {
+    use crate::failover::report::Phase;
+    let fault = Some(crate::soak::Fault::WriteRefused);
+    assert_eq!(
+        super::owner::HANDED.take(),
+        None,
+        "premise: no hand-over on this thread yet"
+    );
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    assert_eq!(
+        (
+            refusing.open,
+            refusing.code.as_str(),
+            &refusing.stopped,
+            &refusing.ended
+        ),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean,
+            &None
+        ),
+        "the open result stays refused under its own code, with its final status published: {refusing:?}"
+    );
+    let bumped = ShardRecord {
+        attempts: named.value().attempts + 1,
+        ..*named.value()
+    };
+    assert_eq!(
+        (*behind.value(), behind.version().get()),
+        (bumped, named.version().get() + 1),
+        "the store committed the tenure's bump alone, and the checkpoint stays named"
+    );
+    let handed = super::owner::HANDED.take();
+    let handed = handed.expect("the gated owner took the handed-over status from the link's cell");
+    assert_eq!(
+        (
+            handed.phase,
+            handed.target.map(|target| target.attempts),
+            handed.entry.map(|entry| entry.shard),
+        ),
+        (Phase::Held, Some(bumped.attempts), Some(bumped.shard)),
+        "the cell holds the refusing tenure's held final status with its volume entry: {handed:?}"
+    );
+    assert_eq!(
+        (successor.open, successor.code.as_str()),
+        (Opened::Refused, "LoadRefusal::StaleWrite cause=Saved"),
+        "the next tenure refuses the same load: {successor:?}"
+    );
+    assert_eq!(
+        super::owner::HANDED.take(),
+        None,
+        "a fallback that commits its clear releases no final status"
+    );
+}
+
+#[test]
+fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_recorded_as_unknown() {
+    for fault in [
+        crate::soak::Fault::WriteUnanswered,
+        crate::soak::Fault::WriteRegresses,
+    ] {
+        let (refusing, [named, behind], successor) =
+            a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
+        assert_eq!(
+            (
+                refusing.open,
+                refusing.code.as_str(),
+                &refusing.stopped,
+                &refusing.ended
+            ),
+            (
+                Opened::Refused,
+                "LoadRefusal::StaleWrite cause=Saved",
+                &Stopped::Clean,
+                &None
+            ),
+            "{fault:?}: the open result stays refused under its own code: {refusing:?}"
+        );
+        let cleared = ShardRecord {
+            attempts: named.value().attempts + 1,
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..*named.value()
+        };
+        assert_eq!(
+            (*behind.value(), behind.version().get()),
+            (cleared, named.version().get() + 2),
+            "{fault:?}: the store committed the tenure's bump and its one clear"
+        );
+        assert_eq!(
+            super::owner::HANDED.take(),
+            None,
+            "{fault:?}: a clear whose commit the fallback cannot rule out releases no final status"
+        );
+        assert_eq!(
+            successor.open,
+            Opened::Cold,
+            "{fault:?}: the next tenure opens cold over the committed clear: {successor:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gated_tenure_over_certified_suffix_blocks_the_medium_does_not_hold_drops_its_checkpoint_and_the_next_opens_cold()
+ {
+    let (refusing, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Certified);
+    assert_eq!(
+        (refusing.open, refusing.code.as_str(), &refusing.stopped),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean
+        ),
+        "{refusing:?}"
+    );
+    let cleared = ShardRecord {
+        attempts: named.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..named
+    };
+    assert_eq!(
+        behind, cleared,
+        "the refusing tenure cleared the checkpoint, the cut and the ancestry by its one write"
+    );
+    assert_eq!(
+        (successor.open, successor.code.as_str(), &successor.stopped),
+        (Opened::Cold, "opened cold", &Stopped::Clean),
+        "the next tenure opens cold: {successor:?}"
+    );
+}
+
+#[test]
+fn control_a_gated_tenure_over_the_recorded_suffix_or_an_unread_device_keeps_its_checkpoint_named()
+{
+    let (warm, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Recorded);
+    assert_eq!(
+        (warm.open, warm.code.as_str()),
+        (Opened::Warm, "opened warm"),
+        "the suffix as the tenure recorded it loads: {warm:?}"
+    );
+    assert!(
+        behind.checkpoint.is_some() && behind.attempts == named.attempts + 1,
+        "{behind:?}"
+    );
+    assert_eq!(successor.open, Opened::Warm, "{successor:?}");
+
+    let (held, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Unreadable);
+    assert_eq!(held.open, Opened::Refused, "{held:?}");
+    let bumped = ShardRecord {
+        attempts: named.attempts + 1,
+        ..named
+    };
+    assert_eq!(
+        behind, bumped,
+        "a bring-up whose reads the device failed keeps the checkpoint named"
+    );
+    assert_eq!(
+        successor.open,
+        Opened::Warm,
+        "the next tenure loads the checkpoint the held one kept: {successor:?}"
+    );
+}
+
+/// The `UNBROUGHT` hook latches a device loss between the inner driver's calls, ahead of the fallback. The
+/// fallback's loss check observes the latched loss, so the shard record retains its checkpoint. In the control
+/// case, the fallback clears the checkpoint in one write.
+#[test]
+fn a_loss_the_inner_driver_latches_between_its_calls_ahead_of_the_fallback_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::sim::SimControl;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let driver = Rc::new(std::cell::RefCell::new(None::<SimControl>));
+    let handed = Rc::clone(&driver);
+    rig.watch = Some(Box::new(move |control| {
+        if let Some(control) = control {
+            *handed.borrow_mut() = Some(control.clone());
+        }
+    }));
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
+    let named = *certified_to_its_end(&setup).value();
+    assert!(named.checkpoint.is_some(), "premise: {named:?}");
+    let latched = Rc::clone(&driver);
+    super::owner::UNBROUGHT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let control = latched.borrow();
+            control.as_ref().expect("the tenure's driver").set_gone();
+        }));
+    });
+    let held = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+    assert!(
+        driver.borrow().as_ref().is_some_and(SimControl::gone),
+        "premise: the hook latched the loss in the refusing tenure's driver"
+    );
+    let bumped = ShardRecord {
+        attempts: named.attempts + 1,
+        ..named
+    };
+    assert_eq!(
+        (
+            held.open,
+            held.code.as_str(),
+            &record(&setup, "cell-open.2")["fallback"],
+            shard_record(&setup)
+        ),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &serde_json::json!("held"),
+            bumped
+        ),
+        "the fallback holds behind the latched loss, and the store keeps the tenure's bump alone: {held:?}"
+    );
+    let dropping = tenure_of(&mut rig, &mut doubled, &setup, 3);
+    let cleared = ShardRecord {
+        attempts: bumped.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..bumped
+    };
+    assert_eq!(
+        (
+            dropping.open,
+            &record(&setup, "cell-open.3")["fallback"],
+            shard_record(&setup)
+        ),
+        (Opened::Refused, &serde_json::json!("dropped"), cleared),
+        "control: with no latch the next tenure refuses the same load and clears it by its one write: {dropping:?}"
+    );
+}
+
+/// When the inner driver latches loss during delivery of a bring-up read, the tenure must preserve the named checkpoint. Restart `n` latches the loss at its `n`th read, and the first restart that delivers fewer reads than `n` is the control with no loss.
+#[test]
+fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::sim::SimControl;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let latch = Rc::new(Cell::new(None::<usize>));
+    let driver = Rc::new(std::cell::RefCell::new(None::<SimControl>));
+    let (armed, handed) = (Rc::clone(&latch), Rc::clone(&driver));
+    rig.watch = Some(Box::new(move |control| {
+        let Some(control) = control else { return };
+        if let Some(nth) = armed.get() {
+            control.latch_gone_at_read(nth);
+        }
+        *handed.borrow_mut() = Some(control.clone());
+    }));
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
+    let mut prior = *certified_to_its_end(&setup).value();
+    assert!(prior.checkpoint.is_some(), "premise: {prior:?}");
+    let read = Operation::Read;
+    let mut held = Vec::new();
+    let (dropping, reads, cleared, ordinal) = loop {
+        let nth = held.len() + 1;
+        assert!(nth < 4096, "premise: a bring-up ends within 4096 reads");
+        latch.set(Some(nth));
+        let ordinal = nth as u64 + 1;
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+        let delivered = (driver.borrow().as_ref()).map_or(0, |control| control.delivered(read));
+        let behind = shard_record(&setup);
+        if delivered < nth {
+            break (tenured, delivered, behind, ordinal);
+        }
+        let bumped = ShardRecord {
+            attempts: prior.attempts + 1,
+            ..prior
+        };
+        assert_eq!(
+            (tenured.open, behind),
+            (Opened::Refused, bumped),
+            "a loss latched while read {nth} is delivered leaves the tenure's bump alone: {tenured:?}"
+        );
+        let open = record(&setup, &format!("cell-open.{ordinal}"));
+        held.push((tenured.code, open["fallback"].clone()));
+        prior = behind;
+    };
+    assert_eq!(
+        (held.len(), dropping.open, dropping.code.as_str()),
+        (
+            reads,
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved"
+        ),
+        "control: the restart whose reads end below its latch refuses the load: {dropping:?}"
+    );
+    let dropped = ShardRecord {
+        attempts: prior.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..prior
+    };
+    assert_eq!(
+        (
+            cleared,
+            &record(&setup, &format!("cell-open.{ordinal}"))["fallback"]
+        ),
+        (dropped, &serde_json::json!("dropped")),
+        "control: with no loss the same bring-up clears the checkpoint by its one write"
+    );
+    let last = held.last().expect("a bring-up delivers a read");
+    assert_eq!(
+        last,
+        &(
+            "MetadataOutcome::Bootstrapping".to_owned(),
+            serde_json::json!("held")
+        ),
+        "the loss latched while the last of {reads} reads is delivered stops the bootstrap with no outcome, and the fallback holds"
+    );
+    latch.set(None);
+    let successor = tenure_of(&mut rig, &mut doubled, &setup, ordinal + 1);
+    assert_eq!(successor.open, Opened::Cold, "{successor:?}");
+}
+
+#[test]
+fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one_stop_and_its_refused_record()
+ {
+    use crate::soak::{FAULT, Fault};
+    for (fault, committed) in [(Fault::WriteUnwinds, false), (Fault::RaiseUnwinds, true)] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+        assert_eq!(fresh.open, Opened::Cold, "{fault:?}: {fresh:?}");
+        certified_to_its_end(&setup);
+        let named = shard_read(&setup);
+        let stops = rig.stops;
+        super::owner::UNBROUGHT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || FAULT.set(Some(fault))));
+        });
+        let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+        super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+        assert_eq!(
+            FAULT.take(),
+            None,
+            "premise: {fault:?}: the fallback's one attempt reached the scripted call"
+        );
+        let behind = shard_read(&setup);
+        let open = record(&setup, "cell-open.2");
+        assert_eq!(
+            (
+                refusing.open,
+                refusing.code.as_str(),
+                refusing.reason.as_deref(),
+                &refusing.stopped,
+                rig.stops - stops
+            ),
+            (
+                Opened::Refused,
+                "LoadRefusal::StaleWrite cause=Saved",
+                Some("Exit::Rerun"),
+                &Stopped::Clean,
+                1
+            ),
+            "{fault:?}: the tenure ends unwound through its teardown, with its driver stopped once"
+        );
+        assert_eq!(
+            (&open["open"], &open["fallback"]),
+            (&serde_json::json!("refused"), &serde_json::json!("unknown")),
+            "{fault:?}: the refused open record names the fallback's outcome as unknown: {open}"
+        );
+        let bumped = ShardRecord {
+            attempts: named.value().attempts + 1,
+            ..*named.value()
+        };
+        let cleared = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..bumped
+        };
+        let expected = if committed { cleared } else { bumped };
+        assert_eq!(
+            (*behind.value(), behind.version().get()),
+            (expected, named.version().get() + 1 + u64::from(committed)),
+            "{fault:?}: the shard record holds the bump, and the clear where the store committed it, each by one write"
+        );
+        let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
+        let after = shard_read(&setup);
+        if committed {
+            assert_eq!(successor.open, Opened::Cold, "{fault:?}: {successor:?}");
+            continue;
+        }
+        assert_eq!(
+            (
+                successor.open,
+                &record(&setup, "cell-open.3")["fallback"],
+                after.value().checkpoint,
+                after.version().get()
+            ),
+            (
+                Opened::Refused,
+                &serde_json::json!("dropped"),
+                None,
+                behind.version().get() + 2
+            ),
+            "{fault:?}: the next tenure makes the clear the unwound attempt did not: {successor:?}"
+        );
+    }
 }

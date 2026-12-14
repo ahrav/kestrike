@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles",
+  "kind": "contract-change",
+  "changed": "Five obligation records are new: fleet-cycles-under-link-delays-keep-fleet-oracles, fleet-cycles-under-device-errors-keep-fleet-oracles, fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles, fleet-cycles-device-error-windows-fail-their-commands and fleet-zone-return-witnesses-fail-their-live-controls. Three records change: fleet-cycles-keep-fleet-oracles-under-legal-faults, fleet-zone-return-drops-and-detaches-each-leftover-entry and fleet-scenarios-end-in-their-required-outcomes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles",
+    "reason": "The new record states the drawn cycles on two reconcilers a zone: every run ends with credit pass beside an equal replay, all four reconcilers tick, and each drawn reconciler fault has one window at its script position, of its drawn action, naming the drawn reconciler alone while the other reconciler of its zone ticks, an outage stopping a request of the named one and none of its peer's. The drawn cycles' record gains the released volume loss in its draw, with the rule that a run that drew a loss lost the drawn shard's volume and cleared that shard's held receipt, and a limit: for a cell whose serving duties a drawn store outage or latency reached during the watch, the untouched-shards check lowers the floor of the record-view count by the view periods of the reached rounds and one view a window. The link-delay record requires each drawn delay's own rounds and counts messages sent under a delay. The two device-error records, fleet-cycles-under-device-errors-keep-fleet-oracles and fleet-cycles-device-error-windows-fail-their-commands, state that the witness device-errors-delivered requires one failed device command of each run that drew windows and ties none to its window. The zone-paused return's two live controls, the serving duties that poll with no listing and the loop that withholds its detaches, run in the search-nightly lane under fleet-zone-return-witnesses-fail-their-live-controls, and fleet-scenarios-end-in-their-required-outcomes counts the catalog's entry enroll-outage."
+  }
+}

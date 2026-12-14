@@ -429,7 +429,7 @@ pub(crate) fn sourced_client<'m>(
 /// [`sourced_client`] of peer `peer` under `config` and `routes`, over a request table of as many slots as its session
 /// caps.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn configured_client<'m>(
+pub(crate) fn configured_client<'m>(
     peer: usize,
     config: ClientConfig,
     pool: &'m PacketPool<'m>,
@@ -4343,7 +4343,10 @@ fn a_volume_lost_to_a_local_fill_write_refuses_a_later_get_of_an_absent_key() {
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
-    control.set_gone();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
     let mut fill = reserve(&storage, &key(3), 0, filled.len()).expect("a fill");
     let mut taken = 0;
     let begun = turn;

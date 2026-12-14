@@ -983,6 +983,8 @@ pub struct SlotLoad {
     /// states; the warm install also refuses an `Ok` load that withheld a slot or suffix entry.
     pub verdict: Result<(), LoadRefusal>,
     pub cause: Option<LoadCause>,
+    /// Whether a rule of the final set decided `verdict`'s refusal: entries past `n_max` or units past the capacity.
+    final_set: bool,
     /// Each destination's final entries: the slot's whole entries of sessions the reader admits that the suffix left in
     /// place, in unit order, then the suffix's live entries, in replay order. Element `d` is destination `d`, which
     /// holds every entry whose fingerprint the index's shard reduction routes to the `d`th enabled shard; `d` is that
@@ -1009,6 +1011,7 @@ impl SlotLoad {
         Self {
             verdict: Ok(()),
             cause: None,
+            final_set: false,
             shards,
             damage: None,
             suffix: SuffixReport::default(),
@@ -1027,6 +1030,21 @@ impl SlotLoad {
             .as_ref()
             .is_some_and(|damage| !damage.unread.is_empty());
         !unread && self.suffix.installable()
+    }
+
+    pub(crate) fn refused_by_final_set(&self) -> bool {
+        self.final_set
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_final_set(&mut self) {
+        self.final_set = true;
+    }
+
+    /// `replace_verdict` clears `final_set` because the caller supplies the replacement refusal.
+    #[cfg(test)]
+    pub(crate) fn replace_verdict(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        (self.verdict, self.cause, self.final_set) = (Err(refusal), cause, false);
     }
 }
 
@@ -1291,19 +1309,20 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
 }
 
 /// `verdict` checks `found` before the per-entry rules and checks `entries` and `units` after them. The first failure
-/// determines both the refusal and its cause.
+/// determines the refusal, its cause, and whether a rule of the final set refused: `entries` past `n_max` or `units`
+/// past `capacity`.
 fn verdict(
     context: &Context,
     tally: Tally,
     (found, entries, units): (u64, u64, u64),
     guards: &[DestGuard],
-) -> Result<(), (LoadRefusal, Option<LoadCause>)> {
-    let (_, capacity) = context.checked.map_err(|refusal| (refusal, None))?;
+) -> Result<(), (LoadRefusal, Option<LoadCause>, bool)> {
+    let (_, capacity) = context.checked.map_err(|refusal| (refusal, None, false))?;
     let slot = guards.iter().any(|g| g.slot);
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
     let (saved, limit) = (Some(LoadCause::Saved), Some(LoadCause::Limit));
-    let rules = [
+    let slot_rules = [
         (found > n_max, LoadRefusal::Entries, limit),
         (tally.shape, LoadRefusal::Bounds, saved),
         (
@@ -1327,11 +1346,17 @@ fn verdict(
             LoadRefusal::Overlap,
             saved,
         ),
+    ];
+    let final_rules = [
         (entries > n_max, LoadRefusal::Entries, limit),
         (units > capacity, LoadRefusal::Units, limit),
     ];
-    let first = rules.into_iter().find(|(fails, _, _)| *fails);
-    first.map_or(Ok(()), |(_, refusal, cause)| Err((refusal, cause)))
+    let first = |rules: &[(bool, LoadRefusal, Option<LoadCause>)], final_set| {
+        let failed = rules.iter().find(|(fails, ..)| *fails);
+        failed.map(|&(_, refusal, cause)| (refusal, cause, final_set))
+    };
+    let refused = first(&slot_rules, false).or_else(|| first(&final_rules, true));
+    refused.map_or(Ok(()), Err)
 }
 
 fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
@@ -2369,14 +2394,15 @@ impl SlotDecode {
         let entries = found - sum(|g| g.gone.dropped) + live;
         let units = sum(|g| g.units).saturating_add(suffix);
         let unchecked = self.context.checked.is_err();
-        let (verdict, cause) =
+        let (verdict, cause, final_set) =
             match verdict(&self.context, self.tally, (found, entries, units), &guards) {
                 _ if inconsistent => (
                     Err(LoadRefusal::StaleWrite),
                     (!unchecked).then_some(LoadCause::Saved),
+                    false,
                 ),
-                Err((refusal, cause)) => (Err(refusal), cause),
-                Ok(()) => (Ok(()), None),
+                Err((refusal, cause, final_set)) => (Err(refusal), cause, final_set),
+                Ok(()) => (Ok(()), None, false),
             };
         let (slot_superseded, slot_withheld) =
             (sum(|g| g.gone.superseded), sum(|g| g.gone.withheld));
@@ -2392,6 +2418,7 @@ impl SlotDecode {
         Some(SlotLoad {
             verdict,
             cause,
+            final_set,
             shards,
             damage: first.map(|first| Damage {
                 first,

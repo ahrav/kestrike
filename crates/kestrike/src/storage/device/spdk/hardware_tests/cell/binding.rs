@@ -661,6 +661,10 @@ pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
 
+pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
+    panic.is::<crate::soak::RecordsRefused>()
+}
+
 pub(crate) fn unstaged(_target: &Path) {}
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
@@ -671,7 +675,7 @@ pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), S
     let Some(lock) = lock else {
         return Ok(());
     };
-    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));
+    let named = fs::symlink_metadata(state).and_then(|named| lock.0.directory().is(&named));
     match named {
         Ok(true) => Ok(()),
         Ok(false) => {

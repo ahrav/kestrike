@@ -13,7 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::plan::{Context, Moves, Step, Survey, plan};
+use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
@@ -96,7 +96,13 @@ fn record_third(cell: &Cell) -> Host {
 }
 
 /// Records an attach entry of `third` on shard 1's volume through another reconciler; no attachment follows.
-fn record_entry(cell: &Cell, third: Host) -> Host {
+pub(super) fn record_entry(cell: &Cell, third: Host) -> Host {
+    record_on(cell, 1, third)
+}
+
+/// A separate `Reconciler` records an attach entry for `third` on shard `number`'s volume, leaving the
+/// attachment state unchanged.
+pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
     let gate = StandbyGate::qualified();
     let mut recorder = Reconciler::new(reconciler_client(cell.store()));
     let peers: Vec<crate::failover::attachments::Peer> = (1..=cell.fixture.hosts)
@@ -112,8 +118,9 @@ fn record_entry(cell: &Cell, third: Host) -> Host {
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
+    let (of, on) = (shard(number), volume(number));
     recorder
-        .record_standby(&gate, shard(1), volume(1), third, era, &bounds, &binding)
+        .record_standby(&gate, of, on, third, era, &bounds, &binding)
         .unwrap();
     third
 }
@@ -1929,6 +1936,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     let planned = plan(&observation, &context);
@@ -3176,6 +3184,46 @@ fn a_repeat_detach_request_goes_out_at_the_settle_time_and_not_before() {
     cell.clean();
 }
 
+/// DETACH-LISTED's witness is the surveyed entry's by its sequence number and its instance. The loop requested
+/// the detach of the lost standby's instance, which stays listed. A survey inside that request's settle time
+/// reads the ended entry bound to another instance, one the listing also shows and the loop sent no request for,
+/// and the stored record binds the entry to the first instance again ahead of the step. The step's witness so
+/// holds the surveyed entry's number and the first instance. The step waits `Moved` and sends no second detach
+/// of that instance inside its settle time.
+#[test]
+fn a_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .push_back(DetachFault::Lingers);
+    cell.lose(lost.get());
+    let seen = run(&mut cell, 200, |cell| !detaches(cell).is_empty());
+    let detached = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(cell.now_us < detached + cell.bounds.config().detach_settle_us);
+    let (seq, _) = cell.volume(1).latest(lost).unwrap();
+    let (first, other) = (instance(lost.get()), instance(9));
+    let bind = |cell: &Cell, to: InstanceId| {
+        plant_volume(cell, 1, |held| {
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = Some(to);
+        });
+    };
+    cell.fixture.world.attach(volume(1), other);
+    bind(&cell, other);
+    let survey = cell.survey();
+    bind(&cell, first);
+    let outcome = outcome_of(&cell.actuate(&survey), detaching);
+    assert_eq!(
+        (outcome.verdict, outcome.reclaim),
+        (Verdict::Wait(Reason::Moved), None)
+    );
+    assert_eq!(detaches(&cell), [first]);
+}
+
 #[test]
 fn the_first_clean_listing_is_kept_at_the_settle_time_after_the_last_requests_tick_by_its_survey_time()
  {
@@ -3374,7 +3422,7 @@ fn a_draining_slot_host_keeps_its_slot_until_its_attach_is_ended() {
     cell.clean();
 }
 
-fn spread_partitions(cell: &mut Cell) {
+pub(super) fn spread_partitions(cell: &mut Cell) {
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = matches!(entry.host.get(), 2 | 3);

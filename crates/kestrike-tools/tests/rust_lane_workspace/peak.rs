@@ -13,7 +13,6 @@ const LIBRARY: &str = "#!/usr/bin/env bash\nprintf -v held '%*s' 67108864 ''\n";
 fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     let Some(host) = tool::host() else { return };
     let lane = Lane::new();
-    let stop = cut(&lane_script(), &["stop_group"]);
     let record = lane.path("peak-rss.txt");
     let binary = lane.path("kestrike-0123abcd");
     let ready = lane.path("ready");
@@ -34,8 +33,16 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
         ),
     );
     let mut bash = lane.command("bash");
-    bash.args(["-c", &format!("{stop}setsid {} &\nleader=$!\nuntil [ -e {} ]; do sleep 0.05; done\nstop_group \"$leader\"\n",
-        shell_word(&leader), shell_word(&ready))]).env("PEAK_RSS_RECORD", &record).env_remove("PEAK_RSS_HOLD");
+    let program = format!(
+        "{} . lane-supervise 600 {} &\ntool=$!\nuntil [ -e {} ]; do sleep 0.05; done\n\
+         kill -TERM \"$tool\"\nwait \"$tool\" || true\n",
+        shell_word(&tool::peak_binary(&host)),
+        shell_word(&leader),
+        shell_word(&ready)
+    );
+    bash.args(["-c", &program])
+        .env("PEAK_RSS_RECORD", &record)
+        .env_remove("PEAK_RSS_HOLD");
     let ran = lane.run_within(bash, Duration::from_secs(120));
     assert_eq!(ran.code, Some(0), "{ran:?}");
     lane.assert_no_remaining_processes(

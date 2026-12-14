@@ -99,9 +99,16 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
     bounded(path, held, &mut room).unwrap_or_default()
 }
 
-/// `Finding::Starts` owns two buffers: a copy of the path and a copy of the matching line.
+/// [`bounded`] charges [`ALLOCATION`] bytes for the allocator's record of one buffer.
+/// [`bounded`] charges twice [`ALLOCATION`] per finding because `Finding::Starts` owns two buffers.
 const ALLOCATION: usize = 32;
 
+/// `bounded` returns the findings of the entry at `path` and charges each finding to `room`.
+/// When `held` is `None`, only `Finding::Named` and `Finding::Shell` can match.
+/// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
+/// The copied bytes are the path and, for `Finding::Starts`, the matching line.
+/// `bounded` returns `None` at the first finding whose charge exceeds `room`.
+/// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<Finding>> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok()?;
     let mut charged = |bytes: usize| -> Option<()> {

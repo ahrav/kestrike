@@ -1,22 +1,24 @@
 //! [`sources`] checks that HEAD names the commit a Quint lane read and that every file under
 //! [`BUILT`] matches that commit.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use super::models::MODELS;
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned, is_object_id};
+use crate::kani::top::{CEILING, LEVEL, below, ceiling};
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
 use crate::text::{Text, strip_str};
 
-/// [`sources`] uses these checkout-relative pathspecs to check the inputs to the tools' build and
-/// the replay's library tests.
-pub const BUILT: [&str; 9] = [
+/// [`sources`] uses these checkout-relative pathspecs to check the tools' build inputs, the replay's
+/// library-test inputs, and the models under [`MODELS`] against the expected commit.
+pub const BUILT: [&str; 10] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -26,6 +28,7 @@ pub const BUILT: [&str; 9] = [
     "scripts/tool.sh",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    MODELS,
 ];
 
 /// The path below the checkout's top that Cargo reads in place of `.cargo/config.toml`.
@@ -62,6 +65,7 @@ pub(super) fn sources_within(
     let git = Git {
         top,
         environ: &own,
+        ceiling: ceiling(top, &own).map_err(tool_failure)?,
         limit,
     };
     let found = git.head()?;
@@ -140,6 +144,8 @@ fn ended(output: &Output) -> String {
 struct Git<'a> {
     top: &'a Path,
     environ: &'a Environ,
+    /// The value of [`CEILING`] that ends each read's search for the repository at `top`.
+    ceiling: Option<OsString>,
     limit: Duration,
 }
 
@@ -159,7 +165,7 @@ impl Git<'_> {
             return Ok(String::new());
         }
         if !output.status.success() {
-            return Err(refused(ended(&output)));
+            return Err(refused(self.above().unwrap_or_else(|| ended(&output))));
         }
         let printed = String::from_utf8_lossy(&output.stdout);
         match printed.strip_suffix('\n') {
@@ -176,24 +182,50 @@ impl Git<'_> {
         let output = self
             .ran(&["-c", "core.fsmonitor=false"], words, &paths)
             .map_err(refused)?;
-        if output.status.success() {
+        if output.status.success() && !output.stderr.is_empty() {
+            Err(refused(format!(
+                "git exited 0 and said: {}",
+                shown(strip_str(&String::from_utf8_lossy(&output.stderr)).as_bytes())
+            )))
+        } else if output.status.success() {
             Ok(output.stdout)
         } else {
             Err(refused(ended(&output)))
         }
     }
 
-    /// `ran` rejects an ignored SIGCHLD before it starts Git: under that disposition the kernel
-    /// reaps Git before the capture can collect its exit status.
+    /// `-C top --work-tree=.` pins Git's work tree to `top`, overriding `core.worktree`, and the
+    /// ceiling ends Git's search for the repository at `top`.
     fn ran(&self, lead: &[&str], words: &[&str], paths: &[&str]) -> Result<Output, String> {
-        refuse_ignored_sigchld()?;
-        let child = git_spawned(self.environ, |git| {
+        self.captured(|git| {
             git.args(lead)
                 .arg("-C")
                 .arg(self.top)
+                .arg("--work-tree=.")
                 .args(words)
-                .args(paths)
-                .stdin(Stdio::null())
+                .args(paths);
+            if let Some(ceiling) = &self.ceiling {
+                git.env(CEILING, ceiling);
+            }
+        })
+    }
+
+    /// `above` asks Git for the top level of the repository it finds from `top` in the checks'
+    /// environment, and returns the refusal of [`below`] for a top level other than `top`.
+    fn above(&self) -> Option<String> {
+        let found = self.captured(|git| {
+            git.arg("-C").arg(self.top).args(LEVEL);
+        });
+        below(self.top, &found.ok()?)
+    }
+
+    /// `captured` rejects an ignored SIGCHLD before it starts Git: under that disposition the
+    /// kernel reaps Git before the capture can collect its exit status.
+    fn captured(&self, mut set: impl FnMut(&mut Command)) -> Result<Output, String> {
+        refuse_ignored_sigchld()?;
+        let child = git_spawned(self.environ, |git| {
+            set(git);
+            git.stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             Ok(())

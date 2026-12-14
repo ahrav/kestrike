@@ -14,7 +14,7 @@ invariant enters the ledger only with the place where its property is agreed, as
 [An agreed property](simulation.md#an-agreed-property) lists them, and with a judge, an
 oracle outside the code under test, a witness and a control. The contract follows the
 skill `chaos-enrollment` of plugin `chaos-testing`, and
-[#297](https://github.com/ahrav/kestrike/issues/297) specifies it.
+the chaos-contract specification specifies it.
 
 ## Words
 
@@ -93,7 +93,10 @@ the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
-starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists.
+starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
+writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
+id in each line it writes, so a fence receipt holds those words in its identity line and in
+its recorded refusal.
 
 The fifth fence, `ks-run-keeps-earlier-runs`, is a boundary of the harness. It is
 probed by the harness's dry-run form on an existing run id,
@@ -166,9 +169,11 @@ A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
 receipt names a ledger row, an evidence file, a judge or a harness file that changed
 after its run, or a chaos tool whose build digest changed. A chaos tool's digest covers
 more than its library: the set, in [the tools guide](tools.md#what-a-port-keeps), holds the
-shared modules, the crate's root, the manifests, `Cargo.lock`, the launcher, Cargo's
-configuration and the workflow that pins the toolchain, and a change to the bytes of any
-file of it, or to the set, changes the digest. The finding names the tool; the inventory
+shared modules, the crate's root, the manifests, the launcher, Cargo's configuration, the
+closure of the tools package in `Cargo.lock` and the line of the workflow that pins the
+toolchain. A change to the bytes of a file the set holds whole, to the closure, to the pin
+line or to the set changes the digest; a line of `Cargo.lock` outside the closure and a line
+of the workflow other than the pin line change none. The finding names the tool; the inventory
 case that guide names prints each file of the set in this checkout with its SHA-256, to
 compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run with the owner and make new
 runs and receipts, then render again. An edit under `frozen_paths` first takes the
@@ -204,9 +209,9 @@ the copy and counts the hold only when it passes again. The committed ledger and
 claim keep `open` or `broken`. A scenario is
 `broken` when a live run broke one of its invariants, and its receipt then holds the
 full rule text. A sweep counts toward a hold only with `profiles.<profile>.replays`
-above zero for each of the scenario's profiles (#297, "Verdict mapping"), and with no
+above zero for each of the scenario's profiles (chaos-contract, "Verdict mapping"), and with no
 suspect of class `replay differs` anywhere in its own record, a control or a history
-the sweep ran beside the scenario's profiles included (#297, R24).
+the sweep ran beside the scenario's profiles included (chaos-contract, R24).
 
 After the freeze a status of `held` or `fixed` is set as a record: a pull request's
 first lines and its entry in the loop's log give the contract check's exit with the
@@ -260,7 +265,7 @@ owner" there lists that part of A1, ask the owner or the workstream's lead for t
 answer, and go on with work that runs no scenario. Building the archive and the
 harness's `--dry-run` start no sweep.
 
-The rehearsal's sweeps started before `chaos/interview.md` held that answer, on #297's
+The rehearsal's sweeps started before `chaos/interview.md` held that answer, on chaos-contract's
 milestones and the workstream lead's decisions. A1 of that file records which sweeps
 and on what footing. The thirteen sweeps of 25 November 2026 (eleven runs made again,
 one run of an earlier series and one fixture) also started before the file held it, on
@@ -268,9 +273,12 @@ the workstream lead's statement that the question was answered on the owner's be
 The ruling entered the file later that day, and A1 keeps the record of that order. The
 rule above holds for every later sweep, a run of record made again included.
 
-Before the first run of a session, before any run on a worker other than the one the
-fence receipts under `chaos/receipts/fences/` name, and once in every 24 hours of a
-session, the fences are checked in this order. First run the contract check. When it names
+Before the first run of a session, before any run on a worker other than the one that
+probed each fence for its receipt under `chaos/receipts/fences/`, and once in every 24
+hours of a session, the fences are checked in this order. A fence receipt names no
+worker: for each receipt, the dated entry of `chaos/loop/log.md` that records its probe
+is the repository's record of the worker that made it. First run the contract check.
+When it names
 a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
 or the workstream's lead. Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract", with the probe command there, since the probe
@@ -325,7 +333,7 @@ bash scripts/tool.sh <judge tool> <row> --evidence chaos/runs/<run-id> \
 ## How a judge decides
 
 The judges under `crates/kestrike-tools/src/chaos_judges/core/` read only the evidence
-copies, and the verdict mapping of [#297](https://github.com/ahrav/kestrike/issues/297)
+copies, and the verdict mapping of the chaos-contract specification
 ("Verdict mapping") defines each verdict. The documentation of `invariant.rs` there, and
 beside it `Evidence::check` of `record.rs`, `trusted`, `witnessed`, `reached` and
 `validity` of `verdicts.rs` and `judge` of `judge.rs`, state the conditions a verdict
@@ -371,7 +379,9 @@ flags, no `alarm` and no missed run, the records that `trusted` checks with the 
 set aside, and each profile of the scenario with runs, a replay and suspects of class
 violation only. The row's reach minimums and the covered-pass floor are the invariant
 judge's to read, and neither reach judge asks for a caught control. A valid reach run can
-therefore record a sweep exit of 1, as the control run `reach-control-1125b` does. The
+therefore record a sweep exit of 1, as the control run of record of
+`ks-reach-required-events` does, which the newest note of `chaos/loop/log.md` that lists
+the runs of a make, each with its mode and the run it replaces, names. The
 invariant judge reads the two flags and each profile's `covered` and `reached` counts. It
 reports broken when the sweep lists a profile of the scenario under `unreached` or
 `no_pass`; held when the sweep exited 0 with neither flag and each profile has the row's
@@ -387,13 +397,15 @@ The unit cases of `crates/kestrike-tools/src/chaos_judges/reach/` test both judg
 
 A receipt binds its verdict to the build digests of the judges' and the harness's
 libraries, to the SHA-256 of each evidence file, and to the digests of its row and its scenario row without their
-statuses. A later change to a judge, the harness, another file of the set a chaos tool's
+statuses. A later change to a judge, the harness, another file or projection of the set a chaos tool's
 build digest covers ([the tools guide](tools.md#what-a-port-keeps) lists it) or one of those rows makes the receipt
 stale, and the validator prints `stale-receipt` for it. A status change and a new row
 leave earlier receipts valid. When such a change lands, the session of the unit that
 owns the runs makes them again in the order below. A stale receipt counts for nothing and
 keeps the validator's finding, and while any finding stands the validator renders no
-claim and the pre-push check refuses a push that changes a path under `chaos/`. The
+claim. [The pre-push checks](ci.md#pre-push-checks) state what a push that changes a
+path under `chaos/` must pass: the contract check compared with the pushed ref's base,
+and the receipt replay. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
 or retire a run only with the owner. The validator enforces no approval, and it cannot
 see a run whose evidence and receipts were removed together.
@@ -425,7 +437,10 @@ see a run whose evidence and receipts were removed together.
    change the row states is the one difference in its inputs. The session's dated note in
    `chaos/loop/log.md` names that commit and the digest of each archive and binary, since
    `control.how` of `ks-required-events-reached` points to that note for the commit and
-   `run.json` records a binary by its SHA-256 alone. A later campaign that keeps its own
+   `run.json` records a binary by its SHA-256 alone. The note also lists each run kept,
+   with its mode and the run it replaces: this guide, `chaos/interview.md` and
+   `chaos/tests/README.md` name a run of record by its scenario and its mode and point to
+   the newest such note, so a make edits none of the three. A later campaign that keeps its own
    log under `chaos/loop/<campaign>/` writes the note in `chaos/loop/log.md` as well.
 3. In the commit that adds the replacements, the session removes the approved stale run
    and receipt directories, renders the claim once, and runs `--check-claim` on that tree
@@ -445,29 +460,22 @@ rules come from the briefs that skill renders.
 
 ### Render the briefs
 
-The render requires a release of the skill whose `--validator` accepts a command.
-With that release, run it from the repository root with the full freeze commit ID:
+The render requires a release of the skill whose `--validator` accepts a command, the
+full freeze commit ID and a ready contract. It needs a budget that limits the whole
+campaign written as its own clause, such as "12 runs for the whole campaign", in `budgets`
+of `chaos/project.yaml`. A campaign renders with its own tool text and its own directory,
+by the command below the next paragraph.
 
-```sh
-python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
-  --project chaos/project.yaml --freeze-commit <freeze id> \
-  --tools chaos/loop/driver-tools.txt --validator 'bash scripts/tool.sh chaos-validate-contract' \
-  --out <directory outside the checkout>
-```
-
-It runs the validator with `--freeze-commit` first and renders only a ready contract.
-Exit 0 prints the SHA-256 of `run-rules.md`, `coordinator-prompt.md` and
-`worker-prompt.md`; exit 1 lists what the contract lacks; exit 2 names an input to
-correct. On exit 1 or 2 start no coordinator: correct the input the render names, and
-take a gap in the contract after the freeze to the owner or the workstream's lead. The
-three files stay uncommitted, and the final report records their digests.
-The render needs a budget that limits the whole campaign written as its own clause, such
-as "12 runs for the whole campaign", in `budgets` of `chaos/project.yaml`.
-
-`chaos/loop/driver-tools.txt` is the rehearsal's tool text, the input whose SHA-256
-`chaos/loop/final-report.md` records, and it stays as that render read it. It names the
-rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory, and the
-render copies it into both prompts unchanged. A later campaign writes its own tool text
+`chaos/loop/driver-tools.txt` is the rehearsal's tool text, kept as a reference copy.
+`chaos/loop/final-report.md` records the SHA-256 of the text the render of the rehearsal
+of record read, and `chaos/loop/first-pass-final-report.md` that of the first pass. The
+tracked file hashes to neither digest from the import of the repository on, which
+rewrote its identifiers; a later change put a name of the work where one tracker number
+stood. So the checkout alone reproduces neither set of prompts, and a render of either
+rehearsal needs the tool text that hashes to its report's digest. The recorded digests
+stay as the reports give them. The file names the
+rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory. A
+render puts the tool text it is given into the coordinator's and the worker's prompt. A later campaign writes its own tool text
 at `chaos/loop/<campaign>/driver-tools.txt`, where `<campaign>` is a new name in the form of
 a run id. That text names the campaign's own checkout, archive, binary, build, roots and
 brief directory, the `--out` directory of its render. It puts every record path it names
@@ -477,7 +485,7 @@ text is older than parts of this guide: the fence check before a run on another 
 and the probe of the harness fence ("Run a scenario"), the owner's answer to A1 before a
 sweep, and the second hold check before the rules read `held` ("Statuses"). So a later
 campaign takes each procedure from this guide. The campaign
-renders with that file and its directory:
+renders with that file and its directory, from the repository root:
 
 ```sh
 python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
@@ -486,7 +494,14 @@ python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
   --validator 'bash scripts/tool.sh chaos-validate-contract' --out <directory outside the checkout>
 ```
 
-Then it starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names
+It runs the validator with `--freeze-commit` first and renders only a ready contract.
+Exit 0 prints the SHA-256 of `run-rules.md`, `coordinator-prompt.md` and
+`worker-prompt.md`; exit 1 lists what the contract lacks; exit 2 names an input to
+correct. On exit 1 or 2 start no coordinator: correct the input the render names, and
+take a gap in the contract after the freeze to the owner or the workstream's lead. The
+three files stay uncommitted, and the final report records their digests.
+
+Then the campaign starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names
 `chaos/loop/stops/` for stop notes, and `--loop-dir` moves the rendered rules' stop notes
 to `chaos/loop/<campaign>/stops/`; which of the two a later campaign uses is the owner's
 to settle at the next freeze.
@@ -515,7 +530,7 @@ the coordinator starts a worker.
 
 | Record | Path |
 | --- | --- |
-| The tool text the render reads | `chaos/loop/driver-tools.txt` |
+| The rehearsal's tool text, a reference copy edited since its renders | `chaos/loop/driver-tools.txt` |
 | One entry per iteration, in the form of rule 10 of the run rules, after a first entry that names the freeze, the build and the run directories that were there before | `chaos/loop/log.md` |
 | One note per change or question that stops for the owner, with its run ids, receipts, options and one recommendation | `chaos/loop/stops/` |
 | One finding per audited break, in the form of [Report format](simulation.md#report-format) | `chaos/loop/findings/` |
@@ -534,7 +549,7 @@ stood before it. The rehearsal's records stay at the paths above.
 ## What remains for the owner
 
 The freeze, who sets a status after it and who runs the harness after the rehearsal are
-ruled: OQ-1 of #297, on the owner's behalf by the owner's delegate, 25 November 2026
+ruled: OQ-1 of chaos-contract, on the owner's behalf by the owner's delegate, 25 November 2026
 (`chaos/interview.md`, "Ruled for the owner").
 
 - **The freeze** is the full commit id of each merge into `main` that changes a frozen
@@ -561,9 +576,9 @@ What remains for the owner is the list of `chaos/interview.md`, "Open for the ow
 - **The approval of each exclusion** (OQ-4, with OQ-4.1 to OQ-4.4).
 - **A scheduled contract check with the freeze id** (OQ-7). A workflow job that runs
   the validator with `--freeze-commit <freeze id>` and `--check-claim chaos/READINESS.md`
-  on the scheduled tier. [Pull request blotter pull request 2126](blotter pull request 2126),
-  the pull request of #304, states its workflow lines,
-  since no session of this work changes a workflow file.
+  on the scheduled tier. The job is proposed and no workflow holds it: the
+  change that rehearsed the escape scenario states the workflow lines it would
+  take, since no session of this work changes a workflow file.
 - **Who else uses the host on which the owner runs the loop afterwards,** and when (the
   second part of A1). No scenario run starts on that host before the owner answers.
 - **The fleets for a fence probe** from a session the owner runs (A5).
@@ -582,7 +597,7 @@ What remains for the owner is the list of `chaos/interview.md`, "Open for the ow
 
 ## Production builds
 
-A change to the contract keeps production builds as they were (#297, R23). It shows
+A change to the contract keeps production builds as they were (chaos-contract, R23). It shows
 this by R23's first arm: the diff holds no file of a shipped crate's non-test build
 and no manifest, lockfile, build script or Cargo configuration. A diff where
 `git diff --name-only BASE...HEAD` lists only files under `chaos/` and `docs/`,

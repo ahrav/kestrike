@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# The lane disables POSIX mode because Bash can lose the timeout on `read -t` in POSIX mode.
+set +o posix
+if shopt -qo posix; then
+  printf 'rust-lane.sh: POSIX mode stays on behind `set +o posix`; a timed read of the lane can lose its timeout there\n' >&2
+  exit 2
+fi
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -63,6 +69,17 @@ case ${1:-} in
     if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
       printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
       exit 2
+    fi
+    # Cargo and rustup resolve a relative CARGO_HOME from their working directories. The lane anchors a nonempty
+    # relative CARGO_HOME to its physical starting directory so Cargo and rustup resolve the same home in every
+    # working directory.
+    if [[ -n ${CARGO_HOME:-} && $CARGO_HOME != /* ]]; then
+      CARGO_HOME_ANCHOR=$(pwd -P 2> /dev/null && printf .) && [[ $CARGO_HOME_ANCHOR == /*$'\n.' ]] || {
+        printf '%s: the starting directory does not resolve, so the relative CARGO_HOME has no anchor: %s\n' "$1" "$CARGO_HOME" >&2
+        exit 2
+      }
+      CARGO_HOME_ANCHOR=${CARGO_HOME_ANCHOR%$'\n.'}
+      export CARGO_HOME=${CARGO_HOME_ANCHOR%/}/$CARGO_HOME
     fi
     ;;
 esac
@@ -142,162 +159,12 @@ mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
-TIMER=
-# REAPED holds `<leader PID>:<cutoff>` when `drain_group` or `stop_group` finds the leader reaped. The cutoff is a
-# start time in clock ticks. `stop_group` reuses the cutoff when the leader PID matches.
-REAPED=
-# Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
+# The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
+LAUNCHER=$PWD/scripts/tool.sh
+# Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
 STARTING=
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
-
-# Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
-# that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
-# group that does not exist yet goes to the leader's own process ID. The wait is for a leader this shell has not
-# reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
-# a finished background job in its table until it next reads a command string, a trap's among them, or ends its
-# wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
-# Ahead of that `wait -n`, `stop_group` looks every 50 milliseconds until the leader or the grace timer has ended,
-# as `deadline` does and for its reason, so the `wait -n` meets an ended job and waits for no later child.
-#
-# Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
-# a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
-# reads the process table ahead of the TERM, the wait and the KILL. A parent ID of `$BASHPID` in
-# `/proc/$leader/stat` shows a child of this shell at the leader's number: the leader, unless a later child of the
-# shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
-# `stop_group` reads each record whole because a process name can contain a newline.
-stop_group() {
-  local leader=$1 grace now record='' entry fields held='' IFS=' '
-  # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
-  # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
-  # no signal.
-  read -r -d '' record 2>/dev/null < /proc/self/stat || true
-  if [ "${record%% *}" != "$BASHPID" ]; then
-    echo "stop_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
-    return 0
-  fi
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
-    # A live child at the number shows that a cutoff REAPED holds for that number is an earlier leader's.
-    [[ ${REAPED-} != "$leader":* ]] || REAPED=''
-    kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
-  fi
-  sleep 30 &
-  grace=$!
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
-    while :; do
-      for entry in "$leader" "$grace"; do
-        record=''
-        builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
-        [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
-      done
-      now=0
-      builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
-      [ "$now" -gt 128 ] || break
-    done
-    wait -n "$leader" "$grace" || true
-  fi
-  # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
-  # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
-  # any process that reuses the leader PID after the check. A matching parent ID qualifies the group for KILL. A
-  # record with another parent shows a later process at the number, and the group gets nothing. With no record at
-  # the number, the leader is reaped, and a process of its group that it left behind keeps the number from reuse.
-  # `stop_group` then uses the cutoff REAPED holds for this leader, or the one taken here, and sends the KILL only
-  # if a process has the leader's number as its group and session IDs and started at or before the cutoff. The scan
-  # misses a live group whose members all started after the cutoff.
-  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
-  fields=(${record##*) })
-  now=${fields[19]-}
-  [[ $now =~ ^[0-9]+$ ]] || now=''
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [ -n "$record" ]; then
-    [[ ${record##*) } != ?" $BASHPID "* ]] || held=child
-  else
-    [[ ${REAPED-} == "$leader":* ]] || REAPED=$leader:$now
-    for entry in /proc/[0-9]*/stat; do
-      record=''
-      read -r -d '' record < "$entry" || true
-      fields=(${record##*) })
-      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "${REAPED#*:}" ]; then
-        held=member
-        break
-      fi
-    done 2>/dev/null
-  fi
-  [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
-  # The timer gets its KILL only where its record shows a child of this shell: the `wait -n` reaps a timer that
-  # ended first, and the kernel can then reuse its number.
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
-  [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
-  wait "$grace" 2>/dev/null || true
-  # The wait is for a leader the child check matched. A leader the scan stood in for is reaped, and Bash can hold
-  # such a job as running, where a wait would block.
-  [ "$held" != child ] || wait "$leader" 2>/dev/null || true
-}
-
-# After the batch leader exits, `drain_group` sends its group TERM, makes up to 300 sleeps of 0.1 seconds while the
-# group stays, and then sends KILL. `deadline` has reaped the leader, and a process of its group that it left behind
-# keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
-# takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
-# requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
-# whose start time is at or before the cutoff. A table scan reads each entry that `/proc/[0-9]*/stat` names, and a
-# drain makes up to 302 turns, so a turn scans the table only when `members` lists no record that still matches. A
-# turn reads the listed records from the front, drops each that fails the match and stops at the first that
-# matches. A scan keeps in `members` each record that matches. The turn's signal follows the read of its first
-# matching record, in a scan as in a read of the listed records. A scan reads the table to its end on a turn that
-# sends TERM or waits, and the KILL ends the drain at that first match. A turn whose scan finds no match ends the
-# drain. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
-# number between the read of a matching record and the `kill` behind it. Where `/proc` does not show this shell
-# under its own ID, or cannot be read, `drain_group` prints a line and sends no signal.
-drain_group() {
-  local leader=$1 waited=0 now record='' index fields pass held members=() IFS=' '
-  read -r -d '' record 2>/dev/null < /proc/self/stat || true
-  if [ "${record%% *}" != "$BASHPID" ]; then
-    echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
-    return 0
-  fi
-  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
-  fields=(${record##*) })
-  now=${fields[19]-}
-  [[ $now =~ ^[0-9]+$ ]] || now=''
-  REAPED=$leader:$now
-  while :; do
-    held=''
-    record=''
-    read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-    [ -z "$record" ] || break
-    for pass in listed table; do
-      [ "$pass" = listed ] || members=(/proc/[0-9]*/stat)
-      for index in "${!members[@]}"; do
-        record=''
-        read -r -d '' record < "${members[index]}" || true
-        fields=(${record##*) })
-        if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
-          if [ -z "$held" ]; then
-            held=1
-            if [ "$waited" -eq 0 ]; then
-              kill -TERM -- "-$leader" 2>/dev/null || true
-            elif [ "$waited" -gt 300 ]; then
-              kill -KILL -- "-$leader" 2>/dev/null || true
-              break 3
-            fi
-            [ "$pass" = table ] || break 2
-          fi
-        else
-          unset 'members[index]'
-        fi
-      done 2>/dev/null
-    done
-    [ -n "$held" ] || break
-    [ "$waited" -eq 0 ] || sleep 0.1
-    waited=$((waited + 1))
-  done
-}
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
 # exit record marks the lane interrupted, whatever a judged run wrote before.
@@ -306,103 +173,84 @@ drain_group() {
 # outside that group may never do, so the stop kills the copier: run.txt then
 # holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
 # copier, so the kill goes to no process ID this shell has reaped. Bash runs a
-# trap between two commands, so a stop can arrive behind the start of a
-# command and ahead of the line that names it in CHILD or TIMER. While STARTING
-# is set the handler stops nothing: it leaves `stopped` there and returns, and
-# `deadline` runs the stop once both are named. The handler waits for the
-# timer it ends, so the lane exits with no child of its own left to list. It
-# waits only where its `kill` found the timer. Bash leaves a `wait` for a
-# trapped signal by a jump out of its signal handler, and where the kernel
-# had just ended that `wait` with the timer's exit, the jump drops the exit:
-# one TERM to the shell's process group reaches the timer too, and the timer
-# can exit first. The kernel has then reaped the timer, the shell's job table
-# holds it as running, and a `wait` for it would last until the command ends,
-# which the handler has not stopped yet. A `kill` that finds no process at
-# the timer's ID names a timer the shell has reaped, with no exit to wait for.
+# trap between two commands, so a stop can arrive behind the start of the tool
+# that runs a command and ahead of the line that names it in CHILD. While
+# STARTING is set the handler stops nothing: it leaves `stopped` there and
+# returns, and `deadline` runs the stop once CHILD names the tool. CHILD is the
+# launcher that becomes the tool `lane-supervise`, a child of this shell: the
+# handler sends it TERM, the tool stops the process group of its command and
+# exits, and the handler waits for it, so the lane exits with no child of its
+# own left to list. A TERM that reaches the launcher ahead of its `exec` ends
+# the launcher's shell alone: the build check it started runs on to its end,
+# outside the lane, and no command starts. The
+# tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
+# bounds that wait. The handler waits only where its `kill` found the tool.
+# The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
+# Bash leaves a `wait` for a trapped signal by a jump out of its signal
+# handler, and where the kernel had just ended that `wait` with the tool's
+# exit, the jump drops the exit: the kernel has then reaped the tool, the
+# shell's job table holds it as running, and a `wait` for it would last until
+# another child of the shell ends. A `kill` that finds no process at the tool's
+# ID names a tool the shell has reaped, with no exit to wait for. Where `/proc`
+# shows this shell under its own ID, the handler signals the tool only if the
+# tool's record names this shell as its parent.
 on_signal() {
-  local copier
+  local copier record code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
   fi
   trap '' TERM INT
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
   printf '143\n' > "$EVIDENCE/exit.txt"
-  if [ -n "$TIMER" ]; then
-    ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
-  fi
-  # `stop_group` reads from the process table whether this shell has reaped CHILD's leader: it sends TERM and
-  # runs `wait -n` only behind a parent-ID check that matches `$BASHPID`.
   if [ -n "$CHILD" ]; then
-    stop_group "$CHILD"
+    record=''
+    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+    if [ "${record%% *}" = "$BASHPID" ]; then
+      record=''
+      builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
+    else
+      ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
+    fi
   fi
+  [ "$code" -eq 125 ] || code=143
   copier=${COPY_PID-}
   if [ -n "$copier" ]; then
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   fi
-  exit 143
+  exit "$code"
 }
 trap on_signal TERM INT
 
-# Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
-# passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
-# group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
-# `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
-# timer, and a stop the handler put off in between runs on the line behind.
-#
-# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
-# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
-# child of the shell ends: the timer, at the limit. So `deadline` calls `wait -n` only once this shell has reaped
-# the command or the timer has ended. Until then it reads both records every 50 milliseconds: a record with this
-# shell as its parent and a state other than `Z` shows a child that runs. A record in state `Z` is an ended child
-# the shell has yet to reap, which the `waitpid` of the `wait -n` returns at once, and a reaped child is an ended
-# job in the table, which the look finds. The stop handler can run inside the pause's `read`, where Bash holds
-# SIGCHLD blocked, so its `stop_group` meets the state `Z` where `deadline` meets a record that is gone. The pause
-# between two looks is a `read` with a timeout on a new pseudoterminal, which no process writes to, so a look
-# starts no process. A command's end reaches `deadline` within one pause, whatever ended beside it. Where
-# `/dev/ptmx` cannot be opened, or `/proc` shows no record of the two, `deadline` goes to the `wait -n` at once,
-# and an end in its window then waits for the timer. The reads are the builtin's, whatever function a caller
-# defines over `read`.
+# Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
+# session and process group and is the command's only waiter. The tool stops the group when the limit passes and
+# exits 124. With --drain, the tool stops what remains of the group after the leader exits. The tool exits with
+# the command's status and with 125 for a limit it refuses, a command whose exit it could not read, or a stop or a
+# drain that did not complete. The limit
+# counts on the monotonic clock from the command's start, behind the launcher's build of the tool, which stands
+# under no limit of the lane: a cold build or a wait for Cargo's lock lengthens the step by its own time. The tool
+# takes the lane's TERM, stops the group and exits, so CHILD names the tool to the lane's stop handler. STARTING is
+# set from ahead of the tool's start until CHILD names it, and a stop the handler put off in between runs on the
+# line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
+# the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
+# grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
 deadline() {
-  local limit code=0 finished drain= started id record pause
-  [ "$1" != --drain ] || { drain=1; shift; }
-  limit=$1
-  shift
+  local code=0 started
   STARTING=1
-  setsid "$@" &
-  CHILD=$!
-  sleep "$limit" &
-  TIMER=$! started=$STARTING STARTING=''
+  bash "$LAUNCHER" lane-supervise "$@" &
+  CHILD=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
-  while :; do
-    for id in "$CHILD" "$TIMER"; do
-      record=''
-      builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
-      [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
-    done
-    pause=0
-    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
-    [ "$pause" -gt 128 ] || break
-  done
-  wait -n -p finished "$CHILD" "$TIMER" || code=$?
-  if [ "$finished" = "$TIMER" ]; then
-    TIMER=''
-    echo "deadline: $1 passed $limit; stopping it" >&2
-    stop_group "$CHILD"
-    code=124
-  else
-    kill "$TIMER" 2>/dev/null || true
-    if [ -n "$drain" ]; then
-      TIMER=''
-      drain_group "$CHILD"
-    fi
-  fi
-  CHILD='' TIMER=''
+  wait "$CHILD" || code=$?
+  CHILD=''
   return "$code"
 }
 
 fail() {
   echo "::error::$1"
+  # Under `noclobber`, `fail` unlinks an earlier failure.txt so the redirect can create the file.
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/failure.txt"
   printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1
@@ -503,19 +351,33 @@ target_dir() {
 # runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
 # fails states its seconds ahead of the last lines of its file.
 step() {
-  local name=$1 code=0 began=$SECONDS limit=
+  local name=$1 code=0 began=$SECONDS limit= log=
   shift
   if [ "$1" = deadline ]; then
     limit=$2
     [ "$limit" != --drain ] || limit=$3
   fi
-  "$@" > "$EVIDENCE/$name.txt" 2>&1 || code=$?
+  if { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null; then
+    "$@" >&"$log" 2>&1 {log}>&- || code=$?
+  else
+    log='' code=1
+  fi
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
-    [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
-    tail -n 40 "$EVIDENCE/$name.txt"
+    if [ "$code" -eq 124 ]; then
+      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      printf '124\n' > "$EVIDENCE/exit.txt"
+    fi
+    if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
+      echo "$name: $name.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines"
+    elif [ ! -f "/proc/self/fd/$log" ]; then
+      echo "$name: the log this step opened is not a regular file; the lane prints none of its lines"
+    else
+      tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
+    fi
     fail "$name failed; see $name.txt in the evidence"
   }
+  exec {log}>&-
 }
 
 # Records the selected install's identities: the compilers its archives name,
@@ -841,8 +703,11 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
-  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
+  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
+  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
+  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
+  # The step's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
   deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
@@ -850,10 +715,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
-  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
-  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
-  # 52 s and 54 s, and the deadline holds twice that.
+  # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
+  # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
+  # `true` ended with 0.
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
@@ -1263,6 +1127,19 @@ tsan() {
     [ -f "$report" ] && grep -qF -- "$TSAN_FRAME" "$report" && grep -qE -- "$TSAN_ACCESS" "$report" && found=found
   done
   printf '%s\t%s\t%s\n' "$TSAN_CONTROL" "$code" "$found" > "$EVIDENCE/controls.txt"
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the ThreadSanitizer control $TSAN_CONTROL was not read (125) with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
+  fi
+  # Exit codes 129, 130 and 143 indicate SIGHUP, SIGINT and SIGTERM, respectively, whether the tool stops the
+  # command or the signal terminates the command directly. Exit code 137 indicates SIGKILL, of the command or of
+  # the tool. Any of these codes fails the control even when ThreadSanitizer reports a race.
+  case $code in
+    129 | 130 | 137 | 143)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the ThreadSanitizer control $TSAN_CONTROL ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143), with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
+      ;;
+  esac
   if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
     [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
     fail "the ThreadSanitizer control $TSAN_CONTROL exited $code with its report $found; it must exit nonzero inside its deadline with '$TSAN_RACE' in $TSAN_FRAME at storage/gate.rs in a report file; see control.txt and tsan-control/"
@@ -1475,17 +1352,17 @@ interpreter() {
   # so its empty value also overrides config-file rustflags. A fresh
   # MIRI_SYSROOT directory isolates each run's sysroot.
   unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" RUSTFLAGS \
-    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
   mapfile -t scoped < <(compgen -v | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS$' || true)
   [ "${#scoped[@]}" -eq 0 ] || unset "${scoped[@]}"
   export CARGO_ENCODED_RUSTFLAGS=
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
-  env | { grep -E '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=)' || true; } \
+  env | { grep -E '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | LC_ALL=C sort > "$EVIDENCE/miri-env.txt"
   [ "$(cat "$EVIDENCE/miri-env.txt")" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$1" "$MIRI_SYSROOT")" ] \
-    || fail "ambient Miri, rustc flag or profile variables survived clearing"
+    || fail "ambient Miri, rustc flag, profile or lock file variables survived clearing"
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
@@ -1524,7 +1401,9 @@ miri() {
 # Each negative control of the inventory's `miri` entry runs on its own and
 # must produce a nonzero exit and its declared diagnostic. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
-# leaves 124 in exit.txt, as a stopped step does. controls.txt records each run's id, exit and whether the diagnostic
+# leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130, 137 and 143 indicate SIGHUP, SIGINT, SIGKILL and
+# SIGTERM. A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
+# code in exit.txt. controls.txt records each run's id, exit and whether the diagnostic
 # appeared, and control-N.txt holds the log of line N's run; the receipt binds both, and credit reads each control's
 # diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
 miri_controls() {
@@ -1543,6 +1422,16 @@ miri_controls() {
     found=absent
     ! grep -qF -- "$diagnostic" "$EVIDENCE/control-$n.txt" || found=found
     printf '%s\t%s\t%s\n' "$id" "$code" "$found" >> "$EVIDENCE/controls.txt"
+    if [ "$code" -eq 125 ]; then
+      printf '125\n' > "$EVIDENCE/exit.txt"
+      fail "the exit of the Miri control $id was not read (125); a control passes on its own nonzero exit alone; see control-$n.txt"
+    fi
+    case $code in
+      129 | 130 | 137 | 143)
+        printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+        fail "the Miri control $id ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see control-$n.txt"
+        ;;
+    esac
     if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
       [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
       fail "the Miri control $id exited $code without the diagnostic '$diagnostic'; see control-$n.txt"
@@ -1657,14 +1546,16 @@ kani_setup() {
   # root, where the run starts. The `cargo install` that builds `cargo-kani`
   # reads the same variables, so they are cleared ahead of provisioning.
   # Cargo also reads target-scoped overrides (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
-  # `_LINKER`, `_RUNNER`) and subcommand aliases (`CARGO_ALIAS_KANI`) from the
+  # `_LINKER`, `_RUNNER`), subcommand aliases (`CARGO_ALIAS_KANI`) and the path
+  # of the lock file it resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`) from the
   # environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
     CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_)' || true; } \
+    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" "${!CARGO_PROFILE_@}" \
+    "${!CARGO_ALIAS_@}"
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
   # caller's worker count, two for the pr profile and a comparison and four
   # for the scheduled profile, or to the bound where it is lower; KANI_JOBS
@@ -1692,7 +1583,10 @@ kani() {
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
-    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock"
+    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
+  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+  set -o noclobber
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1743,15 +1637,19 @@ kani() {
     --evidence "$EVIDENCE"
   judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
     --output "$EVIDENCE/cargo-config.json"
+  # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
+  bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
-  rm -f crates/kestrike/kani-list.json
-  step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
-  [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
-  mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
+  [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
+  [ "$listed" -eq 0 ] \
+    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
+  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
+  [ "$listed" -eq 0 ] || mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
-  bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
+  [ "$listed" -eq 0 ] \
+    || bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
   judged cbmc bash scripts/tool.sh judge-kani arguments
@@ -1763,7 +1661,7 @@ kani() {
   # seconds on an aarch64 host. They share one total on the run record's
   # monotonic clock: each gets the whole seconds that remain. A batch that fails
   # is judged with the rest, so the run goes on to the next; the total running
-  # out, or an interrupt, stops it. The judge reads each batch's argv, so the
+  # out, an interrupt, or a batch that exits 125 stops it. The judge reads each batch's argv, so the
   # record and the run share one array, and reads kani-run.json, which records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
@@ -1803,12 +1701,12 @@ kani() {
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
-    [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
-  cp Cargo.lock "$EVIDENCE/Cargo.lock"
+  cat Cargo.lock > "$EVIDENCE/Cargo.lock"
   code=0
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
@@ -1839,6 +1737,7 @@ kani_compare() {
     code=0
     deadline "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   code=0
   bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
@@ -1846,9 +1745,6 @@ kani_compare() {
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
 
-# The patched checker is built once per nightly, recipe and patch set (each
-# patch's name and digest, since the identity records patches by name) under
-# the runner's cache, then checked against its identity before each run.
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and
 # links every bitcode file under its target/*/deps, so each case runs in its
 # own copy beside the package: kernels/ holds no build state and the manifest
@@ -1863,7 +1759,7 @@ genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
   rm -f "$EVIDENCE/cargo-config.json"
-  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
+  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
@@ -1889,19 +1785,21 @@ genmc() {
     [ "$member" -eq 1 ] || fail "$case is named more than once"
   done
   [ "$#" -eq 0 ] || cases=("$@")
-  # Cargo replaces or wraps rustc, retargets and reflags a build from these
-  # variables and from every config file it discovers under CARGO_HOME and
-  # the ancestors of its working directory. RUSTC names the identified
-  # toolchain's compiler and the empty wrappers disable a configured one,
-  # both ahead of any config file; GenMC's own `cargo build` inherits them.
+  # Cargo replaces or wraps rustc, retargets and reflags a build, and takes
+  # the lock file it resolves from, from these variables and from every config
+  # file it discovers under CARGO_HOME and the ancestors of its working
+  # directory. RUSTC names the identified toolchain's compiler and the empty
+  # wrappers disable a configured one, both ahead of any config file; GenMC's
+  # own `cargo build` inherits them.
   # `cargo-config record` writes a projection of Cargo's merged file
   # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
-    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
+    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
+    "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_)' || true; } \
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
@@ -1969,6 +1867,17 @@ verus() {
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/verus.exit"
+  # Exit 125 signals an unread exit status or an incomplete stop. The lane fails before evaluating the Verus result.
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the Verus run was not read, or its stop did not complete (125); the lane judges no run behind it; see verus.txt"
+  fi
+  case $code in
+    129 | 137)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the Verus run ended with $code, a stop by SIGHUP (129) or SIGKILL (137); the lane judges no run behind it; see verus.txt"
+      ;;
+  esac
   cat verification/verus/target/verus/kestrike_verus.d > "$EVIDENCE/verus.d" 2>/dev/null || true
   target_dir
   step check deadline 15m "${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics
@@ -2049,6 +1958,17 @@ tlc() {
   deadline "$limit" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
   echo "tlc took $((SECONDS - began)) s of its $limit deadline"
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
+  # Exit 125 signals an unread exit status or an incomplete stop. The lane fails before evaluating the TLC result.
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt"
+  fi
+  case $code in
+    129 | 137)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the model check ended with $code, a stop by SIGHUP (129) or SIGKILL (137); the lane judges no run behind it; see tlc.txt"
+      ;;
+  esac
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
@@ -2308,6 +2228,14 @@ campaign_fuzz() {
   deadline 10m "$exe" --fuzz planted --artifacts "$EVIDENCE/campaign-control" -- \
     "$EVIDENCE/campaign-seeds/upload.input" > "$EVIDENCE/campaign-control.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  if [ "$code" -eq 124 ] || [ "$code" -eq 125 ]; then
+    fail "the wrong-byte control ended with $code, the deadline's stop (124) or an exit that was not read (125); a control passes on its own nonzero exit alone; see campaign-control.txt"
+  fi
+  case $code in
+    129 | 130 | 137 | 143)
+      fail "the wrong-byte control ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see campaign-control.txt"
+      ;;
+  esac
   bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
     || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536
@@ -2512,7 +2440,7 @@ hardware() {
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
-# build and the tool's build each get what the timer has left of it. The
+# build gets what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2535,7 +2463,9 @@ fis() {
   fi
   local refusal begun=$SECONDS budget left
   local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
-  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  # `deadline` starts the check through the launcher, which builds the tools binary ahead of the check's limit.
+  # The build's seconds count from `begun`, so the campaign's budget holds them, and the workflow step's
+  # `timeout` alone bounds a compile that hangs.
   deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
     || code=$?
   refusal=$(cat "$EVIDENCE/fis-platform.txt")
@@ -2543,7 +2473,7 @@ fis() {
   if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
     [ "$code" -ne 124 ] \
-      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
+      || fail "the platform check reached the builds' deadline of $allowance s"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
@@ -2581,109 +2511,7 @@ fis() {
 quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
-  python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import json, os, platform, shlex, signal, subprocess, sys
-from pathlib import Path
-
-evidence, summary = Path(sys.argv[1]), sys.argv[2]
-
-
-def say(*lines):
-    with open(summary, "a") as out:
-        out.write("".join(f"{line}\n" for line in lines))
-
-
-def recipe_key(recipe, env):
-    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
-        return None
-    try:
-        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
-        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
-    except (OSError, ValueError):
-        return None
-    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
-
-
-listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
-try:
-    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
-    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
-except (TypeError, ValueError, KeyError):
-    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
-    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
-    say("### Quarantine: red", f"- {kind}: {refusal}")
-    print(f"::error::{kind}: {refusal}")
-    sys.exit(1)
-ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
-twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
-rows = [row for row in rows if row not in twins]
-rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False).stdout.strip()
-run_id = os.environ.get("GITHUB_RUN_ID", "local")
-attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-server, repository = os.environ.get("GITHUB_SERVER_URL"), os.environ.get("GITHUB_REPOSITORY")
-link = f"{server}/{repository}/actions/runs/{run_id}" if server and repository else "this run"
-say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
-    f"- host {platform.node()} ({platform.machine()}), {rustc}",
-    "- red for rejected input, build failure, crash (zero executed included), interruption, "
-    "an unusable recipe or any exit without its matching verdict; a reproduction or a watchdog "
-    "expiry is a reported finding",
-    "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
-    "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
-       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
-      or ["- policy gaps: none"]),
-    *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
-profile_env = {
-    "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
-    "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
-}
-profile_prefix = [f"{name}={value}" for name, value in profile_env.items()]
-red = []
-for row in rows:
-    try:
-        recipe = shlex.split(row.get("recipe") or "")
-    except ValueError:
-        recipe = []
-    command, env = recipe, None
-    if recipe[:len(profile_prefix)] == profile_prefix:
-        command = recipe[len(profile_prefix):]
-        env = {**os.environ, **profile_env}
-    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
-        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
-            f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
-            "(`lib` for a crate's library tests), optionally preceded by exactly "
-            f"`{shlex.join(profile_prefix)}`")
-        red.append(f"{row['id']}: unusable recipe")
-        continue
-    say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [*command, "--artifacts", str(evidence / "reproduce"),
-            "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
-    with (evidence / "reproduce.log").open("a") as log:
-        log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
-    where = Path(found[0]).relative_to(evidence) if found else "no artifact"
-    output = result.stdout.strip().splitlines()
-    verdict = output[-1] if output else f"exit {result.returncode}"
-    say(f"- `{row['id']}`: {verdict} (exit {result.returncode}); `{where}` in artifact "
-        f"`evidence-quarantine-{run_id}-{attempt}` of {link}")
-    try:
-        record = json.loads(Path(found[0]).read_text()) if found else {}
-    except (OSError, ValueError):
-        record = {}
-    if record.get("executable"):
-        tried = record.get("attempts", [])
-        last = (tried[-1].get("summary") or ["no summary"])[-1] if tried else "no attempt"
-        say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
-            f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
-            f"attempts, last `{last}`")
-    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
-        red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
-for item in red:
-    print(f"::error::{item}")
-sys.exit(1 if red else 0)
-EOF
+  bash scripts/tool.sh lane-quarantine "$EVIDENCE" "$GITHUB_STEP_SUMMARY"
 }
 
 # A name that ends in `/` is a directory and stands for
@@ -2707,7 +2535,7 @@ PLANTS_RUN_MINUTES=210
 
 # The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
 # over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
-# launcher's build of the tools crate falls inside the runner's deadline. The target cache is one a
+# launcher's build of the tools crate runs at the lane's first `deadline`, ahead of that step's limit. The target cache is one a
 # user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each

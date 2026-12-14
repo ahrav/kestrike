@@ -309,14 +309,14 @@ impl Listed {
         "the statistics version declares no horizon block count",
         "the package interface declares no repeat count",
         "package CR-1 declares no injection authority",
-        "Conditional: #123 records no ST1 to ST8 qualification",
+        "Conditional: no ST1 to ST8 store qualification is recorded",
         "platform row x86_64-nitro-ebs is unsupported",
         "4 model cases are blocked on AQ-15",
         "the protocol declares no blocks",
     ];
     const GATE_PREFIXES: [&str; 2] = [
         "preservation takeover-history-suffix-damage-qualification-failure is unqualified",
-        "no native class and credit interface: #30",
+        "no native class and credit interface: native-recovery-qualification",
     ];
     const LEG: &str = " leg ";
     const OWNED: [&str; 3] = ["the reopen claim", "phase ", "recovery is"];
@@ -337,8 +337,8 @@ impl Listed {
         "first_correct_recovered_hit is no comparison row",
         "class same-host-restart model: ",
         "class host-loss cites no hardware evidence under safety",
-        "the reopen claim is closed: no namespace record of #123",
-        "the reopen claim is closed: no coverage record of #123",
+        "the reopen claim is closed: no namespace record of store-qualification",
+        "the reopen claim is closed: no coverage record of store-qualification",
     ];
     const COLD: &str = "class actual-volume-loss cites no hardware evidence under retention";
 

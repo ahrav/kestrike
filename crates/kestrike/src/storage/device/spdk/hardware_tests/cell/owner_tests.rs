@@ -4233,16 +4233,17 @@ fn a_retirement_marker_names_its_directory_by_its_birth_time_too() {
         .unwrap()
         .as_nanos();
     let (device, inode) = (meta.dev(), meta.ino());
+    let malformed = "the retirement marker is not one identity line";
     let markers = [
-        format!("{inode}\n"),
-        format!("{device} {inode}\n"),
-        format!("{inode} {}\n", born + 1),
-        format!("{device} {inode} {born}\n"),
+        (format!("{inode}\n"), malformed),
+        (format!("{device} {inode}\n"), foreign),
+        (format!("{inode} {}\n", born + 1), foreign),
+        (format!("{device} {inode} {born}\n"), malformed),
     ];
-    for marker in markers {
+    for (marker, refusal) in markers {
         state::publish(&scratch.anchored(), RETIRING, marker.as_bytes()).unwrap();
         let cut = remove_store_with(dir, &free).unwrap_err();
-        assert_eq!(cut.what, foreign, "{marker:?}");
+        assert_eq!(cut.what, refusal, "{marker:?}");
         let kept = std::fs::read(removed.join("watermark")).unwrap();
         assert_eq!(kept, b"kept", "{marker:?}");
     }
@@ -6149,6 +6150,69 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
     assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
 }
 
+/// A draw's read of the marker admits the entry at the kept and at the staging name before it compares the entry's identity with the marker. An entry that is a mount point or no directory refuses the read under the entry's own name, and one whose mount state does not read refuses it as `soak-store` with the error's kind. The marker and the entry stand with no live store made. A removal's read of a leftover marker admits the kept entry the same way. With the entry read as a directory that is no mount point, the same read removes the marker, which names no directory.
+#[test]
+fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
+ {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let sides = [
+        (owner::KEPT, "the kept soak-store"),
+        ("soak-store.removed", "the removed soak-store"),
+    ];
+    for (name, what) in sides {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (side, live) = (dir.join(name), dir.join(crate::soak::STORE_DIR));
+        state::publish(dir, RETIRING, b"7 11\n").unwrap();
+        let marker = || state::read(dir, RETIRING).unwrap();
+        let orphan = Some("7 11\n".to_owned());
+
+        put(&side, b"no directory\n").unwrap();
+        let cut = owner::condemned_at_draw(dir).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is no directory"));
+        assert_eq!((marker(), live.exists()), (orphan.clone(), false), "{name}");
+        std::fs::remove_file(&side).unwrap();
+
+        private(&side);
+        let mounted = mount_at(&side, true);
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is a mount point"));
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{name}");
+        if name == owner::KEPT {
+            let cut = remove_store_with(dir, &mounted).unwrap_err();
+            assert_eq!(cut.what, "soak-store is a mount point");
+        }
+        assert_eq!((marker(), live.exists()), (orphan, false), "{name}");
+        assert!(side.is_dir(), "{name}");
+
+        let unmounted = mount_at(&side, false);
+        assert_eq!(owner::condemned_at_draw_with(dir, &unmounted), Ok(false));
+        assert_eq!((marker(), live.exists()), (None, false), "{name}");
+    }
+}
+
+/// A draw's read of the marker holds the entry at the live name to the rule of the side entries. A live store that is a mount point, or whose mount state does not read, refuses the read whether or not the marker holds its identity, since a mount covers the directory the marker may name. Read as a directory that is no mount point, the live store reads as named where the marker holds its identity and as unnamed where it holds another, and the marker stands in both.
+#[test]
+fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let live = dir.join(crate::soak::STORE_DIR);
+    private(&live);
+    let (mounted, unmounted) = (mount_at(&live, true), mount_at(&live, false));
+    for (marker, named) in [("7 11\n".to_owned(), false), (identity_of(&live), true)] {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, "soak-store is a mount point", "{named}");
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{named}");
+        let read = owner::condemned_at_draw_with(dir, &unmounted);
+        assert_eq!(read, Ok(named));
+        assert_eq!(state::read(dir, RETIRING).unwrap(), Some(marker), "{named}");
+    }
+}
+
 /// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
 #[test]
 fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {
@@ -6204,6 +6268,75 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_liv
         state::read(dir, RETIRING).unwrap(),
         Some(identity_of(&store))
     );
+}
+
+#[test]
+fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_readers() {
+    let refused = Cut::new("the retirement marker is not one identity line");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the condemned store");
+    let line = identity_of(&store);
+    let short = line.strip_suffix('\n').expect("an identity line's newline");
+    let (inode, born) = short
+        .split_once(' ')
+        .expect("an identity line's two fields");
+    let markers = [
+        ("no newline", short.to_owned()),
+        ("a second line", format!("{line}{line}")),
+        ("a line of another store behind it", format!("{line}1 2\n")),
+        ("an empty line behind it", format!("{line}\n")),
+        ("a third field", format!("{short} 3\n")),
+        ("two spaces", format!("{inode}  {born}\n")),
+        ("a space ahead of the newline", format!("{short} \n")),
+        ("one field", format!("{inode}\n")),
+        ("a leading zero", format!("0{inode} {born}\n")),
+        ("a sign", format!("+{inode} {born}\n")),
+        ("a letter in the birth time", format!("{inode} {born}x\n")),
+        (
+            "an inode number above u64",
+            format!("18446744073709551616 {born}\n"),
+        ),
+        ("a carriage return", format!("{short}\r\n")),
+        ("no text", String::new()),
+    ];
+    type Read = fn(&std::path::Path) -> Result<bool, Cut>;
+    let reads: [(&str, Read); 3] = [
+        ("the read-only check", owner::condemned),
+        ("the draw's read", owner::condemned_at_draw),
+        ("the named draw's read", owner::condemned_at_named_draw),
+    ];
+    let bare = Scratch::new();
+    for (row, marker) in &markers {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        for (reader, read) in reads {
+            assert_eq!(read(dir), Err(refused.clone()), "{row}: {reader}");
+        }
+        assert_eq!(owner::remove_store(dir), Err(refused.clone()), "{row}");
+        let stands = state::read(dir, RETIRING).unwrap();
+        assert_eq!(stands.as_deref(), Some(marker.as_str()), "{row}");
+        assert_eq!(identity_of(&store), line, "{row}: the store stands");
+
+        state::publish(bare.path(), RETIRING, marker.as_bytes()).unwrap();
+        let read = owner::condemned_at_draw(bare.path());
+        assert_eq!(
+            read,
+            Err(refused.clone()),
+            "{row}: no store at the live name"
+        );
+        let kept = state::read(bare.path(), RETIRING).unwrap();
+        assert_eq!(
+            kept.as_deref(),
+            Some(marker.as_str()),
+            "{row}: the marker stays"
+        );
+    }
+
+    state::publish(dir, RETIRING, line.as_bytes()).unwrap();
+    assert_eq!(owner::condemned_at_draw(dir), Ok(true), "the whole line");
+    assert_eq!(owner::remove_store(dir), Ok(()));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 /// While a retirement marker names the live store, the removal of a kept store and a keep are refused with every entry of the state directory as it stood, so the one retirement marker keeps naming the live store.
@@ -8106,148 +8239,6 @@ fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_buil
     drop(volume);
 }
 
-/// For a cold tenure, `EIO` at the scope file sync, scope rename, scope directory sync, or owner file rename ends publication at the failed step. `clean_stop` returns the corresponding `owner-scope` or `owner-file` cut and leaves both staging paths clear. The scope line survives exactly when its rename succeeded. The owner file remains unpublished, so the next open is cold.
-#[test]
-fn a_clean_stop_cut_ahead_of_the_owner_file_s_rename_publishes_no_owner_file_and_the_next_open_is_cold()
- {
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    zero(&mut rig, dir, &shape()).unwrap();
-    let (pass, failed) = (Scripted::Pass, Scripted::Errno(libc::EIO));
-    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
-    let (sync, rename) = (RecordStep::DirectorySync, RecordStep::Rename);
-    let filed = (RecordStep::FileSync, pass);
-    let (synced, renamed) = ((sync, pass), (rename, pass));
-    let cuts = [
-        (
-            vec![filed, (RecordStep::FileSync, failed)],
-            "owner-scope",
-            2,
-            false,
-        ),
-        (vec![renamed, (rename, failed)], "owner-scope", 2, false),
-        (
-            vec![(sync, pass), synced, (sync, failed)],
-            "owner-scope",
-            2,
-            true,
-        ),
-        (
-            vec![renamed, (rename, pass), (rename, failed)],
-            "owner-file",
-            3,
-            true,
-        ),
-    ];
-    for (script, cut, creates, stands) in cuts {
-        let fault = script[script.len() - 1].0;
-        let storages = Storages::default();
-        let (record, mut tenure) = opened(&mut rig, dir, &storages);
-        assert_eq!(
-            (record.open, record.owner_file, record.fallback),
-            (Opened::Cold, false, false)
-        );
-        drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-        state::remove(dir, state::SCOPE).unwrap();
-        let staged = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (seen, owner) = (std::rc::Rc::clone(&staged), dir.join("cell-owner.tmp"));
-        let lined = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let (noted, scope) = (std::rc::Rc::clone(&lined), dir.join("cell-owner-scope.tmp"));
-        let observe = Box::new(move |step| {
-            if step == RecordStep::Rename
-                && let Ok(bytes) = std::fs::read(&owner)
-            {
-                *seen.borrow_mut() = Some(bytes);
-            }
-            if step == RecordStep::Rename
-                && let Ok(bytes) = std::fs::read(&scope)
-            {
-                *noted.borrow_mut() = Some(bytes);
-            }
-        });
-        let (stopped, reached) = scripted(script, observe, || clean_stop(&mut rig, tenure));
-        assert_eq!(stopped, Err(Cut::new(format!("{cut} {kind:?}"))));
-        assert_eq!(reached.last(), Some(&(fault, Some(failed))), "{reached:?}");
-        let made = |at: &&(RecordStep, _)| at.0 == RecordStep::Create;
-        assert_eq!(reached.iter().filter(made).count(), creates, "{reached:?}");
-        assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
-        for name in ["cell-owner.tmp", "cell-owner-scope.tmp"] {
-            assert!(!dir.join(name).exists(), "{name}");
-        }
-        let line = state::read(dir, state::SCOPE).unwrap();
-        assert_eq!(line.is_some(), stands, "{fault:?}: {line:?}");
-        let digest = staged.borrow().as_deref().map(super::tools::sha256_of);
-        assert_eq!(digest.is_some(), creates == 3, "the staged owner line");
-        if let Some(line) = line {
-            let renamed = lined.borrow().clone();
-            let stands = Some(line.clone().into_bytes());
-            assert_eq!(stands, renamed, "{fault:?}: the line staged at its rename");
-            let scope = OwnerScope::parse(&line).unwrap();
-            let bound = OwnerScope {
-                run: super::sim::RUN.to_owned(),
-                cycle: super::sim::CYCLE,
-                bytes: shape().bytes,
-                owner_sha256: digest.unwrap_or_else(|| scope.owner_sha256.clone()),
-            };
-            assert_eq!(scope, bound, "{fault:?}");
-        }
-        assert!(!rig.attached());
-    }
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
-    assert!(!record.fallback);
-    stop(&mut rig, tenure).unwrap();
-}
-
-/// For a cold tenure, `EIO` at the owner file's directory sync follows the owner file's rename. `clean_stop` returns the `owner-file` cut with that sync as the last step reached, the running filesystem shows the owner file beside the scope line that binds its bytes, and the next open is warm with every filled key a hit.
-#[test]
-fn a_clean_stop_cut_at_the_owner_file_s_directory_sync_leaves_both_files_and_the_next_open_is_warm()
-{
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    zero(&mut rig, dir, &shape()).unwrap();
-    let (pass, failed) = (Scripted::Pass, Scripted::Errno(libc::EIO));
-    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
-    let sync = RecordStep::DirectorySync;
-    let storages = Storages::default();
-    let (record, mut tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
-    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-    let synced = (sync, pass);
-    let script = vec![(sync, pass), synced, (sync, pass), (sync, failed)];
-    let (stopped, reached) = scripted(script, Box::new(|_| {}), || clean_stop(&mut rig, tenure));
-    assert_eq!(stopped, Err(Cut::new(format!("owner-file {kind:?}"))));
-    assert_eq!(reached.last(), Some(&(sync, Some(failed))), "{reached:?}");
-    let renamed = |at: &&(RecordStep, _)| at.0 == RecordStep::Rename;
-    assert_eq!(reached.iter().filter(renamed).count(), 3, "{reached:?}");
-    assert!(!rig.attached());
-    let owner = state::read(dir, state::OWNER).unwrap().unwrap();
-    let file = OwnerFile::parse(&owner).unwrap();
-    assert_eq!(Some(file.session), record.session);
-    let scope = state::read(dir, state::SCOPE).unwrap().unwrap();
-    let bound = OwnerScope {
-        run: super::sim::RUN.to_owned(),
-        cycle: super::sim::CYCLE,
-        bytes: shape().bytes,
-        owner_sha256: super::tools::sha256_of(owner.as_bytes()),
-    };
-    assert_eq!(OwnerScope::parse(&scope), Some(bound));
-    let storages = Storages::default();
-    let (record, mut tenure) = opened(&mut rig, dir, &storages);
-    assert_eq!(
-        (record.open, record.reason_code.as_str(), record.fallback),
-        (Opened::Warm, "Open", false)
-    );
-    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
-    assert!(hits.iter().all(|&hit| hit == Outcome::Hit), "{hits:?}");
-    stop(&mut rig, tenure).unwrap();
-}
-
 fn stopped_clean_in<'a>(rig: &mut Sim<'a>, dir: &std::path::Path) -> OwnerFile {
     let storages = Storages::default();
     let (_, mut tenure) = opened(rig, dir, &storages);
@@ -8770,6 +8761,167 @@ fn a_clean_stop_cut_at_an_authorization_publish_step_publishes_no_scope_or_owner
     stop(&mut rig, tenure).unwrap();
 }
 
+type Trace = Vec<(RecordStep, Option<Scripted>)>;
+
+/// `script` and `observe` apply only to `clean_stop`; `observe` runs at each record step.
+fn read_and_stopped<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    script: Vec<(RecordStep, Scripted)>,
+    observe: Box<dyn FnMut(RecordStep)>,
+) -> (Result<OwnerFile, Cut>, Trace) {
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(rig, dir, &storages);
+    assert_eq!((warm.open, warm.fallback), (Opened::Warm, false));
+    let hits = drive(rig, dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    scripted(script, observe, || clean_stop(rig, tenure))
+}
+
+/// A clean stop publishes the owner file last, so the final occurrence of each selected `RecordStep` in the uncut trace identifies the owner-file operation to fail.
+#[test]
+fn a_clean_stop_that_fails_ahead_of_renaming_its_owner_file_leaves_none_and_the_device_opens_cold()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let failed = Scripted::Errno(libc::EIO);
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let mut uncut = None;
+    let rows = [
+        None,
+        Some(RecordStep::Create),
+        Some(RecordStep::Write),
+        Some(RecordStep::FileSync),
+        Some(RecordStep::Rename),
+    ];
+    for row in rows {
+        zero(&mut rig, dir, &shape()).unwrap();
+        let earlier = stopped_clean_in(&mut rig, dir);
+        let Some((step, uncut)) = row.zip(uncut.as_ref()) else {
+            let (whole, reached) = read_and_stopped(&mut rig, dir, Vec::new(), Box::new(|_| {}));
+            assert!(whole.is_ok(), "{whole:?}");
+            uncut = Some(reached);
+            continue;
+        };
+        let reaches = |(at, _): &&(RecordStep, Option<Scripted>)| *at == step;
+        let passes = uncut.iter().filter(reaches).count().checked_sub(1);
+        let passes = passes.unwrap_or_else(|| panic!("an uncut stop reaches no {step:?}"));
+        let mut script = vec![(step, Scripted::Pass); passes];
+        script.push((step, failed));
+        let (stopped, reached) = read_and_stopped(&mut rig, dir, script, Box::new(|_| {}));
+        let cut = Cut::new(format!("owner-file {kind:?}"));
+        assert_eq!(stopped.err(), Some(cut), "{step:?}");
+        let last = reached.iter().rev().find(reaches);
+        assert_eq!(last, Some(&(step, Some(failed))), "{step:?}");
+        assert!(!rig.attached(), "{step:?}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "{step:?}");
+        assert!(!state::staged(dir, state::OWNER), "{step:?}");
+        let scope = state::read(dir, state::SCOPE).unwrap();
+        let scope = scope.and_then(|line| OwnerScope::parse(&line));
+        let scope = scope.unwrap_or_else(|| panic!("{step:?}: no scope line"));
+        let stood = super::tools::sha256_of(earlier.line().as_bytes());
+        assert_ne!(scope.owner_sha256, stood, "{step:?}: the cut stop's line");
+        let authorization = owner::Authorization {
+            serial: super::sim::SERIAL.to_owned(),
+            owner_sha256: scope.owner_sha256,
+        };
+        let published = state::read(&device, &name).unwrap();
+        assert_eq!(published, Some(authorization.line()), "{step:?}");
+
+        let storages = Storages::default();
+        let (record, mut tenure) = opened(&mut rig, dir, &storages);
+        let read = (
+            record.open,
+            record.reason_code.as_str(),
+            record.owner_file,
+            record.fallback,
+        );
+        assert_eq!(read, (Opened::Cold, "Open", false, false), "{step:?}");
+        assert_eq!(state::read(&device, &name).unwrap(), None, "{step:?}");
+        let missed = drive(&mut rig, dir, &mut tenure, &[request(Op::Get, 0)]);
+        assert_eq!(missed, [Outcome::Miss], "{step:?}");
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+#[test]
+fn a_clean_stop_that_fails_syncing_its_renamed_owner_file_leaves_it_authorized_and_the_device_opens_warm()
+ {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let earlier = stopped_clean_in(&mut rig, dir).line();
+    let syncs = Rc::new(RefCell::new(Vec::new()));
+    let (seen, read) = (syncs.clone(), dir.to_owned());
+    let observe = move |step| {
+        if step == RecordStep::DirectorySync {
+            let line = state::read(&read, state::OWNER).unwrap();
+            let new = line.is_some_and(|line| !line.is_empty() && line != earlier);
+            seen.borrow_mut().push(new);
+        }
+    };
+    let (whole, _) = read_and_stopped(&mut rig, dir, Vec::new(), Box::new(observe));
+    let whole = whole.unwrap();
+    let ahead = syncs.borrow().iter().position(|&new| new);
+    let ahead = ahead.unwrap_or_else(|| panic!("no sync behind a new owner line: {syncs:?}"));
+
+    let failed = Scripted::Errno(libc::EIO);
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let mut script = vec![(RecordStep::DirectorySync, Scripted::Pass); ahead];
+    script.push((RecordStep::DirectorySync, failed));
+    let (stopped, reached) = read_and_stopped(&mut rig, dir, script, Box::new(|_| {}));
+    let cut = Cut::new(format!("owner-file {kind:?}"));
+    assert_eq!(stopped.err(), Some(cut));
+    assert!(
+        reached.contains(&(RecordStep::DirectorySync, Some(failed))),
+        "{reached:?}"
+    );
+    assert!(!rig.attached());
+    let line = state::read(dir, state::OWNER).unwrap().unwrap_or_default();
+    let file = OwnerFile::parse(&line).unwrap_or_else(|| panic!("the owner file: {line:?}"));
+    assert!(file.session > whole.session);
+    assert_eq!(
+        (file.serial.as_str(), file.captured.entries),
+        (super::sim::SERIAL, KEYS as usize)
+    );
+    let digest = super::tools::sha256_of(line.as_bytes());
+    let scope = OwnerScope {
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: shape().bytes,
+        owner_sha256: digest.clone(),
+    };
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), Some(scope.line()));
+    let authorization = owner::Authorization {
+        serial: super::sim::SERIAL.to_owned(),
+        owner_sha256: digest,
+    };
+    let published = state::read(&device, &name).unwrap();
+    assert_eq!(published, Some(authorization.line()));
+    assert!(!state::staged(dir, state::OWNER));
+
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    let read = (
+        record.open,
+        record.reason_code.as_str(),
+        record.owner_file,
+        record.fallback,
+    );
+    assert_eq!(read, (Opened::Warm, "Open", true, false));
+    assert!(record.session > Some(file.session));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    stop(&mut rig, tenure).unwrap();
+}
+
 #[test]
 fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() {
     let folded = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -9110,89 +9262,6 @@ pub(super) fn own_uid() -> u32 {
     std::fs::metadata("/proc/self").unwrap().uid()
 }
 
-fn bound_admission() -> super::sim::Admission {
-    let owner = own_uid();
-    Box::new(move |dir: &std::path::Path| {
-        let absent = std::fs::symlink_metadata(dir).is_err();
-        let view = |path: &std::path::Path| match absent && path.file_name() == dir.file_name() {
-            true => Err(std::io::ErrorKind::NotFound.into()),
-            false => Ok((7, 11, 1)),
-        };
-        super::device::admitted_device_dir(dir, owner, &view).map(drop)
-    })
-}
-
-/// When the device directory's parent grants group or other write permission, `open` and `zero` report `device-directory` and preserve the medium, the authorization and the owner file. An absent device directory stays absent. `clean_stop` reports the same error and preserves both files. At mode 0700, `clean_stop` creates the directory and records the authorization for a warm open.
-#[test]
-fn an_open_a_zeroing_and_a_clean_stop_refuse_a_device_directory_whose_parent_others_can_write() {
-    use std::os::unix::fs::PermissionsExt;
-    let scratch = super::commands_tests::private_scratch();
-    let dir = scratch.path().join("state");
-    private(&dir);
-    let parent = scratch.path().join("parent");
-    private(&parent);
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    rig.device_path = parent.join("device");
-    rig.admission = Some(bound_admission());
-    let file = stopped_clean_in(&mut rig, &dir);
-    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
-    let authorization = state::read(&device, &name).unwrap();
-    assert!(authorization.is_some());
-    let storages = Storages::default();
-    let (warm, tenure) = opened(&mut rig, &dir, &storages);
-    assert_eq!(warm.open, Opened::Warm);
-    let shared = format!("parent {}", parent.display());
-    let chmod = |mode| std::fs::set_permissions(&parent, PermissionsExt::from_mode(mode)).unwrap();
-    for mode in [0o720, 0o702] {
-        chmod(mode);
-        let (whole, sessions) = (rig.media.borrow().to_vec(), rig.sessions());
-        let storages = Storages::default();
-        let (record, refused) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
-        assert!(refused.is_none(), "{mode:o}");
-        let read = (
-            record.open,
-            record.reason_code.as_str(),
-            record.reason.as_deref(),
-        );
-        let expected = (Opened::Refused, "device-directory", Some(shared.as_str()));
-        assert_eq!(read, expected, "{mode:o}");
-        let cut = zero(&mut rig, &dir, &shape()).unwrap_err();
-        assert_eq!(cut.what, format!("device-directory {shared}"), "{mode:o}");
-        assert_eq!(rig.sessions(), sessions, "{mode:o}");
-        assert!(rig.media.borrow()[..] == whole[..], "{mode:o}");
-        assert_eq!(state::read(&device, &name).unwrap(), authorization);
-        assert_eq!(state::read(&dir, state::OWNER).unwrap(), Some(file.line()));
-    }
-    let cut = clean_stop(&mut rig, tenure).unwrap_err();
-    assert_eq!(cut.what, format!("device-directory {shared}"));
-    assert_eq!(state::read(&device, &name).unwrap(), authorization);
-    assert_eq!(state::read(&dir, state::OWNER).unwrap(), Some(file.line()));
-
-    std::fs::remove_dir_all(&device).unwrap();
-    let storages = Storages::default();
-    let (record, refused) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
-    assert!(refused.is_none());
-    assert_eq!(record.reason_code, "device-directory");
-    let cut = zero(&mut rig, &dir, &shape()).unwrap_err();
-    assert_eq!(cut.what, format!("device-directory {shared}"));
-    assert!(std::fs::symlink_metadata(&device).is_err(), "still absent");
-
-    chmod(0o700);
-    let file = stopped_clean_in(&mut rig, &dir);
-    let standing = owner::Authorization {
-        serial: super::sim::SERIAL.to_owned(),
-        owner_sha256: super::tools::sha256_of(file.line().as_bytes()),
-    };
-    assert_eq!(state::read(&device, &name).unwrap(), Some(standing.line()));
-    let storages = Storages::default();
-    let (warm, mut tenure) = opened(&mut rig, &dir, &storages);
-    assert_eq!(warm.open, Opened::Warm);
-    let hits = drive(&mut rig, &dir, &mut tenure, &all(Op::Get));
-    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
-    stop(&mut rig, tenure).unwrap();
-}
-
 #[test]
 fn an_owner_file_whose_device_directory_stands_absent_opens_cold_as_unauthorized() {
     let scratch = Scratch::new();
@@ -9280,7 +9349,20 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
     let looping = scratch.path().join("looping");
     std::os::unix::fs::symlink(&looping, &looping).unwrap();
     rig.device_path = looping.clone();
-    rig.admission = Some(Box::new(|dir: &std::path::Path| {
+    rig.admission = Some(mirrored_admission());
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, &other, &shape(), &storages, &mut || Ok(()));
+    assert!(tenure.is_none());
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("device-directory", Some("view FilesystemLoop")));
+    let cut = zero(&mut rig, &other, &shape()).unwrap_err();
+    assert_eq!(cut.what, "device-directory view FilesystemLoop");
+    assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
+}
+
+/// For admission checks, the reader uses the calling thread's mount namespace and the caller's root as stand-ins for PID 1's mount namespace and root.
+fn mirrored_admission() -> super::sim::Admission {
+    Box::new(|dir: &std::path::Path| {
         let mirrored = |path: &std::path::Path| {
             let caller = match path.strip_prefix("/proc/1") {
                 Ok(rest) if rest == std::path::Path::new("ns/mnt") => {
@@ -9295,15 +9377,70 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_overlaps_the_device_direc
             super::device::viewed(&caller)
         };
         super::device::admitted_device_dir(dir, own_uid(), &mirrored).map(drop)
-    }));
+    })
+}
+
+/// If the device directory's parent grants group or other write access, clean stop, open, and zeroing report `device-directory parent <path>` with the parent's path. Clean stop shuts its volume; open and zeroing leave the session count unchanged and the driver detached. All three preserve the owner file, scope line, authorization, and medium, so restoring the parent's mode permits a warm open.
+#[test]
+fn a_writable_parent_of_the_device_directory_refuses_the_stop_the_open_and_the_zeroing_and_changes_nothing()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = super::commands_tests::private_scratch();
+    let (dir, parent) = (scratch.path().join("state"), scratch.path().join("parent"));
+    private(&dir);
+    private(&parent);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    rig.device_path = parent.join("device");
+    rig.admission = Some(mirrored_admission());
+    let file = stopped_clean_in(&mut rig, &dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let stood = |rig: &Sim<'_>| {
+        let (owner, scope, media) = kept(rig, &dir);
+        ((owner, scope, state::read(&device, &name).unwrap()), media)
+    };
+    let standing = stood(&rig);
+    let (owner, scope, authorization) = &standing.0;
+    assert_eq!(owner, &Some(file.line()));
+    assert!(scope.is_some() && authorization.is_some());
+    let mode = |bits| std::fs::set_permissions(&parent, PermissionsExt::from_mode(bits)).unwrap();
+    let refused = format!("device-directory parent {}", parent.display());
+    for bits in [0o702, 0o720] {
+        let storages = Storages::default();
+        let (warm, tenure) = opened(&mut rig, &dir, &storages);
+        assert_eq!(
+            (warm.open, warm.fallback),
+            (Opened::Warm, false),
+            "{bits:o}"
+        );
+        mode(bits);
+        let stops = rig.stops;
+        let stopped = clean_stop(&mut rig, tenure);
+        assert_eq!(stopped.err(), Some(Cut::new(refused.as_str())), "{bits:o}");
+        assert_eq!((rig.stops, rig.attached()), (stops + 1, false), "{bits:o}");
+
+        let (sessions, stops) = (rig.sessions(), rig.stops);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, &dir, &shape(), &storages, &mut || Ok(()));
+        assert!(tenure.is_none(), "{bits:o}");
+        let reason = record.reason.as_deref().unwrap_or_default();
+        let read = format!("{} {reason}", record.reason_code);
+        assert_eq!((record.open, read), (Opened::Refused, refused.clone()));
+        let zeroed = zero(&mut rig, &dir, &shape());
+        assert_eq!(zeroed, Err(Cut::new(refused.as_str())), "{bits:o}");
+        let drawn = (rig.sessions(), rig.stops, rig.attached());
+        assert_eq!(drawn, (sessions, stops, false), "{bits:o}");
+        let after = stood(&rig);
+        assert_eq!(after.0, standing.0, "{bits:o}");
+        assert!(after.1 == standing.1, "{bits:o}: the medium stands");
+        mode(0o700);
+    }
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, &other, &shape(), &storages, &mut || Ok(()));
-    assert!(tenure.is_none());
-    let read = (record.reason_code.as_str(), record.reason.as_deref());
-    assert_eq!(read, ("device-directory", Some("view FilesystemLoop")));
-    let cut = zero(&mut rig, &other, &shape()).unwrap_err();
-    assert_eq!(cut.what, "device-directory view FilesystemLoop");
-    assert!(std::fs::symlink_metadata(&looping).unwrap().is_symlink());
+    let (warm, mut tenure) = opened(&mut rig, &dir, &storages);
+    assert_eq!((warm.open, warm.fallback), (Opened::Warm, false));
+    let hits = drive(&mut rig, &dir, &mut tenure, &all(Op::Get));
+    assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
+    stop(&mut rig, tenure).unwrap();
 }
 
 #[test]

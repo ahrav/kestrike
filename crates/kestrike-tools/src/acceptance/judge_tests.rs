@@ -638,7 +638,7 @@ fn without_evidence_every_class_is_inconclusive_and_every_cited_kind_unrun() {
     assert_eq!(verdict(read(safety, &["quantitative"])), "none");
     let store = kind(receipt, "host-loss", "safety", "store");
     assert_eq!(verdict(store), "unrun");
-    assert!(word(read(store, &["reason"])).contains("#123"));
+    assert!(word(read(store, &["reason"])).contains("store qualification"));
     assert_eq!(verdict(read(receipt, &["reopen"])), "closed");
 }
 
@@ -667,7 +667,6 @@ fn the_receipt_binds_every_verdict_to_its_hashes() {
     assert_eq!(read(receipt, &["record_sha256"]), &Value::String(ones()));
     assert_eq!(read(receipt, &["inputs_sha256"]), &Value::String(twos()));
     alike(read(receipt, &["records"]), read(&record, &["records"]));
-    assert_eq!(word(read(receipt, &["parent", "ticket", "issue"])), "#142");
     assert_eq!(
         word(read(
             receipt,
@@ -699,8 +698,10 @@ fn the_receipt_binds_every_verdict_to_its_hashes() {
         kind(receipt, "host-loss", "retention", "simulation"),
         &["citations", "0"],
     );
-    let mut expected = object(&j(r#"{"source": "cycles", "issue": "blotter issue 1193",
-        "verdict": "pass", "reasons": [], "identity": {"job": "workspace", "module": null}}"#))
+    let mut expected = object(&j(
+        r#"{"source": "cycles", "origin": "warm-cycle-histories",
+        "verdict": "pass", "reasons": [], "identity": {"job": "workspace", "module": null}}"#,
+    ))
     .clone();
     expected.insert("item", s(CYCLES));
     let Some(Value::Object(identity)) = expected.get_mut("identity") else {
@@ -941,7 +942,7 @@ fn h_is_scored_under_r6_and_the_frozen_policy_and_f_is_declared_apart() {
         &j(r#"{"nominal": {"p90_ms": 1.0, "p99_ms": 3.0},
                "large_object": {"p90_ms": 1.0, "p99_ms": 5.0}}"#),
     );
-    assert_eq!(word(read(h, &["source"])), "#137");
+    assert_eq!(word(read(h, &["source"])), "real-path-qualification");
     alike(read(h, &["boundary"]), read(policy, &["h", "boundary"]));
     alike(
         read(h, &["qualification_sha256"]),
@@ -2059,7 +2060,6 @@ fn the_receipt_holds_its_members_in_order_and_the_callers_three_digests() {
             "catalog_sha256",
             "quint_sha256",
             "revision",
-            "parent",
             "records",
             "population",
             "statistics",

@@ -371,50 +371,6 @@
   },
   {
    "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "en_US.iso88591",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "pipe",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "en_US.iso88591",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "full",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\320\\266'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
    "tool": "run",
    "args": [
     "2d2d68656c70"
@@ -536,50 +492,6 @@
    "exit": 2,
    "stdout": "",
    "stderr": "72756e5f7363656e6172696f3a203c747265653e2f61c3a920686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "ru_RU.koi8r",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "pipe",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "ru_RU.koi8r",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "full",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
    "child_file": false
   },
   {
@@ -749,50 +661,6 @@
    "exit": 2,
    "stdout": "",
    "stderr": "72756e5f7363656e6172696f3a203c747265653e2f61d09820686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "zh_CN.gb2312",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "pipe",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
-   "child_file": false
-  },
-  {
-   "group": "codec-stream",
-   "tool": "probe",
-   "args": [
-    "6964656e74697479"
-   ],
-   "locale": "zh_CN.gb2312",
-   "ignore": false,
-   "limit": false,
-   "absent": false,
-   "out": "full",
-   "err": "pipe",
-   "scripts": {
-    "id": "printf '%s\\n' reader\n",
-    "gh": "printf '%s\\n' example\n",
-    "aws": "printf 'arn:aws:sts::%s:assumed-role/%b/i-00000001\\n' \"$(printf '%012d' 0)\" 'sample\\303\\261'\n"
-   },
-   "exit": 2,
-   "stdout": "",
-   "stderr": "72656163683a2073746f7070656420627920556e69636f6465456e636f64654572726f720a",
    "child_file": false
   },
   {

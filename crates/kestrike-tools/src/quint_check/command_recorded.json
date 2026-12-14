@@ -1507,7 +1507,9 @@
    },
    "environment": {},
    "entries": {},
-   "differs": [],
+   "differs": [
+    "git-refusal"
+   ],
    "exit": 0,
    "stdout": "Evidence: {scratch}/out\nAll 1 expected outcomes verified.\n",
    "stderr": "fatal: not a git repository\nfatal: not a git repository\n",

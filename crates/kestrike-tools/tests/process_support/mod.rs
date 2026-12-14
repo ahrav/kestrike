@@ -160,7 +160,22 @@ const FDINFO_BOUND: u64 = 4 << 10;
 ///
 /// # Safety
 ///
-/// The words satisfy the argument requirements of the system call `number`.
+/// The caller must supply each argument in the form `number` requires: a descriptor the caller holds
+/// open across the call, a descriptor number the call only queries, a value such as `AT_FDCWD` or a
+/// process ID, 0 for a null pointer that `number` reads as absent, or an address. Each address the
+/// kernel reads or writes through, whether a word or an integer stored in memory the call reads, is an
+/// integer the caller took from a pointer by `expose_provenance` or by an `as` cast, which exposes the
+/// pointer's provenance as well. For each address, the caller must permit every read and write the
+/// call performs through the original pointer. That memory, and each range the kernel reaches through
+/// an address stored in it, stays valid for every access the call starts, including accesses after
+/// `raw` returns. Each byte the call writes, a partial write on an error included, leaves each live
+/// Rust value valid for its type. Where such a write changes a value that a safety invariant covers,
+/// such as a length that unsafe code trusts, the invariant holds again before any code relies on it.
+/// `number` names a call that either ends the process or returns at most once, to its caller on the
+/// calling thread. A handler, callback or later kernel action that the call registers must be safe at
+/// each time it runs. The call's effect must leave each descriptor, mapping and thread that Rust code
+/// owns in the state its owner relies on, and each resource that Rust code borrows in the state its
+/// owner and the borrow rely on.
 pub(crate) unsafe fn raw(number: libc::c_long, words: [libc::c_long; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call reads.
@@ -521,7 +536,17 @@ impl Pinned {
     ///
     /// The pidfd cannot be opened.
     pub(crate) fn child(child: &Child) -> Self {
-        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        Self::unreaped(child.id())
+    }
+
+    /// `unreaped` pins the child of this process that `id` names. The caller holds that child
+    /// unreaped across the call, so the id names it alone.
+    ///
+    /// # Panics
+    ///
+    /// `unreaped` panics if `id` exceeds `pid_t::MAX` or `opened` returns `Err`.
+    pub(crate) fn unreaped(id: u32) -> Self {
+        let pid = libc::pid_t::try_from(id).expect("a process id fits pid_t");
         match opened(pid) {
             Ok(held) => Self {
                 pid,
@@ -1345,7 +1370,7 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
-fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
+pub(crate) fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         error: -errno,
         ..value(0)
@@ -1353,7 +1378,7 @@ fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
 }
 
 /// The kernel runs the reported call as the thread made it.
-fn continued() -> libc::seccomp_notif_resp {
+pub(crate) fn continued() -> libc::seccomp_notif_resp {
     let flags = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).expect("the flag fits");
     libc::seccomp_notif_resp { flags, ..value(0) }
 }
@@ -1389,18 +1414,36 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
     let unprivileged =
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
     assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
-    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+    let mode = u64::from(libc::SECCOMP_SET_MODE_FILTER);
+    let mode = libc::c_long::try_from(mode).expect("the mode fits");
     let read = (&raw const program) as usize as libc::c_long;
     // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
     // the call.
     unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) }
 }
 
-fn status_answered(errno: libc::c_int) {
+/// `call_answered` installs on the calling thread a filter that answers each call of number
+/// `call` with `errno`.
+///
+/// # Panics
+///
+/// `call_answered` panics if `errno` is negative or `filtered` returns a nonzero value.
+pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
-    for call in [libc::SYS_newfstatat, libc::SYS_fstat] {
-        let installed = filtered(call, action, 0);
-        assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+    let installed = filtered(call, action, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+}
+
+/// `STATUS_AT` identifies the syscall that reads file metadata by path relative to a directory
+/// descriptor.
+#[cfg(any(target_arch = "arm", target_arch = "x86"))]
+const STATUS_AT: libc::c_long = libc::SYS_fstatat64;
+#[cfg(not(any(target_arch = "arm", target_arch = "x86")))]
+const STATUS_AT: libc::c_long = libc::SYS_newfstatat;
+
+fn status_answered(errno: libc::c_int) {
+    for call in [STATUS_AT, libc::SYS_fstat] {
+        call_answered(call, errno);
     }
 }
 
@@ -1422,7 +1465,7 @@ fn number_status_refused(kept: libc::c_int) {
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
         statement(equal, 3, 0, number(libc::SYS_fstat)),
-        statement(equal, 0, 5, number(libc::SYS_newfstatat)),
+        statement(equal, 0, 5, number(STATUS_AT)),
         load(3),
         statement(equal, 0, 3, empty),
         load(0),
@@ -1437,7 +1480,7 @@ fn number_status_refused(kept: libc::c_int) {
 /// `answering` installs on the calling thread a filter that reports each call of number `call`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives for the call's index, and then one unit to the returned receiver.
-fn answering(
+pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {

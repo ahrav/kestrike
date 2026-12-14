@@ -101,6 +101,31 @@ fn successive_soak_runs_take_increasing_sessions() {
     remove(&state);
 }
 
+#[test]
+fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
+    let rows: [(&str, Option<&[u8]>); 2] = [
+        ("reload-lost", None),
+        ("reload-refused", Some(b"no watermark\n")),
+    ];
+    for (case, bytes) in rows {
+        let state = state(case);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let watermark = state.join("soak-store/watermark");
+        match bytes {
+            None => fs::remove_file(&watermark).unwrap(),
+            Some(bytes) => fs::write(&watermark, bytes).unwrap(),
+        }
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(
+            refused.starts_with("soak watermark: ") && refused.ends_with(&format!("; {RESTORE}")),
+            "{case}: {refused}"
+        );
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// With the shard record absent, a watermark holding the shard's mark and a watermark that fails its digest each
 /// refuse before any write: the watermark keeps its bytes and no shard record appears.
 #[test]
@@ -134,7 +159,18 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
     let state = state(name);
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
-    let (dir, owner) = store_dir(&lock).unwrap();
+    rewrite_shard(&lock, rewrite);
+    let shard = state.join("soak-store/shard-1");
+    let held = fs::read(&shard).unwrap();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert_eq!(fs::read(&shard).unwrap(), held);
+    drop(lock);
+    remove(&state);
+    error
+}
+
+fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
+    let (dir, owner) = store_dir(lock).unwrap();
     let mut store = LocalStore { dir, owner };
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
@@ -148,13 +184,13 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
         ),
         Outcome::Committed(item.version.next().unwrap())
     );
-    let shard = state.join("soak-store/shard-1");
-    let held = fs::read(&shard).unwrap();
-    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert_eq!(fs::read(&shard).unwrap(), held);
-    drop(lock);
-    remove(&state);
-    error
+}
+
+/// The codec rejects a current-format shard record when its owner field (`36..44`) contains only zero bytes.
+fn zero_owner(value: &[u8]) -> Vec<u8> {
+    let mut damaged = value.to_vec();
+    damaged[36..44].fill(0);
+    damaged
 }
 
 /// A shard record naming another host as owner refuses before the bump: the error names the owner and the restore
@@ -220,11 +256,7 @@ fn a_shard_record_of_the_previous_format_refuses_with_the_format_step() {
 /// format step, which claims no format mismatch, before any write, and the record keeps its bytes.
 #[test]
 fn a_damaged_current_format_shard_record_refuses_with_its_codec_error() {
-    let error = refusal_after_rewrite("damaged", |value| {
-        let mut damaged = value.to_vec();
-        damaged[36..44].fill(0);
-        damaged
-    });
+    let error = refusal_after_rewrite("damaged", zero_owner);
     assert!(error.contains("(Field)"), "{error}");
     assert!(
         error.contains("otherwise bind a replacement volume into a new state directory"),
@@ -1146,6 +1178,49 @@ fn a_state_directory_replaced_behind_the_rule_refuses_on_the_opened_directory() 
     remove(&state);
 }
 
+/// `store_dir` requires the opened state directory to match the directory held by `lock`. When a private
+/// directory owned by the same user replaces the locked directory at the state path during `Admission::Rule`,
+/// `store_dir` returns the rule's refusal and creates no store directory in either directory.
+#[test]
+fn a_private_directory_at_the_state_path_behind_the_rule_refuses_as_another_than_the_locked_one() {
+    let state = state("admit-rule-private");
+    let lock = lock(&state);
+    let named = state.clone();
+    let refused = behind_step(
+        Admission::Rule,
+        move || drop(set_aside(&named, 0o700)),
+        || store_dir(&lock).map(drop),
+    );
+    let aside = aside(&state);
+    let modes = [&aside, &state].map(|dir| fs::metadata(dir).unwrap().mode() & 0o777);
+    assert_eq!(
+        modes,
+        [0o700, 0o700],
+        "premise: the locked directory and the one at its path are both private"
+    );
+    let locked = |dir: &Path| lock.directory().is(&fs::metadata(dir).unwrap()).unwrap();
+    assert_eq!(
+        [&aside, &state].map(|dir| locked(dir)),
+        [true, false],
+        "premise: the lock holds the directory set aside, and another stands at its path"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("soak store: the state directory must be")
+            && refused.ends_with("the opened directory differs"),
+        "{refused}"
+    );
+    assert_eq!(
+        [&state, &aside].map(|dir| dir.join(STORE_DIR).exists()),
+        [false, false],
+        "no store directory is created"
+    );
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    drop(lock);
+    remove(&state);
+}
+
 /// `store_dir` creates and syncs through the state directory it opened: behind that open and its check, a
 /// private directory takes the state directory's name, and the store directory appears in the directory that was
 /// opened while the directory under the name is neither opened nor changed.
@@ -1347,7 +1422,7 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
             2,
             synced,
             vec!["watermark"],
-            format!("soak watermark: {eio}; {RESTORE}"),
+            format!("soak watermark: {eio}"),
         ),
         (
             3,
@@ -1419,4 +1494,76 @@ fn a_held_directory_names_one_plain_component() {
         assert!(named.is_err(), "{name:?} names no entry");
     }
     remove(&state);
+}
+
+/// Writes to Linux character device 1:7 fail with `ENOSPC`.
+fn full_device(path: &str) -> Option<File> {
+    use std::os::unix::fs::FileTypeExt;
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    let full = meta.file_type().is_char_device() && meta.rdev() == libc::makedev(1, 7);
+    full.then_some(file)
+}
+
+/// `draw` panics with `RecordsRefused` on a shard decode failure even if standard error rejects writes. When standard
+/// error accepts writes, `draw` reports the codec refusal there.
+#[test]
+fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standard_error_takes() {
+    use std::io::{Read, Seek};
+    use std::os::fd::AsFd;
+    let id = "soak::store::tests::a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standard_error_takes";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        assert!(
+            full_device("/dev/null").is_none(),
+            "the device check refuses another character device"
+        );
+        let full = full_device("/dev/full").expect("/dev/full is the full device");
+        let state = state("draw-full");
+        let mut lock = lock(&state);
+        let mappings = crate::bind::mappings_tests::sample(None);
+        mappings
+            .write_in(lock.directory(), std::ffi::OsStr::new("mappings"))
+            .unwrap();
+        let volume = mappings.nvme.expect("the sample binds a volume").volume;
+        volume_session(&mut lock, &volume).unwrap();
+        rewrite_shard(&lock, |value| {
+            ShardRecord::decode(value).expect("the store's shard record decodes");
+            let damaged = zero_owner(value);
+            assert!(
+                ShardRecord::decode(&damaged).is_err(),
+                "the codec refuses it"
+            );
+            damaged
+        });
+        let mut drawn = |target| {
+            let drawn = crate::exact_child::on_standard_error(target, || {
+                draw(&mut lock, crate::storage::gate_fixture::own())
+            });
+            let payload = drawn.err().expect("the draw over a damaged record panics");
+            assert!(
+                payload.is::<RecordsRefused>(),
+                "the payload is the records refusal, not {:?}",
+                payload.downcast_ref::<String>()
+            );
+        };
+        drawn(full.as_fd());
+        let mut taken = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(state.join("standard-error"))
+            .unwrap();
+        drawn(taken.as_fd());
+        let mut text = String::new();
+        taken.rewind().unwrap();
+        taken.read_to_string(&mut text).unwrap();
+        assert!(text.contains("(Field)"), "{text}");
+        drop(lock);
+        remove(&state);
+    });
 }

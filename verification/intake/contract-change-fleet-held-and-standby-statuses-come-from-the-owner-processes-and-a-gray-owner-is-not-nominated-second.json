@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated-second",
+  "kind": "contract-change",
+  "changed": "The invariants of four records and the transition of a fifth change. fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated gains the held takeover's taker as the shard's holder (its crash and return restart the shard), the held fresh activation (a hold of kind Fresh whose rerun retries the activation cold), the recovery fields of each held entry pinned from the sealed report, the standby publication rule (a period that reads its host standby and publishes no status fails the run), the whole status a standby sends and its two guards, a malformed shard reply and a well-formed record of another volume that keep the status, a held fresh activation that stays due across its host's crash and retries on the host's return, and the UnrefusedHold control's stall bound to the dropped hold within 600 rounds. fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure gains the lapsed period after a bump that keeps the standby. fleet-evidence-binds-each-volume-record-read-to-a-committed-version gains the control that ends H0's attach in place under H1's End log. fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses binds the quorum-loss witnesses to H4's outage and the takeover witness to H5's first recovery of s2. The transition of fleet-zone-repair-and-host-scenarios-pass-on-their-second-root states the bounded stall of held-unrefused-control.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-held-and-standby-statuses-come-from-the-owner-processes-and-a-gray-owner-is-not-nominated",
+    "reason": "The fleet's bookkeeping of holds follows host::serve on every path, the quorum-loss and attach-closed witnesses bind to the events they name, and every standby read publishes the status the fleet sends."
+  }
+}

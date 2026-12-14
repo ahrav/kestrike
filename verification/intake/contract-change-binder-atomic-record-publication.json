@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binder-atomic-record-publication",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record binder-atomic-record-publication. A record write that fails between the exclusive create of its staging file and its rename now removes that staging file, where the staging name still links the file the write created; it used to leave the file for the next write to replace. An entry that another writer put at the staging name stays, and so does a staging entry the exclusive create refused. The cases of bind::fault_tests the record cites assert the staging path empty behind a failed write, file sync or rename, and the short write's prefix is read as the next write is reached.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binder-atomic-record-publication",
+    "reason": "Its invariant states the new contract: a failure between the staging file's creation and the rename removes the staging file the write created. The record keeps the tests it cited."
+  }
+}

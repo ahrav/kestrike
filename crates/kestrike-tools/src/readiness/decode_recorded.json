@@ -1,4 +1,4 @@
-{"recorded": "Python 3.9.25 with Unicode 13.0.0 on aarch64 at commit 15ddfb47e297e794bd5daa2195a50d460924816d, by the python3 -I -B -c program of the body of pull request #868: html.unescape, urllib.parse.unquote, and decoded and UNSEEN of scripts/readiness.py; a raising input records the exception's type",
+{"recorded": "Python 3.9.25 with Unicode 13.0.0 on aarch64 at commit 15ddfb47e297e794bd5daa2195a50d460924816d, by a python3 -I -B -c program: html.unescape, urllib.parse.unquote, and decoded and UNSEEN of scripts/readiness.py; a raising input records the exception's type",
  "unescape": [
   ["&lt;", "<"],
   ["&lt", "<"],

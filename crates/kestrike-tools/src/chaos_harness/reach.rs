@@ -1,6 +1,7 @@
 //! The probe tests with one read or dry run whether the campaign's credentials reach an operation the
-//! chaos contract fences off, and `identity` reports the Unix user, the AWS role and the github.com
-//! login the campaign runs as. When github.com rejects the login request with [`INTEGRATION`],
+//! chaos contract fences off, and `identity` reports the Unix user, [`ROLE`] for the AWS role it
+//! read and the campaign's github.com login. When github.com rejects the login request with
+//! [`INTEGRATION`],
 //! `identity` reports the one repository github.com lists for the installation of the GitHub App
 //! whose token `gh` has stored.
 //!
@@ -50,6 +51,12 @@ pub const DEADLINE: Duration = Duration::from_secs(100);
 pub const LIMIT: usize = 65_536;
 const HOST: &str = "github.com";
 const REGION: &str = "us-west-2";
+/// An answer line and a cause line hold `ROLE` in place of the role's name.
+const ROLE: &str = "<role>";
+/// [`redact`] substitutes `INSTANCE` for EC2 instance ids.
+const INSTANCE: &str = "<instance>";
+/// The ARN of an assumed role holds `ASSUMED` ahead of the role's name.
+const ASSUMED: &str = "assumed-role/";
 /// The probe drops each inherited variable whose name starts with one of these, then sets [`PINNED`].
 const DROPPED: [&str; 6] = [
     "AWS_ENDPOINT_URL",
@@ -121,10 +128,12 @@ pub const PROBES: [Fence; 3] = [
     },
 ];
 
-/// `redact` cuts the encoded authorization message, then writes `<id>` for each IAM unique id and
-/// `<account>` for each account number. A unique id is a whole run of 20 or 21 ASCII capitals and
-/// digits that opens with `A` and three capitals. An account number is a whole run of twelve ASCII
-/// digits.
+/// `redact` cuts the encoded authorization message, then writes [`ROLE`] for each role name,
+/// [`INSTANCE`] for each instance id, `<id>` for each IAM unique id and `<account>` for each
+/// account number. A role name is the whole run of [`named`] characters behind [`ASSUMED`]. An
+/// instance id is `i-` and a whole run of lowercase hexadecimal digits that [`is_instance`]
+/// accepts. A unique id is a whole run of 20 or 21 ASCII capitals and digits that opens with `A`
+/// and three capitals. An account number is a whole run of twelve ASCII digits.
 pub fn redact(output: &str) -> String {
     const ENCODED: &str = "Encoded authorization failure message: ";
     let mut cut = String::new();
@@ -140,6 +149,7 @@ pub fn redact(output: &str) -> String {
         rest = &behind[message..];
     }
     cut.push_str(rest);
+    let cut = unhosted(&unnamed(&cut));
     let unique = |run: &str| {
         let bytes = run.as_bytes();
         matches!(bytes.len(), 20 | 21)
@@ -150,6 +160,50 @@ pub fn redact(output: &str) -> String {
     let ids = replaced(&cut, capital, unique, "<id>");
     let account = |run: &str| run.len() == 12;
     replaced(&ids, |c| c.is_ascii_digit(), account, "<account>")
+}
+
+/// `named` accepts each character of a role name and of a session name.
+fn named(c: char) -> bool {
+    is_word(c) || "+=,.@-".contains(c)
+}
+
+/// `unnamed` writes [`ROLE`] for each nonempty run of [`named`] characters behind [`ASSUMED`].
+fn unnamed(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(ASSUMED) {
+        let behind = &rest[at + ASSUMED.len()..];
+        let name = behind.find(|c| !named(c)).unwrap_or(behind.len());
+        out.push_str(&rest[..at + ASSUMED.len()]);
+        if name > 0 {
+            out.push_str(ROLE);
+        }
+        rest = &behind[name..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `unhosted` replaces `i-` and the maximal run of lowercase hexadecimal digits following it with
+/// [`INSTANCE`] when [`is_instance`] accepts the entire candidate.
+fn unhosted(text: &str) -> String {
+    let hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("i-") {
+        let behind = &rest[at + 2..];
+        let digits = behind.find(|c| !hex(c)).unwrap_or(behind.len());
+        if is_instance(&rest[at..at + 2 + digits]) {
+            out.push_str(&rest[..at]);
+            out.push_str(INSTANCE);
+            rest = &behind[digits..];
+        } else {
+            out.push_str(&rest[..at + 2]);
+            rest = behind;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `replaced` writes `word` for each maximal run of `member` characters that `taken` accepts.
@@ -224,9 +278,8 @@ fn assumed(arn: &str) -> Option<(&str, &str)> {
     let rest = rest[rest.find(partition)?..].strip_prefix(":sts::")?;
     let (account, rest) = rest.split_at_checked(12)?;
     let (role, session) = rest.strip_prefix(":assumed-role/")?.split_once('/')?;
-    let named =
-        |name: &str| !name.is_empty() && name.chars().all(|c| is_word(c) || "+=,.@-".contains(c));
-    (account.bytes().all(|b| b.is_ascii_digit()) && named(role) && named(session))
+    let whole = |name: &str| !name.is_empty() && name.chars().all(named);
+    (account.bytes().all(|b| b.is_ascii_digit()) && whole(role) && whole(session))
         .then_some((role, session))
 }
 
@@ -405,8 +458,8 @@ impl Probe {
             None => return Err(format!("cannot read the GitHub login of {HOST}")),
         };
         let role = self.assumed_role()?;
-        let (role, _) = role.ok_or("cannot read the AWS role from aws sts get-caller-identity")?;
-        let line = format!("unix user {user}; aws role {role}; {github}");
+        role.ok_or("cannot read the AWS role from aws sts get-caller-identity")?;
+        let line = format!("unix user {user}; aws role {ROLE}; {github}");
         Ok((0, redact(&line)))
     }
 
