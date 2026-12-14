@@ -302,6 +302,14 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(at("{ exec {log}> ") < at("\n  deadline 60s env "));
     let behind = run.rfind("standing").expect("a second listing");
     assert!(at("deadline 60s env ") < behind);
+    assert!(
+        run.contains("--show-output >&\"$log\" 2>&1 {log}>&- || code=$?\n"),
+        "{run}"
+    );
+    let tail = "tail -n 40 \"/proc/self/fd/$log\" || echo \"unheld: the lane could not read the log \
+                it opened\"";
+    assert_eq!(run.matches(tail).count(), 2, "{run}");
+    assert_eq!(run.matches("\"$EVIDENCE/unheld.txt\"").count(), 4, "{run}");
     let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"/proc/self/fd/$log\") || {\n";
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
     assert!(behind < at(read));
@@ -539,14 +547,27 @@ fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
 
 const UNREAD: &str = "unheld: the lane could not read the log it opened";
 
-fn failing_tail(scratch: &Path) {
-    fs::write(scratch.join("bin/tail"), "#!/bin/sh\nexit 1\n").expect("the stand-in is written");
-    fs::set_permissions(scratch.join("bin/tail"), fs::Permissions::from_mode(0o755))
+const REPLACED: &str = "the replaced file's line";
+
+const REPLACE: &str = "cp -- replacement.txt \"$EVIDENCE/replacing.txt\"\n\
+                       mv -f -- \"$EVIDENCE/replacing.txt\" \"$EVIDENCE/unheld.txt\"";
+
+fn stand_in(scratch: &Path, name: &str, text: &str) {
+    let path = scratch.join("bin").join(name);
+    fs::write(&path, text).expect("the stand-in is written");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
         .expect("the stand-in is made executable");
 }
 
-/// When `tail` fails to read the opened log, the lane prints `UNREAD` followed by an `::error::`
-/// line.
+fn replacement(scratch: &Path) {
+    fs::write(scratch.join("replacement.txt"), format!("{REPLACED}\n"))
+        .expect("the replacement is written");
+}
+
+fn failing_tail(scratch: &Path) {
+    stand_in(scratch, "tail", "#!/bin/sh\nexit 1\n");
+}
+
 #[test]
 fn a_tail_that_fails_on_the_opened_log_prints_the_lane_s_line_behind_the_failed_read() {
     let cases = cases();
@@ -572,79 +593,113 @@ fn a_tail_that_fails_on_the_opened_log_prints_the_lane_s_line_behind_the_failed_
             before: Some(&failing_tail),
             ..Plan::printing(green.clone())
         };
-        let lane = lane(&plan);
-        let rest = behind_the_run_s_line(&lane.ran.out).to_owned();
-        assert_eq!(
-            (lane.ran.code, lane.ran.err.as_str()),
-            (Some(1), ""),
-            "{rest}"
-        );
-        assert_eq!(rest, format!("{UNREAD}\n::error::{reason}\n"));
-        assert_eq!(
-            lane.read("evidence/failure.txt"),
-            Some(format!("{reason}\n"))
-        );
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        assert_fails_ahead_of_the_suite(&lane, &reason, &format!("{UNREAD}\n"));
         assert_eq!(lane.read("evidence/unheld.txt"), Some(green.clone()));
-        assert!(!lane.started(), "the lines behind the run started");
     }
 }
 
-const REPLACED: &str = "the replaced file's line";
-
-/// The stand-in `cargo` writes the run's output to the open log, replaces `unheld.txt` with a file
-/// or symlink, and exits 101.
-fn replacing(scratch: &Path, link: bool) {
-    let target = scratch.join("replacement.txt");
-    fs::write(&target, format!("{REPLACED}\n")).expect("the replacement is written");
-    let target = target.display();
-    let put = if link {
-        format!("ln -sfn -- '{target}' \"$EVIDENCE/unheld.txt\"")
-    } else {
-        format!(
-            "cp -- '{target}' \"$EVIDENCE/replacing.txt\"\n\
-             mv -f -- \"$EVIDENCE/replacing.txt\" \"$EVIDENCE/unheld.txt\""
-        )
-    };
-    fs::write(
-        scratch.join("bin/cargo"),
-        format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{put}\nexit 101\n"),
-    )
-    .expect("the stand-in cargo is written");
-}
-
-/// If the run replaces `unheld.txt` with a file or symlink after the lane opens it, the lane exits 1
-/// and prints only the refusal and `::error::` lines after the run's own line.
 #[test]
 fn a_log_name_replaced_behind_the_open_ends_the_lane_with_none_of_the_replaced_file_s_lines() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let shown = "unheld.txt in the evidence is a link or a file this step did not create";
     let reason = format!("{shown}, in a run that exited 101; see unheld.txt in the evidence");
-    for link in [false, true] {
-        let row = if link { "link" } else { "file" };
-        let before = move |scratch: &Path| replacing(scratch, link);
+    let rows = [
+        REPLACE,
+        "ln -sfn -- \"$PWD/replacement.txt\" \"$EVIDENCE/unheld.txt\"",
+        "mv -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/kept.txt\"\n\
+         ln -s kept.txt \"$EVIDENCE/unheld.txt\"",
+    ];
+    for put in rows {
+        let before = move |scratch: &Path| {
+            replacement(scratch);
+            stand_in(
+                scratch,
+                "cargo",
+                &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{put}\nexit 101\n"),
+            );
+        };
         let plan = Plan {
             before: Some(&before),
             ..Plan::printing(green.clone())
         };
-        let lane = lane(&plan);
-        let rest = behind_the_run_s_line(&lane.ran.out).to_owned();
-        assert!(!rest.contains(REPLACED), "{row}: {rest}");
-        assert_eq!(
-            (lane.ran.code, lane.ran.err.as_str()),
-            (Some(1), ""),
-            "{row}: {rest}"
-        );
-        assert_eq!(
-            rest,
-            format!("unheld: {shown}; the lane prints none of its lines\n::error::{reason}\n"),
-            "{row}"
-        );
-        assert_eq!(
-            lane.read("evidence/failure.txt"),
-            Some(format!("{reason}\n")),
-            "{row}"
-        );
-        assert!(!lane.started(), "{row}: the lines behind the run started");
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        let line = format!("unheld: {shown}; the lane prints none of its lines\n");
+        assert_fails_ahead_of_the_suite(&lane, &reason, &line);
     }
+}
+
+/// The stand-in tool replaces the log path before either `tail` runs.
+#[test]
+fn a_log_name_replaced_by_the_tool_s_read_leaves_each_tail_on_the_opened_log() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let rows = [
+        (
+            1,
+            0,
+            behind_the_run("the tool lane-read did not read unheld.txt"),
+        ),
+        (
+            0,
+            101,
+            "the run of the cases that mount outside the hold exited 101; see unheld.txt in the \
+             evidence"
+                .to_owned(),
+        ),
+    ];
+    for (read, exit, reason) in rows {
+        let before = move |scratch: &Path| {
+            replacement(scratch);
+            stand_in(
+                scratch,
+                "tool",
+                &format!("#!/bin/bash\n{REPLACE}\nexit {read}\n"),
+            );
+        };
+        let plan = Plan {
+            tools: "./bin/tool",
+            exit,
+            before: Some(&before),
+            ..Plan::printing(green.clone())
+        };
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        assert_fails_ahead_of_the_suite(&lane, &reason, &green);
+        assert_eq!(
+            lane.read("evidence/unheld.txt"),
+            Some(format!("{REPLACED}\n"))
+        );
+    }
+}
+
+#[test]
+fn an_unheld_txt_the_lane_cannot_open_ends_the_lane_ahead_of_the_run() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the superuser writes a directory of any mode");
+        return;
+    }
+    let cases = cases();
+    let locked = |scratch: &Path| {
+        fs::set_permissions(scratch.join("evidence"), fs::Permissions::from_mode(0o500))
+            .expect("the evidence directory's mode is set");
+    };
+    let plan = Plan {
+        before: Some(&locked),
+        ..Plan::printing(output(&passing(&cases), &cases))
+    };
+    let lane = lane(&plan);
+    fs::set_permissions(lane.evidence(), fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory's mode is set");
+    let reason = "the lane could not open unheld.txt in the evidence for the run of the cases \
+                  that mount outside the hold";
+    assert_eq!(lane.ran.code, Some(1), "{}{}", lane.ran.out, lane.ran.err);
+    assert_eq!(lane.ran.out, format!("::error::{reason}\n"));
+    assert_eq!(lane.read("calls"), None, "the stand-in cargo ran");
+    assert_eq!(lane.read("evidence/unheld.txt"), None);
+    assert!(!lane.started(), "the lines behind the run started");
 }
