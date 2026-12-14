@@ -16,11 +16,6 @@
 //! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
 //! - READY-BEFORE-OPEN: The serving loop waits for the operations' session to read `Active` and their shard route
 //!   to read `Bound` before submitting the open record.
-//! - RECORDS-IN-THE-LOCKED-DIRECTORY: The tenure writes its start, open and refusal records, checks their staging
-//!   names, reads the retirement marker and binds the channel's socket in the directory the owner lock holds,
-//!   through the lock's descriptor path, whatever directory the state path names. On drop, the server attempts to
-//!   unlink the socket there. If a record write fails, cleanup attempts to unlink the entry at the record's name
-//!   there. The rule rests on the held directory's HELD-DIRECTORY rule.
 //! - FALLBACK: The gated test composition calls [`fall_back`].
 
 use std::cell::{Cell, RefCell};
