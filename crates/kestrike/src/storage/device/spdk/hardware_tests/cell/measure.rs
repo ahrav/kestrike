@@ -1618,6 +1618,13 @@ pub(crate) struct Checked {
     limit_us: u64,
 }
 
+impl Checked {
+    /// `targets_sha256` returns the sealed copy's digest where `inputs.targets` names a file and `None` otherwise.
+    pub(crate) fn targets_sha256(&self) -> Option<&str> {
+        self.targets.as_ref().map(Pinned::sha256)
+    }
+}
+
 fn deepest(path: &Path) -> &Path {
     let named = |level: &&Path| match (level.parent(), level.file_name()) {
         (Some(parent), Some(name)) => fs::symlink_metadata(parent.join(name)).is_ok(),
@@ -1707,14 +1714,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
-    let targets = match inputs.targets.as_deref() {
-        Some(targets) => {
-            let bytes = regular(targets).map_err(|_| "KESTRIKE_CELL_TARGETS")?;
-            let copied = |error: io::Error| format!("the targets copy: {:?}", error.kind());
-            Some(Pinned::of(&bytes).map_err(copied)?)
-        }
-        None => None,
-    };
+    let targets = (inputs.targets.as_deref())
+        .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
+        .transpose()
+        .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
@@ -1970,7 +1973,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         cpus,
         mut step,
         hugepages,
-        targets: _targets,
+        targets,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -2008,6 +2011,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         workload_sha256: workload_sha256.clone(),
         wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
+        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),
         load_start: load(),
         load_end: None,
         limit_reached: false,
@@ -2128,6 +2132,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     drop(tools);
+    drop(targets);
     exit
 }
 
