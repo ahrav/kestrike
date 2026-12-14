@@ -1725,7 +1725,15 @@ fn a_samples_file_that_lands_behind_a_failed_publication_is_removed_ahead_of_the
     assert_eq!(read_back, (&Value::Null, &json!("cell-samples: Other")));
     assert_eq!(read(run, CELL_SAMPLES), None);
     let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
-    assert_eq!(stored, Some(printed));
+    assert_eq!(stored.as_ref(), Some(&printed));
+    let phases = printed["phases"].as_array().unwrap();
+    assert_eq!(phases.len(), WORDS.len(), "{printed}");
+    let (exit, again) = pair.merged(None);
+    let read_back = (exit, &again["refusal"]);
+    let why = "the record of exit 1 and five phases is a merge's";
+    assert_eq!(read_back, (0, &Value::Null), "{why}: {again}");
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
+    assert_eq!(again["phases"], printed["phases"]);
 }
 
 fn form_refused(key: &str, value: Value) -> String {
