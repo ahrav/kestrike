@@ -568,6 +568,45 @@ fn the_genmc_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_t
 }
 
 #[test]
+fn the_genmc_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for option in ["-zaE", "-zavxF"] {
+        let chain = genmc_toolchain(&key());
+        executable(
+            &chain.lane.bin().join("grep"),
+            &format!(
+                "#!/bin/bash\ncase \" $* \" in\n  *\" {option} \"*) cat > /dev/null; exit 2 ;;\nesac\n\
+                 PATH=${{PATH#*:}} exec grep \"$@\"\n"
+            ),
+        );
+        let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+        let ran = chain.run(
+            &["genmc", "pr"],
+            &[
+                ("CARGO_UNSTABLE_A.B", OsStr::new("1")),
+                ("STUB_RUN", run.as_os_str()),
+            ],
+        );
+        ended.push((
+            option,
+            ran.code,
+            chain.lane.read("evidence/failure.txt"),
+            exists(&chain.lane.path("evidence/cargo-config.json")),
+        ));
+        expected.push((
+            option,
+            Some(1),
+            "the lane could not read its environment for the check of the overrides that survive \
+             clearing\n"
+                .to_owned(),
+            false,
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+#[test]
 fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_genmc_evidence() {
     let chain = genmc_toolchain(&key());
     let evidence = chain.lane.path("evidence");

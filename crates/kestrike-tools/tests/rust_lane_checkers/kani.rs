@@ -787,6 +787,40 @@ fn the_kani_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_th
     }
 }
 
+#[test]
+fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
+    let lane = Lane::new();
+    executable(
+        &lane.bin().join("grep"),
+        "#!/bin/bash\ncase \" $* \" in\n  *\" -zaE \"*) cat > /dev/null; exit 2 ;;\nesac\n\
+         PATH=${PATH#*:} exec grep \"$@\"\n",
+    );
+    let toolchain = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let calls = lane.path("cargo-calls.txt");
+    let mut env = borrowed(&toolchain);
+    env.extend([
+        ("CARGO_UNSTABLE_A.B", OsStr::new("1")),
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_ENV", calls.as_os_str()),
+    ]);
+    let step = kani_lane(
+        &lane,
+        &tools_in(private_top(&lane)),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the lane could not read its environment for the check of the overrides that survive \
+         clearing\n"
+    );
+    assert!(!calls.exists(), "{}", read_file(&calls));
+}
+
 /// The stand-in Cargo prints a configuration that sets `build.rustflags`. The lane records it,
 /// starts no `cargo kani list` and no batch, and ends with the judgment's refusal beside its
 /// report and receipt. With an empty configuration the lane starts `cargo kani list`.
