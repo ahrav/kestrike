@@ -996,6 +996,10 @@ variables. While the record of a directly attached disk stands, from start's bin
 fill and check exit 2: their read of the record holds a record of kind hdd to the serial of its volume ID.
 A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
 measure's zeroing refuse it at the persistence profile.
+An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment: start hands its owner
+KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_KIND, and the owner reads KESTRIKE_CELL_SERIAL as the manager holds it,
+so a serial there selects the directly attached disk's row and the owner refuses the volume's record before it
+serves.
 Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
 unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that

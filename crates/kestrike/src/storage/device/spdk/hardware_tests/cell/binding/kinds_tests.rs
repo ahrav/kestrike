@@ -5003,6 +5003,8 @@ fn the_entries_note_states_the_kind_variable_and_the_directly_attached_disk() {
         "and read none of these three variables.",
         "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check exit 2",
         "its volume's open and the measure's zeroing refuse it at the persistence profile.",
+        "An st1 volume needs KESTRIKE_CELL_SERIAL absent from the service manager's environment",
+        "a serial there selects the directly attached disk's row and the owner refuses the volume's record before it serves.",
     ] {
         assert!(note.contains(limit), "{limit}");
     }
@@ -5038,6 +5040,36 @@ fn the_owner_selects_start_s_identity_row_over_a_kind_its_manager_holds() {
             assert_eq!(read_stated(&unit), Ok(stated.clone()), "row {at}: {held}");
         }
     }
+}
+
+#[test]
+fn a_serial_the_manager_holds_selects_the_direct_disk_s_row_for_the_owner_of_an_st1_volume() {
+    let record = Record::st1();
+    let cell = Planted::new(&record, VOLUME_SERIAL, EBS);
+    record.write(&cell.state);
+    let start = cell.local(hdd());
+    assert_eq!(start.recorded_serial(), Ok(Some(VOLUME_SERIAL.to_owned())));
+    let handed = start.passed();
+    let serial = Reader::name(SERIAL);
+    assert!(handed.iter().all(|(set, _)| *set != serial), "{handed:?}");
+    let held = vec![(serial.clone(), DIRECT_SERIAL.to_owned())];
+    let launched = super::super::super::commands::kind_env(held.clone());
+    assert_eq!(launched, held, "the launch owns no serial to unset");
+    let unit = |name: &str| {
+        let set = handed.iter().find(|(set, _)| set == name);
+        let value = set.map(|(_, value)| value.as_str());
+        let value = value.or((name == serial).then_some(DIRECT_SERIAL));
+        value.map(std::ffi::OsString::from)
+    };
+    let owner = read_stated(&unit).unwrap();
+    assert_eq!(
+        (owner.kind, owner.rule, owner.pci),
+        (DeviceKind::Hdd, SerialRule::Stated, (0x1d0f, 0xcd02))
+    );
+    assert_eq!(owner.named("hdd"), Ok(()));
+    let refused = cell.local(owner).recorded_serial();
+    let another = "the mappings file records another serial";
+    assert_eq!(refused, Err(another.to_owned()));
 }
 
 /// A bind whose record is a directly attached disk's and is not of the command's parts is released through that record's own identity row: the release resolves the record's stated serial under kind `hdd`, hands the device back and removes the record. The rows vary the command: the disk's own statement under another cache name, and an `st1` statement, whose serial rule is the other one of kind `hdd`.
