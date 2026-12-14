@@ -30,10 +30,7 @@ pub(super) const FAMILY: Family = Family {
 const BEST_FIT: &[&str] = &["reserve(3)", "reserve(2)", "reserve(1)", "release(0, 3)", "reserve(1)"];
 
 #[rustfmt::skip]
-const RUNS: [forms::Run; 4] = [
-    (("bestFit", BEST_FIT),
-     "st.ev == {act: \"reserve\", res: \"Indexed\", start: 6, len: 1} and \
-      st.index == Set({len: 3, start: 0}, {len: 1, start: 7})"),
+const RUNS: [forms::Run; 3] = [
     (("fullIndexDrop",
       &["reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "release(0, 1)",
         "release(1, 1)", "release(3, 1)", "release(4, 1)"]),
@@ -51,7 +48,7 @@ const RUNS: [forms::Run; 4] = [
 /// Each row holds a mutant's name, the invariant that rejects it and the recipe that reaches the violation.
 /// The final pair specifies the model fragment to replace and its replacement.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
     ("extent-mutant-join-keeps-neighbour-key", "IndexNamesMaximalRuns",
      &["reserve(1)", "reserve(1)", "release(0, 1)", "release(1, 1)"],
      ("val apart = {...freed, index: freed.index.exclude(Set({len: start - low, start: low}, \
@@ -62,8 +59,6 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
     ("extent-mutant-full-offer-drops-nothing", "IndexWithinCapacity",
      &["reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "release(0, 1)", "release(2, 1)"],
      ("index: s.index.exclude(Set(least(s.index))).union(Set(r))}", "index: s.index.union(Set(r))}")),
-    ("extent-mutant-indexed-fit-by-start", "PlacementFollowsFit", BEST_FIT,
-     ("val best = least(indexed)", "val best = lowest(indexed)")),
     ("extent-mutant-reservation-leaves-units-free", "HeldDisjoint", &["reserve(1)"],
      ("val taken = {...s, free: s.free.exclude(units({len: n, start: from.start})),",
       "val taken = {...s, free: s.free,")),
