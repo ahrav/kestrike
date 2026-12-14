@@ -84,7 +84,8 @@ lists a unit, the five phases in order, each an object of the members the record
 entry for each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 each entry's hit_bytes and fill_bytes at most 536870912 bytes together for each of its rows, hit_bytes of 0 in
 each load and refill entry, rows of 1 or more in each load entry and the rows and fill_bytes of unit 1's,
-and for each saturation entry the hit_bytes of its unit's generator,
+and for each saturation entry the hit_bytes of its unit's generator and a span from begin_us to end_us of
+that generator's span_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
@@ -845,7 +846,8 @@ impl Merged {
         let formed = self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each);
         let generated = |(Keyed(entry), Keyed(unit)): (&Keyed<Spanned>, &Keyed<MergedUnit>)| {
             let Keyed(generator) = &unit.generator;
-            entry.hit_bytes == generator.hit_bytes
+            let span_us = entry.end_us.checked_sub(entry.begin_us);
+            (entry.hit_bytes, span_us) == (generator.hit_bytes, Some(generator.span_us))
         };
         let saturated = |Keyed(saturation): &Keyed<MergedPhase>| {
             saturation.units.iter().zip(&self.units).all(generated)

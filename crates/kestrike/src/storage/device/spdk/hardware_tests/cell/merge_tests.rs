@@ -3961,7 +3961,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
         }
     }
     type Change = fn(&mut Value);
-    let refused: [(&str, Change); 25] = [
+    let refused: [(&str, Change); 26] = [
         ("a load of a command_us", |record| {
             record["phases"][0]["command_us"] = figure(record, 0, "begin_us").into();
         }),
@@ -4060,6 +4060,16 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
                     .as_u64()
                     .unwrap();
                 entry_set(record, (2, 0), "hit_bytes", hit_bytes + 1);
+            },
+        ),
+        (
+            "a saturation one microsecond longer than its units' generator span_us",
+            |record| {
+                let end_us = figure(record, 2, "end_us") + 1;
+                record["phases"][2]["end_us"] = end_us.into();
+                for unit in 0..2 {
+                    record["phases"][2]["units"][unit]["end_us"] = end_us.into();
+                }
             },
         ),
     ];
