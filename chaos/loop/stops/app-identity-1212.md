@@ -647,9 +647,9 @@ of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to r
 at a time, each after a dry run of its run id that exited 0 and each in a delegated scope
 of its own, while the driver kept the reduced token as the active credential of `gh`;
 the paragraph on term (5) of 08:28 above says for which launches the evidence file shows
-that, nine of the twelve, and the read of the worker's journal above decides all twelve
-by term (2) of the answer of 20:35 UTC. Each is the first attempt under its run id,
-each was valid, and each is the run kept; no other sweep started. Every run
+the token's terms, nine of the twelve, and the read of the worker's journal above decides
+all twelve by term (2) of the answer of 20:35 UTC. Each is the first attempt under its
+run id, each was valid, and each is the run kept; no other sweep started. Every run
 records `complete` true, `left_a_process` 0 and `archive_verified` true. The sweep of
 `reach-control-1213c` exited 1, as a reach control's sweep does; every other sweep exited
 0. The entry of 2026-12-13T18:15Z in `chaos/loop/log.md` gives each launch with its

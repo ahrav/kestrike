@@ -274,10 +274,10 @@ The ruling entered the file later that day, and A1 keeps the record of that orde
 rule above holds for every later sweep, a run of record made again included.
 
 Before the first run of a session, before any run on a worker other than the one that
-probed the fences for the receipts under `chaos/receipts/fences/`, and once in every 24
-hours of a session, the fences are checked in this order. A fence receipt holds `<role>`
-and `<instance>` and names no worker: the dated entry of `chaos/loop/log.md` that records
-the receipts' probes names their worker by its locator. First run the contract check.
+probed each fence for its receipt under `chaos/receipts/fences/`, and once in every 24
+hours of a session, the fences are checked in this order. A fence receipt names no
+worker: for each receipt, the dated entry of `chaos/loop/log.md` that records its probe
+is the repository's record of the worker that made it. First run the contract check.
 When it names
 a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
 or the workstream's lead. Otherwise record again the probe of each fence that meets both
@@ -380,8 +380,8 @@ set aside, and each profile of the scenario with runs, a replay and suspects of 
 violation only. The row's reach minimums and the covered-pass floor are the invariant
 judge's to read, and neither reach judge asks for a caught control. A valid reach run can
 therefore record a sweep exit of 1, as the control run of record of
-`ks-reach-required-events` does, which the newest note of `chaos/loop/log.md` on a make
-of the runs of record names. The
+`ks-reach-required-events` does, which the newest note of `chaos/loop/log.md` that lists
+the runs of a make, each with its mode and the run it replaces, names. The
 invariant judge reads the two flags and each profile's `covered` and `reached` counts. It
 reports broken when the sweep lists a profile of the scenario under `unreached` or
 `no_pass`; held when the sweep exited 0 with neither flag and each profile has the row's
