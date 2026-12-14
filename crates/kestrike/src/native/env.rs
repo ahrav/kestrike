@@ -398,12 +398,14 @@ pub(crate) fn echo(log: &str) {
         let _ = std::io::stderr().write_all(log.as_bytes());
         return;
     }
-    // SAFETY: the shim's `stream` stays open for the rest of the process. Each `line` provides `line.len()` readable bytes to `fwrite`.
+    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
+        flockfile(stream);
         for line in log.split_inclusive('\n') {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);
+        funlockfile(stream);
     }
 }
 

@@ -471,6 +471,67 @@ fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
     });
 }
 
+const WHOLE: &str = "native::env_tests::an_echo_under_a_hold_keeps_its_parts_together_ahead_of_another_writer_s_line";
+
+/// The echo's unterminated tail makes the write boundary observable: the writer's first `w` must immediately follow the final `t`.
+#[test]
+fn an_echo_under_a_hold_keeps_its_parts_together_ahead_of_another_writer_s_line() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    unsafe extern "C" {
+        fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
+        fn funlockfile(stream: *mut libc::FILE);
+    }
+    crate::exact_child::run(WHOLE, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let admitted = Environment::ahead(|| unsafe { sys::spdk_sys_log_hold() });
+        assert!(admitted, "premise: the child's latch is clear");
+        let shim = dpdk_stream() as usize;
+        let lines: String = (0..4000).map(|line| format!("e{line:04}\n")).collect();
+        let log = format!("{lines}{}", "t".repeat(1000));
+        let line = format!("{}\n", "w".repeat(999));
+        let polling = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let stream = shim as *mut libc::FILE;
+                polling.store(true, Ordering::Release);
+                // SAFETY: the shim's stream stays open, and each lock this thread takes it releases.
+                unsafe {
+                    while ftrylockfile(stream) == 0 {
+                        funlockfile(stream);
+                        std::hint::spin_loop();
+                    }
+                    while ftrylockfile(stream) != 0 {
+                        std::hint::spin_loop();
+                    }
+                    libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
+                    funlockfile(stream);
+                }
+            });
+            while !polling.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            super::env::echo(&log);
+        });
+        let mut held = vec![0u8; 65536];
+        let mut refused = u64::MAX;
+        // SAFETY: `held` is writable for its length and `refused` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(held.as_mut_ptr().cast(), held.len(), &raw mut refused)
+        };
+        // SAFETY: the call touches the shim's own state alone.
+        unsafe { sys::spdk_sys_log_release() };
+        let held = String::from_utf8(held[..taken].to_vec()).unwrap();
+        let at = held.find('w');
+        assert_eq!(
+            (held.len(), at, refused),
+            (log.len() + line.len(), Some(log.len()), 0),
+            "the held bytes, the writer's line's place and the refused lines"
+        );
+        assert_eq!(held, format!("{log}{line}"));
+    });
+}
+
 /// The C library's standard error stream.
 unsafe fn stderr() -> *mut libc::FILE {
     unsafe extern "C" {
