@@ -1289,26 +1289,31 @@ fn confirmed(
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` removes the entry at `name` only if its bytes match
-/// `line`, then links `spare` at `name` only if `name` is vacant.
+/// `line`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true exactly when the
+/// recovery makes that link.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
     (line, spare): (&str, &str),
     publish: Publish<'_>,
     notes: &mut Vec<String>,
-) -> std::io::Result<()> {
+) -> Result<(), Unpublished> {
     let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
         return Ok(());
     };
+    let kept = |error| Unpublished {
+        error,
+        spared: false,
+    };
     if state::replaced(&error) {
         notes.push(format!("{name} holds another writer's entry, which stays"));
-        return Err(error);
+        return Err(kept(error));
     }
     if state::foreign_staging(&error) {
         notes.push(format!(
             "{name}'s staging name holds another writer's entry, which stays"
         ));
-        return Err(error);
+        return Err(kept(error));
     }
     let own = |bytes: &[u8]| bytes == line.as_bytes();
     let spared = state::remove_read(dir, name, state::TEXT_LIMIT, own)
@@ -1318,9 +1323,19 @@ pub(crate) fn published(
         Ok(false) => notes.push(format!(
             "{name} holds an entry of no confirmed publication, which stays"
         )),
-        Err(kept) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
+        Err(ref kept) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
     }
-    Err(error)
+    Err(Unpublished {
+        error,
+        spared: matches!(spared, Ok(true)),
+    })
+}
+
+/// `Unpublished` preserves the original `publish` error and records whether the recovery linked `spare` at `name`.
+#[derive(Debug)]
+pub(crate) struct Unpublished {
+    pub(crate) error: std::io::Error,
+    pub(crate) spared: bool,
 }
 
 /// The diagnostics of `open_published` wait in the owner's `said` scope, which `owned` opens, and are written
@@ -1352,8 +1367,8 @@ fn open_noted(
     let name = record_name("open", ordinal);
     match published(&base.state, &name, (&line, &spare), publish, notes) {
         Ok(()) => true,
-        Err(error) => {
-            notes.push(format!("the open record: {:?}", error.kind()));
+        Err(failed) => {
+            notes.push(format!("the open record: {:?}", failed.error.kind()));
             false
         }
     }

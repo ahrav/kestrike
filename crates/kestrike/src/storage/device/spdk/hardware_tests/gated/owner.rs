@@ -396,6 +396,8 @@ struct Scope<'d> {
     /// `accepted` sets `foreign` when either `state::replaced` or `state::foreign_staging` matches the publication
     /// error.
     foreign: AtomicBool,
+    /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
+    spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
 }
@@ -493,25 +495,32 @@ impl Scope<'_> {
             |_: &Path, name: &str, bytes: &[u8], form: Put| self.written(name, bytes, form);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
-        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
-            if state::replaced(&error) || state::foreign_staging(&error) {
-                self.foreign.store(true, Ordering::Release);
-            }
-            let why = self.failure(&name, &error);
-            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
-        })
+        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(
+            |failed| {
+                self.spared.store(failed.spared, Ordering::Release);
+                let error = failed.error;
+                if state::replaced(&error) || state::foreign_staging(&error) {
+                    self.foreign.store(true, Ordering::Release);
+                }
+                let why = self.failure(&name, &error);
+                (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+            },
+        )
     }
 
     /// `refused` links its line at the record name through `state::lodged`, which preserves any existing entry.
-    /// When `offered` is set and `foreign` is clear, `refused` attempts removal before linking the refused line,
-    /// limiting removal to entries whose bytes match the accepted line or the spare.
+    /// When `offered` is set and `foreign` is clear, `refused` attempts removal before linking the refused line.
+    /// It removes an entry only if its bytes match the accepted line or, when `spared` is set, the spare.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
         let stands = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
-                let own = |bytes: &[u8]| bytes == accepted.as_bytes() || bytes == spare.as_bytes();
+                let spared = self.spared.load(Ordering::Acquire);
+                let own = |bytes: &[u8]| {
+                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+                };
                 match state::remove_read(self.dir, &name, state::TEXT_LIMIT, own) {
                     Ok(_) => stays.clone(),
                     Err(kept) => format!("{name}'s removal {:?}", kept.kind()),
@@ -638,6 +647,7 @@ where
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
         foreign: AtomicBool::new(false),
+        spared: AtomicBool::new(false),
         offered: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {

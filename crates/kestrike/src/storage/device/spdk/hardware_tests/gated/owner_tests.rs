@@ -2056,6 +2056,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
     enum Arrives {
         ReplacedAtTheFirstPublish,
         SpareBytesAtTheFirstPublish,
+        SpareBytesBehindAPlainFirstError,
         BehindAPlainFirstError,
         InsideTheSpareInstall,
         AtTheStop,
@@ -2065,6 +2066,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
     let rows = [
         Arrives::ReplacedAtTheFirstPublish,
         Arrives::SpareBytesAtTheFirstPublish,
+        Arrives::SpareBytesBehindAPlainFirstError,
         Arrives::BehindAPlainFirstError,
         Arrives::InsideTheSpareInstall,
         Arrives::AtTheStop,
@@ -2119,6 +2121,10 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                     arrival(dir, &own, &planted)();
                     Err(state::another(dir, name))
                 }
+                Arrives::SpareBytesBehindAPlainFirstError => {
+                    arrival(dir, &own, &planted)();
+                    Err(io::Error::other("behind the rename"))
+                }
                 Arrives::BehindAPlainFirstError => {
                     arrival(dir, OTHER, &planted)();
                     Err(io::Error::other("behind the rename"))
@@ -2155,7 +2161,9 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let first = first.lock().unwrap().clone();
         let grown = [first.as_slice(), TAIL].concat();
         let expected = match row {
-            Arrives::SpareBytesAtTheFirstPublish => spare.as_slice(),
+            Arrives::SpareBytesAtTheFirstPublish | Arrives::SpareBytesBehindAPlainFirstError => {
+                spare.as_slice()
+            }
             Arrives::OverLimitBehindAPlainFirstError => {
                 assert_eq!(
                     first.len(),

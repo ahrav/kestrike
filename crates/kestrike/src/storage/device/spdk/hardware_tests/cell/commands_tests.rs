@@ -1630,6 +1630,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         OtherBytesBehindPlainError,
         OwnLineBehindPlainError,
         OverLimitBehindPlainError,
+        SpareBytesBehindPlainError,
         ArrivalAtNameInsideRecovery,
         ArrivalAtStagingInsideRecovery,
         StagedBehindFailedSync,
@@ -1645,6 +1646,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         Row::OtherBytesBehindPlainError,
         Row::OwnLineBehindPlainError,
         Row::OverLimitBehindPlainError,
+        Row::SpareBytesBehindPlainError,
         Row::ArrivalAtNameInsideRecovery,
         Row::ArrivalAtStagingInsideRecovery,
         Row::StagedBehindFailedSync,
@@ -1694,9 +1696,13 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     put(dir, name, bytes, form)?;
                     Err(std::io::Error::other("behind the rename"))
                 }
-                Row::OverLimitBehindPlainError => {
+                Row::OverLimitBehindPlainError | Row::SpareBytesBehindPlainError => {
                     let side = dir.join("side");
-                    super::owner_tests::put(&side, &grown).unwrap();
+                    let other = match row {
+                        Row::OverLimitBehindPlainError => grown.as_slice(),
+                        _ => spare.as_bytes(),
+                    };
+                    super::owner_tests::put(&side, other).unwrap();
                     std::fs::rename(&side, dir.join(name)).unwrap();
                     planted.set(Some(identity(&dir.join(name))));
                     Err(std::io::Error::other("behind the rename"))
@@ -1734,7 +1740,15 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let lines = (offered, spare.as_str());
         let published = super::commands::published(dir, &name, lines, &mut publish, &mut notes);
         let unrun = state::PLACING.take().is_some();
-        let error = published.expect_err("the first publish fails in every row");
+        let failed = published.expect_err("the first publish fails in every row");
+        let linked = matches!(
+            row,
+            Row::OwnLineBehindPlainError
+                | Row::ArrivalAtStagingInsideRecovery
+                | Row::StagedBehindFailedSync
+        );
+        assert_eq!(failed.spared, linked, "{row:?}: the spare's link");
+        let error = failed.error;
         let first = matches!(row, Row::FirstReplaced);
         assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
         match row {
@@ -1775,10 +1789,14 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                 assert_eq!(held.as_deref(), Some(spare.as_bytes()), "{row:?}");
                 assert_eq!(notes, [""; 0], "{row:?}");
             }
-            Row::OverLimitBehindPlainError => {
+            Row::OverLimitBehindPlainError | Row::SpareBytesBehindPlainError => {
                 let path = dir.join(&name);
                 let planted = planted.get().expect("the premise: the entry was planted");
-                assert_eq!(std::fs::read(&path).unwrap(), grown, "{row:?}: its bytes");
+                let other = match row {
+                    Row::OverLimitBehindPlainError => grown.as_slice(),
+                    _ => spare.as_bytes(),
+                };
+                assert_eq!(std::fs::read(&path).unwrap(), other, "{row:?}: its bytes");
                 assert_eq!(identity(&path), planted, "{row:?}: the entry by its inode");
                 assert_eq!(notes, note(unconfirmed), "{row:?}");
             }
@@ -1819,8 +1837,10 @@ fn the_open_record_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_re
     let mut notes = Vec::new();
     let lines = (line.as_str(), spare.as_str());
     let published = super::commands::published(dir, &name, lines, &mut put, &mut notes);
-    let error = published.expect_err("published: the first write is refused");
-    assert!(state::foreign_staging(&error), "published: {error}");
+    let failed = published.expect_err("published: the first write is refused");
+    let error = &failed.error;
+    assert!(state::foreign_staging(error), "published: {error}");
+    assert!(!failed.spared, "published: no spare linked");
     assert_eq!(notes, std::slice::from_ref(&kept), "published");
     assert!(!dir.join(&name).exists(), "published: no entry at the name");
     stands(&planted, "published");

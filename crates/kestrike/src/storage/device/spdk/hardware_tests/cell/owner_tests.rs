@@ -1688,7 +1688,11 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             };
         super::commands::published(dir, "record", lines, &mut refused, &mut notes)
     });
-    assert!(state::foreign_staging(&published.unwrap_err()));
+    let failed = published.unwrap_err();
+    assert_eq!(
+        (state::foreign_staging(&failed.error), failed.spared),
+        (true, false)
+    );
     assert_eq!(
         notes,
         ["record's staging name holds another writer's entry, which stays"]
