@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 60] = [
+pub const KINDS: [(&str, &str); 65] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -542,6 +542,26 @@ pub const KINDS: [(&str, &str); 60] = [
     (
         "fn macro_pattern() {\n    let bind!(drop) = core::convert::identity;\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         "7|run",
+    ),
+    (
+        "const drop: fn(Guard) -> Guard = std::convert::identity;\nfn constant() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        "static drop: fn(Guard) -> Guard = std::convert::identity;\nfn stored() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        "unsafe extern \"C\" {\n    static drop: fn(Guard) -> Guard;\n}\nfn foreign() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "9|run",
+    ),
+    (
+        "struct drop<T>(T);\nfn constructed() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        "struct drop;\nstruct drops<T>(T);\nconst dropped: u8 = 1;\nfn unit() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "9|run|crate::exact_child",
     ),
 ];
 

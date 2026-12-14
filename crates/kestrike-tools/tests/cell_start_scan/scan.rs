@@ -383,6 +383,27 @@ impl<'ast> Visit<'ast> for Dropping {
         visit::visit_foreign_item_fn(self, item);
     }
 
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.0 |= name(&item.ident) == "drop";
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.0 |= name(&item.ident) == "drop";
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+        self.0 |= name(&item.ident) == "drop";
+        visit::visit_foreign_item_static(self, item);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        let constructed = matches!(item.fields, syn::Fields::Unnamed(_));
+        self.0 |= constructed && name(&item.ident) == "drop";
+        visit::visit_item_struct(self, item);
+    }
+
     fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
         self.0 |= name(&leaf.ident) == "drop";
     }
