@@ -11,6 +11,9 @@
 //! matching words and for the control's, whatever NUMA support the kernel
 //! has. `topology` reads the sysfs node lists first; on a host without
 //! them the case prints a skip line in the parent and the row returns.
+//!
+//! In the mask case, the filters match the `mbind` mask pointer from both
+//! `bind` and `check_bound`.
 
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
@@ -194,6 +197,100 @@ fn mbind_row() {
     );
     // SAFETY: the mapping is the row's, and nothing refers to it after this
     // call.
+    unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");
+}
+
+/// A mask with a nonzero word directly behind it in memory.
+#[repr(C)]
+struct Neighbored {
+    mask: NodeMask,
+    behind: u64,
+}
+
+/// A kernel with the `get_nodes` indexing defect reads mask word
+/// `(MAXNODE - 1) / 64` first and returns `EINVAL` if that word is nonzero.
+/// The filters match the `mbind` mask pointer from both `bind` and
+/// `check_bound` against the start of a [`Neighbored`], so the word at that
+/// index from the start is the word such a kernel reads.
+#[test]
+fn mbind_receives_a_zero_word_behind_the_node_words_of_a_mask_a_nonzero_word_follows() {
+    exact_child::run(
+        "storage::os::raw_words_tests::mbind_receives_a_zero_word_behind_the_node_words_of_a_mask_a_nonzero_word_follows",
+        CHILD_DEADLINE,
+        || {
+            let before = thread_filters();
+            on_own_thread("mask", mask_row);
+            assert_eq!(
+                thread_filters(),
+                before,
+                "the row adds no filter to the case's thread"
+            );
+        },
+    );
+}
+
+fn mask_row() {
+    let page = LinuxPlatform.page_size().expect("premise: the page size");
+    let base = LinuxPlatform
+        .map_inaccessible(page)
+        .expect("premise: map the row's page");
+    let layout = Neighbored {
+        mask: NodeMask::from_nodes(&[0]).expect("node 0 fits a mask"),
+        behind: u64::MAX,
+    };
+    assert_eq!(
+        std::mem::offset_of!(Neighbored, behind),
+        size_of_val(layout.mask.words()),
+        "premise: the nonzero word stands directly behind the mask's words"
+    );
+    let start = std::ptr::from_ref(&layout).cast::<u64>();
+    let words = [
+        base.as_ptr().expose_provenance() as Word,
+        page as Word,
+        Word::from(libc::MPOL_BIND),
+        start.expose_provenance() as Word,
+        MAXNODE,
+        0,
+    ];
+    answer_words(libc::SYS_mbind, words, MATCHED);
+    // SAFETY: `bind` uses `base` and `page` solely as syscall words. The
+    // filter returns `MATCHED` before the `mbind` handler runs.
+    let bound = unsafe { LinuxPlatform.bind(base, page, &layout.mask) };
+    assert_eq!(
+        bound,
+        Err(OsCode(MATCHED)),
+        "bind passes the layout's start as its mask"
+    );
+    let mut strict = words;
+    strict[5] = MPOL_MF_STRICT;
+    answer_words(libc::SYS_mbind, strict, MATCHED);
+    // SAFETY: `check_bound` uses `base` and `page` solely as syscall words.
+    // The strict filter returns `MATCHED` before the `mbind` handler runs.
+    let checked = unsafe { LinuxPlatform.check_bound(base, page, &layout.mask) };
+    assert_eq!(
+        checked,
+        Err(OsCode(MATCHED)),
+        "check_bound passes the layout's start as its mask"
+    );
+    let scanned = usize::try_from(MAXNODE - 1).expect("the bit count fits a usize") / 64;
+    assert!(
+        scanned < size_of::<Neighbored>() / size_of::<u64>(),
+        "premise: the layout holds word {scanned}"
+    );
+    // SAFETY: `start` points to `layout`, whose bytes are initialized `u64`
+    // words, more than `scanned` of them.
+    let read = unsafe { start.add(scanned).read() };
+    assert_eq!(read, 0, "word {scanned} from the address mbind received");
+    assert!(
+        scanned < layout.mask.words().len(),
+        "word {scanned} lies inside the mask's own words"
+    );
+    assert_eq!(
+        layout.behind,
+        u64::MAX,
+        "the nonzero word stands behind the mask"
+    );
+    // SAFETY: the row owns the mapping and unmaps it after its final use.
     unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");
 }
 

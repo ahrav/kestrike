@@ -49,10 +49,10 @@ pub const MAX_NODES: usize = 1024;
 
 const WORDS: usize = MAX_NODES / 64;
 
-/// A fixed-width set of memory nodes.
+/// A fixed-width set of memory nodes. The trailing word stays zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NodeMask {
-    words: [u64; WORDS],
+    words: [u64; WORDS + 1],
 }
 
 impl NodeMask {
@@ -89,12 +89,16 @@ impl NodeMask {
         (0..MAX_NODES).filter(|node| self.contains(*node))
     }
 
-    pub(crate) fn words(&self) -> &[u64; WORDS] {
+    /// The node words and the zero word behind them.
+    pub(crate) fn words(&self) -> &[u64; WORDS + 1] {
         &self.words
     }
 
+    /// `words_mut` restricts writes to the node words, preserving the
+    /// trailing zero word.
     pub(crate) fn words_mut(&mut self) -> &mut [u64; WORDS] {
-        &mut self.words
+        let [nodes @ .., _] = &mut self.words;
+        nodes
     }
 }
 
@@ -252,4 +256,26 @@ pub(crate) unsafe fn verify_chunk<P: Platform>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_NODES, NodeMask, WORDS};
+
+    #[test]
+    fn every_change_of_a_mask_leaves_its_trailing_word_zero() {
+        let mut mask = NodeMask::default();
+        for node in 0..MAX_NODES {
+            assert!(mask.insert(node), "node {node} fits the mask");
+        }
+        assert!(!mask.insert(MAX_NODES), "the first node past the mask");
+        assert_eq!(NodeMask::from_nodes(&[MAX_NODES]), None);
+        mask.words_mut().fill(u64::MAX);
+        let [nodes @ .., trailing] = mask.words();
+        assert_eq!(nodes, &[u64::MAX; WORDS]);
+        assert_eq!(
+            *trailing, 0,
+            "the word `mbind` passes behind the node words"
+        );
+    }
 }
