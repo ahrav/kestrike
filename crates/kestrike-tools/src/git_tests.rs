@@ -2011,10 +2011,16 @@ mod communicate {
             );
             return;
         }
-        crate::restart::started_again(UNCAPTURED);
         let id = |name| crate::restart::case_id(module_path!(), name);
         let [first, second] = STOPS.map(id);
         let witness = id(BESIDE);
+        if crate::restart::started_alone(UNCAPTURED, &witness).is_some() {
+            assert_eq!(
+                std::env::var("RUST_TEST_NOCAPTURE").as_deref(),
+                Ok("1"),
+                "the variable of the rerun that names {UNCAPTURED}"
+            );
+        }
         assert!(
             first < witness && second < witness,
             "the ID of the role, {witness}, sorts behind the stop cases"
@@ -2041,6 +2047,7 @@ mod communicate {
                     .args(list)
                     .env_remove(FLAGGED)
                     .env_remove(IGNORED)
+                    .env_remove(UNCAPTURED)
                     .env_remove("RUST_TEST_NOCAPTURE");
                 let given = format!("{:?}", beside.get_args().collect::<Vec<_>>());
                 let row = format!("{modes:?} with {given}");
