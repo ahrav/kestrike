@@ -4755,14 +4755,14 @@ fn a_launch_waits_for_the_creation_lock_inside_its_bound() {
         holder.join().unwrap();
 
         let hold = Duration::from_millis(300);
-        let holder = holding_the_creation_lock(hold);
         let began = Instant::now();
+        let holder = holding_the_creation_lock(hold);
         let launched = Launch::of("true").spawn_within(Duration::from_secs(10));
         let took = began.elapsed();
         holder.join().unwrap();
         let mut launched =
             launched.expect("a launch fails behind a hold that ends inside its bound");
-        assert!(took + Duration::from_millis(50) >= hold, "{took:?}");
+        assert!(took >= hold, "{took:?}");
         assert!(launched.wait().is_ok_and(|status| status.success()));
 
         let poisoner = std::thread::spawn(|| {
@@ -4784,67 +4784,216 @@ fn a_launch_waits_for_the_creation_lock_inside_its_bound() {
 }
 
 #[test]
-fn a_thread_id_that_the_launch_reads_past_its_bound_gives_no_ownership() {
-    let id = "child::tests::a_thread_id_that_the_launch_reads_past_its_bound_gives_no_ownership";
+fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
+    let id = "child::tests::a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child";
     run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
-        let frame = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let mut filter = reporting(&[(libc::SYS_pipe2, &[]), (libc::SYS_clone3, &[])]);
+        let (bound, slack) = (Duration::from_millis(300), Duration::from_secs(2));
+        let hold = bound + Duration::from_millis(300);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let holding = Arc::new(AtomicBool::new(false));
+        let (made, holds) = (Arc::clone(&calls), Arc::clone(&holding));
+        let attended = attending(id, listener(&mut filter), move |notice| {
+            if notice.pid == this {
+                let call = libc::c_long::from(notice.data.nr);
+                made.lock().unwrap().push(call);
+                if call == libc::SYS_pipe2 && holds.swap(false, Ordering::SeqCst) {
+                    std::thread::sleep(hold);
+                }
+            }
+            Ok(continued())
+        });
+        let told = |launched: io::Result<Launched>| {
+            let error = launched
+                .err()
+                .expect("a launch past its deadline returns a child");
+            (error.kind(), error.to_string())
+        };
+        let zero = Duration::ZERO;
+        assert_eq!(
+            told(Launch::of("true").spawn_within(zero)),
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the launch took the creation lock past its deadline, and the launch created \
+                     no child inside {zero:?}"
+                )
+            )
+        );
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(made, [], "a launch that took the lock past its deadline");
+
+        holding.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        let late = told(Launch::of("true").spawn_within(bound));
+        let took = began.elapsed();
+        assert_eq!(
+            late,
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no \
+                     child inside {bound:?}"
+                )
+            )
+        );
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        assert!(
+            made.len() >= 4 && made.iter().all(|call| *call == libc::SYS_pipe2),
+            "the calls of a launch whose deadline passed at its pipes: {made:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!((open_descriptors(), signals_sent()), before);
+        assert!(childless(), "a launch past its deadline created a child");
+    });
+}
+
+#[test]
+fn a_launch_counts_its_bound_from_its_entry_across_the_creation_lock() {
+    let id = "child::tests::a_launch_counts_its_bound_from_its_entry_across_the_creation_lock";
+    run(id, DEADLINE, || {
+        let sent = signals_sent();
+        let (attended, release) = holding(id, &[], REAP, |_| Ok(continued()));
+        let (hold, bound) = (Duration::from_millis(600), Duration::from_secs(1));
+        let began = Instant::now();
+        let holder = holding_the_creation_lock(hold);
+        let launched = Launch::of("/bin/sh").spawn_within(bound);
+        let took = began.elapsed();
+        holder.join().unwrap();
+        drop(release);
+        let error = launched
+            .err()
+            .expect("a launch returns the child whose `execve` the listener holds");
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (
+                io::ErrorKind::TimedOut,
+                format!("the child executed no program inside {bound:?}")
+            )
+        );
+        assert!(
+            took >= bound && took < bound + Duration::from_millis(500),
+            "a launch that waited {hold:?} for the creation lock returned after {took:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!((signals_sent(), unreaped()), (sent + 1, 0));
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_child() {
+    let id = "child::tests::a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let holder = holding_the_creation_lock(Duration::from_secs(3));
+        let bound = Duration::from_secs(30);
+        let launching = std::thread::spawn(move || {
+            let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+            answered(&[libc::SYS_nanosleep, libc::SYS_clock_nanosleep], refused);
+            let began = Instant::now();
+            let launched = Launch::of("true").spawn_within(bound);
+            let told = launched
+                .map(|_| ())
+                .map_err(|error| (error.kind(), error.to_string()));
+            (told, began.elapsed(), signals_sent())
+        });
+        let (told, took, signals) = launching
+            .join()
+            .expect("premise: the launching thread returns");
+        holder.join().unwrap();
+        assert_eq!(
+            told,
+            Err((
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the sleep between two tries of the held creation lock failed, and the launch \
+                     created no child inside {bound:?}"
+                )
+            ))
+        );
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(signals, 0, "the launching thread sent a signal");
+        assert_eq!((open_descriptors(), signals_sent()), before);
+        assert!(
+            childless(),
+            "a launch behind a failed sleep created a child"
+        );
+    });
+}
+
+/// `frame` selects the report read to delay past the launch's bound: 1 for
+/// the thread ID, 2 for the setup report. The child runs `cat` on a pipe
+/// whose writer the test holds open so `cat` waits for input until the
+/// launch sends `SIGKILL`.
+fn read_past_the_bound(id: &'static str, frame: usize, late: fn(Duration) -> String) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
         let counted = [Arg::Low {
             index: 2,
-            word: frame,
+            word: size,
         }];
         let mut filter = reporting(&[(libc::SYS_read, &counted)]);
         let bound = Duration::from_millis(500);
         let hold = bound + Duration::from_millis(500);
-        let mut first = true;
+        let mut reads = 0;
         let attended = attending(id, listener(&mut filter), move |notice| {
-            if notice.pid == this && std::mem::take(&mut first) {
-                std::thread::sleep(hold);
+            if notice.pid == this {
+                reads += 1;
+                if reads == frame {
+                    std::thread::sleep(hold);
+                }
             }
             Ok(continued())
         });
-        let before = (open_descriptors(), signals_sent());
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
         let began = Instant::now();
-        let launched = Launch::of("true").spawn_within(bound);
+        let launched = launch.spawn_within(bound);
         let took = began.elapsed();
+        drop(writer);
         let Err(error) = launched else {
-            panic!("a launch owns the child whose thread ID it read past its bound");
+            panic!("a launch returns the child whose report it read past its bound");
         };
         let told = error.to_string();
-        let late = format!("and no child of it reported its thread ID inside {bound:?}");
         assert!(
-            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late),
+            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late(bound)),
             "{told}"
         );
         let slack = Duration::from_secs(2);
         assert!(took >= hold && took < hold + slack, "{took:?}");
-        assert_eq!(
-            signals_sent(),
-            before.1,
-            "the launch signalled the child: {told}"
-        );
-        let added = open_descriptors().difference(&before.0).count();
-        assert_eq!(
-            added, 1,
-            "the creation's descriptor stays open and unowned: {told}"
-        );
         assert_eq!(attended.ended(), Ok(()));
-        let pid = told.strip_prefix("the creation of child ");
-        let pid = pid.and_then(|rest| rest.split_once(' ')?.0.parse().ok());
-        let pid = pid.unwrap_or_else(|| panic!("the error names no child: {told}"));
-        let mut created = Unreaped {
-            case: id,
-            pid,
-            status: None,
-        };
-        let status = created
-            .reap()
-            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
-        assert!(
-            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-            "the unowned child of the launch ended by another cause: wait status {status:#x}"
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
         );
+        assert!(childless(), "the launch left its child unreaped: {told}");
     });
+}
+
+#[test]
+fn a_thread_id_read_past_the_bound_ends_the_launch_with_its_child_killed() {
+    read_past_the_bound(
+        "child::tests::a_thread_id_read_past_the_bound_ends_the_launch_with_its_child_killed",
+        1,
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
+    );
+}
+
+#[test]
+fn a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed() {
+    read_past_the_bound(
+        "child::tests::a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed",
+        2,
+        |bound| format!("the child executed no program inside {bound:?}"),
+    );
 }
 
 #[test]

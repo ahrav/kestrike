@@ -26,7 +26,8 @@
 //! it has found a process and the created child has reported its own
 //! thread ID through the launch's report pipe; a descriptor number that
 //! fails either check stays open and unowned, and the supervisor sends no
-//! signal through it. A launch whose child executes nothing inside 60
+//! signal through it. A launch that owns the descriptor of a child that
+//! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
 //! unreaped children where the kernel refuses the kill or where no exit
 //! record comes inside [`GRACE`] behind the kill. If the launch
