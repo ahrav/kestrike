@@ -532,11 +532,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         #[cfg(test)]
         let unreported = unreported
             && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
+        let retired = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired && !host.down)
+            .filter_map(|host| host.report.as_deref())
+            .collect();
         View {
             now_us,
             zone: self.bounds.config().zone,
             hosts,
             shards,
+            retired,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,

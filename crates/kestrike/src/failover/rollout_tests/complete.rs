@@ -43,6 +43,16 @@ fn held_by_shard_5() -> (Gate, World, Vec<Read>) {
     (gate, world, reads)
 }
 
+fn removal(gate: &Gate, at: u32) -> Command {
+    let recorded_us = (gate.omissions())
+        .find(|omission| omission.shard == shard(at))
+        .map_or(0, |omission| omission.recorded_us);
+    Command::Removed {
+        shard: shard(at),
+        recorded_us,
+    }
+}
+
 fn take_over(world: &mut World, at: u32, owner: u64) {
     let record = world.records.get_mut(&shard(at)).unwrap();
     record.owner = host(owner);
@@ -85,7 +95,7 @@ fn a_later_color_is_refused_while_an_omitted_shard_holds_the_installed_color() {
 #[test]
 fn a_removal_is_accepted_only_on_fresh_reports_that_list_no_volume_of_the_shard() {
     let (mut gate, mut world, _) = held_by_shard_5();
-    let removed = || vec![Command::Removed { shard: shard(5) }];
+    let removed = || vec![removal(&held_by_shard_5().0, 5)];
     world.later(20);
     let reported = tick(&mut gate, &mut world, removed());
     assert_eq!(reported.decisions, [Decision::Refused(Reason::Inventory)]);
@@ -104,7 +114,7 @@ fn a_removal_is_accepted_only_on_fresh_reports_that_list_no_volume_of_the_shard(
     let listed = tick(
         &mut gate,
         &mut world,
-        vec![Command::Removed { shard: shard(2) }],
+        vec![removal(&held_by_shard_5().0, 2)],
     );
     assert_eq!(listed.decisions, [Decision::Refused(Reason::Unknown)]);
     assert_eq!((listed.state, listed.reason), HELD);
@@ -163,11 +173,7 @@ fn removed_past(extra: usize) -> (Gate, World, TickOutcome) {
         world.records.remove(&shard(number));
     }
     world.later(20);
-    let commands = numbers
-        .map(|number| Command::Removed {
-            shard: shard(number),
-        })
-        .collect();
+    let commands = numbers.map(|number| removal(&gate, number)).collect();
     let removed = tick(&mut gate, &mut world, commands);
     assert!(
         (removed.decisions.iter()).all(|decision| *decision == Decision::Accepted),
@@ -228,6 +234,9 @@ fn a_first_install_at_a_later_color_is_refused_over_an_omitted_shard_the_last_ti
         world.later(20);
         let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
         assert_eq!(later.decisions, [expected], "unseen {unseen}");
+        world.later(20);
+        let again = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+        assert_eq!(again.decisions, [Decision::Accepted], "unseen {unseen}");
     }
 }
 
@@ -262,10 +271,7 @@ fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     world.entry(5).volume_state = Some(VolumeState::Retired);
     world.unlisted.push(shard(5));
     world.later(20);
-    let commands = vec![
-        Command::Removed { shard: shard(5) },
-        renewed(release(1, NEW)),
-    ];
+    let commands = vec![removal(&gate, 5), renewed(release(1, NEW))];
     let both = tick(&mut gate, &mut world, commands);
     assert_eq!(both.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!((both.state, both.reason), (State::Done, None));
@@ -273,10 +279,176 @@ fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     world.entry(5).volume_state = Some(VolumeState::Retired);
     world.unlisted.push(shard(5));
     world.later(20);
-    let commands = vec![
-        Command::Removed { shard: shard(5) },
-        start(B, release(1, NEW)),
-    ];
+    let commands = vec![removal(&gate, 5), start(B, release(1, NEW))];
     let next = tick(&mut gate, &mut world, commands);
     assert_eq!(next.decisions, [Decision::Accepted, Decision::Accepted]);
+}
+
+#[test]
+fn a_copy_of_an_accepted_removal_leaves_a_later_omission_of_the_shard_recorded() {
+    let mut world = solo();
+    world.inputs.inventory = false;
+    world.put(shard_record(6, 1, Some(3)));
+    world.entry(5).volume_state = Some(VolumeState::Retired);
+    world.entry(6).volume_state = Some(VolumeState::Retired);
+    world.unlisted.extend([shard(5), shard(6)]);
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    world.omitted.extend([shard(5), shard(6)]);
+    let (reads, _) = run(&mut gate, &mut world, first.admitted, 4);
+    assert_eq!(reads.last(), Some(&HELD));
+    let old = removal(&gate, 5);
+    world.later(20);
+    let accepted = tick(&mut gate, &mut world, vec![old.clone()]);
+    assert_eq!(accepted.decisions, [Decision::Accepted]);
+    assert_eq!((accepted.state, accepted.reason), HELD);
+    world.later(20);
+    let copy = tick(&mut gate, &mut world, vec![old.clone()]);
+    assert_eq!(copy.decisions, [Decision::Accepted]);
+    world.omitted.retain(|at| *at != shard(5));
+    run(&mut gate, &mut world, Vec::new(), 1);
+    world.omitted.push(shard(5));
+    run(&mut gate, &mut world, Vec::new(), 1);
+    world.later(20);
+    let late = tick(&mut gate, &mut world, vec![old]);
+    assert_eq!(late.decisions, [Decision::Refused(Reason::Unknown)]);
+    assert!(gate.omissions().any(|omission| omission.shard == shard(5)));
+    let fresh = removal(&gate, 5);
+    world.later(20);
+    let approved = tick(&mut gate, &mut world, vec![fresh]);
+    assert_eq!(approved.decisions, [Decision::Accepted]);
+    assert!(gate.omissions().all(|omission| omission.shard != shard(5)));
+}
+
+#[test]
+fn a_removal_is_refused_while_a_retired_host_s_report_lists_a_volume_of_the_shard() {
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.entry(5).volume_state = Some(VolumeState::Retired);
+    world.retired.push(host(4));
+    let command = removal(&gate, 5);
+    world.later(20);
+    let retired = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(retired.decisions, [Decision::Refused(Reason::Inventory)]);
+    assert_eq!((retired.state, retired.reason), HELD);
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let clear = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(clear.decisions, [Decision::Accepted]);
+    assert_eq!((clear.state, clear.reason), (State::Done, None));
+}
+
+#[test]
+fn a_shard_listed_again_under_an_owner_the_view_does_not_list_still_holds_its_color() {
+    let mut world = World::new();
+    world.inputs.inventory = false;
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    world.omitted.push(shard(2));
+    let (reads, order) = run(&mut gate, &mut world, first.admitted, 8);
+    assert_eq!(order, [(1, 5)]);
+    assert_eq!(reads.last(), Some(&HELD));
+    world.retired.push(host(2));
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 2);
+    assert_eq!(listed, [HELD, HELD]);
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Refused(Reason::Order)]);
+}
+
+#[test]
+fn a_shard_listed_again_under_a_latched_halt_is_compared_behind_the_resume() {
+    let (mut gate, mut world, _) = held_by_shard_5();
+    take_over(&mut world, 5, 4);
+    world.inputs.store_alarm = true;
+    let (halted, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(halted, [(State::Halted, Some(Reason::StoreRegression))]);
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(listed, [(State::Halted, Some(Reason::StoreRegression))]);
+    world.inputs.store_alarm = false;
+    world.later(20);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.state, resumed.reason),
+        (State::Halted, Some(Reason::Takeover))
+    );
+    world.later(20);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!((again.state, again.reason), (State::Done, None));
+}
+
+#[test]
+fn a_shard_of_a_done_color_keeps_its_baseline_and_holds_no_color() {
+    let mut world = World::new();
+    world.inputs.inventory = false;
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let (earlier, _) = run(&mut gate, &mut world, first.admitted, 12);
+    assert_eq!(earlier.last(), Some(&(State::Done, None)));
+    world.later(20);
+    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(later.decisions, [Decision::Accepted]);
+    world.omitted.push(shard(2));
+    run(&mut gate, &mut world, Vec::new(), 1);
+    let scopes: Vec<_> = gate.omissions().map(|omission| omission.scope).collect();
+    assert_eq!(scopes, [Scope::Baseline]);
+    take_over(&mut world, 2, 4);
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(listed, [(State::Halted, Some(Reason::Takeover))]);
+}
+
+#[test]
+fn a_restored_handoff_s_baseline_stands_while_the_view_omits_its_shard() {
+    let mut world = World::new();
+    world.inputs.inventory = false;
+    let record = world.records[&shard(1)];
+    let logged = Action {
+        id: operation(7),
+        host: host(1),
+        shard: (shard(1), record.generation, record.attempts),
+        kind: ActionKind::Transfer { target: host(3) },
+        seen: Some(([1; 16], 1)),
+        admitted_us: 0,
+        retry: 0,
+    };
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([logged], [], 0).unwrap();
+    take_over(&mut world, 1, 2);
+    world.omitted.push(shard(1));
+    let (omitting, _) = run(&mut gate, &mut world, Vec::new(), 2);
+    assert!(
+        omitting.iter().all(|read| read.0 != State::Halted),
+        "{omitting:?}"
+    );
+    world.omitted.clear();
+    let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
+    assert_eq!(listed, [(State::Halted, Some(Reason::Takeover))]);
+}
+
+#[test]
+fn a_first_color_install_is_refused_while_a_listed_shard_s_owner_is_unread() {
+    let cases = [
+        (false, true, Decision::Refused(Reason::Store)),
+        (true, true, Decision::Accepted),
+        (false, false, Decision::Accepted),
+    ];
+    for (seen, unread, expected) in cases {
+        let mut world = solo();
+        world.inputs.inventory = false;
+        world.put(shard_record(6, 1, Some(3)));
+        let mut gate = gate();
+        if seen {
+            tick(&mut gate, &mut world, Vec::new());
+        }
+        if unread {
+            world.unread.push(shard(6));
+        }
+        world.inputs.store = false;
+        world.later(20);
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(first.decisions, [expected], "seen {seen} unread {unread}");
+        assert_eq!(first.reason, Some(Reason::Store));
+    }
 }

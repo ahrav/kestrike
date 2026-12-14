@@ -20,8 +20,10 @@
 //!   baseline holds the shards the gate's last tick listed, and the record lasts through the release's colors.
 //!   While the view omits a recorded shard, [`Gate::advance`] holds that color at [`Reason::Inventory`] once the
 //!   color's listed shards hold full evidence, and [`Gate::remember`] keeps the shard's takeover baseline, so the
-//!   tick that lists the shard again compares its owner against that baseline. The record ends when the view
-//!   lists the shard again or the gate accepts a [`Command::Removed`] for that shard. The install of another
+//!   tick that lists the shard again compares its owner against that baseline. The record ends when
+//!   [`Gate::latch`] has made that comparison for a shard whose owner the view lists, or when the gate accepts a
+//!   [`Command::Removed`] that names the record's time. When the release marks a shard's color done, the gate
+//!   records the shard with [`Scope::Baseline`], which retains only the shard's baseline. The install of another
 //!   release id starts the record again from the baseline. The gate records up to [`MAX_SLOTS`] omitted shards a
 //!   release; a further omitted shard holds every remaining color of that release at [`Reason::Inventory`].
 //! - RECEIPTS: the gate keeps each handoff's row for its life, as the receipt a replayed command answers from, and
@@ -201,8 +203,10 @@ pub enum Command {
     /// Before its first rebuild the gate answers an idle host's other identities with [`Reason::Rebuilding`]: the
     /// rebuild may restore the move `id` names.
     HostMoved { host: Host, id: MoveId },
-    /// An accepted removal releases `shard`'s color hold and drops its takeover baseline.
-    Removed { shard: Shard },
+    /// An accepted removal releases `shard`'s color hold and drops its takeover baseline. `recorded_us` names the
+    /// omission by [`Omission::recorded_us`]; the gate accepts `Removed` only when `recorded_us` matches the time
+    /// on `shard`'s omission record.
+    Removed { shard: Shard, recorded_us: u64 },
 }
 
 /// A command's decision. A replayed `Handoff` answers `Admitted` with the action its first effect admitted, which
@@ -663,10 +667,18 @@ pub struct Observation<'a> {
     pub zone: Zone,
     pub hosts: Vec<HostFact<'a>>,
     pub shards: Vec<ShardFact<'a>>,
+    pub retired: Vec<&'a HostReport>,
     pub inputs: Inputs,
 }
 
 impl<'a> Observation<'a> {
+    fn unjudged(&self, shard: Shard) -> bool {
+        match self.shard(shard) {
+            None => true,
+            Some(fact) => (fact.record).is_some_and(|record| self.host(record.owner).is_none()),
+        }
+    }
+
     pub(crate) fn host(&self, host: Host) -> Option<&HostFact<'a>> {
         let at = self.hosts.binary_search_by_key(&host, |fact| fact.host);
         at.ok().map(|at| &self.hosts[at])
@@ -860,14 +872,36 @@ struct Started {
 /// The gate records up to [`MAX_SLOTS`] omitted shards.
 #[derive(Debug, Clone, Default)]
 struct Omitted {
-    shards: BTreeMap<Shard, Option<Color>>,
+    shards: BTreeMap<Shard, (Scope, u64)>,
     more: bool,
 }
 
 impl Omitted {
     fn holds(&self, color: Color) -> bool {
-        self.more || (self.shards.values()).any(|of| of.is_none_or(|of| of == color))
+        self.more
+            || (self.shards.values()).any(|(scope, _)| match scope {
+                Scope::Every => true,
+                Scope::Color(of) => *of == color,
+                Scope::Baseline => false,
+            })
     }
+}
+
+/// An omitted shard's record holds every unfinished color, one color, or only the shard's takeover baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Every,
+    Color(Color),
+    Baseline,
+}
+
+/// To clear an omission, [`Command::Removed`] must name `recorded_us`, the tick time when the gate recorded the
+/// omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Omission {
+    pub shard: Shard,
+    pub scope: Scope,
+    pub recorded_us: u64,
 }
 
 impl Started {
@@ -1291,13 +1325,26 @@ impl Gate {
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
-        let omitted = self.wave.as_ref().map(|started| &started.omitted.shards);
+        let recorded = (self.wave.as_ref())
+            .filter(|started| !started.finished())
+            .map(|started| &started.omitted.shards);
+        let pending = recorded.is_none() && self.unreleased().next().is_some();
+        let mut kept = 0_usize;
         (self.owners).retain(|shard, _| {
-            observation.shard(*shard).is_some()
-                || omitted.is_some_and(|omitted| omitted.contains_key(shard))
+            if observation.shard(*shard).is_some() {
+                return true;
+            }
+            match recorded {
+                Some(recorded) => recorded.contains_key(shard),
+                None => {
+                    kept += 1;
+                    pending && kept <= MAX_SLOTS
+                }
+            }
         });
         for fact in &observation.shards {
-            if let Some(record) = fact.record {
+            let held = recorded.is_some_and(|recorded| recorded.contains_key(&fact.shard));
+            if let Some(record) = fact.record.filter(|_| !held) {
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
             }
@@ -1359,9 +1406,46 @@ impl Gate {
         if !active || !self.rebuilt || self.halt.is_some() {
             return;
         }
-        self.halt = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation));
+        let action = self.action_halt(observation);
+        let input = match action {
+            Some(_) => None,
+            None => self.halt_input(observation),
+        };
+        self.halt = action.or(input);
+        let taken = match (action, input) {
+            (None, None) => None,
+            (None, Some(Reason::Takeover)) => {
+                let first = observation.shards.iter().find(|fact| self.taken(fact));
+                Some(first.map(|fact| fact.shard))
+            }
+            _ => return,
+        };
+        if let Some(started) = self.wave.as_mut() {
+            (started.omitted.shards).retain(|shard, _| match taken {
+                None => observation.unjudged(*shard),
+                Some(taken) => taken != Some(*shard),
+            });
+        }
+    }
+
+    fn taken(&self, fact: &ShardFact<'_>) -> bool {
+        let read = (fact.record).zip(self.owners.get(&fact.shard));
+        read.is_some_and(|(record, &before)| {
+            before.0 != record.owner && !self.explains(fact.shard, before, record)
+        })
+    }
+
+    pub fn omissions(&self) -> impl Iterator<Item = Omission> + '_ {
+        let recorded = self.wave.iter().flat_map(|started| &started.omitted.shards);
+        recorded.map(|(&shard, &(scope, recorded_us))| Omission {
+            shard,
+            scope,
+            recorded_us,
+        })
+    }
+
+    pub fn omissions_overflowed(&self) -> bool {
+        (self.wave.as_ref()).is_some_and(|started| started.omitted.more)
     }
 
     /// The actions whose faults halt the gate: each unreleased action, and each restart of the installed release that
@@ -1456,11 +1540,7 @@ impl Gate {
             if refused && acted(fact.shard) {
                 return Some(Reason::RestartRefused);
             }
-            let Some(record) = fact.record else { continue };
-            let Some(&before) = self.owners.get(&fact.shard) else {
-                continue;
-            };
-            if before.0 != record.owner && !self.explains(fact.shard, before, record) {
+            if self.taken(fact) {
                 return Some(Reason::Takeover);
             }
         }
@@ -1595,30 +1675,44 @@ impl Gate {
             }
             Command::HostMove { host, id } => self.host_move(host, id, observation),
             Command::HostMoved { host, id } => self.host_moved(host, id),
-            Command::Removed { shard } => self.removed(shard, observation),
+            Command::Removed { shard, recorded_us } => {
+                self.removed(shard, recorded_us, observation)
+            }
         }
     }
 
-    /// Decides a [`Command::Removed`]: `Unknown` while the view lists the shard, and `Accepted` with no change for
-    /// a shard outside the release's omission record. For a recorded shard, the first blocking host in
+    /// Decides a [`Command::Removed`]: `Unknown` while the view lists the shard, `Accepted` with no change for a
+    /// shard outside the release's omission record, and `Unknown` where `recorded_us` differs from the record's
+    /// time. If a retired host's held report lists a volume of the shard that may hold a role, the gate refuses
+    /// `Removed` with `Inventory`. Then the first blocking host in
     /// `observation.hosts` determines the refusal: `Stale` for a host with no fresh report, `Inventory` for a fresh
     /// report that lists a volume of the shard that may hold a role. With no blocking host the gate drops the
     /// shard's omission record.
-    fn removed(&mut self, shard: Shard, observation: &Observation<'_>) -> Decision {
+    fn removed(
+        &mut self,
+        shard: Shard,
+        recorded_us: u64,
+        observation: &Observation<'_>,
+    ) -> Decision {
         if observation.shard(shard).is_some() {
             return Decision::Refused(Reason::Unknown);
         }
-        let held =
-            (self.wave.as_ref()).is_some_and(|started| started.omitted.shards.contains_key(&shard));
-        if !held {
+        let held = (self.wave.as_ref()).and_then(|started| started.omitted.shards.get(&shard));
+        let Some(&(_, held_us)) = held else {
             return Decision::Accepted;
+        };
+        if held_us != recorded_us {
+            return Decision::Refused(Reason::Unknown);
+        }
+        let lists = |entry: &crate::failover::report::VolumeEntry| {
+            entry.shard == shard && may_hold_role(entry)
+        };
+        if (observation.retired.iter()).any(|report| report.entries.iter().any(lists)) {
+            return Decision::Refused(Reason::Inventory);
         }
         for fact in &observation.hosts {
             let Some(report) = fact.report.filter(|_| fact.fresh) else {
                 return Decision::Refused(Reason::Stale);
-            };
-            let lists = |entry: &crate::failover::report::VolumeEntry| {
-                entry.shard == shard && may_hold_role(entry)
             };
             if report.entries.iter().any(lists) {
                 return Decision::Refused(Reason::Inventory);
@@ -1642,7 +1736,11 @@ impl Gate {
             return;
         }
         let omitted = &mut started.omitted;
-        (omitted.shards).retain(|shard, _| observation.shard(*shard).is_none());
+        let absent = |shard: Shard| {
+            observation.inputs.store
+                && (observation.shard(shard)).is_some_and(|fact| fact.record.is_none())
+        };
+        (omitted.shards).retain(|shard, _| !absent(*shard));
         // `owners` and the view's shards both ascend, so one pass finds each baseline shard the view omits.
         let mut listed = (observation.shards.iter())
             .map(|fact| fact.shard)
@@ -1653,15 +1751,25 @@ impl Gate {
                 continue;
             }
             let color = observation.host(owner).map(|fact| fact.placement.color);
-            let settled = color.is_some_and(|color| {
+            let settled = |color: Color| {
                 started.done.contains(&color) || !started.release.colors.contains(&color)
-            });
-            if settled {
-                continue;
+            };
+            let scope = match color {
+                None => Scope::Every,
+                Some(color) if settled(color) => Scope::Baseline,
+                Some(color) => Scope::Color(color),
+            };
+            if omitted.shards.len() >= MAX_SLOTS && scope != Scope::Baseline {
+                let spare = (omitted.shards.iter())
+                    .find(|(_, (held, _))| *held == Scope::Baseline)
+                    .map(|(&at, _)| at);
+                if let Some(spare) = spare {
+                    omitted.shards.remove(&spare);
+                }
             }
             if omitted.shards.len() < MAX_SLOTS {
-                omitted.shards.insert(shard, color);
-            } else {
+                (omitted.shards).insert(shard, (scope, observation.now_us));
+            } else if scope != Scope::Baseline {
                 omitted.more = true;
             }
         }
@@ -1677,7 +1785,7 @@ impl Gate {
     fn baseline_omits(&self, observation: &Observation<'_>, color: Color) -> bool {
         (self.owners.iter()).any(|(&shard, &(owner, ..))| {
             let of = observation.host(owner).map(|fact| fact.placement.color);
-            observation.shard(shard).is_none() && of.is_none_or(|of| of == color)
+            observation.unjudged(shard) && of.is_none_or(|of| of == color)
         })
     }
 
@@ -1846,7 +1954,11 @@ impl Gate {
         if other {
             return Decision::Refused(Reason::Busy);
         }
-        if order > 0 && !observation.inputs.store {
+        let unread = || {
+            (observation.shards.iter())
+                .any(|fact| fact.record.is_none() && !self.owners.contains_key(&fact.shard))
+        };
+        if !observation.inputs.store && (order > 0 || unread()) {
             return Decision::Refused(Reason::Store);
         }
         let mut done: Vec<Color> = (self.wave.as_ref())

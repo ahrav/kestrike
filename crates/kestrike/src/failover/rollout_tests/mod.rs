@@ -142,6 +142,8 @@ pub(crate) struct World {
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
     pub(crate) omitted: Vec<Shard>,
+    /// Hosts the directory retired: the view lists none of them, and the observation carries their reports.
+    pub(crate) retired: Vec<Host>,
     reports: Vec<HostReport>,
 }
 
@@ -218,6 +220,7 @@ impl World {
             unread: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
+            retired: Vec::new(),
             reports: Vec::new(),
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
@@ -282,6 +285,7 @@ impl World {
             .collect();
         self.reports = reported.iter().map(|&number| self.report(number)).collect();
         let hosts = (self.hosts.iter())
+            .filter(|(number, _)| !self.retired.contains(number))
             .map(|(&number, hosted)| HostFact {
                 host: number,
                 placement: hosted.placement,
@@ -307,6 +311,9 @@ impl World {
             zone: ZONE,
             hosts,
             shards,
+            retired: (self.reports.iter())
+                .filter(|report| self.retired.contains(&report.writer.host))
+                .collect(),
             inputs: self.inputs,
         }
     }
