@@ -2502,7 +2502,8 @@ The ends:
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID.
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
-  of a signal that found the command gone, a failed state reading, a command still unreaped 10
+  of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
+  among them, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
   behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
   command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
@@ -2533,7 +2534,12 @@ default action. A `TERM` that the kernel refuses for the group, with `ESRCH`, `E
 error, skips the wait: the `KILL` goes out behind
 its own reading, and the tool's line says that the `TERM` was refused and the group got its `KILL`.
 The child is unreaped at each signal and so a member of the group it leads, which makes `ESRCH` for
-that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125.
+that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125. Where the
+state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skipped as well: the
+`KILL` goes out behind its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
+makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it

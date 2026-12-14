@@ -120,9 +120,12 @@ enum Sent {
     Taken,
     /// `sent` stops before signalling when `held(pid)` returns `Held::Gone`.
     Gone,
-    /// `Unsent` carries `EINVAL` when `pid` fails group-ID validation, the error from `held(pid)`
-    /// when the child-state check fails, or the error from `signal`. If `signal` returns `ESRCH`
-    /// after `held(pid)` finds the group leader unreaped, `sent` returns `Sent::Unsent(error)`.
+    /// `Unread` carries the error from `held(pid)`. `sent` stops before signalling when the
+    /// child-state check fails.
+    Unread(io::Error),
+    /// `Unsent` carries `EINVAL` when `pid` fails group-ID validation, or the error from
+    /// `signal`. If `signal` returns `ESRCH` after `held(pid)` finds the group leader unreaped,
+    /// `sent` returns `Sent::Unsent(error)`.
     Unsent(io::Error),
 }
 
@@ -133,7 +136,7 @@ fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> Sent {
     match (kernel.held)(pid) {
         Ok(Held::Gone) => return Sent::Gone,
         Ok(_) => {}
-        Err(error) => return Sent::Unsent(error),
+        Err(error) => return Sent::Unread(error),
     }
     match (kernel.signal)(group, signal) {
         Ok(()) => Sent::Taken,
@@ -151,6 +154,9 @@ pub(super) enum Cleared {
     Unread(String),
     /// The TERM was refused and the group got its KILL without a grace.
     TermRefused(io::Error),
+    /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
+    /// SIGKILL to the group.
+    TermUnread(io::Error),
     /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
     /// `pid` as its group ID.
     Gone,
@@ -171,18 +177,25 @@ pub(super) fn cleared(
     pid: u32,
     early: &dyn Fn() -> bool,
 ) -> io::Result<Cleared> {
-    let refused = match sent(kernel, pid, libc::SIGTERM) {
-        Sent::Taken => None,
+    let (asked, refused) = match sent(kernel, pid, libc::SIGTERM) {
+        Sent::Taken => (true, None),
         Sent::Gone => return Ok(Cleared::Gone),
-        Sent::Unsent(error) => Some(error),
+        Sent::Unread(error) => (false, Some(error)),
+        Sent::Unsent(error) => (true, Some(error)),
     };
     if let Some(refused) = refused {
+        let term = if asked {
+            "the TERM was refused"
+        } else {
+            "the state reading ahead of the TERM failed"
+        };
         return match sent(kernel, pid, libc::SIGKILL) {
-            Sent::Taken => Ok(Cleared::TermRefused(refused)),
+            Sent::Taken if asked => Ok(Cleared::TermRefused(refused)),
+            Sent::Taken => Ok(Cleared::TermUnread(refused)),
             Sent::Gone => Ok(Cleared::Gone),
-            Sent::Unsent(killed) => Err(io::Error::new(
+            Sent::Unread(killed) | Sent::Unsent(killed) => Err(io::Error::new(
                 killed.kind(),
-                format!("the TERM was refused: {refused}; the KILL was not sent: {killed}"),
+                format!("{term}: {refused}; the KILL was not sent: {killed}"),
             )),
         };
     }
@@ -199,7 +212,7 @@ pub(super) fn cleared(
     match sent(kernel, pid, libc::SIGKILL) {
         Sent::Taken => {}
         Sent::Gone => return Ok(Cleared::Gone),
-        Sent::Unsent(error) => return Err(error),
+        Sent::Unread(error) | Sent::Unsent(error) => return Err(error),
     }
     let bound = waited?.is_none() && !early();
     Ok(unread
@@ -226,36 +239,52 @@ fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> Option<u8> {
     }
 }
 
-fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clearing {
+    /// `clear` attempted SIGTERM and sent SIGKILL to the group.
+    Complete,
+    /// `clear` sent SIGKILL after the pre-SIGTERM child-state check failed.
+    Unread,
+    /// `cleared` returned `Cleared::Gone` or an error.
+    Unsent,
+}
+
+fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> bool) -> Clearing {
     let pid = child.id();
-    let (line, signalled) = match cleared(kernel, pid, early) {
-        Ok(Cleared::Signalled) => return true,
+    let (line, clearing) = match cleared(kernel, pid, early) {
+        Ok(Cleared::Signalled) => return Clearing::Complete,
         Ok(Cleared::Unread(error)) => (
             format!(
                 "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
                 GRACE.as_secs()
             ),
-            true,
+            Clearing::Complete,
         ),
         Ok(Cleared::TermRefused(error)) => (
             format!(
                 "deadline: the TERM to the group of {name} ({pid}) was refused: {error}; the group got its KILL"
             ),
-            true,
+            Clearing::Complete,
+        ),
+        Ok(Cleared::TermUnread(error)) => (
+            format!(
+                "deadline: the state of {name} ({pid}) was not read ahead of its TERM: {error}; the group got its KILL and no TERM"
+            ),
+            Clearing::Unread,
         ),
         Ok(Cleared::Gone) => (
             format!(
                 "deadline: the group of {name} ({pid}) was not cleared: another waiter reaped {name}"
             ),
-            false,
+            Clearing::Unsent,
         ),
         Err(error) => (
             format!("deadline: the group of {name} ({pid}) was not cleared: {error}"),
-            false,
+            Clearing::Unsent,
         ),
     };
     (kernel.say)(line);
-    signalled
+    clearing
 }
 
 /// [`Emptied`] distinguishes child-state failures from group-membership failures so `stopped` can
@@ -320,10 +349,13 @@ fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied 
 }
 
 pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> bool {
-    let signalled = clear(kernel, child, name, &|| false);
-    match emptied(kernel, child.id(), name, signalled) {
+    let clearing = clear(kernel, child, name, &|| false);
+    match emptied(kernel, child.id(), name, clearing != Clearing::Unsent) {
         Emptied::Unread => false,
-        read => reaped(kernel, child, name).is_some() && signalled && read == Emptied::Empty,
+        read => {
+            let reaped = reaped(kernel, child, name).is_some();
+            reaped && clearing == Clearing::Complete && read == Emptied::Empty
+        }
     }
 }
 
@@ -470,9 +502,12 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     });
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
-            let cleared = !request.drain
-                || (clear(kernel, &child, &name, &interrupted)
-                    && emptied(kernel, pid, &name, true) == Emptied::Empty);
+            let cleared = !request.drain || {
+                let clearing = clear(kernel, &child, &name, &interrupted);
+                let emptied = clearing != Clearing::Unsent
+                    && emptied(kernel, pid, &name, true) == Emptied::Empty;
+                emptied && clearing == Clearing::Complete
+            };
             let code = reaped(kernel, &mut child, &name);
             code.filter(|_| cleared).unwrap_or(UNREAD)
         }
