@@ -219,6 +219,7 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
             "/elsewhere/ld",
         ),
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
+        ("CARGO_ALIAS_MIRI", "test"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
@@ -232,6 +233,7 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         "CARGO_HOST_",
         "CARGO_UNSTABLE_",
         "CARGO_TARGET_",
+        "CARGO_ALIAS_",
     ];
     let reached: Vec<_> = dump
         .lines()
@@ -304,13 +306,14 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     assert!(lines.contains(&selected.as_str()), "{replay}");
 }
 
-/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}`, `${!CARGO_UNSTABLE_@}`
-/// and `${!CARGO_TARGET_@}` expand to shell identifiers alone, so a dotted name of each family
-/// survives the lane's `unset`.
+/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}`, `${!CARGO_UNSTABLE_@}`,
+/// `${!CARGO_TARGET_@}` and `${!CARGO_ALIAS_@}` expand to shell identifiers alone, so a dotted
+/// name of each family survives the lane's `unset`.
 #[test]
 fn the_miri_lane_refuses_a_name_of_a_cleared_family_that_its_unset_leaves_in_the_environment() {
     use std::os::unix::ffi::OsStrExt;
-    let rows: [(&str, &[u8]); 6] = [
+    let rows: [(&str, &[u8]); 7] = [
+        ("CARGO_ALIAS_A.B", b"test"),
         ("CARGO_TARGET_A.B_RUNNER", b"/elsewhere/run"),
         ("CARGO_TARGET_A.B_RUNNER", b"\xff"),
         ("CARGO_HOST_A.B", b"1"),
@@ -337,8 +340,8 @@ fn the_miri_lane_refuses_a_name_of_a_cleared_family_that_its_unset_leaves_in_the
     }
 }
 
-const SURVIVED: &str = "ambient Miri, rustc flag, profile, target, host, unstable or lock file \
-                        variables survived clearing";
+const SURVIVED: &str = "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock \
+                        file variables survived clearing";
 
 fn miri_calls(lane: &Lane) -> Vec<String> {
     let calls = match fs::read_to_string(lane.path("cargo-env.txt")) {

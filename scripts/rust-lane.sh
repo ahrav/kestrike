@@ -1390,23 +1390,24 @@ interpreter() {
   # so its empty value also overrides config-file rustflags. A fresh
   # MIRI_SYSROOT directory isolates each run's sysroot. For a target with an
   # inherited CARGO_TARGET_<TRIPLE>_RUNNER, Cargo uses that runner to launch
-  # test binaries, so the lane clears the CARGO_TARGET_ family and then sets
-  # its own CARGO_TARGET_DIR.
+  # test binaries, and Cargo runs an alias that CARGO_ALIAS_MIRI defines for
+  # `cargo miri`, so the lane clears the CARGO_TARGET_ and CARGO_ALIAS_
+  # families.
   unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}" \
-    "${!CARGO_TARGET_@}" RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
+    "${!CARGO_TARGET_@}" "${!CARGO_ALIAS_@}" RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
   target_dir miri
   export CARGO_ENCODED_RUSTFLAGS=
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
-  env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
+  env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
     | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt" \
     || fail "the lane could not read its environment into miri-env.txt for the check of the variables that survive clearing"
   survivors=$(cat "$EVIDENCE/miri-env.txt") \
     || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
   [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
-    || fail "ambient Miri, rustc flag, profile, target, host, unstable or lock file variables survived clearing"
+    || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
