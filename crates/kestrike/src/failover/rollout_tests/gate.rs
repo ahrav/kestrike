@@ -2063,7 +2063,10 @@ fn control_listing_unread_fails_the_omitted_exclusion_scenario() {
     assert_eq!(admitted_pairs(&restart), [(1, 1)]);
     let mut failures = Vec::new();
     judged(&gate, &mut world, 2, &mut failures);
-    assert_eq!(failures, [EXCLUSION]);
+    assert_eq!(
+        failures,
+        ["an admission put a shard's owner host and standby host in flight together"]
+    );
 }
 
 /// Host 1's own entry of shard 6's volume decides the first eight rows, under a listing that shows host 1
