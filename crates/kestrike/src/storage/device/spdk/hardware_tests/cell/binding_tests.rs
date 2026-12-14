@@ -9617,10 +9617,17 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     line.starts_with(&staged)
                         && line.ends_with(" is not the file this block staged")
                 };
+                let fifos: Vec<_> = std::fs::read_dir(&kind)
+                    .unwrap()
+                    .map(|entry| std::fs::symlink_metadata(entry.unwrap().path()).unwrap())
+                    .filter(|meta| std::os::unix::fs::FileTypeExt::is_fifo(&meta.file_type()))
+                    .map(|meta| meta.permissions().mode() & 0o7777)
+                    .collect();
+                let piped = if row == "piped" { vec![0o600] } else { vec![] };
                 assert_eq!(
-                    (ended, output.lines().any(refused)),
-                    (Some(1), true),
-                    "block {at}, {how} at `${name}`: {output}"
+                    (ended, output.lines().any(refused), fifos),
+                    (Some(1), true, piped),
+                    "block {at}, {how} at `${name}`: the FIFO keeps its mode 0600: {output}"
                 );
             }
         }
@@ -9648,16 +9655,29 @@ fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_n
         std::fs::create_dir(&outside).unwrap();
         let copy = kind.join("measure-t-h");
         std::fs::write(&copy, "earlier\n").unwrap();
+        let namesake = outside.join("measure-t-h");
+        std::fs::write(&namesake, "outside\n").unwrap();
+        let inode = |path: &std::path::Path| {
+            std::fs::symlink_metadata(path)
+                .ok()
+                .map(|meta| std::os::unix::fs::MetadataExt::ino(&meta))
+        };
+        let outside_held = (inode(&namesake), "outside\n".to_owned());
         let set = [("KIND", kind.as_os_str()), ("OUTSIDE", outside.as_os_str())];
         let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier=\n";
         let shown = "\nprintf 'earlier=%s\\n' \"$earlier\"\n";
         let script = [options, stub, named, keep, shown].concat();
         let (ended, output) = ran(dir, &script, &set);
         let entered = std::fs::read_dir(&outside).unwrap().count();
+        let stood = (
+            inode(&namesake),
+            std::fs::read_to_string(&namesake).unwrap_or_default(),
+        );
         assert_eq!(
-            (ended, entered),
-            (Some(0), 0),
-            "block {at}: the directory a link names takes no entry: {output}"
+            (ended, entered, stood),
+            (Some(0), 1, outside_held),
+            "block {at}: the directory a link names keeps its one entry, its inode and its bytes: \
+             {output}"
         );
         let earlier = output
             .lines()
