@@ -311,7 +311,7 @@ pub(crate) enum Elsewhere {
     /// A read gap leaves a root possible at a walked position.
     Unread,
     /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
-    /// refusal.
+    /// refusal. `Found` carries `Ok(format)` only when `fields` succeeds.
     Found(Slot, Result<FormatId, Undecodable>),
 }
 
@@ -320,7 +320,8 @@ pub(crate) enum Elsewhere {
 /// `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
 /// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot of another layout when
 /// [`block::excluded`] rules it out from its read first piece, and any slot when verification of the fully read slot
-/// returns `Err(Undecodable::Invalid)`. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
+/// returns `Err(Undecodable::Invalid)`. After header verification succeeds, `Err(Undecodable::Invalid)` from `fields`
+/// also excludes the slot. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
 /// The result is [`Elsewhere::Found`] for the first verified slot, else
 /// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
 pub(crate) fn elsewhere(
@@ -362,9 +363,9 @@ pub(crate) fn elsewhere(
                 true => block::judged(crc, block, write, slot.block()),
                 false => block::verified(crc, block, write, slot.block()),
             };
-            match found {
+            match found.and_then(|opened| fields(block, opened)) {
                 Err(Undecodable::Invalid) => None,
-                found => Some((slot, found)),
+                found => Some((slot, found.map(|(format, _)| format))),
             }
         });
     match found {

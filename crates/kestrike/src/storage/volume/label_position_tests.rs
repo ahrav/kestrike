@@ -562,3 +562,40 @@ fn a_whole_root_of_another_version_beside_the_own_valid_roots_ends_unsupported_a
         );
     }
 }
+
+/// The slot B root for a 16,384-byte unit passes header, checksum, and slot-index checks, but the payload decoder
+/// rejects `journal: 5..3`.
+#[test]
+fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the_nominal_pair() {
+    let root = Root {
+        journal: std::ops::Range { start: 5, end: 3 },
+        ..reset()
+    };
+    let layout = Layout {
+        unit: 16_384,
+        metadata_units: 96,
+    };
+    let mut block = vec![0; 16_384];
+    encode(Crc32c::detect(), layout, OTHER, &root, Slot::B, &mut block);
+    for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+        let store = own_roots(4096);
+        store.borrow_mut()[16_384..32_768].copy_from_slice(&block);
+        assert_eq!(
+            open(&store, 4096, label, None),
+            Opened {
+                outcome: MetadataOutcome::Open,
+                reads: every_block(4096),
+                writes: vec![0, 4096],
+            },
+            "{label:?}: the own roots reset"
+        );
+    }
+    for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+        let store = planted(16_384, &block);
+        assert_eq!(
+            unchanged(&store, || open(&store, 4096, label, None)),
+            refused(MetadataOutcome::Unformatted, &every_block(4096)),
+            "{label:?}: a blank nominal pair"
+        );
+    }
+}

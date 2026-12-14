@@ -227,6 +227,35 @@ fn a_final_set_past_the_entry_cap_or_the_capacity_reads_limit() {
     );
 }
 
+/// `refused_by_final_set()` returns `true` when the final set exceeds its entry or unit limit, and `false` when the
+/// slot's own found entries exceed the entry limit first.
+#[test]
+fn a_refusal_by_the_final_set_s_rules_alone_reads_refused_by_the_final_set() {
+    let held = limits().payload_end - limits().payload_start;
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries(3), u32::MAX).unwrap();
+    let suffixed = |limits| {
+        let suffix = [Record::Insert(wide(5, 512, 1))];
+        loaded(Fed::with_suffix(units.len(), &suffix, limits), &units)
+    };
+    let marked = |load: SlotLoad| (load.verdict, load.refused_by_final_set());
+    let capped = |n_max| LoadLimits { n_max, ..limits() };
+    let full = LoadLimits {
+        reserve_units: held - 6,
+        ..limits()
+    };
+    assert_eq!(marked(suffixed(limits())), (Ok(()), false));
+    assert_eq!(
+        marked(suffixed(capped(3))),
+        (Err(LoadRefusal::Entries), true)
+    );
+    assert_eq!(marked(suffixed(full)), (Err(LoadRefusal::Units), true));
+    assert_eq!(
+        marked(suffixed(capped(2))),
+        (Err(LoadRefusal::Entries), false),
+        "three slot entries pass a cap of two"
+    );
+}
+
 #[test]
 fn an_inconsistent_slot_is_saved_unless_the_limits_fail_their_own_check() {
     let ours = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();

@@ -4,9 +4,11 @@
 use super::super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::super::device::{BlockWrite, PersistenceProfile, TransferLimits};
 use super::super::super::record::Crc32c;
-use super::super::block::{Undecodable, excluded, verified};
+use super::super::block::{Layout, Undecodable, excluded, verified};
 use super::super::persisted::Area;
-use super::super::root::{Elsewhere, ROOT_AREA, Root, beside, candidates, elsewhere, encode_in};
+use super::super::root::{
+    Elsewhere, ROOT_AREA, Root, beside, candidates, elsewhere, encode, encode_in,
+};
 use super::super::{FormatId, Slot};
 use super::{OTHER, OWN};
 
@@ -70,11 +72,124 @@ fn image(block: &[u8], slot: Slot) -> Vec<u8> {
 }
 
 fn others(own: u32, format: FormatId, slot: Slot) -> Vec<(String, Vec<u8>)> {
-    let atomic = UNITS.into_iter().filter(|&unit| unit != own);
-    atomic
-        .map(|unit| (format!("atomic {unit}"), atomic_root(unit, format, slot)))
-        .chain([("sealed".to_owned(), sealed_root(format, slot))])
-        .collect()
+    let held = holding(own, format, &reset(), slot).into_iter();
+    held.map(|(layout, _, block)| (layout, block)).collect()
+}
+
+/// `holding` encodes `root` of `format` at `slot` for the sealed layout and each atomic unit distinct from `own`, with
+/// the corresponding `BlockWrite` for each layout, including when the root decoder rejects the payload.
+fn holding(
+    own: u32,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) -> Vec<(String, BlockWrite, Vec<u8>)> {
+    let crc = Crc32c::detect();
+    let atomic = UNITS.into_iter().filter(|&unit| unit != own).map(|unit| {
+        let layout = Layout {
+            unit,
+            metadata_units: 96,
+        };
+        let mut block = vec![0; unit as usize];
+        encode(crc, layout, format, root, slot, &mut block);
+        (format!("atomic {unit}"), BlockWrite::Atomic, block)
+    });
+    let mut sealed = vec![0; 4096];
+    encode_in(crc, &sealed_area(), format, root, slot, &mut sealed);
+    let sealed = ("sealed".to_owned(), BlockWrite::Sealed, sealed);
+    atomic.chain([sealed]).collect()
+}
+
+/// Each generation-5 root breaks exactly one rule of the root decoder's payload.
+fn refused_payloads() -> [(&'static str, Root); 4] {
+    [
+        (
+            "a journal of 5..3",
+            Root {
+                journal: std::ops::Range { start: 5, end: 3 },
+                ..reset()
+            },
+        ),
+        (
+            "a stored history above the generation",
+            Root {
+                history: 7,
+                ..reset()
+            },
+        ),
+        (
+            "a stored history beside sequence 1",
+            Root {
+                sequence: 1,
+                history: 3,
+                incarnation: 3,
+                ..reset()
+            },
+        ),
+        (
+            "an incarnation above the history",
+            Root {
+                incarnation: 6,
+                ..reset()
+            },
+        ),
+    ]
+}
+
+/// Under each atomic unit, `elsewhere` reads `Clear` over a block at another layout's slot B whose header, checksum
+/// and slot index verify and whose root payload the root decoder refuses.
+#[test]
+fn a_verified_header_over_a_root_payload_the_decoder_refuses_reads_clear_at_another_position() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        for (payload, root) in refused_payloads() {
+            for (layout, write, block) in holding(unit, OTHER, &root, Slot::B) {
+                let case = format!("unit {unit}, {layout} slot B, {payload}");
+                assert_eq!(
+                    verified(crc, &block, write, Slot::B.block()),
+                    Ok((OTHER, 5, root.sequence)),
+                    "{case}: premise, the header verifies"
+                );
+                assert_eq!(
+                    elsewhere(crc, &area, (&image(&block, Slot::B), READ), 0, [false; 2]),
+                    Elsewhere::Clear,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// At a flagged nominal slot, `elsewhere` finds a decodable root and reads `Clear` over one whose payload the root
+/// decoder refuses.
+#[test]
+fn a_flagged_nominal_slot_whose_root_payload_the_decoder_refuses_reads_clear() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        let read = |root: &Root| {
+            let layout = Layout {
+                unit,
+                metadata_units: 96,
+            };
+            let mut block = vec![0; unit as usize];
+            encode(crc, layout, OTHER, root, Slot::B, &mut block);
+            image(&block, Slot::B)
+        };
+        assert_eq!(
+            elsewhere(crc, &area, (&read(&reset()), READ), 0, [false, true]),
+            Elsewhere::Found(Slot::B, Ok(OTHER)),
+            "unit {unit}: premise, a decodable root at the flagged slot"
+        );
+        for (payload, root) in refused_payloads() {
+            assert_eq!(
+                elsewhere(crc, &area, (&read(&root), READ), 0, [false, true]),
+                Elsewhere::Clear,
+                "unit {unit}, {payload}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -148,7 +263,10 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
         version(block);
         block[10] = 2;
     });
-    assert_eq!(verified(crc, &root, BlockWrite::Atomic, 1), Ok(OTHER));
+    assert_eq!(
+        verified(crc, &root, BlockWrite::Atomic, 1),
+        Ok((OTHER, 5, 0))
+    );
     assert_eq!(
         verified(crc, &foreign, BlockWrite::Atomic, 1),
         Err(Undecodable::Foreign { version: 0x8003 })
@@ -243,7 +361,10 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     for (case, read) in invalid {
         assert_eq!(read, Err(Undecodable::Invalid), "{case}");
     }
-    assert_eq!(verified(crc, &sealed, BlockWrite::Sealed, 1), Ok(OTHER));
+    assert_eq!(
+        verified(crc, &sealed, BlockWrite::Sealed, 1),
+        Ok((OTHER, 5, 0))
+    );
     assert_eq!(
         elsewhere(crc, &area, (&image(&torn, Slot::B), READ), 0, [false; 2]),
         Elsewhere::Clear

@@ -970,6 +970,118 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
     );
 }
 
+/// A failed suffix read leaves the final entry set partial, so a load whose suffix inserts pass the entry cap ends
+/// `Unreadable` with `warm.cause == None`. When both suffix reads succeed, the same load ends `Entries` with
+/// `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with `LoadCause::Limit` beside the
+/// failed read.
+#[test]
+fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    use super::super::super::recovery::LoadCause;
+    use super::super::super::recovery::delta::Block;
+    use super::super::super::recovery::delta_tests::packed_at;
+    let (store, entries, named, layout, session, _) = checkpointed(3);
+    let taken = |bits: &u64| {
+        let extent = super::ExtentLocator::from_bits(*bits);
+        extent.start_unit() + u64::from(extent.len_units())
+    };
+    let end = entries.iter().flat_map(|entry| &entry.extents).map(taken);
+    let end = end.max().expect("the writer's entries hold extents");
+    let held: Vec<usize> = entries.iter().map(CaptureEntry::slot).collect();
+    let mut free = (0u64..).filter(|&slot| !held.contains(&(slot as usize)));
+    let mut inserted = |n: u8| {
+        let slot = free.next().expect("a slot the writer left free");
+        Record::Insert(CaptureEntry {
+            key: key(n),
+            allocation: slot << 32 | 1,
+            extents: vec![
+                super::ExtentLocator::new(end + u64::from(n - 10), 1)
+                    .unwrap()
+                    .bits(),
+            ],
+            ..entries[0].clone()
+        })
+    };
+    let (a, b, c) = (inserted(10), inserted(11), inserted(12));
+    let block = |lsn| Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let first = packed_at(block(0), [(0, &a), (1, &b)]);
+    let second = packed_at(block(1), [(2, &c)]);
+    assert_eq!((first.len(), second.len()), (1, 1), "one block each");
+    plant_suffix(&store, &layout, 0, &[first[0].clone(), second[0].clone()]);
+    let region = layout.units - super::super::super::recovery::delta::blocks(&layout);
+    let missed = (region + 1) * IO_UNIT as u64;
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 2,
+        end: 2,
+    };
+    let loaded = |cap: u32, fails: bool| {
+        let source = |session: &crate::storage::Session| {
+            WarmSource::new(
+                &manifest(named, 0, &[suffix], session.generation().get()),
+                Layout {
+                    entries: cap,
+                    ..layout
+                },
+                session,
+                &fenced(&[]),
+            )
+        };
+        relaunch_sourced(&store, 1, source, |_, volume, control| {
+            let mut faulted = !fails;
+            for _ in 0..128 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                let read = slot_submitted(control)
+                    .into_iter()
+                    .find(|(_, at)| *at == missed);
+                if !faulted && let Some((token, _)) = read {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted = true;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert!(
+                faulted,
+                "cap {cap}: the second suffix block's read was faulted"
+            );
+            assert!(
+                device_reads(control).contains(&(missed, IO_UNIT as u32)),
+                "cap {cap}: the second suffix block has a read of its own"
+            );
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                warm.slot_superseded, 0,
+                "cap {cap}: every insert names a key and a slot of its own"
+            );
+            (volume.metadata_outcome(), warm.cause, warm.suffix_missed)
+        })
+    };
+    let refused = |refusal| MetadataOutcome::Unloadable(refusal);
+    assert_eq!(
+        loaded(4, true),
+        (refused(LoadRefusal::Unreadable), None, 1),
+        "three slot entries and two suffix inserts pass a cap of four behind the failed read"
+    );
+    assert_eq!(
+        loaded(4, false),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
+        "the load read whole"
+    );
+    assert_eq!(
+        loaded(2, true),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 1),
+        "three slot entries pass a cap of two beside the failed read"
+    );
+}
+
 /// A record naming no checkpoint yields no source. A source whose layout spans more or fewer units than the metadata
 /// prefix refuses `NamedSlot`, since its payload locators count from the end of the layout's units; recovery limits below one read window's charge, below one destination guard's bytes, or with fewer
 /// jobs than the reader's windows and destinations refuse `RecoveryLimits`, each before any command; limits exactly at

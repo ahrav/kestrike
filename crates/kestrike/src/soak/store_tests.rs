@@ -1488,3 +1488,52 @@ fn a_held_directory_names_one_plain_component() {
     }
     remove(&state);
 }
+
+/// `draw` panics with a `RecordsRefused` payload when a shard record fails to decode, even when writes to standard
+/// error fail.
+#[test]
+fn a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standard_error_takes() {
+    let id = "soak::store::tests::a_draw_over_a_damaged_record_panics_with_its_records_refusal_whatever_standard_error_takes";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let state = state("draw-full");
+        let mut lock = lock(&state);
+        let mappings = crate::bind::mappings_tests::sample(None);
+        mappings.write(&state.join("mappings")).unwrap();
+        let volume = mappings.nvme.expect("the sample binds a volume").volume;
+        volume_session(&mut lock, &volume).unwrap();
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let mut store = LocalStore { dir, owner };
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        let item = store.read(&key).unwrap().unwrap();
+        let mut damaged = item.value.clone();
+        damaged[36..44].fill(0);
+        let rewrite = Write::Exact {
+            expect: item.version,
+            value: damaged,
+        };
+        assert_eq!(
+            store.write(&key, &rewrite),
+            Outcome::Committed(item.version.next().unwrap())
+        );
+        let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        // SAFETY: each call takes descriptors this process holds; the child runs this case alone.
+        let saved = unsafe {
+            let saved = libc::dup(2);
+            assert!(saved > 2 && libc::dup2(full.as_raw_fd(), 2) == 2);
+            saved
+        };
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            draw(&mut lock, crate::storage::gate_fixture::own())
+        }));
+        // SAFETY: `saved` is open.
+        unsafe { assert_eq!((libc::dup2(saved, 2), libc::close(saved)), (2, 0)) };
+        let payload = drawn.err().expect("the draw over a damaged record panics");
+        assert!(
+            payload.is::<RecordsRefused>(),
+            "the payload is the records refusal, not {:?}",
+            payload.downcast_ref::<String>()
+        );
+        drop(lock);
+        remove(&state);
+    });
+}

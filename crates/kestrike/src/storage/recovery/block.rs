@@ -246,9 +246,11 @@ pub(crate) fn open(
     fields(block, role, index)
 }
 
-/// Returns the format ID of a root of another layout. The caller reads slot `index` at that layout's offset and block
-/// length: the sealed layout when `write` is `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
-/// passes.
+/// `verified` returns the format ID, writer generation and role sequence from the other layout's root header. The caller
+/// reads slot `index` at that layout's offset and block length: the sealed layout when `write` is
+/// `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix passes. `verified`
+/// checks the header, the crc and, under `Sealed`, each sector's write identity; the caller applies the payload rule of
+/// [`root::decode`](super::root::decode) to a block it admits.
 ///
 /// # Errors
 ///
@@ -261,19 +263,24 @@ pub(crate) fn verified(
     block: &[u8],
     write: BlockWrite,
     index: u64,
-) -> Result<FormatId, Undecodable> {
+) -> Result<(FormatId, u64, u64), Undecodable> {
     if excluded(block, block.len(), write) {
         return Err(Undecodable::Invalid);
     }
     judged(crc, block, write, index)
 }
 
+/// `judged` accepts any recorded unit and prefix and, on success, returns the same root fields as [`verified`].
+///
+/// # Errors
+///
+/// The error conditions of [`verified`] apply as if the recorded unit equaled `block.len()`.
 pub(crate) fn judged(
     crc: Crc32c,
     block: &[u8],
     write: BlockWrite,
     index: u64,
-) -> Result<FormatId, Undecodable> {
+) -> Result<(FormatId, u64, u64), Undecodable> {
     if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
         return Err(Undecodable::Invalid);
     }
@@ -297,7 +304,7 @@ pub(crate) fn judged(
     if !framed {
         return Err(Undecodable::Invalid);
     }
-    fields(block, Role::Root, index).map(|(format, _, _)| format)
+    fields(block, Role::Root, index)
 }
 
 /// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
