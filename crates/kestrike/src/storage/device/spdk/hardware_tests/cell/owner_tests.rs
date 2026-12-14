@@ -6917,6 +6917,102 @@ fn a_directory_that_takes_the_destination_at_the_sync_behind_a_rename_is_refused
     }
 }
 
+/// The mount reader substitutes `other-store` at `name` on call `swap` and restores both entries on call `swap + 1`. It returns `Ok(false)` on success and propagates rename errors.
+fn swapped_for_one_check<'a>(
+    dir: &'a std::path::Path,
+    name: &'static str,
+    swap: usize,
+    checks: &'a std::cell::Cell<usize>,
+) -> impl Fn(&std::fs::File) -> std::io::Result<bool> + 'a {
+    move |_| {
+        checks.set(checks.get() + 1);
+        let (at, aside, other) = (
+            dir.join(name),
+            dir.join("moved-store"),
+            dir.join("other-store"),
+        );
+        if checks.get() == swap {
+            std::fs::rename(&at, &aside)?;
+            std::fs::rename(&other, &at)?;
+        } else if checks.get() == swap + 1 {
+            std::fs::rename(&at, &other)?;
+            std::fs::rename(&aside, &at)?;
+        }
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_recovery_retires_a_kept_store_the_retirement_marker_names_though_a_substitute_holds_its_name_for_one_check()
+ {
+    let drawn = b"the store drawn since".to_vec();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    kept_at(dir, b"the condemned kept store");
+    store_at(&store, &drawn);
+    retiring(dir, &kept);
+    store_at(&dir.join("other-store"), b"another directory");
+    let substitute = held_at(dir, "other-store");
+    let checks = std::cell::Cell::new(0);
+    let mounted = swapped_for_one_check(dir, owner::KEPT, 2, &checks);
+    let recovered = owner::recover_store_with(dir, &mounted);
+    assert!(checks.get() >= 3, "premise: both swaps ran");
+    let ended = Stores {
+        live: Some(drawn),
+        staged: None,
+        kept: None,
+        marker: false,
+    };
+    assert_eq!(stores(dir), ended);
+    assert_eq!(recovered, Ok(()));
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+    assert_eq!(named(dir), ["other-store", crate::soak::STORE_DIR]);
+    assert_eq!(held_at(dir, "other-store"), substitute);
+}
+
+#[test]
+fn a_live_store_the_retirement_marker_names_reads_condemned_though_a_substitute_takes_its_name_behind_its_admission()
+ {
+    let live = crate::soak::STORE_DIR;
+    for recovery in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(live), dir.join(owner::KEPT));
+        if recovery {
+            kept_at(dir, b"the earlier kept store");
+        }
+        store_at(&store, b"the condemned store");
+        if recovery {
+            let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
+            state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+        }
+        retiring(dir, &store);
+        let (marked, keeping) = (held_at(dir, live), keep_marker(dir));
+        let earlier = held_at(dir, owner::KEPT);
+        store_at(&dir.join("other-store"), b"another directory");
+        let checks = std::cell::Cell::new(0);
+        let swap = if recovery { 2 } else { 1 };
+        let mounted = swapped_for_one_check(dir, live, swap, &checks);
+        let done = match recovery {
+            true => owner::recover_store_with(dir, &mounted),
+            false => owner::keep_store_with(dir, &mounted),
+        };
+        assert!(checks.get() >= swap, "premise: the swap ran: {recovery}");
+        let line = marked.map(|(_, line)| line);
+        let retiring = state::read(dir, RETIRING).unwrap();
+        assert_eq!(retiring, line, "the marker's line: {recovery}");
+        assert_eq!(keep_marker(dir), keeping, "{recovery}");
+        assert_eq!(held_at(dir, owner::KEPT), earlier, "{recovery}");
+        let named = "the retirement marker names the soak-store, which stays at its name until that removal ends";
+        let wanted = match recovery {
+            true => Ok(()),
+            false => Err(Cut::new(named)),
+        };
+        assert_eq!(done, wanted, "{recovery}");
+    }
+}
+
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
 #[test]
 fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one_owner_poll() {

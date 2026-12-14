@@ -2131,7 +2131,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
         return Ok(());
     };
     let ((staged, earlier, marker), _) = kept_admitted(dir, mounted, owner)?;
-    if condemned(dir)? {
+    if retirement(dir)?.as_deref() == Some(live.line.as_str()) {
         return Err(Cut::new(
             "the retirement marker names the soak-store, which stays at its name until that removal ends",
         ));
@@ -2385,9 +2385,15 @@ fn recover_store_by(
     let owner = owner(dir)?;
     let (staged, live, marker) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
     let (found, superseded) = kept_admitted(dir, mounted, owner)?;
+    // The kept and live identity checks share one retirement marker value read after both admissions.
+    let retiring = retirement(dir)?;
+    let named = |store: &Option<Store>| {
+        let line = store.as_ref().map(|store| store.line.as_str());
+        line.is_some() && line == retiring.as_deref()
+    };
     // The entry at `KEPT` is retired and never installed in two states: the keep marker's second line identifies it as the previous kept store, which the cut keep was retiring, or the retirement marker names it, which a retirement of the kept store published ahead of the rename it did not reach.
-    if superseded || retirement_names(dir, KEPT, mounted)? {
-        if condemned(dir)? {
+    if superseded || named(&found.1) {
+        if named(&live) {
             // The one retirement marker names the live store, whose removal the tenure's zeroing ends; the previous kept store and the keep marker stand until the recovery behind that removal.
             return Ok(());
         }
