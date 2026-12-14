@@ -3710,17 +3710,7 @@ fn a_run_directory_whose_record_is_no_merge_s_is_a_usage_refusal_that_removes_no
             }
             _ => text,
         };
-        let run = pair.run.path();
-        let staged = format!("{RECORD}.tmp");
-        state::publish(run, RECORD, text.as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"a unit's samples\n").unwrap();
-        std::fs::write(run.join(&staged), b"staged").unwrap();
-        let (exit, printed) = pair.merged(None);
-        assert_eq!((exit, printed), (2, Value::Null), "{name}");
-        let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
-        let stood =
-            [text.as_str(), "a unit's samples\n", "staged"].map(|text| Some(text.to_owned()));
-        assert_eq!(kept, stood, "{name}");
+        refused_keeping(&pair, &text, b"a unit's samples\n", name);
     }
     let pair = Pair::golden();
     let run = pair.run.path();
@@ -3733,10 +3723,14 @@ fn a_run_directory_whose_record_is_no_merge_s_is_a_usage_refusal_that_removes_no
 
 #[test]
 fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_removes_nothing() {
-    let merge_s: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&merge_s).len(), 17);
-    let form = merge_s["form"].as_u64().unwrap();
-    let changes: [(&str, Value); 17] = [
+    let golden = Pair::golden();
+    let (exit, merged) = golden.merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    drop(golden);
+    let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
+    assert_eq!(keys_of(&unitless).len(), 17);
+    let form = unitless["form"].as_u64().unwrap();
+    let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
         ("units", 5.into()),
         ("samples_sha256", "x".repeat(64).into()),
@@ -3755,29 +3749,70 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         ("run", "made-run-1".into()),
         ("seed", 0.into()),
     ];
-    for (key, value) in changes {
-        let mut changed = merge_s.clone();
-        changed[key] = value.clone();
-        assert_eq!(keys_of(&changed), keys_of(&merge_s), "{key} {value}");
-        let text = format!("{changed}\n");
-        let pair = Pair::golden();
-        let run = pair.run.path();
-        let staged = format!("{RECORD}.tmp");
-        state::publish(run, RECORD, text.as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
-        std::fs::write(run.join(&staged), b"staged").unwrap();
-        let (exit, printed) = pair.merged(None);
-        assert_eq!((exit, printed), (2, Value::Null), "{key} {value}");
-        let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
-        let stood =
-            [text.as_str(), "earlier samples\n", "staged"].map(|text| Some(text.to_owned()));
-        assert_eq!(kept, stood, "{key} {value}");
+    let mut changed = Vec::new();
+    for (key, value) in rows {
+        let mut record = unitless.clone();
+        record[key] = value.clone();
+        changed.push((format!("unitless {key} {value}"), record));
     }
-    let pair = Pair::golden();
-    let (exit, first) = pair.merged(None);
-    assert_eq!((exit, &first["refusal"]), (0, &Value::Null), "{first}");
-    let again = pair.merged(None);
-    assert_eq!(again, (0, first));
+    type Change = fn(&mut Value);
+    let nested: [(&str, Change); 11] = [
+        ("exit 0 beside a null digest", |record| {
+            record["samples_sha256"] = Value::Null;
+        }),
+        ("exit 1 beside a digest", |record| {
+            (record["exit"], record["refusal"]) = (1.into(), "refused".into());
+        }),
+        ("a unit of a number", |record| record["units"][0] = 5.into()),
+        ("a unit of another member", |record| {
+            record["units"][0]["other"] = 1.into();
+        }),
+        ("a unit's serial of a number", |record| {
+            record["units"][0]["serial"] = 5.into();
+        }),
+        ("a phase of a number", |record| {
+            record["phases"][0] = 5.into()
+        }),
+        ("phases out of order", |record| {
+            record["phases"].as_array_mut().unwrap().swap(0, 1);
+        }),
+        ("a phase of one unit fewer", |record| {
+            drop(record["phases"][0]["units"].as_array_mut().unwrap().pop());
+        }),
+        ("four phases", |record| {
+            drop(record["phases"].as_array_mut().unwrap().pop());
+        }),
+        ("no phases beside exit 0", |record| {
+            record["phases"] = json!([])
+        }),
+        ("a null kind beside units", |record| {
+            record["kind"] = Value::Null
+        }),
+    ];
+    for (name, change) in nested {
+        let mut record = merged.clone();
+        change(&mut record);
+        changed.push((name.to_owned(), record));
+    }
+    for (name, record) in changed {
+        assert_eq!(keys_of(&record), keys_of(&unitless), "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", &name);
+    }
+}
+
+fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
+    let run = pair.run.path();
+    let staged = format!("{RECORD}.tmp");
+    state::publish(run, RECORD, text.as_bytes()).unwrap();
+    state::publish(run, CELL_SAMPLES, samples).unwrap();
+    std::fs::write(run.join(&staged), b"staged").unwrap();
+    let (exit, printed) = pair.merged(None);
+    assert_eq!((exit, printed), (2, Value::Null), "{name}");
+    let kept = [RECORD, CELL_SAMPLES, staged.as_str()].map(|file| read(run, file));
+    let samples = String::from_utf8(samples.to_vec()).unwrap();
+    let stood = [text, samples.as_str(), "staged"].map(|text| Some(text.to_owned()));
+    assert_eq!(kept, stood, "{name}");
 }
 
 #[test]

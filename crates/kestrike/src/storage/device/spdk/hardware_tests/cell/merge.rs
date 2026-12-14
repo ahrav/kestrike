@@ -69,8 +69,11 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys are each null or of the
-type a unit's record holds, whose units and phases are arrays, bound_ppm a whole number and refusal null or text,
+merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys are each of the type a
+unit's record holds where units lists a unit and null where it lists none (shape may be null beside units), whose
+units are objects of the eight members the record lists for a unit, of their types, whose phases are none beside
+exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
+each unit, whose bound_ppm is 1 to 1000000 and refusal null or text,
 and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a refusal
 and a samples_sha256 of null; with any other cell-record the run's directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
@@ -661,6 +664,57 @@ struct Identity {
     dead_code,
     reason = "the members the merge reads no value of are decoded for their JSON type alone"
 )]
+struct MergedUnit {
+    state: String,
+    serial: String,
+    namespace: String,
+    cpus: Keyed<Owned>,
+    samples_sha256: String,
+    #[serde(deserialize_with = "stated")]
+    shape_sha256: Option<String>,
+    generator: Keyed<Generated>,
+    #[serde(deserialize_with = "stated")]
+    hugepages: Option<Keyed<Pages>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct Spanned {
+    begin_us: u64,
+    end_us: u64,
+    rows: u64,
+    hit_bytes: u64,
+    fill_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct MergedPhase {
+    phase: String,
+    begin_us: u64,
+    #[serde(deserialize_with = "stated")]
+    command_us: Option<u64>,
+    end_us: u64,
+    units: Vec<Keyed<Spanned>>,
+    rows: u64,
+    hit_bytes: u64,
+    fill_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
 struct Merged {
     form: u64,
     #[serde(deserialize_with = "stated")]
@@ -683,8 +737,8 @@ struct Merged {
     workload_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape: Option<Keyed<Shaped>>,
-    units: Vec<Value>,
-    phases: Vec<Value>,
+    units: Vec<Keyed<MergedUnit>>,
+    phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
     #[serde(deserialize_with = "stated")]
     samples_sha256: Option<String>,
@@ -714,7 +768,17 @@ impl Merged {
         ];
         let stated =
             compared.iter().all(|&stated| stated == listed) && (listed || self.shape.is_none());
-        self.exit == exit && digest && stated && (1..=1_000_000).contains(&self.bound_ppm)
+        let phased = match self.phases.len() {
+            0 => exit == 1,
+            _ => {
+                let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &&str)| {
+                    phase.phase == *word && phase.units.len() == self.units.len()
+                };
+                self.phases.len() == WORDS.len() && self.phases.iter().zip(&WORDS).all(each)
+            }
+        };
+        let bounded = (1..=1_000_000).contains(&self.bound_ppm);
+        self.exit == exit && digest && stated && phased && bounded
     }
 }
 
