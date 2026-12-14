@@ -1642,16 +1642,8 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         StagingStands,
         Link,
         Other,
-        OverLimit,
     }
-    let rows = [
-        Left::Vacant,
-        Left::StagingStands,
-        Left::Link,
-        Left::Other,
-        Left::OverLimit,
-    ];
-    let long = vec![b'x'; state::TEXT_LIMIT + 1];
+    let rows = [Left::Vacant, Left::StagingStands, Left::Link, Left::Other];
     for row in rows {
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
@@ -1676,9 +1668,6 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                 }
                 Left::Link => {}
                 Left::Other => state::PLACING.set(Some(Box::new(arrival(dir, OTHER, &planted)))),
-                Left::OverLimit => {
-                    state::PLACING.set(Some(Box::new(arrival(dir, &long, &planted))));
-                }
             }
             put(dir, name, bytes, form)
         };
@@ -1718,7 +1707,6 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                         let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
                         assert!(kind.is_symlink(), "{label}");
                     }
-                    Left::OverLimit => assert_eq!(std::fs::read(&path).unwrap(), long, "{label}"),
                     _ => assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{label}"),
                 }
                 assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
@@ -1861,6 +1849,105 @@ fn an_open_record_rewritten_in_place_behind_its_link_reads_unresolved_and_its_by
     }
 }
 
+const TAIL: &[u8] = b"another writer's tail\n";
+
+/// `grown_in_place` appends `TAIL` to the file at `path`, which keeps its inode, and returns the bytes ahead of
+/// the append, or `None` where the open for the append fails.
+fn grown_in_place(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = std::fs::OpenOptions::new()
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path);
+    let mut file = opened.ok()?;
+    let line = std::fs::read(path).unwrap();
+    file.write_all(TAIL).unwrap();
+    Some(line)
+}
+
+/// `run_past_the_read_limit` returns the run name that makes a fresh setup's tenure write an open record of
+/// `state::TEXT_LIMIT + 1` bytes: the accepted line, or the refused line where `refused` is set.
+fn run_past_the_read_limit(refused: bool) -> String {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    if refused {
+        rig.driver_refused = Some(Refused::new("driver-start"));
+    }
+    tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    let written = std::fs::read(setup.state.join("cell-open.1"))
+        .unwrap()
+        .len();
+    let pad = (state::TEXT_LIMIT + 1).checked_sub(written);
+    let pad = pad.expect("the premise: an open record within the read limit");
+    format!("{}{}", rig.run, "x".repeat(pad))
+}
+
+#[test]
+fn an_open_record_one_byte_past_the_read_limit_grown_in_place_behind_its_link_reads_unresolved() {
+    for accepted in [true, false] {
+        let long = run_past_the_read_limit(!accepted);
+        let setup = owner_setup();
+        let path = setup.state.join("cell-open.1");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        rig.run = long;
+        if !accepted {
+            rig.driver_refused = Some(Refused::new("driver-start"));
+        }
+        let grown = Arc::new(std::sync::Mutex::new(None));
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let written = put(dir, name, bytes, form);
+            if name.starts_with("cell-open.") && written.is_ok() {
+                let line = grown_in_place(&path).map(|line| (line, identity(&path)));
+                *grown.lock().unwrap() = line;
+            }
+            if name.starts_with("cell-gated.") && !accepted {
+                let (at, seen) = (path.clone(), Arc::clone(&grown));
+                let observe = move |step| {
+                    if step != RecordStep::DirectorySync || seen.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let line = grown_in_place(&at).map(|line| (line, identity(&at)));
+                    *seen.lock().unwrap() = line;
+                };
+                script(Vec::new(), Box::new(observe));
+            }
+            written
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        unscripted();
+        let label = format!("accepted {accepted}: {tenured:?}");
+        let (line, planted) =
+            (grown.lock().unwrap().take()).expect("the premise: the line was grown in place");
+        assert_eq!(
+            line.len(),
+            state::TEXT_LIMIT + 1,
+            "{label}: the premise, a line one byte past the read limit"
+        );
+        assert_eq!(
+            identity(&path),
+            planted,
+            "{label}: the linked entry by its inode"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [line.as_slice(), TAIL].concat(),
+            "{label}: the grown bytes stay"
+        );
+        assert_eq!(tenured.open == Opened::Refused, !accepted, "{label}");
+        assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
+        let stays = "cell-open.1 holds another writer's entry, which stays";
+        let ended = tenured.ended.as_deref().unwrap_or_default();
+        assert!(ended.contains(stays), "{label}");
+    }
+}
+
 #[test]
 fn a_refused_open_behind_an_unreadable_entry_at_the_open_record_s_name_leaves_that_entry() {
     let setup = owner_setup();
@@ -1973,6 +2060,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         InsideTheSpareInstall,
         AtTheStop,
         InsideTheRefusalInstall,
+        OverLimitBehindAPlainFirstError,
     }
     let rows = [
         Arrives::ReplacedAtTheFirstPublish,
@@ -1981,14 +2069,19 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         Arrives::InsideTheSpareInstall,
         Arrives::AtTheStop,
         Arrives::InsideTheRefusalInstall,
+        Arrives::OverLimitBehindAPlainFirstError,
     ];
     for row in rows {
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
         let planted = Planted::default();
         let spare = std::sync::Mutex::new(None);
+        let first = std::sync::Mutex::new(Vec::new());
         let arena = shape().arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape().bytes);
+        if row == Arrives::OverLimitBehindAPlainFirstError {
+            rig.run = run_past_the_read_limit(false);
+        }
         let stopping = matches!(row, Arrives::AtTheStop | Arrives::InsideTheRefusalInstall);
         let mut at_stop = stopping.then(|| arrival(&setup.state, OTHER, &planted));
         let stood = Arc::new(std::sync::Mutex::new(None));
@@ -2016,6 +2109,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             }
             let own = spare_of(bytes);
             *spare.lock().unwrap() = Some(own.clone());
+            *first.lock().unwrap() = bytes.to_vec();
             match row {
                 Arrives::ReplacedAtTheFirstPublish => {
                     arrival(dir, OTHER, &planted)();
@@ -2036,6 +2130,10 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                 Arrives::AtTheStop | Arrives::InsideTheRefusalInstall => {
                     Err(io::Error::other("ahead of the rename"))
                 }
+                Arrives::OverLimitBehindAPlainFirstError => {
+                    arrival(dir, &[bytes, TAIL].concat(), &planted)();
+                    Err(io::Error::other("behind the rename"))
+                }
             }
         };
         let run = Run {
@@ -2054,8 +2152,18 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let spare =
             (spare.lock().unwrap().clone()).expect("the premise: the accepted line's publish");
         let path = setup.state.join("cell-open.1");
+        let first = first.lock().unwrap().clone();
+        let grown = [first.as_slice(), TAIL].concat();
         let expected = match row {
             Arrives::SpareBytesAtTheFirstPublish => spare.as_slice(),
+            Arrives::OverLimitBehindAPlainFirstError => {
+                assert_eq!(
+                    first.len(),
+                    state::TEXT_LIMIT + 1,
+                    "{label}: the premise, an accepted line one byte past the read limit"
+                );
+                grown.as_slice()
+            }
             _ => OTHER,
         };
         assert_eq!(std::fs::read(&path).unwrap(), expected, "{label}");

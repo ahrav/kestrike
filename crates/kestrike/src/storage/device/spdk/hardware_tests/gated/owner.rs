@@ -530,7 +530,9 @@ impl Scope<'_> {
     fn stands(&self, line: &str) -> (Recorded, Option<String>) {
         let name = self.name();
         match state::read_bounded(self.dir, &name, state::TEXT_LIMIT) {
-            Ok(Some(bytes)) if bytes == line.as_bytes() => (Recorded::Written, None),
+            Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT && bytes == line.as_bytes() => {
+                (Recorded::Written, None)
+            }
             Ok(Some(_)) => {
                 let stays = format!("{name} holds another writer's entry, which stays");
                 (Recorded::Unresolved, Some(stays))

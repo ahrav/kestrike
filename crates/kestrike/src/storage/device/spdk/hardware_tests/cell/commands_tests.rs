@@ -1661,6 +1661,8 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let spare = open_record(&base, 1, &super::commands::refusal("publication"));
         let mut long = line.clone().into_bytes();
         long.resize(state::TEXT_LIMIT + 1, b' ');
+        let long = String::from_utf8(long).unwrap();
+        let grown = [long.as_bytes(), b"another writer's tail\n"].concat();
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let arrival = |at: std::path::PathBuf| {
             let (seen, side) = (std::rc::Rc::clone(&planted), dir.join("side"));
@@ -1694,7 +1696,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                 }
                 Row::OverLimitBehindPlainError => {
                     let side = dir.join("side");
-                    super::owner_tests::put(&side, &long).unwrap();
+                    super::owner_tests::put(&side, &grown).unwrap();
                     std::fs::rename(&side, dir.join(name)).unwrap();
                     planted.set(Some(identity(&dir.join(name))));
                     Err(std::io::Error::other("behind the rename"))
@@ -1725,7 +1727,11 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             }
         };
         let mut notes = Vec::new();
-        let lines = (line.as_str(), spare.as_str());
+        let offered = match row {
+            Row::OverLimitBehindPlainError => long.as_str(),
+            _ => line.as_str(),
+        };
+        let lines = (offered, spare.as_str());
         let published = super::commands::published(dir, &name, lines, &mut publish, &mut notes);
         let unrun = state::PLACING.take().is_some();
         let error = published.expect_err("the first publish fails in every row");
@@ -1772,7 +1778,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             Row::OverLimitBehindPlainError => {
                 let path = dir.join(&name);
                 let planted = planted.get().expect("the premise: the entry was planted");
-                assert_eq!(std::fs::read(&path).unwrap(), long, "{row:?}: its bytes");
+                assert_eq!(std::fs::read(&path).unwrap(), grown, "{row:?}: its bytes");
                 assert_eq!(identity(&path), planted, "{row:?}: the entry by its inode");
                 assert_eq!(notes, note(unconfirmed), "{row:?}");
             }
