@@ -687,6 +687,37 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
         assert_eq!(bound.record(), None, "{probed} {step:?}");
         assert_eq!(bound.overrides().0, RESTORED, "{probed} {step:?}");
     }
+
+    for step in [Binding::RemoveThenBind, Binding::Refuse, Binding::Bind] {
+        let bound = Bound::on("nvme");
+        let (stale, _) = super::binding::held(&locked(&bound.state), bound.mappings.pair())
+            .unwrap()
+            .unwrap();
+        let (record, overrides) = (bound.record(), bound.overrides());
+        assert!(record.is_some(), "{step:?}");
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let binder = Told(bound.binder(), Ok(None), steps.clone(), Seams::default());
+        let device = Device {
+            serial: SERIAL.to_owned(),
+            namespace: "nvme1n1".to_owned(),
+            size: 0,
+            step,
+            bound: Some(stale),
+            resolved: None,
+            boot: BOOT.to_owned(),
+        };
+        let limit_us = clock_us().unwrap() + 200_000;
+        let released = unwound(&device, Standing::Unrestored, &binder, limit_us);
+        let why = "a stale record under a step other than reuse is no record of this bind";
+        assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}: {step:?}");
+        assert_eq!(
+            released_steps(&steps),
+            Vec::<&str>::new(),
+            "{why}: {step:?}"
+        );
+        assert_eq!(bound.record(), record, "{why}: {step:?}");
+        assert_eq!(bound.overrides(), overrides, "{why}: {step:?}");
+    }
 }
 
 #[test]
