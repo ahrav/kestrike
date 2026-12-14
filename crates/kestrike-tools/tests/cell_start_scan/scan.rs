@@ -327,6 +327,31 @@ fn gated(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(gate)
 }
 
+macro_rules! attributes {
+    ($node:expr, $kind:ident: $($variant:ident)*) => {
+        match $node {
+            $($kind::$variant(node) => &node.attrs,)*
+            _ => &[],
+        }
+    };
+}
+
+/// `outer` returns a statement's outer attributes, and an empty slice for `Expr::Verbatim` and
+/// `Item::Verbatim`.
+fn outer(stmt: &Stmt) -> &[syn::Attribute] {
+    use syn::Item;
+    match stmt {
+        Stmt::Local(local) => &local.attrs,
+        Stmt::Macro(mac) => &mac.attrs,
+        Stmt::Item(item) => attributes!(item, Item: Const Enum ExternCrate Fn ForeignMod Impl
+            Macro Mod Static Struct Trait TraitAlias Type Union Use),
+        Stmt::Expr(expr, _) => attributes!(expr, Expr: Array Assign Async Await Binary Block
+            Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop
+            Macro Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try
+            TryBlock Tuple Unary Unsafe While Yield),
+    }
+}
+
 impl<'ast> Visit<'ast> for Bindings {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
         self.0.0.push(pat.ident.clone());
@@ -661,17 +686,22 @@ impl<'ast> Visit<'ast> for Scan {
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
-            let tail = block.stmts.last().filter(|tail| match tail {
-                Stmt::Expr(_, semi) => semi.is_none(),
-                Stmt::Macro(tail) => tail.semi_token.is_none(),
-                Stmt::Local(_) | Stmt::Item(_) => false,
-            });
-            if let Some(tail) = tail {
-                let mut named = Names::default();
-                named.visit_stmt(tail);
-                let yielded = |guard: &(String, bool, bool)| guard.2 && named.holds(&guard.0);
-                body.3 |= body.1[base..].iter().any(yielded);
+            let mut named = Names::default();
+            for tail in block.stmts.iter().rev() {
+                let open = match tail {
+                    Stmt::Expr(_, semi) => semi.is_none(),
+                    Stmt::Macro(tail) => tail.semi_token.is_none(),
+                    Stmt::Local(_) | Stmt::Item(_) => false,
+                };
+                if open {
+                    named.visit_stmt(tail);
+                }
+                if !gated(outer(tail)) {
+                    break;
+                }
             }
+            let yielded = |guard: &(String, bool, bool)| guard.2 && named.holds(&guard.0);
+            body.3 |= body.1[base..].iter().any(yielded);
             body.1.truncate(base);
         }
         self.blocks -= 1;

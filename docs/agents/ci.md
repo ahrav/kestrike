@@ -2798,7 +2798,9 @@ fails on a `use` item, parsed or not, or a macro's tokens that import `run`
 from `exact_child` by its path, rename that module (`exact_child as ec`,
 `exact_child::self as ec`) or import its every name (`exact_child::*`,
 `exact_child::self::*`). Where the tail of a block
-(its last expression, or a macro, with no semicolon) names one of the block's
+(its last expression, or a macro, with no semicolon, or such a statement that
+statements under a `cfg` or `cfg_attr` attribute alone follow, since a false
+`cfg` removes them) names one of the block's
 own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
 to its end, and a later drop of the binding that takes the block's value
