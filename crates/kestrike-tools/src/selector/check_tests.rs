@@ -2113,6 +2113,7 @@ fn a_net_root_s_unit_test_that_hands_its_tests_elsewhere_or_stands_behind_a_test
 #[test]
 fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
     let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let lex = crate::rust_tokens::Reason::Lex.to_string();
     let rows = [
         (
             "client.rs",
@@ -2120,8 +2121,13 @@ fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
             format!("// A line.\r{KEEPER}"),
             crate::text::LONE_RETURN,
         ),
-        ("client.rs", KEEPER.to_owned(), format!("/*\n{KEEPER}"), ""),
-        ("mod.rs", root.clone(), format!("/*\n{root}"), ""),
+        (
+            "client.rs",
+            KEEPER.to_owned(),
+            format!("/*\n{KEEPER}"),
+            lex.as_str(),
+        ),
+        ("mod.rs", root.clone(), format!("/*\n{root}"), lex.as_str()),
     ];
     let mut found = Vec::new();
     for (file, from, to, ends) in rows {
