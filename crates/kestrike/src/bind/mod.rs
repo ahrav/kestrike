@@ -333,4 +333,5 @@ pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};
