@@ -1918,6 +1918,14 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         "a deadline of now, under the largest enclosing limit"
     );
     assert!(!started.exists(), "no child starts past the lesser limit");
+    let mut readings = [0, 0, 0, 0].into_iter();
+    let mut fixed = || Some(readings.next().unwrap_or(1_000_000));
+    let sleeping = ["-c".to_owned(), "sleep 5".to_owned()];
+    assert_eq!(
+        units.ran_by("sh", &sleeping, (false, 1_000_000), &mut fixed),
+        Err("sh: unfinished at the limit".to_owned()),
+        "a child on fixed readings is ended at the first reading of the enclosing limit it is handed"
+    );
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
     let words = ["-c".to_owned(), script];
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.

@@ -722,23 +722,38 @@ impl Systemd {
         &self,
         program: &str,
         words: &[String],
-        (listing, enclosing_us): (bool, u64),
+        stated: (bool, u64),
     ) -> Result<(ExitStatus, String), String> {
-        let limit_us = self.deadline()?.min(enclosing_us);
-        if !inside(clock_us(), limit_us) {
+        self.ran_by(program, words, stated, &mut clock_us)
+    }
+
+    /// The first `clock` reading starts the `self.limit_s` window.
+    pub(crate) fn ran_by(
+        &self,
+        program: &str,
+        words: &[String],
+        (listing, enclosing_us): (bool, u64),
+        clock: &mut dyn FnMut() -> Option<u64>,
+    ) -> Result<(ExitStatus, String), String> {
+        let limit_us = self.deadline_at(clock())?.min(enclosing_us);
+        if !inside(clock(), limit_us) {
             return Err(format!("{program}: the limit passed ahead of its start"));
         }
         let mut command = system_tool(program)?;
         command.args(words);
-        ran(program, command, listing, (&mut clock_us, limit_us)).map_err(String::from)
+        ran(program, command, listing, (clock, limit_us)).map_err(String::from)
+    }
+
+    fn deadline_at(&self, now: Option<u64>) -> Result<u64, String> {
+        (now.zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
     }
 }
 
 impl Runner for Systemd {
     fn deadline(&self) -> Result<u64, String> {
-        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
-            .and_then(|(now, window)| now.checked_add(window))
-            .ok_or_else(|| "the clock".to_owned())
+        self.deadline_at(clock_us())
     }
 
     fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
