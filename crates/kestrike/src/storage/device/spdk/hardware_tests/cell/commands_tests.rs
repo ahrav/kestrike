@@ -5330,7 +5330,7 @@ pub(crate) fn full_device() -> std::fs::File {
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
 /// Runs `child` through `units::ran` with `CHILD_LIMIT_S` seconds of `base` that count from the child's start.
-fn ran_as_a_child(
+pub(super) fn ran_as_a_child(
     name: &str,
     child: std::process::Command,
     listing: bool,

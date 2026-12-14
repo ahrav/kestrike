@@ -315,9 +315,8 @@ fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_s
                 command.env_remove(name);
             }
         }
-        let mut clock = super::units_tests::child_clock();
-        let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
-        let ran = super::units::ran(&case, command, true, (&mut clock, limit));
+        let ran =
+            super::commands_tests::ran_as_a_child(&case, command, true, super::measure::clock_us);
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         assert_eq!(status.code(), Some(2), "{entry}:\n{printed}\n{said}");
@@ -365,9 +364,7 @@ fn a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD");
     harness.stderr(super::commands_tests::full_device());
-    let mut clock = super::units_tests::child_clock();
-    let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
-    let ran = super::units::ran(case, harness, true, (&mut clock, limit));
+    let ran = super::commands_tests::ran_as_a_child(case, harness, true, super::measure::clock_us);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(passed, "{status:?}\n{printed}");
@@ -795,7 +792,7 @@ fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
 
 #[test]
 fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
-    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
+    use super::commands_tests::{DIGEST_LAUNCH, ENDED, lines_of, ran_as_a_child};
 
     assert_eq!(children_awaited(), Ok(()));
     let scratch = Scratch::new();
@@ -814,9 +811,8 @@ fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
                 .args(["--exact", id, "--test-threads=1"])
                 .env(DIGEST_LAUNCH, marker)
                 .stderr(Stdio::null());
-            let mut clock = super::units_tests::child_clock();
-            let limit = CHILD_LIMIT_S * 1_000_000;
-            let (status, out) = super::units::ran(id, child, true, (&mut clock, limit)).unwrap();
+            let ran = ran_as_a_child(id, child, true, super::measure::clock_us);
+            let (status, out) = ran.unwrap();
             assert!(!status.success(), "{id} accepted {marker:?}:\n{out}");
             assert!(out.contains(&format!("{DIGEST_LAUNCH}: {reason}")), "{out}");
             assert!(lines_of(&out, ENDED).is_empty(), "{out}");
@@ -915,8 +911,8 @@ fn unfinished_behind_its_first_line(said: &Path, base: impl FnMut() -> Option<u6
     let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
     assert_eq!(ran, Err(unfinished), "{text}");
     let (_, child, running) = alive.unwrap_or_else(|| panic!("no first line: {text}"));
-    let ran_as_a_child = matches!(running, Ok(Some(state)) if state != 'Z');
-    assert!(ran_as_a_child, "{child}: {running:?}");
+    let was_running = matches!(running, Ok(Some(state)) if state != 'Z');
+    assert!(was_running, "{child}: {running:?}");
     assert_eq!(text, format!("{STAYS}{child}\n"));
     assert_eq!(own_child(child), Ok(None), "{child}");
 }
