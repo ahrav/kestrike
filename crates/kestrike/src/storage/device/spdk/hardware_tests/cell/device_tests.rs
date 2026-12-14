@@ -2774,7 +2774,7 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-/// A store whose removal ended behind its marker gives no session, and no draw or recovery writes its directory. A draw behind a zeroing finishes the removal and gives the first sessions of a fresh store, whether that store reads its own identity or repeats the removed store's. Where that draw's removal is cut behind the store's rename, the marked store stands at the staging name beside the store the next draw makes, and the two differ in identity.
+/// If retirement stops after marker publication, the marked store refuses sessions; draws and recovery preserve the state directory. A draw after zeroing completes retirement and returns the replacement store's first sessions even if the replacement repeats the marked identity. If the directory sync fails after the retry republishes `RETIRING`, the marked store retains its live name, and the new marker inode contains the same identity line. The next draw completes retirement.
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
@@ -2822,16 +2822,29 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
 
         let mut sessions = Sessions::new(&mut lock);
         if fails {
+            let inode = || std::fs::symlink_metadata(dir.join(RETIRING)).unwrap().ino();
+            let published = inode();
             let script = vec![(sync, Scripted::Errno(libc::EIO))];
-            let (again, _) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
+            let (again, reached) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
             assert_eq!(again, Err(Cut::new("soak-store InputOutputError")));
-            assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING]);
-            assert_eq!(identity_of(&dir.join("soak-store.removed")), marked);
+            let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+            assert_eq!(
+                steps,
+                RETIREMENT[..=SYNC_BEHIND_MARKER],
+                "the retry republishes the marker ahead of the store's rename"
+            );
+            assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+            assert_eq!(
+                identity_of(&live),
+                marked,
+                "the store stands at its live name"
+            );
             assert_eq!(
                 marker().as_deref(),
                 Some(marked.as_str()),
                 "the marker stands behind the retry that failed"
             );
+            assert_ne!(inode(), published, "the retry republished the marker");
         }
         let repeating = repeats.then(|| Repeating::of(&marked));
         assert_eq!(sessions.draw(1), Ok(()), "{fails} {repeats}");
@@ -2839,18 +2852,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         drop(repeating);
         let fresh = "a fresh store's sessions";
         assert_eq!(taken, &earlier[..2], "{fresh}: {fails} {repeats}");
-        if fails {
-            assert_ne!(
-                identity_of(&live),
-                marked,
-                "the marked store stands at the staging name"
-            );
-        }
-        let left: &[&str] = match fails {
-            true => &["soak-store", "soak-store.removed", RETIRING],
-            false => &["soak-store"],
-        };
-        assert_eq!(leftovers(dir), left, "{fails}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{fails}");
         drop(sessions);
         assert_eq!(
             numbers(&taken_authorities(&mut lock, 1)),

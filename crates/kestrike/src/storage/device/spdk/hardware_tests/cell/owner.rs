@@ -2249,9 +2249,8 @@ fn names(
     Ok(Some(line == marker))
 }
 
-/// `retire_marked` resumes removal only when the `RETIRING` marker identifies the admitted live store.
+/// [`set_aside`] publishes `RETIRING` before moving the store. A cut between publication and the move leaves the marker in place and the store at its live name.
 fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(marker) = retirement(dir)? else {
         return Ok(());
     };
@@ -2262,10 +2261,7 @@ fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut
     if line != marker {
         return Ok(());
     }
-    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
-    state::aside(&dir.join(crate::soak::STORE_DIR), &removed)
-        .and_then(|()| state::sync_directory(dir))
-        .map_err(failed)?;
+    set_aside(dir, crate::soak::STORE_DIR, &marker)?;
     emptied(dir, &root, names)
 }
 
