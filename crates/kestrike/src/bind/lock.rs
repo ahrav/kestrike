@@ -198,8 +198,9 @@ impl OwnerLock {
 
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
     /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
-    /// same text while the directory and its ancestors keep their names, so the text comparisons in
-    /// `held_dir_with`, `release_under` and `released_within` of the test build's measurement cell hold.
+    /// same text while the directory and its ancestors keep their names and each link of the path keeps its
+    /// target, so the text comparisons in `held_dir_with`, `release_under` and `released_within` of the test
+    /// build's measurement cell hold.
     /// After a rename, the saved path can resolve to a different entry or fail to resolve; the lock's own
     /// lookups go through [`directory`](Self::directory).
     pub(crate) fn state_dir(&self) -> &Path {
