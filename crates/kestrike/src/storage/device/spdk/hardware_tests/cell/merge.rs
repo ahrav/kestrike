@@ -76,10 +76,12 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
-samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64 and cpus of an owner and a recovery
-count the rules below admit, whose phases are none beside exit 1, or, where units lists a unit, the five phases
-in order, each an object of the members the record states for a phase with one entry for
-each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
+count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
+that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
+free count that the rules below admit beside no shape, whose phases are none beside exit 1, or, where units
+lists a unit, the five phases in order, each an object of the members the record states for a phase with one
+entry for each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
@@ -762,7 +764,7 @@ impl Merged {
         };
         let listed = !self.units.is_empty();
         let stated = self.refusal.as_deref() != Some("");
-        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied();
+        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm);
         let units = self.units.len() <= UNITS_MAX && self.units.iter().all(copied);
         let phased = match self.phases.len() {
             0 => exit == 1,
@@ -842,10 +844,53 @@ impl Merged {
 }
 
 impl MergedUnit {
-    fn copied(&self) -> bool {
-        let Keyed(cpus) = &self.cpus;
+    fn copied(&self, bound_ppm: u64) -> bool {
+        let (Keyed(cpus), Keyed(generator)) = (&self.cpus, &self.generator);
         let shaped = (self.shape_sha256.as_deref()).is_none_or(|digest| hex(digest, 64));
-        hex(&self.samples_sha256, 64) && shaped && cpus.admitted()
+        let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
+        let device = device_named(&self.serial, &self.namespace);
+        let generated = generator.admitted(bound_ppm).is_ok();
+        hex(&self.samples_sha256, 64) && shaped && cpus.admitted() && device && generated && pages
+    }
+}
+
+fn device_named(serial: &str, namespace: &str) -> bool {
+    serial_admitted(serial) && node_name(namespace)
+}
+
+impl Generated {
+    fn admitted(&self, bound_ppm: u64) -> Result<(), String> {
+        let (hit_bytes, compared_bytes) = (self.hit_bytes, self.compared_bytes);
+        if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
+            return Err(format!(
+                "{RECORD} holds a generator of hit_bytes or compared_bytes the measure command never states"
+            ));
+        }
+        let share = self.share_ppm;
+        let stated = self.pattern_bytes == PATTERN_BYTES as u64
+            && self.pattern_us > 0
+            && compared_bytes >= hit_bytes
+            && share_ppm(compared_bytes, self.pattern_us, self.span_us) == Some(share);
+        if !stated {
+            return Err(format!(
+                "{RECORD} holds a generator whose share_ppm its members do not state"
+            ));
+        }
+        if share >= bound_ppm {
+            return Err(format!(
+                "the generator's share of {share} ppm is at or above the bound of {bound_ppm}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Pages {
+    fn admitted(&self) -> bool {
+        1 <= self.arena
+            && self.arena <= ARENA_PAGES_MAX
+            && self.arena <= self.share
+            && self.share <= self.free
     }
 }
 
@@ -1027,35 +1072,10 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
-    let (hit_bytes, compared_bytes) = (generator.hit_bytes, generator.compared_bytes);
-    if hit_bytes == u64::MAX || (hit_bytes == 0) != (compared_bytes == 0) {
-        return Err(format!(
-            "{RECORD} holds a generator of hit_bytes or compared_bytes the measure command never states"
-        ));
-    }
-    let share = generator.share_ppm;
-    let stated = generator.pattern_bytes == PATTERN_BYTES as u64
-        && generator.pattern_us > 0
-        && compared_bytes >= hit_bytes
-        && share_ppm(compared_bytes, generator.pattern_us, generator.span_us) == Some(share);
-    if !stated {
-        return Err(format!(
-            "{RECORD} holds a generator whose share_ppm its members do not state"
-        ));
-    }
-    if share >= bound_ppm {
-        return Err(format!(
-            "the generator's share of {share} ppm is at or above the bound of {bound_ppm}"
-        ));
-    }
+    generator.admitted(bound_ppm)?;
     let hugepages = match &read.hugepages {
         None => None,
-        Some(Keyed(pages))
-            if 1 <= pages.arena
-                && pages.arena <= ARENA_PAGES_MAX
-                && pages.arena <= pages.share
-                && pages.share <= pages.free =>
-        {
+        Some(Keyed(pages)) if pages.admitted() => {
             if let Some(arena) = arena.filter(|&arena| arena != pages.arena) {
                 return Err(format!(
                     "{RECORD} holds hugepages of an arena of {} pages, and its shape's pools take {arena}",
@@ -1077,7 +1097,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         ));
     }
     let Keyed(cpus) = read.cpus;
-    let device = serial_admitted(&identity.serial) && node_name(&identity.namespace);
+    let device = device_named(&identity.serial, &identity.namespace);
     if !(device && cpus.admitted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
@@ -1095,7 +1115,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         bytes: identity.bytes,
         hugepages,
         span_us: generator.span_us,
-        hit_bytes,
+        hit_bytes: generator.hit_bytes,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {

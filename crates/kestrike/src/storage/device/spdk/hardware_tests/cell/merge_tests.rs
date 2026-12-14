@@ -4130,6 +4130,116 @@ fn unit_listing(record: &Value, count: usize) -> Value {
     listing
 }
 
+type Rows = Vec<(String, Value)>;
+
+fn copied_members(merged: &Value) -> (Rows, Rows) {
+    let generator = &merged["units"][0]["generator"];
+    let figure = |key: &str| generator[key].as_u64().unwrap();
+    let bound_ppm = merged["bound_ppm"].as_u64().unwrap();
+    assert_eq!(bound_ppm, BOUND_PPM, "{merged}");
+    let (hit_bytes, pattern_us, span_us) =
+        (figure("hit_bytes"), figure("pattern_us"), figure("span_us"));
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut changed = generator.clone();
+        change(&mut changed);
+        changed
+    };
+    let under = hit_bytes - 1;
+    let compared = json!({
+        "compared_bytes": under,
+        "share_ppm": share_ppm(under, pattern_us, span_us).unwrap(),
+    });
+    let pages =
+        |share: u64, arena: u64, free: u64| json!({"share": share, "arena": arena, "free": free});
+    let refused: [(&str, usize, &str, Value); 11] = [
+        ("unit 1's serial of nothing", 0, "serial", "".into()),
+        ("unit 2's serial of a /b", 1, "serial", "a /b".into()),
+        ("unit 1's namespace of nothing", 0, "namespace", "".into()),
+        ("unit 2's namespace of a/b", 1, "namespace", "a/b".into()),
+        (
+            "unit 2's generator share at the record's bound_ppm",
+            1,
+            "generator",
+            share(bound_ppm),
+        ),
+        (
+            "unit 1's generator share one above its quotient",
+            0,
+            "generator",
+            changed(&|generator| generator["share_ppm"] = (figure("share_ppm") + 1).into()),
+        ),
+        (
+            "unit 2's generator of pattern_bytes 0",
+            1,
+            "generator",
+            changed(&|generator| generator["pattern_bytes"] = 0.into()),
+        ),
+        (
+            "unit 1's generator of pattern_us 0",
+            0,
+            "generator",
+            changed(&|generator| generator["pattern_us"] = 0.into()),
+        ),
+        (
+            "unit 2's generator of compared_bytes under its hit_bytes",
+            1,
+            "generator",
+            changed(&|generator| {
+                for key in ["compared_bytes", "share_ppm"] {
+                    generator[key] = compared[key].clone();
+                }
+            }),
+        ),
+        (
+            "unit 1's hugepages of an arena of 0",
+            0,
+            "hugepages",
+            pages(4, 0, 8),
+        ),
+        (
+            "unit 2's hugepages of an arena above the share",
+            1,
+            "hugepages",
+            pages(4, 5, 8),
+        ),
+    ];
+    let admitted: [(&str, usize, &str, Value); 4] = [
+        (
+            "unit 2's serial of 20 characters",
+            1,
+            "serial",
+            "s".repeat(20).into(),
+        ),
+        (
+            "unit 2's namespace of one letter",
+            1,
+            "namespace",
+            "n".into(),
+        ),
+        (
+            "unit 2's generator share one below the record's bound_ppm",
+            1,
+            "generator",
+            share(bound_ppm - 1),
+        ),
+        (
+            "unit 1's hugepages of an arena at its share and its free count",
+            0,
+            "hugepages",
+            pages(4, 4, 4),
+        ),
+    ];
+    let rows = |rows: &[(&str, usize, &str, Value)]| {
+        let each = rows.iter().map(|(name, at, key, value)| {
+            let mut record = merged.clone();
+            record["units"][*at][*key] = value.clone();
+            ((*name).to_owned(), record)
+        });
+        each.collect::<Rows>()
+    };
+    (rows(&refused), rows(&admitted))
+}
+
 #[test]
 fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let merged = golden_merged();
@@ -4235,6 +4345,8 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         record["units"][at][key] = value;
         changed.push((name.to_owned(), record));
     }
+    let (members, admitted) = copied_members(&merged);
+    changed.extend(members);
     changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
     let pair = Pair::golden();
     for (name, record) in changed {
@@ -4257,6 +4369,7 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let cpus = json!({"owner": bound - 1, "recovery": most - 1});
     record["units"][0]["cpus"] = cpus;
     edges.push(("unit 1's cpus at each bound".to_owned(), record));
+    edges.extend(admitted);
     for (name, record) in edges {
         assert_ne!(record, merged, "{name}");
         cleared_over(&record, &name);
