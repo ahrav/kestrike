@@ -262,7 +262,15 @@ fn judge(
     open: &Opening,
     event: (Event, Arm),
 ) -> Judged {
-    let (event, arm) = event;
+    judge_behind(dir, call, open, (false, event))
+}
+
+fn judge_behind(
+    dir: &std::path::Path,
+    call: &mut dyn Call,
+    open: &Opening,
+    (clean, (event, arm)): (bool, (Event, Arm)),
+) -> Judged {
     let acts = acts();
     let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
@@ -271,7 +279,7 @@ fn judge(
     let scene = Scene {
         pattern: &acts,
         open,
-        clean: false,
+        clean,
         event,
         peer: None,
         start_us: None,
@@ -409,6 +417,52 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
         control["ok"].as_bool().unwrap(),
         "the control arm: {control}"
     );
+}
+
+#[test]
+fn the_serving_turn_answers_the_socket_only_once_its_intake_opens() {
+    const CLOSED_TURNS: u32 = 64;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    let first = asked(&acts, acts.steps().next().unwrap());
+    let requested = AtomicBool::new(false);
+    let (turns, open) = (std::sync::atomic::AtomicU32::new(0), AtomicBool::new(false));
+    let intake = || {
+        let opens = turns.fetch_add(1, Ordering::AcqRel) >= CLOSED_TURNS;
+        if opens {
+            open.store(true, Ordering::Release);
+        }
+        opens
+    };
+    let dir = setup.state.clone();
+    let (tenured, answered) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let mut remote = remote(&dir)?;
+            let reply = remote.call(first)?;
+            Ok::<_, String>((open.load(Ordering::Acquire), reply.replied))
+        });
+        let run = Run {
+            pattern: super::commands::counted(&acts),
+            requested: Some(&requested),
+            stops_at_open: false,
+            intake: &intake,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        (tenured, client.join().unwrap())
+    });
+    let (open_at_the_reply, replied) = answered.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+    assert!(
+        open_at_the_reply,
+        "the first reply came while the intake was closed: {tenured:?}"
+    );
+    assert_eq!(replied, Replied::Acked, "{tenured:?}");
+    assert!(turns.load(Ordering::Acquire) > CLOSED_TURNS);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
 }
 
 #[test]
@@ -554,6 +608,15 @@ fn answered_under(
     recorded: usize,
     change: &dyn Fn(&Acts, &mut [Replied]),
 ) -> Answered {
+    answered_behind(open, recorded, change, (false, (Event::Plain, Arm::Event))).unwrap()
+}
+
+fn answered_behind(
+    open: &Opening,
+    recorded: usize,
+    change: &dyn Fn(&Acts, &mut [Replied]),
+    judged: (bool, (Event, Arm)),
+) -> Judged {
     let setup = owner_setup();
     let acts = acts();
     let mut book = Book::create(&setup.state, &header()).unwrap();
@@ -570,8 +633,8 @@ fn answered_under(
         })
         .collect();
     change(&acts, &mut replies);
-    let mut call = Answers(replies, SESSION);
-    judge(&setup.state, &mut call, open, (Event::Plain, Arm::Event)).unwrap()
+    let mut call = Answers(replies, open.session.unwrap_or(SESSION));
+    judge_behind(&setup.state, &mut call, open, judged)
 }
 
 fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
@@ -704,6 +767,172 @@ fn a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check
         &unmatched,
         ("check:1", 0),
     );
+}
+
+#[test]
+fn check_under_the_control_arm_drops_rule_4_and_keeps_the_replace_s_waiver_of_the_warm_open() {
+    let steps = acts().steps().count();
+    let later = Opening {
+        open: Opened::Cold,
+        reason_code: OPENED_COLD.to_owned(),
+        session: Some(SESSION + 2),
+        composition: Composition::Cache { named: false },
+        ..warm()
+    };
+    let behind_a_clean_stop = |event: (Event, Arm)| {
+        let (result, _) = answered_behind(&later, steps, &|_, _| {}, (true, event)).unwrap();
+        reason(&result).to_owned()
+    };
+    assert_eq!(
+        behind_a_clean_stop((Event::Plain, Arm::Event)),
+        "check:3",
+        "a clean stop owes a warm open"
+    );
+    assert_eq!(
+        behind_a_clean_stop((Event::Replace, Arm::Event)),
+        "check:4",
+        "the open's generation is the ledger's"
+    );
+    assert_eq!(
+        behind_a_clean_stop((Event::Replace, Arm::Control)),
+        OPENED_COLD,
+        "the declared replace waives the warm open and the control arm drops rule 4"
+    );
+}
+
+#[test]
+fn missed_fills_counts_a_filled_key_s_miss_only_where_no_clean_stop_is_on_record() {
+    let steps = acts().steps().count();
+    let twice = (0..KEYS)
+        .find(|&key| acts().fate(key) == Fate::Twice)
+        .unwrap();
+    let missed = move |_: &Acts, replies: &mut [Replied]| replies[twice as usize] = Replied::Miss;
+    let warm = warm();
+    let behind = |clean: bool| {
+        answered_behind(&warm, steps, &missed, (clean, (Event::Plain, Arm::Event))).unwrap()
+    };
+    reads("no clean stop on record", &behind(false), (OPENED_WARM, 1));
+    reads("a clean stop on record", &behind(true), ("check:3", 0));
+}
+
+#[test]
+fn a_tenure_ends_clean_and_counts_as_served_only_behind_an_accepted_open_whose_record_stands() {
+    use super::owner::Recorded;
+    let rows = [
+        (Opened::Warm, None, Recorded::Written, true),
+        (Opened::Cold, None, Recorded::Written, true),
+        (Opened::Refused, None, Recorded::Written, false),
+        (Opened::Warm, Some("socket"), Recorded::Written, false),
+        (Opened::Warm, None, Recorded::Removed, false),
+        (Opened::Cold, None, Recorded::Unresolved, false),
+    ];
+    for (open, ended, record, clean) in rows {
+        let tenured = Tenured {
+            open,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record,
+            start_unsettled: false,
+        };
+        assert_eq!(super::commands::ended_clean(&tenured), clean, "{tenured:?}");
+        let (confirmed, failed) = (
+            Ok(Vec::new()),
+            Err(vec!["the ready record: Other".to_owned()]),
+        );
+        let served = |stopped_clean, readied| {
+            super::commands::tenure_served(&tenured, stopped_clean, readied)
+        };
+        assert_eq!(served(true, Some(&confirmed)), clean, "{tenured:?}");
+        assert!(
+            !served(false, Some(&confirmed)),
+            "a stop that is not proven clean"
+        );
+        assert!(
+            !served(true, Some(&failed)),
+            "a ready record's writer that failed"
+        );
+        assert!(!served(true, None), "a tenure that started no ready writer");
+    }
+}
+
+#[test]
+fn a_tenure_whose_drain_latches_ahead_of_its_open_record_binds_no_socket_and_runs_no_ready_hook() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (requested, latching, published) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
+    let waited = |flag: &AtomicBool| {
+        let begun = std::time::Instant::now();
+        while !flag.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let clock = || {
+        if requested.load(Ordering::Acquire) && !latching.swap(true, Ordering::AcqRel) {
+            waited(&published);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        clock_us()
+    };
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let open = name == "cell-open.1";
+        if open && !requested.swap(true, Ordering::AcqRel) {
+            waited(&latching);
+        }
+        let written = state::publish(dir, name, bytes);
+        if open {
+            published.store(true, Ordering::Release);
+        }
+        written
+    };
+    let hooked = Cell::new(0_u32);
+    let opened = |_: &Setup| hooked.set(hooked.get() + 1);
+    let run = Run {
+        requested: Some(&requested),
+        stops_at_open: false,
+        opened: &opened,
+        clock_us: &clock,
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert!(
+        latching.load(Ordering::Acquire) && published.load(Ordering::Acquire),
+        "the serving turn read the stop request while the open record's write ran: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Cold, OPENED_FRESH, super::owner::Recorded::Written),
+        "{tenured:?}"
+    );
+    let socket = setup.state.join(super::super::cell::channel::SOCKET);
+    assert!(
+        std::fs::symlink_metadata(&socket).is_err(),
+        "a draining tenure binds no socket"
+    );
+    assert_eq!(hooked.get(), 0, "no ready hook with no socket: {tenured:?}");
+}
+
+#[test]
+fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return_and_its_parting() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    let withdrawn = at("readying.withdraw();");
+    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(withdrawn < at("hand.until("), "{body}");
 }
 
 #[test]
@@ -1527,6 +1756,23 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         !cycle.state.join("cell-unstopped").exists(),
         "no custody mark stands"
     );
+    cycle.started(3);
+    let keys = super::super::cell::inputs::Reader::name("KEYS");
+    cycle.vars.remove(&keys);
+    let unsized_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let refused =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&unsized_log), &records);
+    assert_eq!(
+        (refused, unsized_log.borrow().len()),
+        (2, 0),
+        "the sizing refuses the default key count ahead of every custody step: {:?}",
+        unsized_log.borrow()
+    );
+    for kind in ["open", "end", "took"] {
+        let name = super::super::cell::exercise::record_name(kind, 3);
+        assert!(!cycle.state.join(&name).exists(), "{name}");
+    }
 }
 
 struct Lingering {
@@ -1619,6 +1865,11 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     let words = &units.ran[0];
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], super::commands::OWNER_CASE, "{words:?}");
+    assert_eq!(
+        words[exact + 1],
+        "storage::device::spdk::hardware_tests::gated::commands::owner",
+        "the unit runs the gated owner's case"
+    );
     assert!(out.is_empty(), "no OPEN line");
 }
 
@@ -1646,6 +1897,12 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         .unwrap()
         .replace("[4096, 200000]", "[4, 200000]")
         .replace("[64, 256]", "[0, 256]");
+    let of_bytes = |bytes: &str| {
+        String::from_utf8(custody::WORKLOAD.to_vec())
+            .unwrap()
+            .replace("[4096, 200000]", &format!("[{bytes}, 200000]"))
+            .replace("[64, 256]", "[0, 256]")
+    };
     let rows = [
         ("keys 8", Some("8"), None, 7),
         ("the default key count", None, None, 2),
@@ -1656,6 +1913,8 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             2,
         ),
         ("a class under eight bytes", Some("8"), Some(short), 2),
+        ("a class of seven bytes", Some("8"), Some(of_bytes("7")), 2),
+        ("a class of eight bytes", Some("8"), Some(of_bytes("8")), 7),
     ];
     for (row, keys, workload, exit) in rows {
         match keys {
@@ -1702,6 +1961,11 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
             }
         }
+        let changed = super::commands::carried(&exercise, &"00".repeat(32)).unwrap_err();
+        assert_eq!(
+            changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
+            "{row}: a workload of another digest than the command's first read"
+        );
     }
 }
 

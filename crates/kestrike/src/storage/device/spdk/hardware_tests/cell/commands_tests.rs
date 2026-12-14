@@ -1130,6 +1130,53 @@ fn an_attach_whose_lock_holds_another_directory_ends_with_the_refusal_lock_and_o
 }
 
 #[test]
+fn a_failed_attach_hands_the_device_back_only_where_its_state_path_names_the_locked_directory() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's state_held compares no directory");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    for linked in [false, true] {
+        let bound = Bound::on("nvme");
+        let (mut base, binding) = admitted_on(&bound);
+        let binder = bound.binder();
+        let link = bound.state.with_extension("link");
+        if linked {
+            std::os::unix::fs::symlink(&bound.state, &link).unwrap();
+            base.state = link.clone();
+        }
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &super::measure::kernel_node,
+            stop_asked: &|| false,
+            pause: &std::thread::sleep,
+        };
+        let failed =
+            Err::<(OwnerLock, ()), _>(super::measure::Untenured::refused("environment".to_owned()));
+        assert!(hand.attached(failed, &binding).is_none());
+        let published = super::exercise::opening(&bound.state, 1, &base).unwrap();
+        let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+        assert_eq!(
+            published,
+            Some((Opened::Refused, "environment".to_owned())),
+            "linked {linked}"
+        );
+        let handed_back = bound.overrides().0 == RESTORED;
+        assert_eq!(
+            (handed_back, bound.record().is_some()),
+            (!linked, linked),
+            "linked {linked}: a path that names a link to the locked directory hands nothing back"
+        );
+    }
+}
+
+#[test]
 fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -14243,6 +14290,49 @@ fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replac
         replacement.contains("nothing on the cell could start a replacement"),
         "{replacement}"
     );
+    for event in [Event::Replace, Event::Return, Event::Successor] {
+        cell.exercise.event = event;
+        let other = super::commands::check_report(&cell.exercise, 1, &result, 0);
+        let other: serde_json::Value = serde_json::from_str(other.trim_end()).unwrap();
+        assert_eq!(other.get("replacement"), None, "{event:?}: {other}");
+    }
+}
+
+#[test]
+fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let taken = cell.dir().join(record_name("check", 1));
+    std::fs::create_dir(&taken).unwrap();
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 1, "{out}");
+    assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{out}");
+    assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{out}");
+    assert!(taken.is_dir(), "the entry at the report's name stays");
+    std::fs::remove_dir(&taken).unwrap();
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(lines_of(&out, "RESULT").len(), 1, "{out}");
+}
+
+#[test]
+fn check_counts_missed_fills_at_each_key_s_first_read_ahead_of_its_refill() {
+    let cell = Cell::new(Opened::Cold);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let filled = mem.held.len();
+    assert!(filled > 0, "the pattern leaves a filled key");
+    mem.held.clear();
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(mem.held.len(), filled, "check refilled each missed key");
+    let text = state::read(cell.dir(), &record_name("check", 1))
+        .unwrap()
+        .unwrap();
+    let report: Value = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!(report["result"]["ok"], true, "{report}");
+    assert_eq!(report["missed_fills"], filled, "{report}");
 }
 
 /// Under `cut`, the `event` arm rejects an open with a raised generation under rule 7. The `control` arm passes

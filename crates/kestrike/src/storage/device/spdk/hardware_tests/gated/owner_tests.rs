@@ -194,6 +194,7 @@ pub(super) struct Run<'r> {
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
+    pub(super) intake: &'r dyn Fn() -> bool,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -219,6 +220,7 @@ impl Run<'_> {
             local: None,
             stops_at_open: true,
             launch: None,
+            intake: &|| true,
         }
     }
 }
@@ -273,7 +275,7 @@ where
                 limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
-                intake: &|| true,
+                intake: run.intake,
                 ticks_ns: run.ticks_ns,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,

@@ -428,7 +428,7 @@ fn tenure(
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     let readied = (readying.into_inner()).map(Readying::finished);
-    let served = accepted && clean && matches!(readied, Some(Ok(_)));
+    let served = tenure_served(&tenured, clean, readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
@@ -557,6 +557,14 @@ impl Readying {
 pub(crate) fn ended_clean(tenured: &Tenured) -> bool {
     let accepted = matches!(tenured.open, Opened::Warm | Opened::Cold);
     accepted && tenured.ended.is_none() && tenured.record == super::owner::Recorded::Written
+}
+
+pub(crate) fn tenure_served(
+    tenured: &Tenured,
+    stopped_clean: bool,
+    readied: Option<&Result<Vec<String>, Vec<String>>>,
+) -> bool {
+    ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
 fn start_command(var: Var<'_>) -> i32 {
