@@ -1904,7 +1904,8 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     std::fs::write(&live, "").unwrap();
     let units = Systemd::new(600);
     let words = ["-c".to_owned(), marked(&live, &ended)];
-    let late = units.ran("sh", &words, (false, within(300))).unwrap_err();
+    let enclosing = clock_us().unwrap() + 300_000;
+    let late = units.ran("sh", &words, (false, enclosing)).unwrap_err();
     assert!(late.contains("unfinished at the limit"), "{late}");
     unended(&live, &ended);
 }
@@ -2104,10 +2105,6 @@ fn shell(script: &str) -> std::process::Command {
     let mut command = system_tool("sh").unwrap();
     command.args(["-c", script]);
     command
-}
-
-fn within(millis: u64) -> u64 {
-    clock_us().unwrap() + millis * 1_000
 }
 
 /// A clock for one call of `ran` that reads the microseconds since the child's start. `ran` reads its clock once
