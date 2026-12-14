@@ -567,8 +567,9 @@ impl Local {
             let why = "release: the stated serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
-        let dir = handed(&lock, &record)
+        let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
+        let dir = handoff.anchored();
         let copy = bind::mappings_path(&dir);
         let restoring = Restoring::of(self, &admitted, kernel, left).ending(ahead);
         let released = self.binder.product_at(dir.clone(), restoring).release(&[]);
@@ -584,7 +585,7 @@ impl Local {
             true => discarded(&lock, &record),
             false => Ok(()),
         };
-        let cleared = handoff_cleared(&dir).map_err(|error| {
+        let cleared = handoff_cleared(&handoff).map_err(|error| {
             let kind = error.kind();
             format!("the handoff directory behind the product's release: {kind:?}")
         });

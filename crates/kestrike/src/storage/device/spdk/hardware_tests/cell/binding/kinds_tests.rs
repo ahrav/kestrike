@@ -18,8 +18,8 @@ use super::super::super::owner::{Refused, cpus_of};
 use super::super::super::owner_tests::{Scratch, scripted};
 use super::super::super::record::{Binding, Unjudged, ended};
 use super::super::{
-    Binder, HANDOFF, Host, Manifest, OwnerLock, Record, RecordStep, Recorded, held, mappings_path,
-    moved, serial_admitted, spawn_quiet,
+    Binder, HANDING, HANDOFF, Handing, Host, Manifest, OwnerLock, Record, RecordStep, Recorded,
+    held, mappings_path, moved, serial_admitted, spawn_quiet,
 };
 use super::{Local, OWNER_CASE, SERIAL, Stated, VOLUME, owned, stopping};
 use crate::bind::{DeviceKind, DeviceRequest, NvmeBinding, SysfsKernel};
@@ -3602,6 +3602,35 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     assert_eq!(released.as_ref(), Ok(&saved));
     let back = handed.device();
     assert_eq!((back.0, back.2.as_str()), (None, "pci-stub"));
+}
+
+#[test]
+fn a_local_release_stays_in_the_handoff_it_created_when_a_link_takes_the_name() {
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let state = handed.cell.state.clone();
+    let scratch = state.parent().unwrap().to_owned();
+    let handoff = state.join(HANDOFF);
+    let (aside, created) = (scratch.join("aside"), scratch.join("created"));
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("mappings"), "kept").unwrap();
+    let (name, target, moved_to) = (handoff.clone(), aside.clone(), created.clone());
+    HANDING.set(Some(Box::new(move |reached| {
+        if reached == Handing::Held && !moved_to.exists() {
+            std::fs::rename(&name, &moved_to).unwrap();
+            std::os::unix::fs::symlink(&target, &name).unwrap();
+        }
+    })));
+    let released = freed(|| handed.local.release(LOCAL_SERIAL, None, NO_WAIT));
+    HANDING.set(None);
+    let left = "release: the handoff directory behind the product's release: AlreadyExists";
+    assert_eq!(released, Err(left.to_owned()));
+    assert!(std::fs::symlink_metadata(&handoff).unwrap().is_symlink());
+    assert_eq!(std::fs::read(aside.join("mappings")).unwrap(), b"kept");
+    assert_eq!(listing(&aside), [std::ffi::OsString::from("mappings")]);
+    assert_eq!(listing(&created), Vec::<std::ffi::OsString>::new());
+    assert_eq!(handed.cell.record(), None);
+    drop(handed.cell.lock());
 }
 
 /// The read ahead of the owner's serve and of stop's first unit stop needs the host's instance: with that identity unread it refuses a record it would otherwise admit and leaves the record's bytes in place.
