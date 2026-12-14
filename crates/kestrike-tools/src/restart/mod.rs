@@ -451,7 +451,8 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
 /// names a new [`Start`] to it in the variable `start`, and waits under [`bounded`] with a limit
-/// of [`RERUN`]. `launcher` ends in the test executable's path. `rerun` removes
+/// of [`RERUN`]. `launcher` ends in the test executable's path. `rerun` honors explicit
+/// `launcher` settings for `RUST_TEST_NOCAPTURE`. By default, `rerun` removes
 /// `RUST_TEST_NOCAPTURE` from the child's environment, so libtest captures what the child's case
 /// prints.
 ///
@@ -510,6 +511,9 @@ pub(crate) fn rerun_failed(
 }
 
 #[cfg(target_os = "linux")]
+const CAPTURE: &str = "RUST_TEST_NOCAPTURE";
+
+#[cfg(target_os = "linux")]
 fn reran(
     mut launcher: Command,
     module: &str,
@@ -517,9 +521,10 @@ fn reran(
     start: &str,
 ) -> (String, std::process::Output, Start) {
     let test = case_id(module, name);
-    launcher
-        .args(words(&test))
-        .env_remove("RUST_TEST_NOCAPTURE");
+    launcher.args(words(&test));
+    if !launcher.get_envs().any(|(name, _)| name == CAPTURE) {
+        launcher.env_remove(CAPTURE);
+    }
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)

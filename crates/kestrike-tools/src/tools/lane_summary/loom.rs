@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::report::{Summary, line, read_text, refused};
+use super::report::{Summary, line, read_text, refused, spelled};
 use super::suites::count;
 use super::values::{members_of, shown};
 use crate::json::Value;
@@ -337,6 +337,11 @@ fn bounds(source: &str) -> Result<BTreeMap<String, usize>, Stop> {
     Ok(bounds)
 }
 
+/// For an absolute `name`, `tree` returns `<name>/src` with the spelling produced by [`spelled`].
+fn tree(top: &Path, name: &OsStr) -> PathBuf {
+    top.join(spelled(&Path::new("crates").join(name).join("src")))
+}
+
 /// Prints the Loom module's three lines of bounds, counts and excluded fence controls and the
 /// line of its coverage.
 ///
@@ -393,7 +398,7 @@ pub(super) fn lines(
             backslashed(name)
         ))
     })?;
-    let tree = summary.host.top.join("crates").join(crate_name).join("src");
+    let tree = tree(summary.host.top, &crate_name);
     let sources = sources(&tree, module_name)?;
     let [source] = sources.as_slice() else {
         return Err(Stop::refused(format!(
@@ -447,6 +452,43 @@ mod tests {
 
     use super::*;
     use crate::paths::tests::Scratch;
+
+    #[test]
+    fn the_tree_of_a_crate_drops_the_dot_components_and_doubled_slashes_of_its_name() {
+        let tree = |top: &str, name: &[u8]| tree(Path::new(top), OsStr::from_bytes(name));
+        let rows: [(&str, &[u8], &[u8]); 8] = [
+            ("", b"kestrike", b"crates/kestrike/src"),
+            ("", b"./kestrike", b"crates/kestrike/src"),
+            ("", b"kestrike//.", b"crates/kestrike/src"),
+            ("", b"a//b/./c", b"crates/a/b/c/src"),
+            ("", b"../kestrike", b"crates/../kestrike/src"),
+            ("", b"\xff/.", b"crates/\xff/src"),
+            ("", b"/abs//crate", b"/abs/crate/src"),
+            ("/top", b"./kestrike", b"/top/crates/kestrike/src"),
+        ];
+        for (top, name, expected) in rows {
+            assert_eq!(tree(top, name).as_os_str().as_bytes(), expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_spelled_path_keeps_its_components_and_two_leading_slashes_and_is_empty_for_a_dot() {
+        let spelled = |path: &[u8]| spelled(Path::new(OsStr::from_bytes(path)));
+        let rows: [(&[u8], &[u8]); 9] = [
+            (b"", b""),
+            (b".", b""),
+            (b"././/", b""),
+            (b"e/./f//g/", b"e/f/g"),
+            (b"/e/./f", b"/e/f"),
+            (b"//e//f", b"//e/f"),
+            (b"///e", b"/e"),
+            (b"e/../f", b"e/../f"),
+            (b"e/\xff/.", b"e/\xff"),
+        ];
+        for (path, expected) in rows {
+            assert_eq!(spelled(path).as_os_str().as_bytes(), expected, "{path:?}");
+        }
+    }
 
     /// A source file is found by the bytes of its name, so one whose name is no UTF-8 is read
     /// for inline modules like any other.
