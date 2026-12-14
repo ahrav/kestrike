@@ -1040,6 +1040,12 @@ impl SlotLoad {
     pub(crate) fn mark_final_set(&mut self) {
         self.final_set = true;
     }
+
+    /// `replace_verdict` clears `final_set` because the caller supplies the replacement refusal.
+    #[cfg(test)]
+    pub(crate) fn replace_verdict(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
+        (self.verdict, self.cause, self.final_set) = (Err(refusal), cause, false);
+    }
 }
 
 /// One destination's share of the load guard: its slots and payload units through one bit each, and the whole entries
@@ -1316,41 +1322,41 @@ fn verdict(
     let key = guards.iter().find_map(|g| g.key);
     let n_max = context.limits.n_max as u64;
     let (saved, limit) = (Some(LoadCause::Saved), Some(LoadCause::Limit));
-    let rules = [
-        (found > n_max, LoadRefusal::Entries, limit, false),
-        (tally.shape, LoadRefusal::Bounds, saved, false),
+    let slot_rules = [
+        (found > n_max, LoadRefusal::Entries, limit),
+        (tally.shape, LoadRefusal::Bounds, saved),
         (
             key.is_some(),
             key.unwrap_or(LoadRefusal::Key),
             saved.filter(|_| key == Some(LoadRefusal::Key)),
-            false,
         ),
         (
             tally.slot || slot,
             LoadRefusal::Slot,
             if slot { saved } else { limit },
-            false,
         ),
         (
             tally.bounds,
             LoadRefusal::Bounds,
             if tally.indirect { saved } else { limit },
-            false,
         ),
-        (tally.total > capacity, LoadRefusal::Units, limit, false),
+        (tally.total > capacity, LoadRefusal::Units, limit),
         (
             guards.iter().any(|g| g.overlap),
             LoadRefusal::Overlap,
             saved,
-            false,
         ),
-        (entries > n_max, LoadRefusal::Entries, limit, true),
-        (units > capacity, LoadRefusal::Units, limit, true),
     ];
-    let first = rules.into_iter().find(|(fails, ..)| *fails);
-    first.map_or(Ok(()), |(_, refusal, cause, last)| {
-        Err((refusal, cause, last))
-    })
+    let final_rules = [
+        (entries > n_max, LoadRefusal::Entries, limit),
+        (units > capacity, LoadRefusal::Units, limit),
+    ];
+    let first = |rules: &[(bool, LoadRefusal, Option<LoadCause>)], final_set| {
+        let failed = rules.iter().find(|(fails, ..)| *fails);
+        failed.map(|&(_, refusal, cause)| (refusal, cause, final_set))
+    };
+    let refused = first(&slot_rules, false).or_else(|| first(&final_rules, true));
+    refused.map_or(Ok(()), Err)
 }
 
 fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {

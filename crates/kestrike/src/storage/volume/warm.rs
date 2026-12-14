@@ -1230,9 +1230,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
-        let partial = load.refused_by_final_set() && suffix.missed > 0;
         let refused = match load.verdict {
-            Err(_) if partial => Some((LoadRefusal::Unreadable, overlong)),
+            Err(LoadRefusal::Entries | LoadRefusal::Units)
+                if load.refused_by_final_set() && suffix.missed > 0 =>
+            {
+                Some((LoadRefusal::Unreadable, overlong))
+            }
             Err(refusal) => Some((refusal, load.cause)),
             Ok(()) if unread || !suffix.unread.is_empty() => {
                 Some((LoadRefusal::Unreadable, overlong))
