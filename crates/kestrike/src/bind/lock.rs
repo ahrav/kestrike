@@ -8,7 +8,11 @@
 //!   path of the supplied `state_dir`, which [`OwnerLock::acquire`] resolves
 //!   after taking the lock, and `acquire` returns the lock when that path and
 //!   the supplied path each name the held directory by device and inode at
-//!   their respective lookups.
+//!   their respective lookups. The lock excludes another holder while the
+//!   directory's `bind.lock` entry stays bound to one file: the caller keeps
+//!   it so from an acquisition's open until no guard is held, including under
+//!   maintenance that runs as the directory's owner. `acquire` compares the
+//!   entry with the file it locked once, as its last lookup.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -132,7 +136,9 @@ impl OwnerLock {
     ///
     /// - The error of `std::path::absolute` on `state_dir`.
     /// - The open error of `state_dir`, such as `NotFound` for an absent path and `ENOTDIR` for a path that
-    ///   leads to a non-directory.
+    ///   leads to a non-directory. The kernel resolves the spelling as given: `ENAMETOOLONG` for `PATH_MAX`
+    ///   bytes or more, `EACCES` for a final link it declines under `fs.protected_symlinks`, and `ELOOP` for a
+    ///   link on a `nosymfollow` mount.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`.
