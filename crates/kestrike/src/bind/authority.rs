@@ -118,6 +118,14 @@ fn hold_name(record: &LocalRecord) -> String {
 /// `assignment` and `authority` must carry.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
+///
+/// # Errors
+///
+/// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
+/// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
+/// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
+/// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
+/// than `NotFound`.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     admitted_directory(state_dir, &meta)
@@ -134,12 +142,16 @@ fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, Admi
     }
     let path = super::binder::private_canonical(state_dir, owner)
         .map_err(|_| AdmissionError::StateDirectory)?;
-    durable(&path)?;
+    durable(volatile(&path))?;
     Ok(owner)
 }
 
 /// The directories whose contents a reboot discards.
 const VOLATILE_ROOTS: [&str; 2] = ["/run", "/var/run"];
+
+/// A valid canonical path uses fewer than `PATH_MAX` bytes. Each component below `/` needs at least two bytes
+/// including its separator, so the path names at most `DEEPEST` directories including `/`.
+const DEEPEST: usize = libc::PATH_MAX as usize / 2;
 
 #[cfg(test)]
 thread_local! {
@@ -148,11 +160,38 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn durable(path: &Path) -> Result<(), AdmissionError> {
-    match volatile(path) {
+fn over_roots<T>(judge: impl FnOnce(&[&Path]) -> T) -> T {
+    #[cfg(test)]
+    if let Some(roots) = STAND_IN_ROOTS.with_borrow(Clone::clone) {
+        let roots: Vec<&Path> = roots.iter().map(AsRef::as_ref).collect();
+        return judge(&roots);
+    }
+    judge(&VOLATILE_ROOTS.map(Path::new))
+}
+
+fn durable(volatile: std::io::Result<bool>) -> Result<(), AdmissionError> {
+    match volatile {
         Ok(false) => Ok(()),
         Ok(true) | Err(_) => Err(AdmissionError::StateDirectory),
     }
+}
+
+/// `identities` returns the device and inode of the directory each root leads to. Root lookups follow symbolic
+/// links. `identities` skips roots whose lookup returns `NotFound`.
+///
+/// # Errors
+///
+/// `identities` returns the first root lookup error other than `NotFound`.
+fn identities(roots: &[&Path]) -> std::io::Result<Vec<(u64, u64)>> {
+    let mut identities = Vec::with_capacity(roots.len());
+    for root in roots {
+        match fs::metadata(root) {
+            Ok(meta) => identities.push((meta.dev(), meta.ino())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(identities)
 }
 
 /// `volatile` returns whether `path`, an absolute path in canonical form, lies in a volatile root.
@@ -164,37 +203,57 @@ fn durable(path: &Path) -> Result<(), AdmissionError> {
 ///
 /// The identity check skips roots whose metadata lookup returns `NotFound`.
 ///
+/// The identity check compares `path` and its ancestors with the roots themselves. For a bind mount of
+/// `/run/kestrike` at `/srv/kestrike`, the identity check visits `/srv/kestrike`, `/srv`, and `/`, so `volatile`
+/// returns `Ok(false)` for `/srv/kestrike`.
+///
 /// # Errors
 ///
 /// After a miss of the prefix check, `volatile` returns the first root lookup error other than `NotFound`. During
 /// its scan of `path` and the directories above it, it returns the first lookup error it meets.
 pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
-    #[cfg(test)]
-    if let Some(roots) = STAND_IN_ROOTS.with_borrow(Clone::clone) {
-        return volatile_under(path, &roots);
-    }
-    volatile_under(path, &VOLATILE_ROOTS)
+    over_roots(|roots| {
+        if roots.iter().any(|root| path.starts_with(root)) {
+            return Ok(true);
+        }
+        let identities = identities(roots)?;
+        for ancestor in path.ancestors() {
+            let meta = fs::metadata(ancestor)?;
+            if identities.contains(&(meta.dev(), meta.ino())) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
 }
 
-fn volatile_under(path: &Path, roots: &[impl AsRef<Path>]) -> std::io::Result<bool> {
-    if roots.iter().any(|root| path.starts_with(root)) {
-        return Ok(true);
-    }
-    let mut identities = Vec::with_capacity(roots.len());
-    for root in roots {
-        match fs::metadata(root) {
-            Ok(meta) => identities.push((meta.dev(), meta.ino())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    for ancestor in path.ancestors() {
-        let meta = fs::metadata(ancestor)?;
+/// `held_volatile` returns whether `directory`, or a directory above it, has the same device and inode as a
+/// volatile root.
+///
+/// The scan reads each directory above through `..` from the descriptor below it, so it follows the held
+/// directory's own ancestry whatever directory a path names. `..` at the root of a mount leads to the directory
+/// above the mount point, and the scan ends at the directory whose `..` is itself. Each `..` lookup observes the
+/// parent at the time of that lookup.
+pub(super) fn held_volatile(directory: &HeldDirectory) -> std::io::Result<bool> {
+    held_within(directory, DEEPEST)
+}
+
+pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::Result<bool> {
+    let identities = over_roots(identities)?;
+    let mut meta = directory.metadata()?;
+    let mut above = directory.parent()?;
+    for _ in 0..levels {
         if identities.contains(&(meta.dev(), meta.ino())) {
             return Ok(true);
         }
+        let up = above.metadata()?;
+        if (up.dev(), up.ino()) == (meta.dev(), meta.ino()) {
+            return Ok(false);
+        }
+        meta = up;
+        above = above.parent()?;
     }
-    Ok(false)
+    Err(std::io::Error::from_raw_os_error(libc::ENAMETOOLONG))
 }
 
 impl OwnerLock {
@@ -386,10 +445,17 @@ impl OwnerLock {
     /// link, must name that directory by device and inode. The answer describes the directory and the path at
     /// these two reads. The lock's record reads, writes and removals that follow the check resolve their names in
     /// the held directory, whatever directory the path names by then.
+    ///
+    /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
+    /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
+    /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
+    /// directory's ancestry even when the saved path names a different directory. Each reading describes the
+    /// names and directories at its own lookups. If any lookup fails, the check returns `StateDirectory`.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        durable(self.state_dir())?;
+        durable(volatile(self.state_dir()))?;
+        durable(held_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
         let owner = admitted_directory(self.state_dir(), &held)?;

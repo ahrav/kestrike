@@ -152,6 +152,14 @@ impl HeldDirectory {
         self.entry(name, flags, 0).map(Self)
     }
 
+    /// `parent` returns a handle to the parent directory, crossing the mount boundary when the held directory is
+    /// a mount root. At the root of the caller's file tree, `..` resolves to the root itself. The lookup needs
+    /// search permission on the held directory.
+    pub(crate) fn parent(&self) -> io::Result<Self> {
+        self.openat(c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
+            .map(Self)
+    }
+
     /// # Errors
     ///
     /// `unlink` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It

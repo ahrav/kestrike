@@ -75,6 +75,35 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
 }
 
 #[test]
+fn the_parent_is_the_directory_above_the_held_one_where_it_stands_and_the_root_is_its_own() {
+    let dir = scratch("parent");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    fs::create_dir_all(first.join("held")).unwrap();
+    fs::create_dir(&second).unwrap();
+    let held = HeldDirectory::open(&first.join("held")).unwrap();
+    let above = |directory: &Path| {
+        let parent = held.parent().unwrap();
+        parent.is(&fs::metadata(directory).unwrap()).unwrap()
+    };
+    let before = (above(&first), above(&second));
+    fs::rename(first.join("held"), second.join("held")).unwrap();
+    let after = (above(&first), above(&second));
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let own = root
+        .parent()
+        .unwrap()
+        .is(&root.metadata().unwrap())
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (before, after, own),
+        ((true, false), (false, true), true),
+        "(the parent is (`first`, `second`) before the held directory moves, the same behind its move, the \
+         root's parent is the root)"
+    );
+}
+
+#[test]
 fn a_path_that_continues_past_its_last_name_or_has_none_holds_no_directory() {
     let dir = scratch("containing");
     fs::write(dir.join("record"), b"kept").unwrap();
