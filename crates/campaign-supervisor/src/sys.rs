@@ -1246,16 +1246,19 @@ pub(crate) fn restrict_descriptor_limit(soft: u64) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) fn restrict_file_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_FSIZE, soft, hard)
+    restrict_limit(libc::RLIMIT_FSIZE as u64, soft, hard)
 }
 
 #[cfg(test)]
 pub(crate) fn restrict_process_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_NPROC, soft, hard)
+    restrict_limit(libc::RLIMIT_NPROC as u64, soft, hard)
 }
 
 #[cfg(test)]
-fn restrict_limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> io::Result<()> {
+fn restrict_limit(resource: u64, soft: u64, hard: u64) -> io::Result<()> {
+    let resource = resource
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     let limit = libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
@@ -1294,13 +1297,15 @@ const UNWRITTEN: libc::rlimit = libc::rlimit {
 /// library's resource type, and `EIO` when the query returns 0 and its
 /// output equals [`UNWRITTEN`].
 fn limits(resource: u64) -> io::Result<libc::rlimit> {
-    let resource = resource
+    let queried = resource
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     crate::step::call(crate::step::Step::Limits, || {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
-        result(unsafe { libc::getrlimit(resource, &mut limit) })?;
+        result(unsafe { libc::getrlimit(queried, &mut limit) })?;
+        #[cfg(test)]
+        tests::scripted_limit(resource, &mut limit);
         overwritten(limit)
     })
 }
@@ -2762,6 +2767,57 @@ pub(crate) mod tests {
             "the hard limit of a pair of zeros, of an ordered pair, of an unlimited pair, of a \
              soft limit one above the hard one, and of the pair a query's storage holds ahead \
              of the call"
+        );
+    }
+
+    thread_local! {
+        static LIMITS: std::cell::RefCell<Vec<(u64, (u64, u64))>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn scripted_limit(resource: u64, limit: &mut libc::rlimit) {
+        LIMITS.with_borrow(|pairs| {
+            if let Some(&(_, (soft, hard))) = pairs.iter().find(|pair| pair.0 == resource) {
+                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
+            }
+        });
+    }
+
+    #[test]
+    fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
+        const ID: &str = "sys::tests::\
+            a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let setters = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let set = std::sync::Arc::clone(&setters);
+        answered(libc::SYS_prlimit64, move |data| {
+            (data.args[2] != 0).then(|| {
+                set.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                0
+            })
+        });
+        LIMITS.with_borrow_mut(|pairs| {
+            pairs.push((libc::RLIMIT_CPU as u64, (11, 10)));
+            pairs.push((libc::RLIMIT_FSIZE as u64, (33, 32)));
+        });
+        let code = |error: io::Error| error.raw_os_error();
+        let read = (
+            super::dispatch_limits(1, 1).map_err(code),
+            super::cpu_limit().map_err(code),
+            super::file_limit().map_err(code),
+            super::controller_file_limit().map_err(code),
+            setters.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        assert_eq!(
+            read,
+            (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
+            "a budget of one second and one byte, the hard CPU and file limits, the \
+             controller's file limit and the count of calls that set a limit, where each \
+             query's pair is replaced by a soft limit of 11 above a hard CPU limit of 10 and \
+             a soft limit of 33 above a hard file limit of 32"
         );
     }
 
