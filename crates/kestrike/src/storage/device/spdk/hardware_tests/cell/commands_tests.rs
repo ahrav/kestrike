@@ -5366,10 +5366,44 @@ fn child_read(
 
 const GUARD_HELD: &str = "KESTRIKE_CELL_CASE_GUARD_HELD";
 
-#[test]
-fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
+/// `launched_behind_a_held_guard` panics if the calling thread observes zero readings and then finds that the launch's thread has finished or that its wait has reached `CHILD_LIMIT_S` seconds. It also panics if `launch` panics or returns after fewer than two readings of its clock.
+pub(crate) fn launched_behind_a_held_guard<T: Send>(
+    launch: impl FnOnce(&mut dyn FnMut() -> Option<u64>) -> T + Send,
+) -> T {
     use std::sync::atomic::AtomicU64;
     use std::time::{Duration, Instant};
+    let (readings, ahead) = (AtomicU64::new(0), AtomicU64::new(0));
+    let guard = super::binding::spawn_quiet();
+    let ended = std::thread::scope(|scope| {
+        let launched = scope.spawn(|| {
+            launch(&mut || {
+                let offset = |now: u64| now.checked_add(ahead.load(Ordering::SeqCst));
+                let read = super::measure::clock_us().and_then(offset);
+                readings.fetch_add(1, Ordering::SeqCst);
+                read
+            })
+        });
+        let began = Instant::now();
+        while readings.load(Ordering::SeqCst) == 0 {
+            let waiting =
+                !launched.is_finished() && began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
+            assert!(waiting, "the launch read no clock ahead of the guard");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
+        drop(guard);
+        launched.join().unwrap()
+    });
+    let behind = readings.load(Ordering::SeqCst);
+    assert!(
+        behind >= 2,
+        "the launch read its clock behind the guard: {behind}"
+    );
+    ended
+}
+
+#[test]
+fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
     if std::env::var_os(GUARD_HELD).is_some() {
         return;
     }
@@ -5378,37 +5412,14 @@ fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guar
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it",
     );
-    let (readings, ahead) = (AtomicU64::new(0), AtomicU64::new(0));
-    let base = || {
-        readings.fetch_add(1, Ordering::SeqCst);
-        super::measure::clock_us()?.checked_add(ahead.load(Ordering::SeqCst))
-    };
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", case, "--test-threads=1"]);
     child
         .env(GUARD_HELD, "1")
         .stderr(std::process::Stdio::null());
-    let guard = super::binding::spawn_quiet();
-    let ended = std::thread::scope(|scope| {
-        let launch = scope.spawn(|| ran_as_a_child(case, child, false, base));
-        let began = Instant::now();
-        while readings.load(Ordering::SeqCst) == 0 {
-            let waiting =
-                !launch.is_finished() && began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
-            assert!(waiting, "the launch read no clock ahead of the guard");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
-        drop(guard);
-        launch.join().unwrap()
-    });
+    let ended = launched_behind_a_held_guard(|base| ran_as_a_child(case, child, false, base));
     let (status, _) = ended.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
     assert!(status.success(), "{case}: {status}");
-    let behind = readings.load(Ordering::SeqCst);
-    assert!(
-        behind >= 2,
-        "the launch read its clock behind the guard: {behind}"
-    );
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);

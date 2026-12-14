@@ -860,24 +860,22 @@ fn own_child(id: u32) -> Result<Option<char>, String> {
     }
 }
 
-#[test]
-fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped() {
-    assert_eq!(children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let child_limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
-    let said = scratch.path().join("short");
-    let (began, mut alive) = (Instant::now(), None);
+/// `unfinished_behind_its_first_line` requires the launch to return the `unfinished at the limit` error and `said` to hold one `STAYS` line alone. The process that line names must be a running child of this process at the reading that finds the line and reaped when `launched_alone` returns. Each failed check panics.
+fn unfinished_behind_its_first_line(said: &Path, base: impl FnMut() -> Option<u64>) {
+    let child_limit_us = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let (mut since, mut alive) = (super::units_tests::since_the_spawn(base), None);
     let mut clock = || {
+        let waited = since()?;
         if alive.is_none() {
-            alive = lingering(&said).map(|child| (Instant::now(), child, own_child(child)));
+            alive = lingering(said).map(|child| (Instant::now(), child, own_child(child)));
         }
         match alive {
             Some((alive, _, _)) => u64::try_from(alive.elapsed().as_micros()).ok(),
-            None => (began.elapsed() < child_limit).then_some(0),
+            None => (waited < child_limit_us).then_some(0),
         }
     };
-    let ran = launched_alone(LINGERING, &said, None, (&mut clock, 200_000));
-    let text = error_stream(&said);
+    let ran = launched_alone(LINGERING, said, None, (&mut clock, 200_000));
+    let text = error_stream(said);
     let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
     assert_eq!(ran, Err(unfinished), "{text}");
     let (_, child, running) = alive.unwrap_or_else(|| panic!("no first line: {text}"));
@@ -885,6 +883,14 @@ fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_
     assert!(ran_as_a_child, "{child}: {running:?}");
     assert_eq!(text, format!("{STAYS}{child}\n"));
     assert_eq!(own_child(child), Ok(None), "{child}");
+}
+
+#[test]
+fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("short");
+    unfinished_behind_its_first_line(&said, super::measure::clock_us);
 
     let said = scratch.path().join("whole");
     let mut clock = super::units_tests::child_clock();
@@ -897,6 +903,16 @@ fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_
     assert!(passed, "{status:?}\n{printed}\n{text}");
     let child = lingering(&said).unwrap_or_else(|| panic!("no first line: {text}"));
     assert_eq!(text, format!("{STAYS}{child}\n{ENDS}\n"));
+}
+
+#[test]
+fn the_wait_for_a_case_s_first_line_counts_from_its_start_behind_a_held_spawn_guard() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("held");
+    super::commands_tests::launched_behind_a_held_guard(|base| {
+        unfinished_behind_its_first_line(&said, base);
+    });
 }
 
 static NOTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
