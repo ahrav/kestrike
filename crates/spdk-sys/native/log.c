@@ -190,13 +190,27 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 static void install(void)
 {
 	cookie_io_functions_t writes = {.write = wrote_dpdk};
+	FILE *stream;
 
 	spdk_log_open(logged);
-	dpdk_stream = fopencookie(NULL, "w", writes);
-	if (dpdk_stream != NULL) {
-		setvbuf(dpdk_stream, dpdk_text, _IOLBF, sizeof(dpdk_text));
-		rte_openlog_stream(dpdk_stream);
+	stream = fopencookie(NULL, "w", writes);
+	if (stream != NULL) {
+		setvbuf(stream, dpdk_text, _IOLBF, sizeof(dpdk_text));
+		pthread_mutex_lock(&held_lock);
+		dpdk_stream = stream;
+		pthread_mutex_unlock(&held_lock);
+		rte_openlog_stream(stream);
 	}
+}
+
+FILE *spdk_sys_log_stream(void)
+{
+	FILE *stream;
+
+	pthread_mutex_lock(&held_lock);
+	stream = dpdk_stream;
+	pthread_mutex_unlock(&held_lock);
+	return stream;
 }
 
 void spdk_sys_log_hold(void)

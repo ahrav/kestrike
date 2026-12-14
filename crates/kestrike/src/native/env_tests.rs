@@ -372,58 +372,102 @@ fn capture_collects_the_log_and_restores_it() {
     assert_eq!(again, "next\n", "each capture holds only its own writes");
 }
 
-const EARLIER: &str =
-    "native::env_tests::a_capture_restores_the_stream_a_hold_recorded_and_the_echo_writes_to_it";
+const ROUTED: &str =
+    "native::env_tests::a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone";
 
+/// `on_a_pipe` restores descriptor 2 before returning `body`'s output as a `String` or resuming `body`'s panic. Invalid UTF-8 in the output causes a panic during the read.
+fn on_a_pipe(body: impl FnOnce()) -> String {
+    use std::io::Read;
+    use std::os::fd::{AsFd, AsRawFd};
+    let (mut read, write) = std::io::pipe().expect("a pipe");
+    let saved = std::io::stderr()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("descriptor 2 is saved");
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
+    drop(write);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it, which closes the pipe's last write end.
+    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    let mut text = String::new();
+    read.read_to_string(&mut text).expect("the pipe's bytes");
+    text
+}
+
+/// The child selects its own memory stream, `other`, as DPDK's log stream before each capture and echo. With the hold inactive, capture restores standard error and echo writes once to descriptor 2. With the hold active, capture restores the shim's stream even on unwind, and echo writes exclusively to the hold's buffer. `other` stays empty.
 #[test]
-fn a_capture_restores_the_stream_a_hold_recorded_and_the_echo_writes_to_it() {
-    crate::exact_child::run(EARLIER, std::time::Duration::from_secs(120), || {
+fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
+    crate::exact_child::run(ROUTED, Duration::from_secs(120), || {
         use spdk_sys as sys;
         type Cell = (*mut libc::c_char, usize);
-        let opened = || {
-            let cell: &'static mut Cell = Box::leak(Box::new((std::ptr::null_mut(), 0)));
-            let cell: *mut Cell = cell;
-            let stream = unsafe { libc::open_memstream(&raw mut (*cell).0, &raw mut (*cell).1) };
-            assert!(!stream.is_null(), "premise: the child's stream opened");
-            (stream, cell)
+        let cell: *mut Cell = Box::leak(Box::new((std::ptr::null_mut(), 0)));
+        // SAFETY: the leaked cell outlives the stream, which the child leaves open.
+        let other = unsafe { libc::open_memstream(&raw mut (*cell).0, &raw mut (*cell).1) };
+        assert!(!other.is_null(), "premise: the child's stream opened");
+        let selected = || {
+            // SAFETY: `other` is open, and the child has one thread.
+            let _ = unsafe { sys::rte_openlog_stream(other.cast()) };
         };
-        let current = || unsafe { sys::rte_log_get_stream().cast::<libc::FILE>() };
+        // SAFETY: `other` is open, and its flush stores the stream's length in the leaked cell.
+        let in_other = || unsafe {
+            libc::fflush(other);
+            (*cell).1
+        };
         let captured = || {
             super::env::capture(|| {
-                unsafe { libc::fputs(c"captured\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+                // SAFETY: DPDK's log stream is the capture's open memory stream.
+                unsafe { libc::fputs(c"captured\n".as_ptr(), dpdk_stream()) };
             })
             .1
         };
+        // SAFETY: the C library initialized its standard error before the child's main.
+        let error = unsafe { stderr() };
 
-        let (other, other_cell) = opened();
-        unsafe { sys::rte_openlog_stream(other.cast()) };
+        selected();
         assert_eq!(captured(), "captured\n");
-        assert_eq!(current(), unsafe { stderr() }, "an unrecorded stream");
-        super::env::echo("unrecorded\n");
-        let written = unsafe {
-            libc::fflush(other);
-            (*other_cell).1
-        };
-        assert_eq!(written, 0, "the echo reached an unrecorded stream");
+        assert_eq!(dpdk_stream(), error, "the restore with no hold");
+        selected();
+        let printed = on_a_pipe(|| super::env::echo("unheld\n"));
+        assert_eq!(
+            (printed.as_str(), in_other()),
+            ("unheld\n", 0),
+            "the echo with no hold"
+        );
 
-        let (held, held_cell) = opened();
-        let recorded = super::env::Environment::ahead(|| {
-            let _ = unsafe { sys::rte_openlog_stream(held.cast()) };
-        });
-        assert!(recorded, "premise: the child's latch is clear");
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let admitted = Environment::ahead(|| unsafe { sys::spdk_sys_log_hold() });
+        assert!(admitted, "premise: the child's latch is clear");
+        let shim = dpdk_stream();
+        assert!(
+            shim != error && shim != other,
+            "premise: the hold made the shim's stream DPDK's"
+        );
+        selected();
         assert_eq!(captured(), "captured\n");
-        assert_eq!(current(), held, "the capture's restore");
+        assert_eq!(dpdk_stream(), shim, "the restore under a hold");
+        selected();
         let unwound = std::panic::catch_unwind(|| super::env::capture(|| panic!("inside capture")));
         assert!(unwound.is_err());
-        assert_eq!(current(), held, "the restore on an unwind");
-        super::env::echo("first\nsecond");
-        let (text, len) = unsafe { *held_cell };
-        assert!(
-            !text.is_null() && len == 12,
-            "the echo published {len} bytes"
+        assert_eq!(dpdk_stream(), shim, "the restore on an unwind");
+        selected();
+        let printed = on_a_pipe(|| super::env::echo("first\nsecond"));
+        let mut held = [0u8; 64];
+        let mut refused = u64::MAX;
+        // SAFETY: `held` is writable for its length and `refused` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(held.as_mut_ptr().cast(), held.len(), &raw mut refused)
+        };
+        assert_eq!(
+            (&held[..taken], refused, printed.as_str(), in_other()),
+            (&b"first\nsecond"[..], 0, "", 0),
+            "the echo under a hold"
         );
-        let echoed = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
-        assert_eq!(echoed, b"first\nsecond", "the echo's place");
+        // SAFETY: the call touches the shim's own state alone.
+        unsafe { sys::spdk_sys_log_release() };
     });
 }
 

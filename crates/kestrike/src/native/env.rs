@@ -268,22 +268,21 @@ unsafe extern "C" {
     fn funlockfile(stream: *mut libc::FILE);
 }
 
-#[cfg(test)]
-static HELD_STREAM: std::sync::atomic::AtomicPtr<sys::FILE> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
-
+/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
 fn held_stream() -> *mut sys::FILE {
     #[cfg(test)]
-    return HELD_STREAM.load(Ordering::Acquire);
+    // SAFETY: the call reads the shim's own state under the shim's lock.
+    return unsafe { sys::spdk_sys_log_stream() };
     #[cfg(not(test))]
     std::ptr::null_mut()
 }
 
+/// `RestoreLog`'s drop makes the shim's stream DPDK's log stream again, or standard error where the shim has opened none, unwinding included.
 struct RestoreLog;
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: A null stream selects standard error. A non-null stream must stay open while DPDK can write to it.
+        // SAFETY: A null stream selects standard error. The shim's stream stays open for the rest of the process.
         unsafe { sys::rte_openlog_stream(held_stream()) };
     }
 }
@@ -370,7 +369,6 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let stream = captured.stream;
     // SAFETY: the stream is open for the process; the lock orders the rewind before DPDK writes.
-    // SAFETY: the stream is open for the process; the lock orders the rewind before DPDK writes.
     unsafe {
         flockfile(stream);
         libc::rewind(stream);
@@ -392,6 +390,7 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
+/// `echo` writes one line at a time to the shim's stream, or writes the full `log` to standard error when `held_stream()` returns null. `echo` ignores write errors because the caller retains the captured log and handles the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
@@ -399,7 +398,7 @@ pub(crate) fn echo(log: &str) {
         let _ = std::io::stderr().write_all(log.as_bytes());
         return;
     }
-    // SAFETY: `stream` must stay open through `fflush`. Each `line` provides `line.len()` readable bytes to `fwrite`.
+    // SAFETY: the shim's `stream` stays open for the rest of the process. Each `line` provides `line.len()` readable bytes to `fwrite`.
     unsafe {
         for line in log.split_inclusive('\n') {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
@@ -425,16 +424,7 @@ impl Environment {
 
     #[cfg(test)]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
-        ahead_of(&INITIALIZED, || {
-            // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
-            let earlier = unsafe { sys::rte_log_get_stream() };
-            install();
-            // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
-            let installed = unsafe { sys::rte_log_get_stream() };
-            if installed != earlier {
-                HELD_STREAM.store(installed, Ordering::Release);
-            }
-        })
+        ahead_of(&INITIALIZED, install)
     }
 
     /// Initializes the process's environment on the calling thread.
