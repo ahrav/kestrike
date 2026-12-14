@@ -1031,12 +1031,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
                 let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
-                let row_sends = || match row_check(view, held, made) {
-                    None => true,
-                    Some(Ok(())) => false,
-                    Some(Err(mismatch)) => !mismatch.retires(),
-                };
-                admitted && available && live && requests && row_sends()
+                let landed = landed(view, held, made) == Some(true);
+                admitted && available && live && requests && !landed
             }
         }
     }
