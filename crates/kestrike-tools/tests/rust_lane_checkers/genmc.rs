@@ -450,7 +450,7 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     // The launcher builds the tools ahead of the lane's clearing, so the variable names the lock
     // file that build resolves from without it.
     let lock = top().join("Cargo.lock").display().to_string();
-    let ambient: [(&str, &str); 15] = [
+    let ambient: [(&str, &str); 19] = [
         ("RUSTC", "/elsewhere/rustc"),
         ("RUSTC_WRAPPER", "sccache"),
         ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
@@ -469,6 +469,10 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_RESOLVER_LOCKFILE_PATH", &lock),
+        ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
+        ("CARGO_HOST_LINKER", "/elsewhere/ld"),
+        ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
+        ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "true"),
     ];
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let dump = chain.lane.path("cargo-env-dump.txt");
@@ -504,6 +508,8 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
                     "CARGO_TARGET_",
                     "CARGO_PROFILE_",
                     "CARGO_BUILD_RUSTC",
+                    "CARGO_HOST_",
+                    "CARGO_UNSTABLE_",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -532,6 +538,32 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
             "RUSTC_WORKSPACE_WRAPPER=".to_owned(),
         ];
         assert_eq!(recorded.lines().collect::<Vec<_>>(), expected, "{name}");
+    }
+}
+
+/// Bash passes dotted names to child processes. `${!CARGO_HOST_@}` and `${!CARGO_UNSTABLE_@}` expand
+/// only to shell identifiers, so the dotted entries survive `unset`.
+#[test]
+fn the_genmc_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_the_environment() {
+    for name in ["CARGO_HOST_A.B", "CARGO_UNSTABLE_A.B"] {
+        let chain = genmc_toolchain(&key());
+        let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
+        let ran = chain.run(
+            &["genmc", "pr"],
+            &[(name, OsStr::new("1")), ("STUB_RUN", run.as_os_str())],
+        );
+        assert_eq!(ran.code, Some(1), "{name}: {}", ran.stderr);
+        assert_eq!(
+            chain.lane.read("evidence/failure.txt"),
+            format!(
+                "ambient compiler, flag, target, profile or lock file overrides survived clearing: \
+                 {name} \n"
+            ),
+        );
+        assert!(
+            !exists(&chain.lane.path("evidence/cargo-config.json")),
+            "{name}: the lane recorded the cargo configuration"
+        );
     }
 }
 
