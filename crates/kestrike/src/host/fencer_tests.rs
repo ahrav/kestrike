@@ -1350,8 +1350,9 @@ fn a_command_that_completes_with_a_failing_status_holds() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
-/// `Latching` reads as [`Ticking`] and, at the reading it takes once the driver logged `after` commands, scripts the
-/// driver to latch its device loss in the next pick, which still delivers its completions.
+/// `Latching` delegates clock reads to [`Ticking`]. On a read with exactly `after` commands logged and the device
+/// still present, `Latching` scripts the driver to latch a device loss in the next pick, which still delivers its
+/// completions.
 struct Latching {
     ticks: Ticking,
     registry: Control,
@@ -1370,9 +1371,6 @@ impl ServingClock for Latching {
     }
 }
 
-/// DEVICE-LOSS-HOLD: a restart whose driver latches a device loss in the pick that delivers its last command's
-/// successful terminal refuses at that step with no status, and the control with no loss reaches FB over the same
-/// three commands.
 #[test]
 fn a_step_whose_poll_records_a_device_loss_fails_behind_its_successful_terminal() {
     for latched in [true, false] {
@@ -1411,8 +1409,6 @@ fn a_step_whose_poll_records_a_device_loss_fails_behind_its_successful_terminal(
     }
 }
 
-/// `Checking` reads as [`Ticking`] and, at the reading it takes once the driver logged two commands, scripts the
-/// identity check of the next Report: an unwind for `None`, and the returned error otherwise.
 struct Checking {
     ticks: Ticking,
     registry: Control,
@@ -1432,9 +1428,6 @@ impl ServingClock for Checking {
     }
 }
 
-/// A restart whose second Report completes with valid bytes under a success status acquires no tenure and bumps
-/// nothing further where that Report's identity check unwinds once: the table records the unwind as a loss and the
-/// step refuses. The control whose check returns an ordinary error reads the refused bytes and reaches FB.
 #[test]
 fn a_restart_whose_second_report_s_identity_check_unwinds_once_acquires_no_tenure() {
     use crate::storage::ReportError;
@@ -1480,8 +1473,6 @@ fn a_restart_whose_second_report_s_identity_check_unwinds_once_acquires_no_tenur
     }
 }
 
-/// REPORT-JUDGED: a restart reads a Report the driver's identity check judged and refused, and holds at a Report
-/// the check never judged, with the Report completed under a success status in both rows.
 #[test]
 fn a_report_the_identity_check_never_judged_is_handed_to_no_sequence() {
     use crate::storage::ReportError;

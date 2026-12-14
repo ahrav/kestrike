@@ -1187,9 +1187,8 @@ fn unwound_restart(bomb: Option<Dropped>) {
     assert_eq!(shard_now(&store).attempts, 4);
 }
 
-/// A restart whose driver unwinds in the loss query behind the pick that delivers its last command ends
-/// `Rerun(Unwound)` with no tenure: the table records the loss, delivers the command's terminal and lets the unwind
-/// go on into the sequence's boundary. The control with no unwind acquires its tenure over the same commands.
+/// When the driver's loss query unwinds during the pick that delivers the restart's last command, the restart exits
+/// with `Rerun(Unwound)`.
 #[test]
 fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
     let run = |unwinds_at: Option<usize>| {

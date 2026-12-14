@@ -19,9 +19,9 @@
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
 //! - Two Report contracts. The takeover's `report` returns a Report's bytes once the driver's identity check passed.
-//!   The restart's and the fresh path's `report` return the bytes of every Report that completed with success and
-//!   that the check judged, through `CommandTable::refused_report` when that check refused, so the sequence's own
-//!   parse judges an own-host-ID alias or a second own record as observed evidence and keeps its flip.
+//!   On the restart and fresh paths, `report` returns the bytes of every successful Report the identity check
+//!   evaluates, using `CommandTable::refused_report` if the check refuses the Report. The sequence preserves the
+//!   flip when its parser observes an own-host-ID alias or a second own record.
 //! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
 //!   `CommandTable::admit_medium` before the table submits them, so the driver admits a medium command only after
 //!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the

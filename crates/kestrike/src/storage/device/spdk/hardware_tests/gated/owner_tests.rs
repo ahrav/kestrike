@@ -3584,9 +3584,8 @@ fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropp
     );
 }
 
-/// A clear the store answers as not committed is recorded as `refused`, the record keeps its checkpoint behind the
-/// tenure's bump alone, and the held final status the bring-up withheld for the fallback is handed to the link's
-/// cell, where the gated owner's take reads it back. The next tenure refuses the same load and drops.
+/// The store refuses the clear, so the open record names `refused` and the shard record keeps its checkpoint. The
+/// gated owner takes the held final status from the link's cell.
 #[test]
 fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_final_status() {
     use crate::failover::report::Phase;
@@ -3644,9 +3643,6 @@ fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_fina
     );
 }
 
-/// A clear the store committed and answered as unknown, or at a version the client reads as a regression, comes back
-/// from the fallback as a store error. The open record names it `unknown`, no final status is released, and the
-/// next tenure opens cold over the committed clear.
 #[test]
 fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_recorded_as_unknown() {
     for fault in [
@@ -3761,9 +3757,9 @@ fn control_a_gated_tenure_over_the_recorded_suffix_or_an_unread_device_keeps_its
     );
 }
 
-/// A loss the inner driver latches between its calls, behind the bring-up's verdict of drop and ahead of the
-/// fallback, holds the clear: the relay asks the inner driver at the fallback's loss check. The store keeps the
-/// tenure's bump alone, and the control with no latch clears the checkpoint by its one write.
+/// The `UNBROUGHT` hook latches a device loss between the inner driver's calls, ahead of the fallback. The
+/// fallback's loss check observes the latched loss, so the shard record retains its checkpoint. In the control
+/// case, the fallback clears the checkpoint in one write.
 #[test]
 fn a_loss_the_inner_driver_latches_between_its_calls_ahead_of_the_fallback_keeps_the_checkpoint_named()
  {

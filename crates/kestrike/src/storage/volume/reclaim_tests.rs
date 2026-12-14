@@ -900,10 +900,8 @@ fn a_preempt_submit_that_unwinds_withdraws_fill_admission() {
     );
 }
 
-/// ENDED-PREEMPT: the token of a preempt the driver accepted is recorded ahead of the driver's loss query behind it.
-/// Where that query unwinds, the preempt stays the one outstanding, the volume reads lost with its readiness
-/// withdrawn, and a later reclaim submits nothing; the control with no unwind records the same token on a live
-/// volume.
+/// If the driver's loss query unwinds after the driver accepts a preempt, the preempt's token stays recorded, the
+/// volume is lost and the next reclaim submits zero commands.
 #[test]
 fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_loses_the_volume() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -960,9 +958,6 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
     run(Some(asked));
 }
 
-/// A close of a volume that latched its loss through the driver's service, with its table still open, closes
-/// admission ahead of any loss query: the close's one query is its quiesce's, and where that query unwinds the
-/// volume is closed already and the next close returns its quiesce progress.
 #[test]
 fn a_close_behind_a_loss_latched_through_the_service_closes_ahead_of_any_loss_query() {
     use crate::storage::{Admission, QuiesceProgress};

@@ -163,7 +163,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.lost
     }
 
-    /// [`observe_recorded_loss`](Self::observe_recorded_loss) with the table asking its driver (`CommandTable::lost`), so a loss the driver latched since the table's last record of it is observed.
+    /// Like [`observe_recorded_loss`](Self::observe_recorded_loss), `observe_driver_loss` halts metadata on newly observed loss. It queries the driver through `CommandTable::lost` to detect loss latched since the table's last record.
     /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
     pub(super) fn observe_driver_loss(&mut self) -> bool {
         if !self.lost && self.table.lost() {

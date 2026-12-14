@@ -2588,7 +2588,7 @@ fn a_closed_table_records_a_loss_its_quiesce_reads_with_no_room_for_a_pick() {
     }
 }
 
-/// A loss query that unwinds behind a submit the driver accepted, or behind a pick, leaves the call by its unwind with the loss recorded and custody whole: the accepted command keeps its record, and the completions the pick pushed are in the output.
+/// If the loss query unwinds after the driver accepts a submit or after a pick, the call propagates the unwind with the loss recorded. The accepted command keeps its record, and the output retains the completions the pick pushed.
 #[test]
 fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_records_the_loss_keeps_custody_and_unwinds_to_the_caller()
  {
@@ -2687,7 +2687,7 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_records_the_los
     }
 }
 
-/// The plain query stores nothing where it unwinds. A quiesce whose loss query unwinds records the loss beside the closed admission and unwinds ahead of its stop request, and the next quiesce asks the driver for the stop alone.
+/// If `table.lost()` unwinds, admission remains open, one read remains pending, and the next `table.lost()` returns `false`. If a quiesce's loss query unwinds, the quiesce records the loss and propagates the unwind. The next quiesce requests the stop.
 #[test]
 fn a_loss_query_that_unwinds_in_a_quiesce_records_the_loss_and_unwinds_and_the_plain_query_stores_nothing()
  {
@@ -2741,7 +2741,7 @@ fn a_loss_query_that_unwinds_in_a_quiesce_records_the_loss_and_unwinds_and_the_p
     assert!(arena.release().is_ok());
 }
 
-/// The table asks its driver for a device loss once behind each pick and once behind each accepted submit, and the record those queries fill answers with no driver call. Once the record holds a loss, a poll asks the driver nothing.
+/// The table asks its driver for a device loss once behind each pick and once behind each accepted submit, and the record those queries fill answers with no driver call.
 #[test]
 fn a_poll_and_an_accepted_submit_each_query_the_driver_s_loss_once_and_the_record_queries_nothing()
 {

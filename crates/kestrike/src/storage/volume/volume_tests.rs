@@ -1347,8 +1347,8 @@ fn an_output_with_fewer_than_two_spare_slots_takes_no_terminal() {
     assert_eq!(delivered.status, ReadStatus::Complete);
 }
 
-/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts, a read's and a write's alike; a call whose output leaves no room for a poll asks the driver once itself, a read's admission asks once and a write's asks nothing.
-/// Every other loss check of the turn reads the table's record, and once that record holds a loss a turn asks the driver nothing.
+/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts; a call whose output leaves no room for a poll asks the driver once itself, and a read's admission asks once.
+/// Every other loss check of the turn reads the table's record.
 #[test]
 fn a_read_s_and_a_write_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_submit_and_a_lost_volume_s_turns_never()
  {
@@ -1513,7 +1513,7 @@ fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_vo
     }
 }
 
-/// A serving clock whose next reading unwinds once its flag is set, and reads zero otherwise.
+/// `UnwindingClock` unwinds on the next reading after its flag is set and returns zero otherwise.
 struct UnwindingClock(std::rc::Rc<std::cell::Cell<bool>>);
 
 impl crate::storage::ServingClock for UnwindingClock {
@@ -1525,8 +1525,8 @@ impl crate::storage::ServingClock for UnwindingClock {
     }
 }
 
-/// Both tick entries arm the volume ahead of their deadline sample, so a serving clock whose reading unwinds there
-/// leaves the volume lost and its readiness withdrawn on a live device.
+/// `poll_terminals` and `poll_storage` arm the volume before sampling the deadline, so an unwind during that sample
+/// leaves the volume lost and withdraws its readiness on a live device.
 #[test]
 fn a_deadline_sample_that_unwinds_at_the_start_of_a_tick_leaves_the_volume_lost() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1569,8 +1569,6 @@ fn a_deadline_sample_that_unwinds_at_the_start_of_a_tick_leaves_the_volume_lost(
     }
 }
 
-/// The close of a volume that already reads lost asks the driver for no loss ahead of closing admission: its one
-/// query is the quiesce's pick. The close of a live volume asks once more, ahead of its quiesce.
 #[test]
 fn a_close_of_a_lost_volume_asks_the_driver_for_no_loss_ahead_of_its_quiesce() {
     for lost in [true, false] {

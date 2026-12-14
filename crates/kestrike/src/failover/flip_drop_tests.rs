@@ -47,7 +47,6 @@ fn named_store() -> Shared {
     store
 }
 
-/// The owner's client over `store`, the record its bump committed there and the session that bump activated.
 fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>, Session) {
     let mut owner = client(store);
     let read = owner.read::<ShardRecord>(key()).unwrap();
@@ -55,8 +54,6 @@ fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>, Sess
     (owner, committed, session)
 }
 
-/// The record `owner`'s bump of `read` committed and the session that bump activated, so a case's drop runs under
-/// the tenure its own store holds.
 fn activated_by<L: crate::storage::store::WatermarkLog>(
     owner: &mut Client<Shared, L>,
     read: &Read<ShardRecord>,
@@ -2025,7 +2022,7 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
     }
 }
 
-/// `record` at single reach, in the form the single-reach format encodes: no standby and no spare.
+/// The single-reach format encodes a record whose standby and spare are unset, so `single_reach` clears both.
 fn single_reach(record: ShardRecord) -> ShardRecord {
     ShardRecord {
         reach: crate::failover::records::Reach::Instance,
