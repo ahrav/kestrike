@@ -1035,11 +1035,11 @@ fn the_words_log_holds_each_argument_of_each_call_and_a_path_that_is_not_utf_8_i
     let inputs = inputs(scratch.path());
     stand_in(&inputs, "exit 0");
     let odd = ["a\nb", r"c\nd\\e", "", "f g"];
-    let limit = deadline(&inputs);
+    let limit = std::time::Duration::from_secs(inputs.limit_s);
     for args in [&odd[..], &[]] {
         let mut call = std::process::Command::new("/bin/sh");
         call.arg(&inputs.top).args(args);
-        let ran = super::units::ran("the stand-in", call, false, (&mut clock_us, limit));
+        let ran = super::units_tests::ran_within("the stand-in", call, false, limit);
         let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
         assert!(status.success(), "{status:?}");
     }
