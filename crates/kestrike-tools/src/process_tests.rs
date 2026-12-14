@@ -75,6 +75,9 @@ fn a_capture_waits_for_the_child_and_its_output() {
 pub(crate) const UNSTARTED: &str =
     "the fixture starts no child under the action its runner handed down";
 
+/// `sole_waiter` checks the action of SIGCHLD once. The caller keeps SIGCHLD waitable and stays
+/// the only waiter of its child until its last use of the child's id.
+///
 /// # Panics
 ///
 /// `sole_waiter` panics if this process ignores SIGCHLD or carries `SA_NOCLDWAIT`: the kernel would
@@ -2309,7 +2312,7 @@ fn a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
         let shown = String::from_utf8_lossy(&output.stderr);
         let started = start.place().join("marker").exists();
         if action == libc::SIG_IGN {
-            let refusal = format!("handed down: {}", super::SIGCHLD_IGNORED);
+            let refusal = format!("{UNSTARTED}: {}", super::SIGCHLD_IGNORED);
             assert_eq!(output.status.code(), Some(101), "{shown}");
             assert!(shown.contains(&refusal), "{shown}");
             assert!(!started, "the fixture started a child: {shown}");

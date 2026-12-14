@@ -149,7 +149,36 @@ impl Drop for Scratch {
 /// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
 /// bits that the umask cleared from the mode `mkdir` took.
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    made_private(path, owner_only)
+}
+
+/// A directory's default ACL filters each new entry's requested mode in place of the umask.
+/// With the list removed from `path`, the umask filters the mode of each entry made there.
+///
+/// # Panics
+///
+/// `clear_default_list` panics if `path` contains a NUL byte or if `lremovexattr` returns an
+/// error other than `ENODATA` or `ENOTSUP`.
+#[cfg(target_os = "linux")]
+pub(crate) fn clear_default_list(path: &Path) {
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", path.display());
+}
+
+/// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
+/// which removes an empty directory only.
+fn made_private(path: &Path, restrict: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)?;
+    restrict(path).inspect_err(|_| {
+        let _ = fs::remove_dir(path);
+    })
+}
+
+fn owner_only(path: &Path) -> io::Result<()> {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
@@ -1098,6 +1127,31 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
     assert!(!output.status.success(), "{printed}");
     assert!(printed.contains(&sentence), "{printed}");
     assert_eq!(names_in(&parent), Vec::<String>::new());
+}
+
+#[test]
+fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left() {
+    let scratch = Scratch::new("paths-private");
+    let path = scratch.0.join("made");
+    let refused = made_private(&path, |made| {
+        assert!(made.is_dir(), "the mode step runs behind the mkdir");
+        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+    });
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTSUP))
+    );
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    private_dir(&path).expect("the name is free");
+    let mode = fs::metadata(&path).expect("the directory reads").mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    fs::File::create_new(path.join("kept")).expect("an entry under the taken name");
+    let taken = made_private(&path, |_| panic!("a taken name gets no mode step"));
+    assert_eq!(
+        taken.map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(names_in(&path), ["kept"]);
 }
 
 #[test]

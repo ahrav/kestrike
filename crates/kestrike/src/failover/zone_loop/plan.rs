@@ -182,11 +182,6 @@
 //! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
 //!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
 //!   for a volume.
-//!   Start: a debt starts when this loop writes an attach record, at the write of `ZoneLoop::record_replacement`
-//!   that returns `Ok`, and when a survey reads a pending receipt whose created volume's record
-//!   `reconcile::unused` admits under the host of its one attach event (`Debts::observe`). Nothing else starts
-//!   one. One attach record starts one debt: an ended debt's entry stays in the memory while a survey reads the
-//!   record so, or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
@@ -214,8 +209,17 @@
 //!   and both attachments land, the later request is refused `AttachRefused(Limit)` and its step repeats it, as
 //!   for an attachment that holds no debt.
 //!   Omission: a debt whose shard the directory omits, or whose shard's records the survey left unread, stands
-//!   until its evidence or its bound ends it, and the loop reads no record by key for it. A new loop holds no
-//!   debt until a survey reads the records that start one.
+//!   until its evidence or its bound ends it, and the loop reads no record by key for it. A pass of the restart
+//!   read is the exception, inside the loop's first `debt_max_us`: where it reads the records of the debt's
+//!   shard by key, for the debt's volume or for another, it judges the debt by them (Restart).
+//!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
+//!   records of the shards its directory lists. For the shards the directory omits, the loop makes the restart
+//!   read (`ZoneLoop::recall`): one pass on each survey of its first `debt_max_us` whose observation the store
+//!   answered (`Observation::answered`) and whose volume listing the survey read.
+//!   While the read is owed, every host owes every slot (`Debts::unread`, `Zone::owing`).
+//!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
+//!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
+//!   restart.
 //!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
@@ -248,7 +252,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable, unused};
+use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -268,6 +272,7 @@ use crate::failover::zone_loop::directory::{
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
+    debtor,
 };
 use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::sources::{
@@ -755,6 +760,8 @@ struct Zone<'a> {
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
     owing: BTreeMap<Host, u64>,
+    /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
+    unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
@@ -821,6 +828,7 @@ impl<'a> Zone<'a> {
             displaced,
             unread,
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
+            unrecalled: context.debts.unread(),
             stuck: context.stuck,
             overdue: context.overdue,
             units: context.units,
@@ -831,8 +839,13 @@ impl<'a> Zone<'a> {
         }
     }
 
+    /// The attachment slots `host` owes for its debts (ATTACH-DEBT): every slot while the restart read is owed,
+    /// when a debt may stand that the loop has not read.
     fn owing(&self, host: Host) -> u64 {
-        self.owing.get(&host).copied().unwrap_or_default()
+        match self.unrecalled {
+            true => u64::MAX,
+            false => self.owing.get(&host).copied().unwrap_or_default(),
+        }
     }
 
     fn verdict(&self, host: Host) -> HostEvidence {
@@ -923,6 +936,7 @@ impl<'a> Zone<'a> {
         let credited = || lists_standby(report, shard.get(), record.active);
         room(headroom.recovery, 0)
             && match attach {
+                _ if self.unrecalled => false,
                 Attach::Live if self.owing(host) == 0 => true,
                 Attach::Live if credited() => room(headroom.attachments, owed().saturating_sub(1)),
                 Attach::Live | Attach::Open | Attach::Closed => attaches(),
@@ -2208,8 +2222,7 @@ pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
 fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     let read = held.records.as_ref().ok()?.as_ref()?;
     let made = created(read, made(read)?)?;
-    let host = made.events.first()?.host;
-    unused(made, host).then_some((made.volume, host))
+    debtor(made).map(|host| (made.volume, host))
 }
 
 /// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold. A whole
@@ -2234,7 +2247,8 @@ fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Op
 pub(crate) struct Debt {
     shard: Shard,
     host: Host,
-    /// The loop's time at the attach record write or at the survey that started the debt.
+    /// The time the debt's bound counts from: the loop's time at the attach record write or at the survey that
+    /// started the debt, and the time of the loop's first survey for a debt the restart read started.
     started_us: u64,
     /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
     /// attachment gauge.
@@ -2244,6 +2258,8 @@ pub(crate) struct Debt {
     /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
     /// start it again, so one attach record starts one debt.
     ended: bool,
+    /// This survey's restart pass named the volume (`Debts::name`).
+    named: bool,
 }
 
 impl Debt {
@@ -2255,6 +2271,7 @@ impl Debt {
             listed: None,
             absent_us: None,
             ended: false,
+            named: false,
         }
     }
 
@@ -2304,7 +2321,7 @@ impl Debt {
     /// A survey that reads the shard's records with no pending receipt naming the volume as created drops the
     /// entry. A debt that charges takes the survey's report and listing as evidence. An entry that charges
     /// nothing stays while its shard's records are unread, or while they still start a debt of the volume on its
-    /// host (`recorded`).
+    /// host (`recorded`). An entry this survey's restart pass named reads the shard's records as unread.
     fn observe(
         &mut self,
         view: &ZoneView,
@@ -2313,8 +2330,9 @@ impl Debt {
         config: &ZoneConfig,
     ) -> bool {
         let held = view.shards.iter().find(|held| held.shard == self.shard);
+        let named = std::mem::take(&mut self.named);
         let pends = match held.map(|held| &held.records) {
-            Some(Ok(Some(read))) => Some(made(read) == Some(volume)),
+            Some(Ok(Some(read))) if !named => Some(made(read) == Some(volume)),
             _ => None,
         };
         if pends == Some(false) {
@@ -2334,21 +2352,32 @@ impl Debt {
 /// The loop's memory of ATTACH-DEBT: one [`Debt`] per replacement volume, so a host is charged once for a
 /// volume. The default value holds no debt.
 #[derive(Debug, Clone, Default)]
-pub struct Debts(BTreeMap<VolumeId, Debt>);
+pub struct Debts {
+    held: BTreeMap<VolumeId, Debt>,
+    /// Restart: the loop's restart read is owed, so a debt may stand that `held` lacks.
+    unread: bool,
+}
 
 impl Debts {
-    /// Starts at `now_us` the debt of the attach record this loop wrote for `volume` of `shard` on `host`. An entry
-    /// the volume holds under that host stays as it is, ended or standing, so a second write of the record starts
-    /// no second debt.
-    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), now_us: u64) {
-        if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
-            self.0.insert(volume, Debt::new(shard, host, now_us));
+    /// While `volume` owes `host`, `owe` keeps the later `started_us`.
+    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), started_us: u64) {
+        let kept = |debt: &Debt| debt.host == host && debt.started_us >= started_us;
+        if !self.held.get(&volume).is_some_and(kept) {
+            self.held.insert(volume, Debt::new(shard, host, started_us));
         }
     }
 
     pub(super) fn sighted(&mut self, volume: VolumeId) {
-        if let Some(debt) = self.0.get_mut(&volume) {
+        if let Some(debt) = self.held.get_mut(&volume) {
             debt.absent_us = None;
+        }
+    }
+
+    /// For a volume in `Pass::named`, the next `Debt::observe` treats the shard's records as unread.
+    fn name(&mut self, volume: VolumeId, at: (Shard, Host), started_us: u64) {
+        self.owe(volume, at, started_us);
+        if let Some(debt) = self.held.get_mut(&volume) {
+            debt.named = true;
         }
     }
 
@@ -2357,21 +2386,45 @@ impl Debts {
     /// entry the survey's evidence and keeps the entries `Debt::observe` keeps.
     pub(super) fn observe(&mut self, view: &ZoneView, now_us: u64, config: &ZoneConfig) {
         for held in &view.shards {
-            let Some((volume, host)) = recorded(held) else {
-                continue;
-            };
-            if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
-                self.0.insert(volume, Debt::new(held.shard, host, now_us));
+            if let Some((volume, host)) = recorded(held)
+                && (self.held.get(&volume)).is_none_or(|debt| debt.host != host)
+            {
+                self.owe(volume, (held.shard, host), now_us);
             }
         }
-        self.0
+        self.held
             .retain(|&volume, debt| debt.observe(view, volume, now_us, config));
+    }
+
+    /// The restart read's judgment of `held`, the records it read of a shard the directory omits, which is a
+    /// survey's judgment of a listed shard's records: a debt of the shard whose volume the pending receipt no
+    /// longer names as created ends, and the debt the records start (`recorded`) starts at `started_us`.
+    /// Records that failed to read, and an absent shard record, change nothing.
+    fn recall(&mut self, held: &ShardView, started_us: u64) {
+        let Ok(Some(read)) = &held.records else {
+            return;
+        };
+        let pending = made(read);
+        self.held
+            .retain(|&volume, debt| debt.shard != held.shard || pending == Some(volume));
+        if let Some((volume, host)) = recorded(held) {
+            self.owe(volume, (held.shard, host), started_us);
+        }
+    }
+
+    /// Whether the loop's restart read is owed (Restart of ATTACH-DEBT).
+    pub(super) fn unread(&self) -> bool {
+        self.unread
+    }
+
+    fn holds(&self, volume: VolumeId) -> bool {
+        self.held.contains_key(&volume)
     }
 
     /// The count of debts that charge each host at `now_us` under the bound `max_us`.
     pub(super) fn by_host(&self, now_us: u64, max_us: u64) -> BTreeMap<Host, u64> {
         let mut owed: BTreeMap<Host, u64> = BTreeMap::new();
-        for debt in self.0.values().filter(|debt| debt.charges(now_us, max_us)) {
+        for debt in (self.held.values()).filter(|debt| debt.charges(now_us, max_us)) {
             let count = owed.entry(debt.host).or_default();
             *count = count.saturating_add(1);
         }
@@ -2714,6 +2767,11 @@ pub(crate) struct Memory {
     /// ATTACH-DEBT: written by each survey and by `ZoneLoop::replace` at an attach record it writes, and read as
     /// [`Context::debts`].
     pub(super) debts: Debts,
+    /// The due volumes the loop's last survey left unread: its pass failed to read or decode the record, or it
+    /// made no pass.
+    pub(super) unread: BTreeSet<VolumeId>,
+    /// The due volumes of the last survey that read a volume listing.
+    due: Option<BTreeSet<VolumeId>>,
 }
 
 /// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
@@ -2843,6 +2901,42 @@ impl Memory {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    /// One survey's part of the restart read of ATTACH-DEBT. A survey less than `debt_max_us` after
+    /// `started_us`, the loop's first survey, whose observation the store answered (`Observation::answered`)
+    /// makes one pass (`ZoneLoop::omitted`). The survey judges the shard records the pass read
+    /// (`Debts::recall`). Each volume in `Pass::named` starts accruing debt at `started_us`.
+    fn recall(&mut self, observation: &Observation, (started_us, now_us): (u64, u64)) {
+        let memory = &mut self.survey;
+        if now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us {
+            memory.unread.clear();
+            memory.due = None;
+            return;
+        }
+        let view = observation.zone.as_ref().ok();
+        match view.and_then(|view| Some((view, self.due(view)?))) {
+            Some((view, due)) if observation.answered => {
+                let pass = self.omitted(view, &due);
+                let debts = &mut self.survey.debts;
+                for held in &pass.omitted {
+                    debts.recall(held, started_us);
+                }
+                for &(volume, at) in &pass.named {
+                    debts.name(volume, at, started_us);
+                }
+                self.survey.unread = pass.unread;
+                self.survey.due = Some(due);
+            }
+            Some((_, due)) => {
+                self.survey.unread.clone_from(&due);
+                self.survey.due = Some(due);
+            }
+            None => {
+                let memory = &mut self.survey;
+                memory.unread.extend(memory.due.iter().flatten());
+            }
+        }
+    }
+
     /// One survey of the zone at `now_us`: the observation, its plan and the zone's status. The survey keeps the
     /// in-flight limit across surveys (UNITS): it hands the plan the slots that held a unit behind the loop's last
     /// survey that read a census, and keeps the slots this plan counted, so a slot is counted on a later survey
@@ -2855,6 +2949,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Survey {
         self.returned(now_us);
         let observation = self.observe(directory, sources, now_us);
+        let started_us = *self.survey.started_us.get_or_insert(now_us);
+        self.recall(&observation, (started_us, now_us));
         self.forget_sighted(&observation);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
@@ -2862,7 +2958,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let moving = self.moving();
         let config = self.bounds.config();
         let memory = &mut self.survey;
-        let started_us = *memory.started_us.get_or_insert(now_us);
         memory.tick += 1;
         let issued = Arc::new(());
         memory.issued = Some(Arc::clone(&issued));
@@ -2897,6 +2992,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Ok(view) = &observation.zone {
             memory.debts.observe(view, now_us, config);
         }
+        let recent = now_us.saturating_sub(started_us) < config.debt_max_us;
+        let read = |volume: &VolumeId| memory.debts.holds(*volume);
+        let unread = memory.due.is_none() || !memory.unread.iter().all(read);
+        memory.debts.unread = recent && unread;
         let context = Context {
             bounds: &self.bounds,
             now_us,

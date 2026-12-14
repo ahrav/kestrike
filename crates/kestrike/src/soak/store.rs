@@ -693,6 +693,10 @@ pub(crate) fn gated_client(
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
+    let (store, log) = (
+        super::scripted::Scripted(store),
+        super::scripted::Scripted(log),
+    );
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
 }
@@ -789,7 +793,9 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
         let session = match opened(lock, &nvme) {
             Ok(opened) => opened.session,
             Err(Unopened::Records(text)) => {
-                eprintln!("{text}");
+                use std::io::Write as _;
+                // `RecordsRefused` remains the panic payload even if the stderr write fails.
+                let _ = writeln!(io::stderr().lock(), "{text}");
                 std::panic::panic_any(RecordsRefused)
             }
             Err(Unopened::Other(text)) => panic!("{text}"),
