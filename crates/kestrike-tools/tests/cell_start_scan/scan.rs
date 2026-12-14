@@ -81,7 +81,6 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     Ok(scan.found.into_values().collect())
 }
 
-/// Each guard holds its name, whether it credits a start and whether its function still holds it.
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
 /// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`, or that block's tail
 /// `PATH(NAME)` if [`dropped`] accepts `PATH` in tail position. A `let` of the guard's own block
@@ -90,7 +89,7 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 /// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
 /// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
 /// the innermost body (a function's, a closure's or an async block's) as held through its end.
-type Guards = Vec<(String, bool, bool)>;
+type Guards = Vec<(String, bool)>;
 fn at(ident: &Ident) -> LineColumn {
     ident.span().start()
 }
@@ -592,7 +591,7 @@ impl<'ast> Visit<'ast> for Scan {
             let called = self.bodies.last().is_some_and(|body| body.3);
             let outer = self.bodies.last_mut().map(|(_, guards, hushed, _)| {
                 let outer = *hushed;
-                for (guard, alive, _) in guards {
+                for (guard, alive) in guards {
                     let named = *alive && names.holds(guard);
                     (*alive, *hushed) = (*alive && !named, *hushed || named);
                 }
@@ -615,17 +614,17 @@ impl<'ast> Visit<'ast> for Scan {
                         if !named || moved.as_ref() == Some(&guard.0) {
                             return true;
                         }
-                        kept |= guard.2;
+                        kept = true;
                         gate || !sure.holds(&guard.0)
                     });
                 } else if let Stmt::Macro(mac) = stmt {
                     let mut named = Names::default();
                     named.visit_token_stream(&mac.mac.tokens);
-                    kept = own.iter().any(|guard| guard.2 && named.holds(&guard.0));
+                    kept = own.iter().any(|guard| named.holds(&guard.0));
                 } else if let Some(dropped) = dropped(stmt) {
                     own.retain(|guard| guard.0 != dropped);
                 }
-                let hold = (String::new(), false, true);
+                let hold = (String::new(), false);
                 if kept && !own.contains(&hold) {
                     own.push(hold);
                 }
@@ -637,10 +636,8 @@ impl<'ast> Visit<'ast> for Scan {
             {
                 body.3 = called;
                 let credits = guard(local).is_some();
-                let kept = body.1[base..].iter_mut().find(|guard| guard.0 == bound);
-                match kept.filter(|_| !credits) {
-                    Some(kept) => kept.2 = true,
-                    None => body.1.push((bound, credits, true)),
+                if credits || !body.1[base..].iter().any(|guard| guard.0 == bound) {
+                    body.1.push((bound, credits));
                 }
             }
         }
@@ -659,7 +656,7 @@ impl<'ast> Visit<'ast> for Scan {
                     break;
                 }
             }
-            let yielded = |guard: &(String, bool, bool)| guard.2 && named.holds(&guard.0);
+            let yielded = |guard: &(String, bool)| named.holds(&guard.0);
             body.3 |= body.1[base..].iter().any(yielded);
             body.1.truncate(base);
         }
@@ -678,8 +675,7 @@ impl<'ast> Visit<'ast> for Scan {
             if let Some(body) = self.bodies.last_mut().filter(|_| named == HELPER) {
                 body.3 = true;
             }
-            let held =
-                |body: &(String, Guards, bool, bool)| body.3 || body.1.iter().any(|guard| guard.2);
+            let held = |body: &(String, Guards, bool, bool)| body.3 || !body.1.is_empty();
             let spawns = listed(SPAWNS, &named);
             let whole = if spawns {
                 ends(path, &[root, module, spawner, &named], true)
