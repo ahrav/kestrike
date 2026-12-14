@@ -5,12 +5,12 @@
 
 use super::sim::{QuiesceMode, SimControl, SimDisk, sim};
 use super::{Disk, QuiesceStatus};
-use crate::oracle::guard_tests::{tokens, workspace};
+use crate::oracle::guard_tests::{is_identifier, tokens, workspace};
 use crate::storage::volume::gate_fixture::{Reserving, reserving};
 
 /// How a row's implementor answers a device loss.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
+enum Kind {
     /// The driver latches a loss and returns the latch's word from `loss_word`.
     Latching,
     /// The value forwards `lost` and `loss_word` to a driver with a loss latch.
@@ -44,8 +44,8 @@ pub(crate) fn reports<D: Disk>(
     assert!(!word.is_lost(), "the word reads a loss ahead of the fault");
     assert!(!disk.lost(), "`lost` reads a loss ahead of the fault");
     fault(disk);
-    assert!(disk.lost(), "`lost` misses the loss");
     assert!(word.is_lost(), "the word misses the loss");
+    assert!(disk.lost(), "`lost` misses the loss");
     let mut status = stop(disk);
     for _ in 1..4 {
         if status != QuiesceStatus::Pending {
@@ -57,8 +57,7 @@ pub(crate) fn reports<D: Disk>(
         status == QuiesceStatus::Stopped,
         "no proven stop: {status:?}"
     );
-    let behind = disk.loss_word().expect("no loss word behind the stop");
-    assert!(word.is_lost(), "the word clears behind the stop");
+    let behind = disk.loss_word().expect("the stop withdraws the word");
     assert!(
         behind.is_lost(),
         "a word taken behind the stop misses the loss"
@@ -86,9 +85,8 @@ pub(crate) fn reset<D: Disk>(control: &SimControl) -> impl FnMut(&mut D) -> Quie
     }
 }
 
-/// `file` locates the `Disk` impl, `ty` names its type path with generics stripped, and `case` locates its test case.
 /// Paths are relative to the workspace root.
-pub(crate) struct Row {
+struct Row {
     kind: Kind,
     file: &'static str,
     ty: &'static str,
@@ -138,25 +136,32 @@ struct Implementor {
     defines: bool,
 }
 
-fn word(token: &str) -> bool {
-    token.starts_with(|c: char| c.is_alphabetic() || c == '_')
-}
-
 /// The implementors in `text`, one for each token `Disk` followed by `for` and a type path.
 fn implementors(text: &str) -> Vec<Implementor> {
     let tokens = tokens(text);
     let mut found = Vec::new();
     for at in 0..tokens.len().saturating_sub(2) {
-        if tokens[at..at + 2] != ["Disk", "for"] || !word(tokens[at + 2]) {
+        if tokens[at..at + 2] != ["Disk", "for"] {
             continue;
         }
         let mut end = at + 3;
-        while tokens.get(end) == Some(&"::") && tokens.get(end + 1).is_some_and(|t| word(t)) {
-            end += 2;
-        }
-        let close = match tokens.get(end) {
-            Some(&"<") => closing(&tokens, end, "<", ">"),
-            _ => end,
+        let close = if is_identifier(tokens[at + 2]) {
+            while tokens.get(end) == Some(&"::")
+                && tokens.get(end + 1).is_some_and(|t| is_identifier(t))
+            {
+                end += 2;
+            }
+            match tokens.get(end) {
+                Some(&"<") => closing(&tokens, end, "<", ">"),
+                _ => end,
+            }
+        } else {
+            let rest = at + 2..tokens.len();
+            end = rest
+                .clone()
+                .find(|&i| matches!(tokens[i], "{" | "where"))
+                .unwrap_or(rest.end);
+            end
         };
         let open = (close..tokens.len())
             .find(|&i| tokens[i] == "{")
@@ -199,37 +204,53 @@ fn calls(text: &str, check: &str, ty: &str) -> bool {
         .any(|at| found[at..at + want.len()] == want[..] && found[at + want.len()] != "::")
 }
 
+fn row_of<'r>(rows: &'r [Row], file: &str, key: &str) -> Option<&'r Row> {
+    rows.iter()
+        .find(|row| row.file == file && tokens(row.ty).concat() == key)
+}
+
 /// `findings` checks that each `Disk` implementor matches at least one row and each row matches an implementor by
 /// `(row.file, row.ty)`.
-pub(crate) fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
+fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
     let mut out = Vec::new();
     let mut keys: Vec<(&str, String, bool)> = Vec::new();
     for (file, text) in sources {
         let found = implementors(text);
         for one in &found {
-            let shared = found.iter().filter(|other| other.path == one.path).count() > 1;
-            let twin = found.iter().filter(|other| other.full == one.full).count() > 1;
-            let key = if shared { &one.full } else { &one.path };
-            let held = rows.iter().any(|row| row.file == file && row.ty == key);
-            let path = &one.path;
-            if twin || (shared && !held) {
-                out.push(format!("{file}: two implementors share the key `{path}`"));
-            } else {
-                keys.push((file, key.clone(), one.defines));
+            let same_path = found.iter().filter(|other| other.path == one.path).count();
+            let same_full = found.iter().filter(|other| other.full == one.full).count();
+            let key = match (same_path, same_full) {
+                (1, _) => &one.path,
+                (_, 1) if row_of(rows, file, &one.full).is_some() => &one.full,
+                _ => {
+                    let path = &one.path;
+                    out.push(format!("{file}: two implementors share the key `{path}`"));
+                    continue;
+                }
+            };
+            if row_of(rows, file, key).is_none() {
+                out.push(format!(
+                    "{file}: `{key}` implements `Disk` and holds no row"
+                ));
             }
-        }
-    }
-    for (file, key, _) in &keys {
-        if !rows.iter().any(|row| row.file == *file && row.ty == key) {
-            out.push(format!(
-                "{file}: `{key}` implements `Disk` and holds no row"
-            ));
+            keys.push((file, key.clone(), one.defines));
         }
     }
     for row in rows {
         let (kind, file, ty, case) = (row.kind, row.file, row.ty, row.case);
-        let check = kind.check();
-        match keys.iter().find(|(at, key, _)| *at == file && key == ty) {
+        let (key, check) = (tokens(ty).concat(), kind.check());
+        if rows
+            .iter()
+            .filter(|other| other.file == file && other.ty == ty)
+            .count()
+            > 1
+        {
+            out.push(format!("{file}: the row of `{ty}` stands twice"));
+        }
+        match keys
+            .iter()
+            .find(|(at, found, _)| *at == file && *found == key)
+        {
             None => out.push(format!("{file}: the row of `{ty}` names no implementor")),
             Some(&(.., true)) if kind == Kind::NoLatch => out.push(format!(
                 "{file}: the no-latch row of `{ty}` defines `fn lost` or `fn loss_word`"
@@ -279,28 +300,64 @@ fn quiet(ty: &'static str) -> Row {
     }
 }
 
+const CALL: &str = "fn case() { unlatched::<Quiet>(); }";
+
 #[test]
 fn an_implementor_with_no_row_fails_the_collecting_check() {
-    let sources = planted("unsafe impl Disk for Stray {}");
+    let sources = planted("unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D {}");
     let found = findings(&sources, &[]);
-    assert_eq!(found, ["a.rs: `Stray` implements `Disk` and holds no row"]);
+    let want = [
+        "a.rs: `&mutD` implements `Disk` and holds no row",
+        "a.rs: `Stray` implements `Disk` and holds no row",
+    ];
+    assert_eq!(found, want);
+    let text = format!("unsafe impl Disk for Quiet {{}} {CALL}");
+    let sources = [planted(&text), vec![("b.rs".to_owned(), text.clone())]].concat();
+    let found = findings(&sources, &[quiet("Quiet")]);
+    assert_eq!(found, ["b.rs: `Quiet` implements `Disk` and holds no row"]);
+}
+
+#[test]
+fn a_row_that_names_no_implementor_fails_the_collecting_check() {
+    let found = findings(&planted(CALL), &[quiet("Quiet")]);
+    assert_eq!(found, ["a.rs: the row of `Quiet` names no implementor"]);
+    let sources = planted(&format!("unsafe impl Disk for Quiet {{}} {CALL}"));
+    let found = findings(&sources, &[quiet("Quiet"), quiet("Quiet")]);
+    assert_eq!(found, ["a.rs: the row of `Quiet` stands twice"]);
 }
 
 #[test]
 fn a_no_latch_row_whose_impl_defines_lost_fails_the_collecting_check() {
-    let sources = planted(
-        "unsafe impl Disk for Quiet { fn lost(&self) -> bool { true } } fn case() { unlatched::<Quiet>(&Quiet); }",
-    );
-    let found = findings(&sources, &[quiet("Quiet")]);
-    assert_eq!(
-        found,
-        ["a.rs: the no-latch row of `Quiet` defines `fn lost` or `fn loss_word`"]
-    );
+    for method in [
+        "fn lost(&self) -> bool { true }",
+        "fn loss_word(&self) -> Option<W> { None }",
+    ] {
+        let sources = planted(&format!("unsafe impl Disk for Quiet {{ {method} }} {CALL}"));
+        let found = findings(&sources, &[quiet("Quiet")]);
+        let want = "a.rs: the no-latch row of `Quiet` defines `fn lost` or `fn loss_word`";
+        assert_eq!(found, [want], "{method}");
+    }
 }
 
 #[test]
 fn a_row_whose_case_file_holds_no_call_fails_the_collecting_check() {
-    let sources = planted("unsafe impl Disk for Quiet {} fn case() { reports::<Quiet>(); }");
+    let own = "unsafe impl Disk for Quiet {}";
+    for case in [
+        "reports::<Quiet>();",
+        "unlatched::<Other>();",
+        "unlatched::<Quiet::Inner>();",
+    ] {
+        let found = findings(
+            &planted(&format!("{own} fn case() {{ {case} }}")),
+            &[quiet("Quiet")],
+        );
+        assert_eq!(
+            found,
+            ["a.rs: no call `unlatched::<Quiet>` for the row of a.rs"],
+            "{case}"
+        );
+    }
+    let sources = [planted(own), vec![("b.rs".to_owned(), CALL.to_owned())]].concat();
     let found = findings(&sources, &[quiet("Quiet")]);
     assert_eq!(
         found,
@@ -311,10 +368,19 @@ fn a_row_whose_case_file_holds_no_call_fails_the_collecting_check() {
 #[test]
 fn two_implementors_of_one_file_that_share_a_key_fail_the_collecting_check() {
     let sources = planted(
-        "unsafe impl Disk for Pair<A> {} unsafe impl Disk for Pair<B> {} fn case() { unlatched::<Pair<A>>(); unlatched::<Pair<B>>(); }",
+        "unsafe impl Disk for Pair<A, B> {} unsafe impl Disk for Pair<A, C> {} fn case() { unlatched::<Pair<A, B>>(); unlatched::<Pair<A, C>>(); }",
     );
     let found = findings(&sources, &[]);
     assert_eq!(found, ["a.rs: two implementors share the key `Pair`"]);
-    let found = findings(&sources, &[quiet("Pair<A>"), quiet("Pair<B>")]);
+    let found = findings(&sources, &[quiet("Pair<A, B>"), quiet("Pair<A, C>")]);
     assert_eq!(found, Vec::<String>::new());
+    let sources = planted(&format!(
+        "unsafe impl Disk for Quiet {{}} unsafe impl Disk for Quiet {{}} {CALL}"
+    ));
+    let found = findings(&sources, &[quiet("Quiet")]);
+    let want = [
+        "a.rs: the row of `Quiet` names no implementor",
+        "a.rs: two implementors share the key `Quiet`",
+    ];
+    assert_eq!(found, want);
 }
