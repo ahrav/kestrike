@@ -29,7 +29,7 @@ use crate::red_green::tree::{
 use crate::text::{Text, strip_str, text};
 
 /// [`sources`] checks each of these checkout-relative pathspecs against the expected commit.
-pub const BUILT: [&str; 11] = [
+pub const BUILT: [&str; 13] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -40,6 +40,8 @@ pub const BUILT: [&str; 11] = [
     "Cargo.lock",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    "scripts/hardware-profiles.json",
+    "scripts/test-inventory.json",
     MODELS,
 ];
 

@@ -22,6 +22,12 @@ use crate::red_green::evidence::tests::mkfifo;
 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
+/// Sources under `COMPILED` embed these files from `scripts`.
+const EMBEDDED: [&str; 2] = [
+    "scripts/hardware-profiles.json",
+    "scripts/test-inventory.json",
+];
+
 const COMMITTER: [&str; 8] = [
     "-c",
     "user.name=case",
@@ -33,7 +39,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 11] = [
+const FILES: [&str; 13] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -44,6 +50,8 @@ const FILES: [&str; 11] = [
     "Cargo.lock",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    "scripts/hardware-profiles.json",
+    "scripts/test-inventory.json",
     "quint/session.qnt",
 ];
 
@@ -221,7 +229,7 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 
 #[test]
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
-    for file in FILES[1..6].iter().chain(&FILES[10..]) {
+    for file in FILES[1..6].iter().chain(&FILES[12..]) {
         let checkout = committed();
         let extra = file
             .replace("lib.rs", "extra.rs")
@@ -590,13 +598,78 @@ fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
 
 #[test]
 fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writer_s_sources() {
-    let listed: Vec<&str> = [&MANIFESTS[..1], &COMPILED[..], &WRITER[..], &[MODELS]].concat();
+    let listed: Vec<&str> = [
+        &MANIFESTS[..1],
+        &COMPILED[..],
+        &WRITER[..],
+        &EMBEDDED[..],
+        &[MODELS],
+    ]
+    .concat();
     assert_eq!(BUILT.to_vec(), listed);
     for (built, file) in BUILT.iter().zip(FILES) {
         assert!(
             file == *built || file.starts_with(&format!("{built}/")),
             "{file}"
         );
+    }
+}
+
+/// `embedded` returns sorted, unique paths relative to `top` for files under `scripts` matched by
+/// the literal `include_str!("` and `include_bytes!("` prefixes in `.rs` files under `COMPILED`.
+fn embedded(top: &Path) -> Vec<String> {
+    let mut pending: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
+    let mut found = Vec::new();
+    while let Some(path) = pending.pop() {
+        let status =
+            fs::symlink_metadata(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        if status.is_dir() {
+            for entry in fs::read_dir(&path).unwrap_or_else(|error| panic!("{path:?}: {error}")) {
+                pending.push(entry.expect("the directory lists").path());
+            }
+            continue;
+        }
+        if path.extension() != Some(OsStr::new("rs")) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        for head in ["include_str!(\"", "include_bytes!(\""] {
+            for (at, _) in text.match_indices(head) {
+                let rest = &text[at + head.len()..];
+                let (named, _) = rest.split_once('"').expect("the literal closes");
+                let full = path
+                    .parent()
+                    .expect("a source has a directory")
+                    .join(named)
+                    .canonicalize()
+                    .unwrap_or_else(|error| panic!("{path:?}: {named}: {error}"));
+                let relative = full
+                    .strip_prefix(top)
+                    .unwrap_or_else(|_| panic!("{path:?}: {named} stands outside the checkout"));
+                if relative.starts_with("scripts") {
+                    found.push(relative.to_str().expect("the path is text").to_owned());
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn checkout_top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout's top resolves")
+}
+
+#[test]
+fn each_file_below_scripts_that_a_compiled_package_embeds_is_a_built_path() {
+    let found = embedded(&checkout_top());
+    assert_eq!(found, EMBEDDED.to_vec());
+    for file in &found {
+        assert!(BUILT.contains(&file.as_str()), "{file}");
     }
 }
 
@@ -743,36 +816,39 @@ fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_byte
     }
 }
 
-/// A clean filter turns the changed lock file's bytes into the committed ones, so Git's status of
-/// `Cargo.lock` lists nothing.
+/// The clean filter emits the committed bytes, so Git reports each changed file as clean.
 #[test]
-fn a_changed_cargo_lock_that_a_clean_filter_hides_from_git_s_status_is_refused_by_its_bytes() {
-    let checkout = committed();
-    let head = checkout.head();
-    checkout.write(".gitattributes", "Cargo.lock filter=same\n");
-    checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
-    checkout.write("Cargo.lock", "two\n");
-    assert_eq!(
-        checkout.git(&["status", "--porcelain", "--", "Cargo.lock"]),
-        ""
-    );
-    assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.lock"));
-    checkout.write("Cargo.lock", "one\n");
-    checkout
-        .checked(&head)
-        .expect("the commit's lock file passes");
-    checkout.git(&["rm", "--quiet", "--", "Cargo.lock"]);
-    checkout.git(&["commit", "--quiet", "-m", "no lock"]);
-    checkout
-        .checked(&checkout.head())
-        .expect("a commit and a worktree that both lack the lock file pass");
+fn a_changed_lock_or_embedded_file_that_a_clean_filter_hides_from_git_s_status_is_refused_by_its_bytes()
+ {
+    for file in ["Cargo.lock", EMBEDDED[0], EMBEDDED[1]] {
+        let checkout = committed();
+        let head = checkout.head();
+        checkout.write(".gitattributes", &format!("{file} filter=same\n"));
+        checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+        checkout.write(file, "two\n");
+        assert_eq!(
+            checkout.git(&["status", "--porcelain", "--", file]),
+            "",
+            "{file}"
+        );
+        assert_eq!(refusal(checkout.checked(&head)), blobs(file), "{file}");
+        checkout.write(file, "one\n");
+        checkout
+            .checked(&head)
+            .unwrap_or_else(|error| panic!("{file}: {error:?}"));
+        checkout.git(&["rm", "--quiet", "--", file]);
+        checkout.git(&["commit", "--quiet", "-m", "no file"]);
+        checkout
+            .checked(&checkout.head())
+            .unwrap_or_else(|error| panic!("{file}: both lack it: {error:?}"));
+    }
 }
 
 /// With `core.ignoreCase=true`, Git reports a clean status when an untracked path differs from a
 /// tracked path only in case.
 #[test]
 fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase() {
-    for file in FILES[1..6].iter().chain(&FILES[10..]) {
+    for file in FILES[1..6].iter().chain(&FILES[12..]) {
         let checkout = committed();
         let head = checkout.head();
         checkout.git(&["config", "core.ignoreCase", "true"]);
@@ -1121,6 +1197,17 @@ fn a_gitlink_below_a_built_directory_is_refused_by_its_path() {
     fs::create_dir(checkout.top.join(link)).expect("the directory is made");
     assert_eq!(checkout.status(), "");
     assert_eq!(refusal(checkout.checked(&head)), blobs(link));
+}
+
+#[test]
+fn the_tools_guide_states_the_leased_single_file_s_retry_and_its_end_at_the_git_limit() {
+    let guide = fs::read_to_string(checkout_top().join("docs/agents/tools.md"))
+        .expect("the tools guide reads");
+    let stated = "A single built file under another process's write lease opens by a retry that \
+                  ends at the word's 60-second Git limit, and a lease that outlasts it ends the \
+                  check with the open's error.";
+    assert_eq!(guide.matches(stated).count(), 1);
+    assert!(!guide.contains("write lease opens within"));
 }
 
 #[cfg(target_os = "linux")]
