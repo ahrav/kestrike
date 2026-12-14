@@ -2179,7 +2179,9 @@ found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qual
 named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
 preemption bound, with `$LOOM` as the version. It names that tree `crates/<crate>/src`, from the
 working directory and with nothing ahead, as the program did, so it reads a source whose path from
-there holds `PATH_MAX - 1` bytes. It walks that tree as the program's `rglob` did: a
+there holds `PATH_MAX - 1` bytes. The tool reads `EVIDENCE` and the crate's name as the program's
+`pathlib` did: a `.` component and the empty components of a run of `/` are dropped, `..` stays, and
+exactly two leading `/` stay two. It walks that tree as the program's `rglob` did: a
 directory ahead of the directories it holds, those in the order of the directory's listing, through no
 link, and it reads a file at the visit of its directory. A link's target is looked up: a lookup that
 fails with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` passes the link by, one that a permission denies ends
@@ -2200,6 +2202,7 @@ failed inventory read print the lines of no `pins.txt`.
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
 | 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
+| 101 | On a host that starts a command through `fork`, a start whose forked child reports an error where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored: the standard library's wait for that child panics | No summary on standard output, and the panic's message on standard error with no `lane-summary:` line |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
@@ -2227,8 +2230,11 @@ the child holds the whole `PATH`. A wait that fails with `ECHILD`, as where SIGC
 `SA_NOCLDWAIT`, reads as exit 0 beside both streams, as the program read it; on a host whose C library
 sends the shared start through `fork`, as a glibc below 2.29 does for a command with a working
 directory, the start itself fails where SIGCHLD is ignored, and the summary ends with exit 1. On such a
-host a start that fails where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored panics inside the
-standard library's wait for the child it forked, and the tool ends with exit 101.
+host, where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored, a start whose forked child reports an
+error, as for a program that no entry holds, makes the standard library's wait for that child fail with
+`ECHILD`: the library's assertion on that wait panics, and the tool ends with exit 101. A start that
+fails ahead of the fork, as for a `PATH` whose entries all hold `PATH_MAX` bytes or more, ends the
+summary with exit 1.
 
 ### The quarantine lane
 
