@@ -450,10 +450,14 @@ impl Swap {
         let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
         Some(match lines.as_slice() {
             [first, second] => match first.split_once(' ')? {
-                ("merged", merged) => Self::Full {
-                    merged: number(merged)?,
-                    original: number(second.strip_prefix("original ")?)?,
-                },
+                ("merged", merged) => {
+                    let merged = number(merged)?;
+                    let original = number(second.strip_prefix("original ")?)?;
+                    if merged == original {
+                        return None;
+                    }
+                    Self::Full { merged, original }
+                }
                 ("kept", kept) => Self::Kept {
                     kept: number(kept)?,
                     backup: Some(match second.split_once(' ')? {
@@ -759,6 +763,10 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus.new"));
     }
     let original = held.directory(&current)?;
+    if original.as_ref().map(|dir| dir.identity()) == install {
+        let reason = "corpus gives the directory the run made for its merge";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+    }
     let record = match &original {
         Some(original) => Swap::Full {
             merged: merged.identity().1,

@@ -1256,13 +1256,15 @@ const UNWRITTEN: libc::rlimit = libc::rlimit {
 /// library's resource type, and `EIO` when the query returns 0 and its
 /// output equals [`UNWRITTEN`].
 fn limits(resource: u64) -> io::Result<libc::rlimit> {
-    let resource = resource
+    let queried = resource
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     crate::step::call(crate::step::Step::Limits, || {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
-        result(unsafe { libc::getrlimit(resource, &mut limit) })?;
+        result(unsafe { libc::getrlimit(queried, &mut limit) })?;
+        #[cfg(test)]
+        tests::scripted_limit(resource, &mut limit);
         overwritten(limit)
     })
 }
@@ -2639,6 +2641,19 @@ pub(crate) mod tests {
         );
     }
 
+    thread_local! {
+        static LIMITS: std::cell::RefCell<Vec<(u64, (u64, u64))>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn scripted_limit(resource: u64, limit: &mut libc::rlimit) {
+        LIMITS.with_borrow(|pairs| {
+            if let Some(&(_, (soft, hard))) = pairs.iter().find(|pair| pair.0 == resource) {
+                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
+            }
+        });
+    }
+
     #[test]
     fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
         const ID: &str = "sys::tests::\
@@ -2650,28 +2665,14 @@ pub(crate) mod tests {
         let setters = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let set = std::sync::Arc::clone(&setters);
         answered(libc::SYS_prlimit64, move |data| {
-            if data.args[2] != 0 {
+            (data.args[2] != 0).then(|| {
                 set.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                return Some(0);
-            }
-            let (soft, hard) = match data.args[1] {
-                resource if resource == libc::RLIMIT_CPU as u64 => (11, 10),
-                resource if resource == libc::RLIMIT_FSIZE as u64 => (33, 32),
-                _ => return None,
-            };
-            let pair = libc::rlimit {
-                rlim_cur: soft,
-                rlim_max: hard,
-            };
-            let storage = data.args[3] as usize as *mut libc::rlimit;
-            if storage.is_null() {
-                return None;
-            }
-            // SAFETY: `storage` is the query's writable storage for one
-            // pair, and the thread that owns it waits in the query until
-            // this answer is sent.
-            unsafe { storage.write(pair) };
-            Some(0)
+                0
+            })
+        });
+        LIMITS.with_borrow_mut(|pairs| {
+            pairs.push((libc::RLIMIT_CPU as u64, (11, 10)));
+            pairs.push((libc::RLIMIT_FSIZE as u64, (33, 32)));
         });
         let code = |error: io::Error| error.raw_os_error();
         let read = (
@@ -2686,8 +2687,8 @@ pub(crate) mod tests {
             (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
             "a budget of one second and one byte, the hard CPU and file limits, the \
              controller's file limit and the count of calls that set a limit, where each \
-             query writes a soft limit of 11 above a hard CPU limit of 10 and a soft limit \
-             of 33 above a hard file limit of 32"
+             query's pair is replaced by a soft limit of 11 above a hard CPU limit of 10 and \
+             a soft limit of 33 above a hard file limit of 32"
         );
     }
 

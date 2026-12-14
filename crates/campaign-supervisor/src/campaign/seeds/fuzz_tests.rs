@@ -4477,3 +4477,57 @@ fn a_start_holds_on_the_original_at_the_merge_s_name_ahead_of_the_record_of_an_u
          does not open, the record behind it, and the original at `corpus.new`"
     );
 }
+
+#[test]
+fn a_record_that_names_one_directory_as_merged_and_original_is_refused_and_holds_the_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    displaced(&root, "corpus.new");
+    let twice = merged.identity().1;
+    let record = Swap::Full {
+        merged: twice,
+        original: twice,
+    }
+    .text();
+    std::fs::write(root.join("corpus.swap"), &record).unwrap();
+    let label = "a record that names the merged directory at `corpus` as the original too";
+    held_beside_the_original_at_the_merge_s_name(&root, label);
+    assert_eq!(Swap::parsed(&record), None, "{record:?}");
+}
+
+#[test]
+fn a_swap_records_no_directory_as_both_merged_and_original() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let (current, new) = (root.join("corpus"), root.join("corpus.new"));
+    let (held, pending) = (root.join("held"), root.join("corpus.swap"));
+    let recorded = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&recorded);
+    let mut checks = 0;
+    let observe = move |step| {
+        seen.set(seen.get() || pending.exists());
+        checks += usize::from(step == Step::Check);
+        if step == Step::Check && checks == 2 {
+            std::fs::rename(&current, &held).unwrap();
+            std::fs::rename(&new, &current).unwrap();
+            std::fs::rename(&held, &new).unwrap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || swapped(&root, &merged))
+        .expect_err("a swap that reads its merged directory at `corpus` replaces a corpus");
+    assert_eq!(
+        (refused.kind(), recorded.get(), names(&root)),
+        (
+            io::ErrorKind::InvalidData,
+            false,
+            vec!["corpus".to_owned(), "corpus.new".to_owned()]
+        ),
+        "the swap whose `corpus` and `corpus.new` changed places between its read of \
+         `corpus.new` and its read of `corpus`, whether a record stood at any step, and \
+         the root's names: {refused}"
+    );
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"));
+}

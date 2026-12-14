@@ -1274,7 +1274,9 @@ A run goes through these steps:
    `corpus/`, ends the run with exit 4. Every other root under a record,
    such as another directory at either name or a root with neither, ends
    the run with exit 4 and every corpus directory and the record as they
-   stand, and so does a record that does not parse. With no record:
+   stand, and so does a record that does not parse, a record of the
+   merged directory and the corpus it replaced that names one directory
+   as both included. With no record:
    `corpus/` is kept and a directory at `corpus.old/` removed; with no
    `corpus/`, the start writes a record of `corpus.old/` and renames it
    back; a root with neither gets an empty `corpus/`, unless a directory
