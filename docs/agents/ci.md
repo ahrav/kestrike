@@ -61,10 +61,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `select-tests` among them. A held process cannot mount, even in its
    own user namespace, so the five cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies. The six cases of
-   `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
-   PID namespace with a `/proc` of its own print `not run` under the
-   hold and pass without their bodies too; no step runs them outside it.
+   `not run` path held and pass without their bodies.
    The same holds for seven cases of
    `crates/kept-threads/src/descriptor_tests.rs`,
    `a_thread_names_itself_under_a_read_only_proc`,
@@ -320,14 +317,20 @@ Pull requests and pushes to `main` run, in dependency order:
    runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
-   device, so the launcher's build of the tools fails in a step of its
-   own and each later start of the tool finds the binary built; its
-   exit 0 says that the tool was built, registered and started and that
-   its child ended with 0. Three cold builds of the tools from an empty
+   device; its exit 0 says that the tool is registered and started and
+   that its child ended with 0. The launcher builds the tools at the
+   lane's first `deadline`, which starts its command through the tool
+   `lane-supervise`: that build runs ahead of the step's limit and under
+   no limit of the lane, and a build that fails there fails that step
+   with the launcher's 127. Three cold builds of the tools from an empty
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
-   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
-   step's 2 minutes hold twice that; the lane's `tool took` line on the
-   runner class that runs the job is the figure to judge the deadline by.
+   outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
+   lane whose target directory holds no tools' binary those seconds
+   stand in the line of `fmt`, the lane's first step with a `deadline`,
+   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   launcher's check of the built tools and the tool's start; the lane's
+   `tool took` line on the runner class that runs the job is the figure
+   to judge that deadline by.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on

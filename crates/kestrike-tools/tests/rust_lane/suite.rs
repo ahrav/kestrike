@@ -833,7 +833,6 @@ impl Suite {
         let cut = cut(
             &script,
             &[
-                "stop_group",
                 "on_signal",
                 "deadline",
                 "fail",
@@ -852,7 +851,7 @@ impl Suite {
             "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
              STABLE_CARGO=(cargo \"+$STABLE\")\nLIBRARY_PEAK_MIB={bound}\n\
              UNIT_TEST_PROCESSES=({LIBRARY_PROCESS})\n{case}\n\
-             CHILD= TIMER= STARTING= record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
+             CHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
              started() {{\n{judged}}}\n{suite}started {watchdog}\ncp \"$EVIDENCE/run.txt\" {read}\n\
              [ -z \"${{WEAKEN_BUILD_RECORD+set}}\" ]\npeak_bound\n"
         )
