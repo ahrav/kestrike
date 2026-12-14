@@ -387,7 +387,9 @@ struct Scope<'d> {
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
     /// `foreign` holds whether a publish of the open record reported another writer's entry at its name or its
-    /// staging name; `refused` then preserves the entry at the name.
+    /// staging name, or whether, after a failed publication, `kept[0]` is set and an entry stands at the staging
+    /// name, or a read of the name returns bytes that differ from both the line and the spare; `refused` then
+    /// preserves the entry at the name.
     foreign: AtomicBool,
 }
 
@@ -485,6 +487,12 @@ impl Scope<'_> {
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
         commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
+            let other = |held: &Vec<u8>| held != line.as_bytes() && held != spare.as_bytes();
+            let held = state::read_bounded(self.dir, &name, state::TEXT_LIMIT);
+            let staged = self.kept[0].load(Ordering::Acquire) && state::staged(self.dir, &name);
+            if staged || held.is_ok_and(|held| held.as_ref().is_some_and(other)) {
+                self.foreign.store(true, Ordering::Release);
+            }
             let why = self.failure(&name, &error);
             (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
         })

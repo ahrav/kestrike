@@ -1724,6 +1724,69 @@ fn a_refused_open_behind_a_replaced_open_record_leaves_the_other_writer_s_entry(
     }
 }
 
+/// After two open-record publishes return plain I/O errors, another writer's bytes at `cell-open.1` stay by their
+/// inode, whether the refused line's own write would succeed or fail.
+#[test]
+fn a_refused_open_behind_two_plain_publish_errors_leaves_the_other_writer_s_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    const OTHER: &[u8] = b"another writer's open record\n";
+    let identity = |path: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    for refusal_fails in [false, true] {
+        let setup = owner_setup();
+        let opens = AtomicU32::new(0);
+        let planted = std::sync::Mutex::new(None);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if !name.starts_with("cell-open.") {
+                return state::publish(dir, name, bytes);
+            }
+            match opens.fetch_add(1, Ordering::AcqRel) {
+                0 => {
+                    let side = dir.join("side");
+                    std::fs::write(&side, OTHER)?;
+                    std::fs::rename(&side, dir.join(name))?;
+                    *planted.lock().unwrap() = Some(identity(&dir.join(name)));
+                    Err(io::Error::other("behind the rename"))
+                }
+                1 => Err(io::Error::other("ahead of the rename")),
+                _ if refusal_fails => Err(io::Error::other("the refusal's write")),
+                _ => state::publish(dir, name, bytes),
+            }
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let row = format!("refusal fails {refusal_fails}: {tenured:?}");
+        assert_eq!(tenured.open, Opened::Refused, "{row}");
+        let path = setup.state.join("cell-open.1");
+        assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{row}");
+        let planted = planted
+            .lock()
+            .unwrap()
+            .expect("the premise: the file was planted");
+        assert_eq!(
+            identity(&path),
+            planted,
+            "{row}: the other entry by its inode"
+        );
+        assert_eq!(
+            opens.load(Ordering::Acquire),
+            2,
+            "{row}: no publish over the bytes"
+        );
+        assert_eq!(tenured.record, Recorded::Unresolved, "{row}");
+        let stays = "cell-open.1 holds another writer's entry, which stays";
+        let ended = tenured.ended.as_deref().unwrap_or_default();
+        assert!(ended.contains(stays), "{row}");
+    }
+}
+
 #[test]
 fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_start_record() {
     let setup = owner_setup();
@@ -2490,21 +2553,13 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
                     (Recorded::Written, true)
                 );
             }
-            (false, Staged::Refused) => {
+            (false, _) => {
                 assert!(told(tenured.reason.as_deref()), "{how:?}: {tenured:?}");
                 assert_eq!(tenured.ended, None, "{how:?}: {tenured:?}");
                 assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
                 assert_eq!(
                     (tenured.record, tenured.start_unsettled),
                     (Recorded::Written, false)
-                );
-            }
-            (false, _) => {
-                assert!(told(tenured.ended.as_deref()), "{how:?}: {tenured:?}");
-                assert!(absent(&setup.state.join("cell-open.1")));
-                assert_eq!(
-                    (tenured.record, tenured.start_unsettled),
-                    (Recorded::Removed, false)
                 );
             }
         }
@@ -3429,7 +3484,7 @@ fn a_record_whose_staging_entry_is_gone_again_takes_its_next_publish() {
         "{tenured:?}"
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
-    assert_eq!(calls.load(Ordering::Acquire), 2);
+    assert_eq!(calls.load(Ordering::Acquire), 1);
 }
 
 #[test]
