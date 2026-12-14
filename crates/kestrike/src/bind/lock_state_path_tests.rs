@@ -1,0 +1,712 @@
+//! The directory an owner lock holds is the one its state path names at the lock's open.
+//!
+//! - STATE-PATH: `OwnerLock::acquire` resolves the path it is given in one open and keeps that descriptor. The
+//!   lock entry and the lock's directory belong to the opened directory, whatever directory the path's canonical
+//!   name leads to before or after that open. The lock's `state_dir` is the canonical path of the given path,
+//!   and `acquire` returns a lock when that path and the given path each named the opened directory at its
+//!   lookup.
+//!
+//! Each scene changes what the state path names during one `acquire`, at a named step of the call. Cleanup
+//! precedes the assertions, so a failed assertion leaves no scratch directory behind.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use super::fixture::Live;
+use super::held_directory::HeldDirectory;
+use super::lock::OwnerLock;
+use super::replay_control::ahead_of;
+use crate::exact_child;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+const SLEEP_SECONDS: libc::c_uint = 60;
+
+const WITHIN: Duration = Duration::from_secs(5);
+
+/// What a probe of a directory's `bind.lock` entry finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Absent,
+    /// The entry is a regular file and the probe took its lock.
+    Free,
+    /// Another open file holds the entry's lock.
+    Locked,
+}
+
+/// Probes `dir`'s `bind.lock`. The probe opens the entry for reading, so it creates none, and holds the lock it
+/// takes only until it returns. The open reads the entry itself where it is a link and returns at once on a
+/// FIFO.
+///
+/// # Panics
+///
+/// When the open fails for a reason other than an absent entry, when the entry is not a regular file, and
+/// when the lock attempt fails for a reason other than a held lock.
+fn probed(dir: &Path) -> Entry {
+    let entry = dir.join("bind.lock");
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&entry);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Entry::Absent,
+        Err(error) => panic!("open {}: {error}", entry.display()),
+    };
+    let regular = file.metadata().unwrap().is_file();
+    assert!(regular, "{} is a regular file", entry.display());
+    match file.try_lock() {
+        Ok(()) => Entry::Free,
+        Err(fs::TryLockError::WouldBlock) => Entry::Locked,
+        Err(fs::TryLockError::Error(error)) => panic!("lock {}: {error}", entry.display()),
+    }
+}
+
+/// One `acquire` under a scene. The first directory is the one the scene made at `state`; the scene's act
+/// moves it to `aside`.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+    /// The act's run count, and whether its last run both renamed the first directory and left the stand-in.
+    acted: (usize, bool),
+    /// The first directory's entry as the act found it, ahead of its rename. `Locked` shows that `acquire` held
+    /// the lock when the directory moved.
+    at_act: Entry,
+    outcome: Result<(), io::ErrorKind>,
+    /// Whether the returned lock's directory has the first directory's device and inode.
+    holds_first: Option<bool>,
+    /// The returned lock's `state_dir`.
+    label: Option<PathBuf>,
+    /// The first directory's entry while the caller holds the result of `acquire`.
+    first: Entry,
+    /// The entry of a directory that stands at the first directory's former path, probed at the same time.
+    /// `None` when that path holds a link or nothing.
+    stand_in: Option<Entry>,
+    /// A second `acquire` of the same path once the first result is dropped.
+    later: Result<(), io::ErrorKind>,
+}
+
+/// What the act leaves at the first directory's former path.
+#[derive(Clone, Copy)]
+enum StandIn {
+    Directory,
+    /// A symbolic link to the first directory at its new path.
+    LinkToFirst,
+    Nothing,
+}
+
+/// A scratch directory that holds the first directory at `state`. `anchor` holds the first directory open, so
+/// [`Scene::anchored`] names it wherever a rename puts it, on the thread that made the scene and with procfs
+/// mounted at `/proc`. The scene is a [`Live`] member for its whole life: a child that another test started
+/// while the scene had a lock file open would keep that lock past the scene's release of it.
+struct Scene {
+    dir: PathBuf,
+    state: PathBuf,
+    aside: PathBuf,
+    anchor: HeldDirectory,
+    _live: Live,
+}
+
+impl Scene {
+    fn new(name: &str) -> Self {
+        let live = Live::enter();
+        let dir = crate::scratch::own_dir(
+            &fs::canonicalize(std::env::temp_dir()).unwrap(),
+            &format!("state-path-{name}"),
+            0o700,
+        );
+        let (state, aside) = (dir.join("owner"), dir.join("owner-aside"));
+        fs::create_dir(&state).unwrap();
+        let anchor = HeldDirectory::open(&state).unwrap();
+        Self {
+            dir,
+            state,
+            aside,
+            anchor,
+            _live: live,
+        }
+    }
+
+    fn anchored(&self) -> PathBuf {
+        self.anchor.anchored().join(".")
+    }
+
+    /// During `acquire(given)`, the act moves `state` to `aside` and leaves `stand_in` at `state` before
+    /// `phase`. `replaced_ahead_of` removes the scratch directory before returning.
+    fn replaced_ahead_of(self, phase: &'static str, given: &Path, stand_in: StandIn) -> Observed {
+        let identity = self.anchor.metadata().unwrap();
+        let acted = Rc::new(Cell::new((0_usize, false, Entry::Absent)));
+        let (ran, state, aside) = (Rc::clone(&acted), self.state.clone(), self.aside.clone());
+        let ahead = ahead_of(phase, move || {
+            let (runs, ..) = ran.get();
+            let found = probed(&state);
+            let moved = fs::rename(&state, &aside).is_ok();
+            let left = match stand_in {
+                StandIn::Directory => fs::create_dir(&state).is_ok(),
+                StandIn::LinkToFirst => symlink(&aside, &state).is_ok(),
+                StandIn::Nothing => true,
+            };
+            ran.set((runs + 1, moved && left, found));
+        });
+        let held = OwnerLock::acquire(given);
+        drop(ahead);
+        let lock = held.as_ref().ok();
+        let (runs, done, at_act) = acted.get();
+        let outcome = held.as_ref().map(drop).map_err(io::Error::kind);
+        let holds_first = lock.map(|lock| lock.directory().is(&identity).unwrap());
+        let label = lock.map(|lock| lock.state_dir().to_owned());
+        let first = probed(&self.aside);
+        let stands = fs::symlink_metadata(&self.state).is_ok_and(|entry| entry.is_dir());
+        let stand_in = stands.then(|| probed(&self.state));
+        drop(held);
+        let later = OwnerLock::acquire(given)
+            .map(drop)
+            .map_err(|error| error.kind());
+        fs::remove_dir_all(&self.dir).unwrap();
+        Observed {
+            acted: (runs, done),
+            at_act,
+            outcome,
+            holds_first,
+            label,
+            first,
+            stand_in,
+            later,
+        }
+    }
+}
+
+/// The lock `acquire` returns on the first directory, with the path the rename gave that directory as its
+/// `state_dir`. `at_act` is the first directory's entry as the act found it.
+fn locked_first(at_act: Entry, aside: PathBuf) -> Observed {
+    Observed {
+        acted: (1, true),
+        at_act,
+        outcome: Ok(()),
+        holds_first: Some(true),
+        label: Some(aside),
+        first: Entry::Locked,
+        stand_in: Some(Entry::Absent),
+        later: Ok(()),
+    }
+}
+
+/// The refusal where the given path or `state_dir` names a directory other than the opened one. `acquire`
+/// returns `Other` once it held the first directory's lock, so the entry it made stays there with its lock
+/// free, the stand-in directory gains no entry, and a second `acquire` succeeds.
+fn refused(at_act: Entry) -> Observed {
+    Observed {
+        acted: (1, true),
+        at_act,
+        outcome: Err(io::ErrorKind::Other),
+        holds_first: None,
+        label: None,
+        first: Entry::Free,
+        stand_in: Some(Entry::Absent),
+        later: Ok(()),
+    }
+}
+
+/// `sigchld` returns the previous `SIGCHLD` action. `Some(action)` also installs `action`.
+fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
+    let new = action.map_or(std::ptr::null(), std::ptr::from_ref);
+    // SAFETY: all-zero bytes are a valid `sigaction`. `new` is null or points to an action that outlives the
+    // call, and the call stores the previous action in `found`.
+    unsafe {
+        let mut found: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, new, &raw mut found) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(found)
+    }
+}
+
+/// Returns an action with `handler`, an empty mask and no flags.
+fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
+    // SAFETY: all-zero bytes are a valid `sigaction`.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    action
+}
+
+/// Returns `true` for an action that is neither `SIG_IGN` nor set with `SA_NOCLDWAIT`. Under such an
+/// action the kernel keeps an ended child, with its process ID, until a wait reaps it.
+fn keeps_ended_children(action: &libc::sigaction) -> bool {
+    action.sa_sigaction != libc::SIG_IGN && action.sa_flags & libc::SA_NOCLDWAIT == 0
+}
+
+/// A forked copy of the test process, for a case that runs alone in its process. The copy keeps every file
+/// the process had open at the fork.
+///
+/// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
+/// it. Dropping the guard kills and reaps the copy and restores the earlier action.
+struct Sleeper {
+    copy: libc::pid_t,
+    earlier: libc::sigaction,
+}
+
+impl Sleeper {
+    /// `forked` returns `Some` after it reads the byte the copy writes once its `prctl` call has succeeded.
+    /// `forked` returns `None` if PID conversion, pipe creation, `sigchld`, `fork`, or the readiness read
+    /// fails.
+    fn forked() -> Option<Self> {
+        let parent = libc::pid_t::try_from(std::process::id()).ok()?;
+        let (mut ready, set) = io::pipe().ok()?;
+        let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
+        // SAFETY: the child stays on the syscall path through `_exit`, so it cannot acquire a test-harness
+        // lock held across `fork`.
+        let copy = unsafe { libc::fork() };
+        if copy == 0 {
+            // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies.
+            // `write` reads one byte of an array that lives through the call, and `_exit` ends the copy
+            // before the harness's exit handlers run.
+            unsafe {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == 0 {
+                    libc::write(set.as_raw_fd(), [1_u8].as_ptr().cast(), 1);
+                    if libc::getppid() == parent {
+                        libc::sleep(SLEEP_SECONDS);
+                    }
+                }
+                libc::_exit(0);
+            }
+        }
+        if copy < 0 {
+            let _ = sigchld(Some(&earlier));
+            return None;
+        }
+        let sleeper = Self { copy, earlier };
+        drop(set);
+        ready.read_exact(&mut [0]).is_ok().then_some(sleeper)
+    }
+
+    /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
+    fn holds(&self, file: &Path) -> bool {
+        let Ok(wanted) = fs::metadata(file) else {
+            return false;
+        };
+        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.copy)) else {
+            return false;
+        };
+        open.flatten().any(|entry| {
+            fs::metadata(entry.path())
+                .is_ok_and(|found| (found.dev(), found.ino()) == (wanted.dev(), wanted.ino()))
+        })
+    }
+
+    /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
+    /// state `Z`, ended and unreaped, and `false` once that file is gone.
+    fn ended(&self, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            let stat = fs::read_to_string(format!("/proc/{}/stat", self.copy)).unwrap_or_default();
+            // The state is the first field behind the command name, which ends at the last `)`.
+            let state =
+                (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
+            match state {
+                Some('Z') => return true,
+                Some(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => return false,
+            }
+        }
+    }
+
+    /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
+    /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
+    fn killed(self) -> bool {
+        let ended = self.end();
+        std::mem::forget(self);
+        ended
+    }
+
+    fn end(&self) -> bool {
+        if !sigchld(None).is_ok_and(|action| keeps_ended_children(&action)) {
+            return false;
+        }
+        let (copy, mut status) = (self.copy, 0);
+        // SAFETY: under the action read above, the copy keeps its process ID until the `waitpid` here, the
+        // one wait that reaps it. `status` is a writable `c_int`.
+        let reaped = unsafe {
+            libc::kill(copy, libc::SIGKILL) == 0 && libc::waitpid(copy, &mut status, 0) == copy
+        };
+        let restored = sigchld(Some(&self.earlier)).is_ok();
+        reaped && restored && libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A caller that holds its state directory open and passes a path through that descriptor gets a lock on that
+/// directory. After the replacement, the descriptor-relative path still names the first directory, while the
+/// first directory's former canonical path names the stand-in.
+#[test]
+fn a_stand_in_at_the_canonical_name_ahead_of_the_open_leaves_the_lock_on_the_directory_the_given_path_names()
+ {
+    let scene = Scene::new("anchored");
+    let (given, aside) = (scene.anchored(), scene.aside.clone());
+    let observed = scene.replaced_ahead_of("ownerLockOpen", &given, StandIn::Directory);
+    assert_eq!(observed, locked_first(Entry::Absent, aside));
+}
+
+/// If the given path names the stand-in at open time, `acquire` locks the stand-in and returns its path in
+/// `state_dir`. The first directory gains no entry.
+#[test]
+fn a_path_re_pointed_ahead_of_the_open_locks_the_directory_it_names_at_the_open() {
+    let scene = Scene::new("named-at-open");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockOpen", &state, StandIn::Directory);
+    assert_eq!(
+        observed,
+        Observed {
+            acted: (1, true),
+            at_act: Entry::Absent,
+            outcome: Ok(()),
+            holds_first: Some(false),
+            label: Some(state),
+            first: Entry::Absent,
+            stand_in: Some(Entry::Locked),
+            later: Ok(()),
+        }
+    );
+}
+
+/// `acquire` resolves `state_dir` once it holds the lock, so a rename between the directory's open and the lock
+/// entry's open yields the first directory's new path.
+#[test]
+fn a_held_directory_renamed_while_its_lock_is_taken_is_labelled_with_its_new_path() {
+    let scene = Scene::new("renamed");
+    let (given, aside) = (scene.anchored(), scene.aside.clone());
+    let observed = scene.replaced_ahead_of("ownerLockFile", &given, StandIn::Directory);
+    assert_eq!(observed, locked_first(Entry::Absent, aside));
+}
+
+/// Once `acquire` holds the first directory's lock, the given path names the stand-in.
+#[test]
+fn a_path_re_pointed_while_the_lock_is_taken_refuses_the_lock() {
+    let scene = Scene::new("re-pointed");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockFile", &state, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Absent));
+}
+
+/// The rename runs while `acquire` holds the entry's lock and ahead of its resolution of `state_dir`, which
+/// the act's probe shows as `Locked`. A `state_dir` resolved ahead of the lock would name the stand-in.
+#[test]
+fn a_held_directory_renamed_behind_its_lock_is_labelled_with_its_new_path() {
+    let scene = Scene::new("renamed-locked");
+    let (given, aside) = (scene.anchored(), scene.aside.clone());
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &given, StandIn::Directory);
+    assert_eq!(observed, locked_first(Entry::Locked, aside));
+}
+
+/// The same rename under a plain path: the path names the stand-in when `acquire` resolves it, and the entry
+/// `acquire` locked stays in the first directory with its lock free.
+#[test]
+fn a_path_re_pointed_behind_the_lock_refuses_the_lock_and_frees_its_entry() {
+    let scene = Scene::new("re-pointed-locked");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &state, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Locked));
+}
+
+/// The rename follows the resolution of `state_dir`, so that path names the stand-in when `acquire` compares
+/// it with the held directory. The given path still names the first directory.
+#[test]
+fn a_state_dir_that_names_a_stand_in_refuses_the_lock() {
+    let scene = Scene::new("label-stand-in");
+    let given = scene.anchored();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Locked));
+}
+
+/// `acquire` compares the final `state_dir` entry itself with the held directory. If that entry is a link to
+/// the held directory, `acquire` returns an error.
+#[test]
+fn a_state_dir_that_names_a_link_to_the_held_directory_refuses_the_lock() {
+    let scene = Scene::new("label-link");
+    let given = scene.anchored();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::LinkToFirst);
+    let expected = Observed {
+        stand_in: None,
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// A plain path re-pointed behind the resolution of `state_dir`: `state_dir` and the given path then name
+/// one directory, the stand-in, and the lock holds another. A comparison of the two names with each other
+/// would return the lock.
+#[test]
+fn a_path_and_a_state_dir_that_both_name_a_stand_in_refuse_the_lock() {
+    let scene = Scene::new("both-stand-in");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &state, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Locked));
+}
+
+/// A plain path whose directory is renamed away behind the lock names no entry when `acquire` resolves it:
+/// `acquire` returns that resolution's `NotFound`, and a second `acquire` of the path fails at its open.
+#[test]
+fn a_path_that_names_no_entry_behind_the_lock_fails_with_not_found() {
+    let scene = Scene::new("path-absent");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &state, StandIn::Nothing);
+    let expected = Observed {
+        outcome: Err(io::ErrorKind::NotFound),
+        stand_in: None,
+        later: Err(io::ErrorKind::NotFound),
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// A `state_dir` whose directory is renamed away behind its resolution names no entry at `acquire`'s lookup
+/// of it: `acquire` returns that lookup's `NotFound`. The descriptor-relative path still opens the directory,
+/// so a second `acquire` succeeds.
+#[test]
+fn a_state_dir_that_names_no_entry_fails_with_not_found() {
+    let scene = Scene::new("label-absent");
+    let given = scene.anchored();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::Nothing);
+    let expected = Observed {
+        outcome: Err(io::ErrorKind::NotFound),
+        stand_in: None,
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// The configured path is a link that is removed behind the resolution of `state_dir`. `state_dir` still
+/// names the held directory, and `acquire` returns the `NotFound` of its lookup of the given path, with the
+/// entry it locked left free.
+#[test]
+fn a_configured_link_removed_behind_the_resolution_fails_with_not_found() {
+    let scene = Scene::new("link-removed");
+    let configured = scene.dir.join("configured");
+    symlink(&scene.state, &configured).unwrap();
+    let acted = Rc::new(Cell::new((0_usize, false)));
+    let (ran, link) = (Rc::clone(&acted), configured.clone());
+    let ahead = ahead_of("ownerLockNames", move || {
+        let (runs, _) = ran.get();
+        ran.set((runs + 1, fs::remove_file(&link).is_ok()));
+    });
+    let outcome = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let entry = probed(&scene.state);
+    let later = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    fs::remove_dir_all(&scene.dir).unwrap();
+    let absent = Err(io::ErrorKind::NotFound);
+    assert_eq!(
+        (acted.get(), outcome, entry, later),
+        ((1, true), absent, Entry::Free, absent),
+        "((act runs, the link removed), acquire, the held directory's entry, a later acquire)"
+    );
+}
+
+#[test]
+fn a_configured_link_re_pointed_behind_the_resolution_refuses_the_lock() {
+    let scene = Scene::new("link-re-pointed");
+    let (configured, other) = (scene.dir.join("configured"), scene.dir.join("other"));
+    symlink(&scene.state, &configured).unwrap();
+    fs::create_dir(&other).unwrap();
+    let acted = Rc::new(Cell::new((0_usize, false)));
+    let (ran, link, target) = (Rc::clone(&acted), configured.clone(), other.clone());
+    let ahead = ahead_of("ownerLockNames", move || {
+        let (runs, _) = ran.get();
+        let re_pointed = fs::remove_file(&link).is_ok() && symlink(&target, &link).is_ok();
+        ran.set((runs + 1, re_pointed));
+    });
+    let outcome = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let entries = (probed(&scene.state), probed(&other));
+    fs::remove_dir_all(&scene.dir).unwrap();
+    assert_eq!(
+        (acted.get(), outcome, entries),
+        (
+            (1, true),
+            Err(io::ErrorKind::Other),
+            (Entry::Free, Entry::Absent)
+        ),
+        "((act runs, the link re-pointed), acquire, (the held directory's entry, the other directory's entry))"
+    );
+}
+
+/// `acquire` unlocks the lock file on an error exit that follows the lock. The test forks a copy of the
+/// process while `acquire` holds the lock and removes the configured link. `acquire` returns `NotFound`,
+/// and a probe takes the file's lock while the copy keeps the file open.
+#[test]
+fn a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked");
+            let configured = scene.dir.join("configured");
+            symlink(&scene.state, &configured).unwrap();
+            let acted = Rc::new(RefCell::new((None, false)));
+            let (ran, link) = (Rc::clone(&acted), configured.clone());
+            let ahead = ahead_of("ownerLockHeld", move || {
+                let copy = Sleeper::forked();
+                *ran.borrow_mut() = (copy, fs::remove_file(&link).is_ok());
+            });
+            let outcome = OwnerLock::acquire(&configured)
+                .map(drop)
+                .map_err(|error| error.kind());
+            drop(ahead);
+            let (copy, removed) = acted.take();
+            let entry = probed(&scene.state);
+            let lock_file = scene.state.join("bind.lock");
+            let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
+            let killed = copy.is_some_and(Sleeper::killed);
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (removed, outcome, entry, holds, killed),
+                (true, Err(io::ErrorKind::NotFound), Entry::Free, true, true),
+                "(the link removed, acquire, the entry, the copy has the lock file open after the entry's probe, \
+                 the kill ended the copy)"
+            );
+        },
+    );
+}
+
+/// `Sleeper::forked` sets `SIGCHLD` to its default action, so the copy keeps its process ID after it ends
+/// until the guard reaps it.
+#[test]
+fn a_sleeper_forked_under_an_ignored_sigchld_stays_unreaped_until_its_guard_reaps_it() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_sleeper_forked_under_an_ignored_sigchld_stays_unreaped_until_its_guard_reaps_it",
+        CHILD_DEADLINE,
+        || {
+            let ignored = sigchld(Some(&disposition(libc::SIG_IGN))).is_ok();
+            let sleeper = Sleeper::forked();
+            let signalled = sleeper.as_ref().is_some_and(|sleeper| {
+                // SAFETY: `forked` gave `SIGCHLD` its default action, so the copy keeps its process ID.
+                unsafe { libc::kill(sleeper.copy, libc::SIGKILL) == 0 }
+            });
+            let unreaped = sleeper
+                .as_ref()
+                .is_some_and(|sleeper| sleeper.ended(WITHIN));
+            let killed = sleeper.is_some_and(Sleeper::killed);
+            let restored = sigchld(None).is_ok_and(|action| action.sa_sigaction == libc::SIG_IGN);
+            assert_eq!(
+                (ignored, signalled, unreaped, killed, restored),
+                (true, true, true, true, true),
+                "(SIGCHLD ignored ahead of the fork, the test's signal sent, the ended copy unreaped, the guard \
+                 reaped a copy that SIGKILL ended, SIGCHLD ignored again)"
+            );
+        },
+    );
+}
+
+/// The forking thread's exit terminates the copy even if the test process keeps running.
+#[test]
+fn a_sleeper_ends_when_the_thread_that_forked_it_exits() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_sleeper_ends_when_the_thread_that_forked_it_exits",
+        CHILD_DEADLINE,
+        || {
+            let sleeper = std::thread::spawn(Sleeper::forked).join().unwrap();
+            let ended = sleeper
+                .as_ref()
+                .is_some_and(|sleeper| sleeper.ended(WITHIN));
+            let killed = sleeper.is_some_and(Sleeper::killed);
+            assert_eq!(
+                (ended, killed),
+                (true, true),
+                "(the copy ended once its thread had exited, SIGKILL ended it)"
+            );
+        },
+    );
+}
+
+/// `acquire` opens the path it is given and no name derived from it. The scene removes the held directory
+/// and makes a directory under the text the kernel then reports for the descriptor, `<path> (deleted)`. A
+/// descriptor-relative path still opens the removed directory, where the entry's creation fails with
+/// `NotFound`; an open of the path's canonical name would take the lock in the other directory.
+#[test]
+fn a_removed_directory_given_by_descriptor_takes_no_lock_in_the_directory_its_reported_text_names()
+{
+    let scene = Scene::new("deleted");
+    let given = scene.anchored();
+    fs::remove_dir(&scene.state).unwrap();
+    let reported = fs::read_link(scene.anchor.anchored()).unwrap();
+    let literal = scene.dir.join("owner (deleted)");
+    fs::create_dir(&literal).unwrap();
+    let outcome = OwnerLock::acquire(&given)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let entry = probed(&literal);
+    fs::remove_dir_all(&scene.dir).unwrap();
+    assert_eq!(
+        reported, literal,
+        "premise: the kernel reports the removed directory under the other directory's name"
+    );
+    assert_eq!(
+        (outcome, entry),
+        (Err(io::ErrorKind::NotFound), Entry::Absent),
+        "(acquire, the entry of the directory the reported text names)"
+    );
+}
+
+/// The configured path is a link to the state directory. The directory moves aside for a stand-in once
+/// `acquire` holds it open and returns to its name ahead of `acquire`'s comparisons, so `acquire` resolves
+/// the configured name while the kernel reports the held directory under its name aside. `acquire` returns
+/// the lock on the first directory, and `state_dir` equals `fs::canonicalize` of the configured link.
+#[test]
+fn a_lock_taken_through_a_final_link_has_the_canonical_path_of_the_configured_name_as_its_state_dir()
+ {
+    let scene = Scene::new("configured-link");
+    let configured = scene.dir.join("configured");
+    symlink(&scene.state, &configured).unwrap();
+    let first = scene.anchor.metadata().unwrap();
+    let acted = Rc::new(Cell::new((false, false)));
+    let pending = Rc::new(RefCell::new(None));
+    let (left_at, returns, state, aside) = (
+        Rc::clone(&acted),
+        Rc::clone(&pending),
+        scene.state.clone(),
+        scene.aside.clone(),
+    );
+    let ahead = ahead_of("ownerLockFile", move || {
+        let left = fs::rename(&state, &aside).is_ok() && fs::create_dir(&state).is_ok();
+        left_at.set((left, false));
+        let returned_at = Rc::clone(&left_at);
+        let back = ahead_of("ownerLockNames", move || {
+            let returned = fs::remove_dir(&state).is_ok() && fs::rename(&aside, &state).is_ok();
+            returned_at.set((left, returned));
+        });
+        *returns.borrow_mut() = Some(back);
+    });
+    let held = OwnerLock::acquire(&configured);
+    drop((ahead, pending.borrow_mut().take()));
+    let taken = held
+        .as_ref()
+        .map(|lock| {
+            let holds_first = lock.directory().is(&first).unwrap();
+            (holds_first, lock.state_dir().to_owned())
+        })
+        .map_err(io::Error::kind);
+    let canonical = fs::canonicalize(&configured).map_err(|error| error.kind());
+    let state = scene.state.clone();
+    drop(held);
+    fs::remove_dir_all(&scene.dir).unwrap();
+    assert_eq!(
+        (acted.get(), taken, canonical),
+        ((true, true), Ok((true, state.clone())), Ok(state)),
+        "((the directory left its name, it returned), (the lock holds the first directory, state_dir), the canonical path of the configured link)"
+    );
+}

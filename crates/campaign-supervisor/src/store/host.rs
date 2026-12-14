@@ -1300,8 +1300,6 @@ impl HeldDir {
         })
     }
 
-    /// When `name` identifies `dir`, `empty_dir` removes every entry of
-    /// `dir`, leaves the emptied directory at `name` and returns `true`.
     /// It returns `false` when `name` is vacant at its open, or when the
     /// listing of `dir` ends with `ENOENT` and `name` is vacant then.
     ///

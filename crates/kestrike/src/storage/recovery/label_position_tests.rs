@@ -52,13 +52,17 @@ fn reset() -> Root {
 }
 
 fn atomic_root(unit: u32, format: FormatId, slot: Slot) -> Vec<u8> {
-    super::super::super::volume_fixture::root_of_unit(unit, format, 5, slot)
+    super::super::super::volume_fixture::root_block(unit, format, &reset(), slot)
 }
 
 fn sealed_root(format: FormatId, slot: Slot) -> Vec<u8> {
+    sealed_block(format, &reset(), slot)
+}
+
+fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     let mut block = vec![0; 4096];
     let area = sealed_area();
-    encode_in(Crc32c::detect(), &area, format, &reset(), slot, &mut block);
+    encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);
     block
 }
 
@@ -69,12 +73,129 @@ fn image(block: &[u8], slot: Slot) -> Vec<u8> {
     read
 }
 
-fn others(own: u32, format: FormatId, slot: Slot) -> Vec<(String, Vec<u8>)> {
-    let atomic = UNITS.into_iter().filter(|&unit| unit != own);
-    atomic
-        .map(|unit| (format!("atomic {unit}"), atomic_root(unit, format, slot)))
-        .chain([("sealed".to_owned(), sealed_root(format, slot))])
-        .collect()
+/// `holding` encodes `root` of `format` at `slot` for the sealed layout and each atomic unit distinct from `own`, with
+/// the corresponding `BlockWrite` for each layout, including when the root decoder rejects the payload.
+fn holding(
+    own: u32,
+    format: FormatId,
+    root: &Root,
+    slot: Slot,
+) -> Vec<(String, BlockWrite, Vec<u8>)> {
+    use super::super::super::volume_fixture::root_block;
+    let atomic = UNITS.into_iter().filter(|&unit| unit != own).map(|unit| {
+        let block = root_block(unit, format, root, slot);
+        (format!("atomic {unit}"), BlockWrite::Atomic, block)
+    });
+    let sealed = sealed_block(format, root, slot);
+    let sealed = ("sealed".to_owned(), BlockWrite::Sealed, sealed);
+    atomic.chain([sealed]).collect()
+}
+
+/// Each generation-5 root breaks exactly one rule of the root decoder's payload.
+fn refused_payloads() -> [(&'static str, Root); 4] {
+    [
+        (
+            "a journal of 5..3",
+            Root {
+                journal: std::ops::Range { start: 5, end: 3 },
+                ..reset()
+            },
+        ),
+        (
+            "a stored history above the generation",
+            Root {
+                history: 7,
+                ..reset()
+            },
+        ),
+        (
+            "a stored history beside sequence 1",
+            Root {
+                sequence: 1,
+                history: 3,
+                incarnation: 3,
+                ..reset()
+            },
+        ),
+        (
+            "an incarnation above the history",
+            Root {
+                incarnation: 6,
+                ..reset()
+            },
+        ),
+    ]
+}
+
+/// Under each atomic unit, `elsewhere` reads `Clear` over a block at another layout's slot B whose header, checksum
+/// and slot index verify and whose root payload the root decoder refuses.
+#[test]
+fn a_verified_header_over_a_root_payload_the_decoder_refuses_reads_clear_at_another_position() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        for (payload, root) in refused_payloads() {
+            for (layout, write, block) in holding(unit, OTHER, &root, Slot::B) {
+                let case = format!("unit {unit}, {layout} slot B, {payload}");
+                assert_eq!(
+                    verified(crc, &block, write, Slot::B.block()),
+                    Ok((OTHER, 5, root.sequence)),
+                    "{case}: premise, the header verifies"
+                );
+                assert_eq!(
+                    elsewhere(crc, &area, (&image(&block, Slot::B), READ), 0, [false; 2]),
+                    Elsewhere::Clear,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// At a flagged nominal slot, `elsewhere` finds a decodable root and reads `Clear` over one whose payload the root
+/// decoder refuses.
+#[test]
+fn a_flagged_nominal_slot_whose_root_payload_the_decoder_refuses_reads_clear() {
+    let crc = Crc32c::detect();
+    for unit in UNITS {
+        let area = atomic_area(unit);
+        let read = |root: &Root| {
+            let block = super::super::super::volume_fixture::root_block(unit, OTHER, root, Slot::B);
+            image(&block, Slot::B)
+        };
+        assert_eq!(
+            elsewhere(crc, &area, (&read(&reset()), READ), 0, [false, true]),
+            Elsewhere::Found(Slot::B, Ok(OTHER)),
+            "unit {unit}: premise, a decodable root at the flagged slot"
+        );
+        for (payload, root) in refused_payloads() {
+            assert_eq!(
+                elsewhere(crc, &area, (&read(&root), READ), 0, [false, true]),
+                Elsewhere::Clear,
+                "unit {unit}, {payload}"
+            );
+        }
+    }
+}
+
+/// `elsewhere` checks sealed slot B at offset 4,096 before atomic slot B at offset 8,192, so it returns the later root of
+/// `OWN` only when it skips the earlier refused payload of `OTHER`.
+#[test]
+fn a_root_payload_the_decoder_refuses_ahead_of_a_verified_root_leaves_the_later_root_found() {
+    let crc = Crc32c::detect();
+    let (refused, root) = &refused_payloads()[0];
+    let early = sealed_block(OTHER, root, Slot::B);
+    assert_eq!(
+        verified(crc, &early, BlockWrite::Sealed, Slot::B.block()),
+        Ok((OTHER, 5, 0)),
+        "premise, the sealed header over {refused} verifies"
+    );
+    let mut read = image(&early, Slot::B);
+    read[8192..16_384].copy_from_slice(&atomic_root(8192, OWN, Slot::B));
+    assert_eq!(
+        elsewhere(crc, &atomic_area(16_384), (&read, READ), 0, [false; 2]),
+        Elsewhere::Found(Slot::B, Ok(OWN))
+    );
 }
 
 #[test]
@@ -84,7 +205,7 @@ fn a_root_of_each_other_layout_is_found_at_its_own_slot_under_every_unit() {
         let area = atomic_area(unit);
         for slot in [Slot::A, Slot::B] {
             for format in [OTHER, OWN] {
-                for (layout, root) in others(unit, format, slot) {
+                for (layout, _, root) in holding(unit, format, &reset(), slot) {
                     let read = image(&root, slot);
                     let end = (slot.block() as usize + 1) * root.len();
                     let case = format!("unit {unit}, {layout} slot {slot:?}");
@@ -148,7 +269,10 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
         version(block);
         block[10] = 2;
     });
-    assert_eq!(verified(crc, &root, BlockWrite::Atomic, 1), Ok(OTHER));
+    assert_eq!(
+        verified(crc, &root, BlockWrite::Atomic, 1),
+        Ok((OTHER, 5, 0))
+    );
     assert_eq!(
         verified(crc, &foreign, BlockWrite::Atomic, 1),
         Err(Undecodable::Foreign { version: 0x8003 })
@@ -243,7 +367,10 @@ fn a_position_reads_another_version_whole_and_every_other_damage_as_no_root() {
     for (case, read) in invalid {
         assert_eq!(read, Err(Undecodable::Invalid), "{case}");
     }
-    assert_eq!(verified(crc, &sealed, BlockWrite::Sealed, 1), Ok(OTHER));
+    assert_eq!(
+        verified(crc, &sealed, BlockWrite::Sealed, 1),
+        Ok((OTHER, 5, 0))
+    );
     assert_eq!(
         elsewhere(crc, &area, (&image(&torn, Slot::B), READ), 0, [false; 2]),
         Elsewhere::Clear
@@ -330,7 +457,7 @@ fn a_root_that_records_the_other_slot_s_index_is_no_root_at_a_position() {
     for unit in UNITS {
         let area = atomic_area(unit);
         for slot in [Slot::A, Slot::B] {
-            for (layout, root) in others(unit, OTHER, slot.other()) {
+            for (layout, _, root) in holding(unit, OTHER, &reset(), slot.other()) {
                 assert_eq!(
                     elsewhere(crc, &area, (&image(&root, slot), READ), 0, [false; 2]),
                     Elsewhere::Clear,

@@ -697,10 +697,15 @@ fn refusal_with(fault: Option<i32>, refused_inline: bool) {
                 buffer: returned,
                 refusal: why,
             } = submit(&mut table, buffer, write, 1).unwrap_err();
+            let answered = if refused_inline {
+                RefusalReason::DeviceGone
+            } else {
+                reason
+            };
             assert_eq!(
                 why,
                 Refusal::Device(SubmitRefusal {
-                    reason,
+                    reason: answered,
                     code: Some(errno)
                 }),
                 "{case:?}"
@@ -919,10 +924,12 @@ fn refusal_controller_failure() {
     assert_eq!(
         why,
         Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::QueueFull,
+            reason: RefusalReason::DeviceGone,
             code: Some(libc::ENOMEM)
-        })
+        }),
+        "a refused call that latched the loss answers DeviceGone with the native code"
     );
+    assert_eq!(table.report().admission, crate::storage::Admission::Lost);
     assert_eq!((returned.kind(), returned.offset()), identity);
     assert_eq!(census(&mut table, &arena), before);
     assert_eq!(
@@ -940,15 +947,14 @@ fn refusal_controller_failure() {
         ran,
         "the device ran no callback during the refused submit"
     );
+    let natives = script(|s| s.submits.len());
     let again = submit(&mut table, returned, false, 0).unwrap_err();
     assert_eq!(
         again.refusal,
-        Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::DeviceGone,
-            code: None
-        }),
-        "the failure latched the driver gone"
+        Refusal::DeviceLost,
+        "the lost table refuses the next submit"
     );
+    assert_eq!(script(|s| s.submits.len()), natives, "with no native call");
     drop((again, table));
     assert!(arena.release().is_ok());
 }
