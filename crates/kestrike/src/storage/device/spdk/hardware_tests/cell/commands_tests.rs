@@ -14742,6 +14742,8 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "seeded": ["shard-0"],
         "played": ["attachment-listing"],
         "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "seed": cell.exercise.seed,
+        "keys": cell.exercise.keys,
     })
 }
 
@@ -14920,9 +14922,11 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         "seeded",
         "played",
         "first_publish",
+        "seed",
+        "keys",
     ];
     let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
-    let changed: [(&str, Value); 22] = [
+    let changed: [(&str, Value); 26] = [
         ("form", 2.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
@@ -14949,6 +14953,10 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         ),
         ("first_publish", ceiling((-1).into())),
         ("first_publish", ceiling(1.5.into())),
+        ("seed", "11".into()),
+        ("seed", (-1).into()),
+        ("keys", 1.5.into()),
+        ("keys", Value::Null),
         (
             "first_publish",
             serde_json::json!({"cause": "time-ceiling", "turn_us": 7, "at": 1}),
@@ -15078,7 +15086,8 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
     );
     assert_eq!((mem.asked, mem.held.len()), (asked, 0), "no request");
     assert_eq!(ledger_lines(&cell), written, "the ledger as it stood");
-    let read = composed(cell.dir(), 1, parsed, &cell.exercise.base).unwrap();
+    let stated = (cell.exercise.seed, cell.exercise.keys);
+    let read = composed(cell.dir(), 1, parsed, &cell.exercise.base, stated).unwrap();
     assert_eq!(read.composition, Composition::Cache { named: Some(false) });
     let (result, missed) = judged(&read, &mut mem).unwrap();
     assert_eq!((&result["ok"], missed), (&Value::Bool(true), filled as u64));
@@ -15171,4 +15180,53 @@ fn a_took_record_s_removal_leaves_another_file_that_took_its_name_behind_the_rea
         "the entry stays"
     );
     assert!(cleared && !custody_held(dir, BOOT), "the mark is cleared");
+}
+
+/// The gated start's record states the seed and key count its owner sized and serves. `fill` and `check` under
+/// another seed, or another key count, exit 2 ahead of their connect: `fill` leaves no pattern record and no
+/// ledger, and `check` refuses though the cycle's pattern record names its own pair. The owner's pair passes.
+#[test]
+fn fill_and_check_refuse_another_seed_or_key_count_than_the_gated_start_s_record_states() {
+    let (mut cell, mut mem) = gated_cell(Opened::Warm);
+    gated_noted(&cell, &gated_start(&cell, true));
+    let served = (cell.exercise.seed, cell.exercise.keys);
+    for (row, seed, keys) in [
+        ("another seed", served.0 + 1, served.1),
+        ("another key count", served.0, served.1 + 1),
+    ] {
+        (cell.exercise.seed, cell.exercise.keys) = (seed, keys);
+        cell.exercise
+            .loaded()
+            .expect("a pattern the workload admits");
+        let workload = cell.exercise.snapshot().unwrap();
+        let refused = last_open(&cell.exercise, &workload).unwrap_err();
+        let stated = format!(
+            "cell-gated.1 states seed {} and {} keys, another pattern than the command's",
+            served.0, served.1
+        );
+        assert_eq!(refused, stated, "{row}");
+        let before = tree(cell.dir());
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{row}: fill");
+        assert_eq!(
+            (cell.connects.get(), tree(cell.dir())),
+            (0, before),
+            "{row}"
+        );
+        let pattern = cell.pattern_published();
+        let before = tree(cell.dir());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "{row}: check");
+        assert_eq!(
+            (cell.connects.get(), tree(cell.dir())),
+            (0, before),
+            "{row}"
+        );
+        assert!(!pattern.is_empty());
+        std::fs::remove_file(cell.dir().join("cell-pattern")).unwrap();
+    }
+    (cell.exercise.seed, cell.exercise.keys) = served;
+    assert_eq!(cell.fill(&mut mem), 0, "the owner's pair");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(tagged(&out, "RESULT").unwrap()["ok"], true, "{out}");
 }

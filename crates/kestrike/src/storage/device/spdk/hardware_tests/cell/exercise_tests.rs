@@ -1467,7 +1467,7 @@ fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_st
         "Two compositions of the owner stand, each reached by its own cases:",
         "Each pair of words names the boundary of one volume on one host.",
         "fill, stop and check serve both and read the owner from the open record; where the last start left none, fill and check name the owner of its gated start's record cell-gated.<ordinal>.",
-        "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one where it stands malformed or names another owner;",
+        "Behind a warm or cold gated open, fill and check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key count than the command's, and behind a refused one where it stands so;",
     ] {
         assert!(words.contains(sentence), "{sentence}");
     }

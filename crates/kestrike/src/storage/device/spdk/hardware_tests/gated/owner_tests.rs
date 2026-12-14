@@ -180,6 +180,7 @@ pub(super) struct Run<'r> {
     pub(super) ordinal: u64,
     pub(super) pair: Pair,
     pub(super) pattern: Pattern,
+    pub(super) keys: u64,
     pub(super) stopped: bool,
     pub(super) patience_us: u64,
     pub(super) limit_s: u64,
@@ -198,6 +199,7 @@ pub(super) struct Run<'r> {
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
+pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
 
 impl Run<'_> {
@@ -206,6 +208,7 @@ impl Run<'_> {
             ordinal,
             pair: own(),
             pattern: PATTERN,
+            keys: KEYS,
             stopped: false,
             patience_us: 10_000_000,
             limit_s: LIMIT_S,
@@ -270,6 +273,7 @@ where
                 shape: &shape,
                 pattern: run.pattern,
                 seed: SEED,
+                keys: run.keys,
                 requested,
                 stop,
                 limit_s: run.limit_s,
@@ -432,6 +436,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
+        "seed": SEED, "keys": KEYS,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();

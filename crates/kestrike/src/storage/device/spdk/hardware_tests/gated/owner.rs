@@ -234,6 +234,8 @@ pub(crate) struct Gated<'g> {
     pub(crate) shape: &'g Shape,
     pub(crate) pattern: Pattern,
     pub(crate) seed: u64,
+    /// The exercise's key count, which the start's record states beside `seed`.
+    pub(crate) keys: u64,
     /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
     pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
@@ -398,6 +400,8 @@ struct Scope<'d> {
     run: String,
     cycle: u64,
     ordinal: u64,
+    /// The exercise's seed and key count, which the start's record states.
+    pattern: (u64, u64),
     publish: &'d Publisher<'d>,
     launch: Option<String>,
     kept: [AtomicBool; 2],
@@ -467,6 +471,8 @@ impl Scope<'_> {
             "seeded": seeded,
             "played": PLAYED,
             "first_publish": first,
+            "seed": self.pattern.0,
+            "keys": self.pattern.1,
         });
         let name = self.start_name();
         (self.written(&name, format!("{value}\n").as_bytes()))
@@ -631,6 +637,7 @@ where
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
+        pattern: (gated.seed, gated.keys),
         publish: gated.publish,
         launch: gated.launch.clone(),
         kept: [AtomicBool::new(false), AtomicBool::new(false)],

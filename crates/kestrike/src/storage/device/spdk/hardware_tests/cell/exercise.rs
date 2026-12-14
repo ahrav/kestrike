@@ -29,10 +29,11 @@ owner from the open record; where the last start left none, fill and check name 
 start's record cell-gated.<ordinal>. The gated cases exit 2 ahead of the launch where their sizing refuses
 the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
 refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
-instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, check
-exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one
-where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling
-object beside a refused open, and that object with a turn_us of a non-negative integer beside a warm or cold one.
+instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, fill and
+check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key
+count than the command's, and behind a refused one where it stands so; its first_publish is null or the
+writer's time-ceiling object beside a refused open, and that object with a turn_us of a non-negative integer
+beside a warm or cold one.
 A refused gated open may carry a word of the cache's fall back as its fallback (dropped, held,
 dropped-log-error, unknown, refused), and fill, stop and check read it as a refused open; a warm or cold gated
 open carries a null fallback.
@@ -804,16 +805,18 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// A gated start's record holds ten members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
-/// `checkpoint_named`, `seeded`, `played` and `first_publish`.
-const GATED_MEMBERS: usize = 10;
+/// A gated start's record holds twelve members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
+/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed` and `keys`.
+const GATED_MEMBERS: usize = 12;
 
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
-/// as the start began, and whether the record names the turn of a committed first Publish.
+/// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
+/// count of the pattern its owner sized and serves.
 struct Gated {
     owner: &'static str,
     named: bool,
     published: bool,
+    pattern: (u64, u64),
 }
 
 /// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
@@ -823,9 +826,10 @@ struct Gated {
 ///
 /// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
 /// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
-/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; or whose `first_publish`
-/// is neither null nor an object of two members, `cause` with the string `time-ceiling` and `turn_us` with null
-/// or a `u64`. It returns an error for such a record whose `owner` is another word than the cache's own.
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
+/// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
+/// `time-ceiling` and `turn_us` with null or a `u64`. It returns an error for such a record whose `owner` is
+/// another word than the cache's own.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -855,8 +859,9 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         value["owner"].as_str(),
         value["checkpoint_named"].as_bool(),
         published.filter(|_| whole),
+        value["seed"].as_u64().zip(value["keys"].as_u64()),
     );
-    let (Some(owner), Some(named), Some(published)) = stated else {
+    let (Some(owner), Some(named), Some(published), Some(pattern)) = stated else {
         return Err(format!(
             "{name} lacks a member of its form or holds one outside it"
         ));
@@ -869,41 +874,51 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         owner: own,
         named,
         published,
+        pattern,
     }))
 }
 
 /// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
-/// `ordinal`. An opening of `Composition::Fixture` returns unchanged, with no record read.
+/// `ordinal`, which states the command's `pattern`, its seed and key count. An opening of `Composition::Fixture`
+/// returns unchanged, with no record read.
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` returns `gated`'s error for the record. Beside a warm or cold open it
-/// returns an error where no record stands and where the record names no turn of a committed first Publish. A
-/// refused open with no record returns unchanged.
+/// For `Composition::Cache`, `composed` returns `gated`'s error for the record, and an error for a record that
+/// states another seed or key count than `pattern`. Beside a warm or cold open it returns an error where no
+/// record stands and where the record names no turn of a committed first Publish. A refused open with no record
+/// returns unchanged.
 pub(crate) fn composed(
     dir: &Path,
     ordinal: u64,
     mut opening: Opening,
     base: &Base,
+    pattern: (u64, u64),
 ) -> Result<Opening, String> {
     let Composition::Cache { .. } = opening.composition else {
         return Ok(opening);
     };
     let name = record_name("gated", ordinal);
     let refused = opening.open == Opened::Refused;
-    let named = match gated(dir, ordinal, base)? {
-        Some(Gated {
-            named, published, ..
-        }) if published || refused => named,
-        Some(_) => {
-            return Err(format!(
-                "{name} names no committed first Publish beside a warm or cold open"
-            ));
-        }
+    let gated = match gated(dir, ordinal, base)? {
+        Some(gated) => gated,
         None if refused => return Ok(opening),
         None => return Err(format!("{name} stands nowhere")),
     };
-    opening.composition = Composition::Cache { named: Some(named) };
+    if gated.pattern != pattern {
+        let (seed, keys) = gated.pattern;
+        return Err(format!(
+            "{name} states seed {seed} and {keys} keys, another pattern than the command's"
+        ));
+    }
+    if !gated.published && !refused {
+        return Err(format!(
+            "{name} names no committed first Publish beside a warm or cold open"
+        ));
+    }
+    opening.composition = Composition::Cache {
+        named: Some(gated.named),
+    };
     Ok(opening)
 }
 

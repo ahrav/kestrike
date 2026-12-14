@@ -390,6 +390,7 @@ fn tenure(
         shape,
         pattern,
         seed: exercise.seed,
+        keys: exercise.keys,
         requested: &requested,
         stop: &stop,
         limit_s: base.limit_s,

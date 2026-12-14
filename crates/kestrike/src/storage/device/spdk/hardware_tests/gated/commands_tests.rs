@@ -82,7 +82,8 @@ fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     let name = format!("cell-open.{ordinal}");
     let text = state::read(dir, &name).unwrap().expect("the open record");
     let opening = Opening::parse(&text).expect("a gated open record parses");
-    super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir)).unwrap()
+    let pattern = (SEED, KEYS);
+    super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir), pattern).unwrap()
 }
 
 struct Raised<'a>(&'a AtomicBool);
@@ -1926,6 +1927,18 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
     assert!(at("hand.parted(") < waited, "{body}");
 }
 
+/// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
+/// that pair, and `fill` and `check` hold their own pair to the record.
+#[test]
+fn the_gated_command_hands_its_owner_the_exercise_s_seed_and_key_count() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    for member in ["seed: exercise.seed,", "keys: exercise.keys,"] {
+        assert_eq!(body.matches(member).count(), 1, "{member}");
+    }
+}
+
 fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
@@ -2262,7 +2275,11 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
 
 #[test]
 fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal() {
-    use super::super::cell::exercise::{composed, unopened};
+    use super::super::cell::exercise::unopened;
+    type Base = super::super::cell::inputs::Base;
+    let composed = |dir: &std::path::Path, ordinal: u64, opening: Opening, base: &Base| {
+        super::super::cell::exercise::composed(dir, ordinal, opening, base, (SEED, KEYS))
+    };
     let setup = owner_setup();
     let dir = setup.state.as_path();
     let base = based(dir);
@@ -2271,6 +2288,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         line(serde_json::json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
+            "seed": SEED, "keys": KEYS,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
