@@ -126,7 +126,7 @@
   host, fresh or stale, a retired host's included, lists such a volume, and the zone's volume listing shows the owner host's instance or the
   target's attached to that volume, or cannot show that volume's attachments. Record the decision, release
   `{directory_lock}`, read the reports and the attachment listings and escalate as [RB-wave](RB-wave.md) step 4
-  states for `inventory`, and once no such entry stands, or that step's three reads show the end of the
+  states for `inventory`, and once no such entry stands, or that step's two reads show the end of the
   attachment of the owner host and of the target, start again at step 1, under a fresh lock and read, while the
   escalation stands as that step states. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in

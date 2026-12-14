@@ -42,7 +42,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   host attached to it, and a handoff onto that host, beside the shard's owner in flight. The gate keeps no name
   across ticks: a volume is named only while a held report lists it, so once the owner's next accepted report
   lacks the entry, as the report of a restarted owner process can, the gate reads no listing for the volume and
-  admits the standby again. A stale entry, and a retired host's, stops naming a volume once a fresh report reads
+  admits the standby again. The listing is read as the control plane returned it on that tick: an attachment it
+  does not yet show, on a host whose report lists no entry of the volume, reads as detached. A stale entry, and a retired host's, stops naming a volume once a fresh report reads
   the same shard's volume retired or deleted. The gate also holds no evidence of a device's reach for such a
   shard: the zone listing never holds an instance-store device, so while a report lists the device of an omitted
   shard of `Instance` reach in such a state, the gate refuses `inventory` every restart and handoff of the zone,
@@ -664,20 +665,26 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   checks read the amended directory's `directory_version` and shard list; a handoff with no wave installed starts
   again at [RB-handoff](RB-handoff.md) step 1 under a fresh lock and target proof. Or the end of
   that volume's attachment to the host, for a volume that holds no serving owner role. The detach is
-  `{escalation_owner}`'s act, by a procedure of its own, and this step shows its end by three reads, each kept as
-  evidence. Read 1, the role: no report the loop holds of a zone host, fresh or stale, lists the volume with
+  `{escalation_owner}`'s act, by a procedure of its own, and this step shows its end by two reads, each kept as
+  evidence, beside the gate's own confirmation, which it records as unread. Read 1, the role: no report the loop holds of a zone host, fresh or stale, lists the volume with
   `entries.role` `owner` and `entries.serving` `serving`; where one does, the volume holds a serving owner
   role, the end of its attachment is outside this step, and the escalation names that entry. Read 2, the control
   plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
-  returns the volume, and its `Attachments` holds no record whose `InstanceId` is the instance the directory
-  names for the host, in any `State`; a record that reads `detaching` is an attachment still, since the gate
-  counts every attachment record the listing holds, and a read that fails or returns no such volume shows
-  nothing. Read 3, the gate: on a later tick whose `complete.volumes` reads true, `gate.reason` reads other than
-  `inventory`; while another host or another volume still holds the gate `inventory`, read 3 shows nothing for
-  this host, and reads 1 and 2 stand with the readback of the refused candidate, which is
-  `TBD - BLOCKS EXECUTION`. The bound is `{detach_wait}` from the time `{escalation_owner}` records for the
-  detach request: past it with read 2 still showing a record of the host's instance, the end is not shown, and
-  the escalation stands with that listing added. The end shown for one host clears that host alone: while a
+  returns the volume with a readable `Attachments` list, an empty one included, in which every record carries an
+  `InstanceId` that reads as an instance ID and none is the instance the directory names for the host, in any
+  `State`; a record that reads `detaching` is an attachment still, since the gate counts every attachment record
+  the listing holds, a record with a missing or unreadable `InstanceId` leaves the read inconclusive, since the
+  gate reads such a row as an attachment of every host, and a read that fails or returns no such volume shows
+  nothing. The gate's confirmation: the gate's own answer for this host is the readback of the refused
+  candidate, which is `TBD - BLOCKS EXECUTION`. Until that readback exists no tick confirms the end for this
+  host: a later tick that reads a zone hold, a halt, `authorization`, `stale`, an earlier refusal of the same
+  candidate, another candidate's admission or `Idle` with `no-wave` shows nothing of it, and neither does
+  `inventory` again, which another host or another volume can cause. Record with reads 1 and 2 that the gate's
+  confirmation is unread; the escalation stays open until `{escalation_owner}` closes it on those two reads.
+  The bound is `{detach_wait}` from the time `{escalation_owner}` records for the
+  detach request: past it without both reads showing the end, whether read 2 still shows a record of the host's
+  instance, a read keeps failing or the request's time was never recorded, the end is not shown, and the
+  escalation stands with the last result of each read added. The end shown for one host clears that host alone: while a
   report lists the volume, each other host the listing shows attached to it stays refused. The hold also clears
   by itself once every entry that lists that volume reads it retired or deleted;
   once no such entry stands, the installed wave goes on. An entry that leaves a report while its volume's record
@@ -741,8 +748,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reason over time; for `inventory`, each entry the read found, with its host and the report's
   `writer.boot` and sequence, and the attachment listing of each volume such an entry names, with the time of the
-  read; for an end of attachment shown, its three reads, the host's instance and the recorded time of the detach
-  request.
+  read; for an end of attachment shown, its two reads, the host's instance, the recorded time of the detach
+  request and that the gate's confirmation is unread.
 
 ### Step 5: A halted wave
 
