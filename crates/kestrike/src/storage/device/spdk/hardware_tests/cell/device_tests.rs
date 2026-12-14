@@ -119,7 +119,7 @@ impl BuildScratch {
     /// `with_state` compares the device and inode of the opened `state`'s parent with the root's, so a calling thread whose table holds another directory at the root's number gets an error and `write` does not run.
     pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
         let state = Self::directory(&within(&self.root).join("state"))?;
-        let parent = Self::directory(&within(&state).join(".."))?.metadata()?;
+        let parent = std::fs::metadata(within(&state).join(".."))?;
         let found = (parent.dev(), parent.ino());
         let own = (self.device, self.inode);
         if found != own {
@@ -643,6 +643,34 @@ fn written_where_another_directory_holds_the_roots_number() {
         listed(&other.path().join("state")),
         nothing,
         "the other directory's state"
+    );
+    assert_eq!(
+        listed(&scratch.path().join("state")),
+        ["own"],
+        "the held directory's state"
+    );
+}
+
+#[test]
+fn a_writer_through_with_state_reaches_the_state_beneath_a_root_whose_mode_refuses_reads() {
+    let scratch = BuildScratch::new();
+    std::fs::create_dir(scratch.anchored().join("state")).unwrap();
+    let mode = |bits: u32| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        scratch.root.set_permissions(bits).unwrap();
+    };
+    mode(0o300);
+    let listing = std::fs::read_dir(scratch.anchored()).map(drop);
+    let written = scratch.with_state(|dir: &Path| put(&dir.join("own"), b"made"));
+    mode(0o700);
+    assert_eq!(
+        listing.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::PermissionDenied),
+        "premise: the root's mode 0300 refuses this process a listing"
+    );
+    assert!(
+        matches!(written, Ok(Ok(()))),
+        "a write through with_state beneath a root of mode 0300: {written:?}"
     );
     assert_eq!(
         listed(&scratch.path().join("state")),
