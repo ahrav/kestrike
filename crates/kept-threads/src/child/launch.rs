@@ -791,8 +791,9 @@ impl Launched {
     /// that reported the descriptor, `ended_by` sleeps between waits for
     /// the lesser of [`PACE`] and the time left. When `try_wait` returns
     /// `Ok(None)` and the deadline has arrived, `ended_by` calls
-    /// [`Self::killed`], with `awaited` set only where every poll timed
-    /// out. `ended_by` calls [`Self::kept`] if `try_wait` or [`polled`]
+    /// [`Self::killed`] with `awaited` set; when a sleep between two waits
+    /// fails, it calls [`Self::killed`] with `awaited` clear. `ended_by`
+    /// calls [`Self::kept`] if `try_wait` or [`polled`]
     /// returns an error.
     fn ended_by(mut self, until: Instant) {
         let mut reported = false;
@@ -804,7 +805,7 @@ impl Launched {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return self.killed(!reported);
+                return self.killed(true);
             }
             if reported {
                 if paused(left.min(PACE)) {

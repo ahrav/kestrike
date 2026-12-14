@@ -5166,6 +5166,9 @@ fn a_listeners_guard_fails_its_case_by_name_behind_a_worker_that_outlives_its_bo
 /// The child of a launch reports `ENOENT` and exits. The listener
 /// returns 0 from the launch's `waitid` calls with `WEXITED | WNOHANG`
 /// and sets `si_signo` to 0.
+/// The listener keeps that answer for [`WITHHELD`] past the launch's
+/// `SIGKILL`, inside [`GRACE`], so the launch paces its retries behind the
+/// kill until the kernel's own wait reaps the child.
 #[test]
 fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
     let id = "child::tests::a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable";
@@ -5173,18 +5176,29 @@ fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
         let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
-        let mut filter = reporting(&[(
-            libc::SYS_waitid,
-            &[Arg::Low {
-                index: 3,
-                word: polling,
-            }],
-        )]);
-        let withheld = Arc::new(AtomicBool::new(true));
+        let mut filter = reporting(&[
+            (
+                libc::SYS_waitid,
+                &[Arg::Low {
+                    index: 3,
+                    word: polling,
+                }],
+            ),
+            (libc::SYS_pidfd_send_signal, &[]),
+        ]);
+        let killed = Arc::new(std::sync::Mutex::new(None::<(Instant, usize)>));
         let waits = Arc::new(AtomicUsize::new(0));
-        let (withholds, counted) = (Arc::clone(&withheld), Arc::clone(&waits));
+        let (kill, counted) = (Arc::clone(&killed), Arc::clone(&waits));
         let attended = attending(id, listener(&mut filter), move |notice| {
-            if notice.pid != this || !withholds.load(Ordering::SeqCst) {
+            if notice.pid != this {
+                return Ok(continued());
+            }
+            let mut kill = kill.lock().unwrap();
+            if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                *kill = Some((Instant::now(), counted.load(Ordering::SeqCst)));
+                return Ok(continued());
+            }
+            if kill.is_some_and(|(at, _)| at.elapsed() >= WITHHELD) {
                 return Ok(continued());
             }
             counted.fetch_add(1, Ordering::SeqCst);
@@ -5203,31 +5217,33 @@ fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
         let took = began.elapsed();
         let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
         assert_eq!(refused, Err(Some(libc::ENOENT)));
-        let waits = waits.load(Ordering::SeqCst);
+        assert_eq!(attended.ended(), Ok(()));
+        let killed = killed.lock().unwrap().map(|(_, waits)| waits);
+        let ahead = killed.expect("premise: the launch sent its kill");
         assert!(
-            (3..=200).contains(&waits),
-            "the launch made {waits} waits inside {bound:?} behind a descriptor that stays readable"
+            (3..=200).contains(&ahead),
+            "the launch made {ahead} waits inside {bound:?} behind a descriptor that stays readable"
+        );
+        let behind = waits.load(Ordering::SeqCst) - ahead;
+        assert!(
+            (2..=200).contains(&behind),
+            "the launch made {behind} withheld waits behind its kill inside {WITHHELD:?}"
         );
         let slack = Duration::from_secs(2);
         assert!(
-            took >= bound && took < bound + slack,
+            took >= bound + WITHHELD && took < bound + WITHHELD + slack,
             "the launch waited {took:?} for the child whose exit record its waits withhold"
         );
         assert_eq!(
-            (signals_sent(), unreaped()),
-            (before.1 + 1, 1),
-            "the launch sent other than one `SIGKILL`, or dropped the child it did not reap"
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, or kept the child it reaped inside the grace"
         );
-        let pid = UNREAPED.lock().unwrap()[0].id();
-        assert_eq!(state_of(pid), Some('Z'), "premise: child {pid} has exited");
-        withheld.store(false, Ordering::SeqCst);
-        reap_unreaped(None);
-        assert_eq!(unreaped(), 0, "a later sweep leaves child {pid} unreaped");
-        assert_eq!(attended.ended(), Ok(()));
-        assert_eq!(open_descriptors(), before.0);
-        assert!(childless(), "a later sweep leaves child {pid} unreaped");
+        assert!(childless(), "the launch left its child unreaped");
     });
 }
+
+const WITHHELD: Duration = Duration::from_secs(1);
 
 #[test]
 fn a_launch_whose_sleep_between_its_waits_is_refused_kills_and_keeps_its_child() {
