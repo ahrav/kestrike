@@ -909,9 +909,11 @@ fn a_single_built_file_the_commit_holds_as_a_link_compares_by_the_link_s_target(
     checkout
         .checked(&head)
         .expect("the link to the commit's target passes");
+    checkout.git(&["config", "core.symlinks", "false"]);
     fs::remove_file(&tool).expect("the link is removed");
     fs::write(&tool, "aaaa").expect("the file is written");
-    assert_ne!(checkout.status(), "");
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs("scripts/tool.sh"));
 }
 
 #[test]
@@ -981,16 +983,24 @@ fn the_built_files_of_a_sha_256_repository_compare_by_their_sha_256_blobs() {
     assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"));
 }
 
+type Made<'a> = &'a dyn Fn(&Path);
+
 #[test]
 fn a_built_path_of_another_kind_than_the_commit_s_is_refused_behind_an_empty_status() {
-    let rows = [
-        ("a FIFO at a single file", "Cargo.toml"),
-        ("a directory at a single file", "Cargo.toml"),
-        ("a missing single file", "Cargo.toml"),
-        ("a file at a built directory", MODELS),
-        ("a missing built directory", MODELS),
+    let nothing = |_: &Path| {};
+    let fifo = |full: &Path| mkfifo(full);
+    let directory = |full: &Path| fs::create_dir(full).expect("the directory is made");
+    let file = |full: &Path| fs::write(full, "one\n").expect("the file is written");
+    let link = |full: &Path| symlink("elsewhere", full).expect("the link is made");
+    let rows: [(&str, Made); 6] = [
+        ("Cargo.toml", &fifo),
+        ("Cargo.toml", &directory),
+        ("Cargo.toml", &link),
+        ("Cargo.toml", &nothing),
+        (MODELS, &file),
+        (MODELS, &nothing),
     ];
-    for (row, refused) in rows {
+    for (row, (refused, made)) in rows.into_iter().enumerate() {
         let mut checkout = committed();
         let head = checkout.head();
         let full = checkout.top.join(refused);
@@ -999,15 +1009,12 @@ fn a_built_path_of_another_kind_than_the_commit_s_is_refused_behind_an_empty_sta
         } else {
             fs::remove_file(&full).expect("the file is removed");
         }
-        match row {
-            "a FIFO at a single file" => mkfifo(&full),
-            "a directory at a single file" => fs::create_dir(&full).expect("the directory is made"),
-            "a file at a built directory" => {
-                fs::write(&full, "one\n").expect("the file is written")
-            }
-            _ => {}
-        }
+        made(&full);
         checkout.stand_in("status", "exit 0");
-        assert_eq!(refusal(checkout.checked(&head)), blobs(refused), "{row}");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            blobs(refused),
+            "row {row}"
+        );
     }
 }

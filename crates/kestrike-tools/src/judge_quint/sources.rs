@@ -225,7 +225,8 @@ fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
 }
 
 /// `worktree_bytes` returns `None` where the worktree entry differs from `entry`'s mode in kind or in
-/// the owner execute bit, or when the worktree entry is missing.
+/// the owner execute bit, when the worktree entry is missing, or where `entry`'s mode is outside the
+/// file, executable and link modes.
 fn worktree_bytes(full: &Path, entry: &Entry) -> io::Result<Option<Vec<u8>>> {
     if entry.mode == LINK {
         return match fs::read_link(full) {
