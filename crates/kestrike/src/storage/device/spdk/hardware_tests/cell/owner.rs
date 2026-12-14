@@ -1993,43 +1993,35 @@ fn resumed(dir: &Path, staged: Admitted, marker: bool, mounted: Mounted<'_>) -> 
     }
 }
 
-/// `set_aside` rechecks the staged entry against `root` after syncing `dir` because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` attempts to restore the staged entry to `name` and returns a `Cut`, leaving the records intact.
+/// `set_aside` rechecks the staged entry against `root` before syncing `dir` because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` returns a `Cut` with the retirement marker still published and the rename still in effect.
 fn set_aside(dir: &Path, name: &str, line: &str, root: &File) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, removed) = (
         dir.join(name),
         dir.join(format!("{}.removed", crate::soak::STORE_DIR)),
     );
-    let held = |path: &Path| match state::installed(path, root) {
+    state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
+    identified(&store, root)?;
+    state::aside(&store, &removed).map_err(failed)?;
+    identified(&removed, root)?;
+    state::sync_directory(dir).map_err(failed)
+}
+
+fn identified(path: &Path, root: &File) -> Result<(), Cut> {
+    match state::installed(path, root) {
         Err(error) if state::replaced(&error) => Err(Cut::new(format!(
             "{} is another directory than the admitted store",
             path.file_name().unwrap_or_default().to_string_lossy()
         ))),
-        other => other.map_err(failed),
-    };
-    state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-    held(&store)?;
-    state::aside(&store, &removed)
-        .and_then(|()| state::sync_directory(dir))
-        .map_err(failed)?;
-    held(&removed).or_else(|cut| {
-        state::aside(&removed, &store)
-            .and_then(|()| state::sync_directory(dir))
-            .map_err(|error| {
-                Cut::new(format!(
-                    "{}, and its rename back: {:?}",
-                    cut.what,
-                    error.kind()
-                ))
-            })?;
-        Err(cut)
-    })
+        other => other.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind()))),
+    }
 }
 
-/// `emptied` unlinks `names` under `root`, the store at the staging name, then removes the staging name and the retirement marker.
+/// `emptied` rechecks the staging name because it can change after `set_aside` verifies it. `clear` acts on the open `root` handle; directory removal acts on the staging name.
 fn emptied(dir: &Path, root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    identified(&removed, root)?;
     clear(root, names)?;
     std::fs::remove_dir(&removed).map_err(failed)?;
     unmarked(dir, RETIRING)

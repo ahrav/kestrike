@@ -3029,35 +3029,56 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
     }
 }
 
-/// If another directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming that entry whether or not `RETIRING` already existed. Both directories retain their contents: the substitute ends at the live name, and `RETIRING` still identifies the moved store.
+/// If a substitute directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming the entry the substitute took, regardless of whether `RETIRING` already existed. Both directories retain their contents, and `RETIRING` identifies the moved store.
 #[test]
 fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
  {
-    let rows: [(usize, &str, usize, &[RecordStep]); 2] = [
-        (MARKER_FILE_SYNC, "soak-store", SYNC_BEHIND_MARKER, &[]),
+    let resumed = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let rows: [(Option<usize>, usize, &str, &[RecordStep]); 5] = [
         (
+            None,
+            MARKER_FILE_SYNC,
+            "soak-store",
+            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+        ),
+        (
+            Some(SYNC_BEHIND_MARKER),
+            MARKER_FILE_SYNC,
+            "soak-store",
+            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+        ),
+        (
+            None,
             SYNC_BEHIND_STAGING,
             "soak-store.removed",
-            SYNC_BEHIND_STAGING,
-            &[RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+            &RETIREMENT[..=SYNC_BEHIND_STAGING],
         ),
+        (
+            Some(SYNC_BEHIND_MARKER),
+            SYNC_BEHIND_STAGING,
+            "soak-store.removed",
+            &RETIREMENT[..=SYNC_BEHIND_STAGING],
+        ),
+        (Some(SYNC_BEHIND_STAGING), 1, "soak-store.removed", &resumed),
     ];
-    for ((place, taken, last, behind), marked_first) in rows
-        .into_iter()
-        .flat_map(|row| [false, true].map(move |first| (row, first)))
-    {
-        let case = format!("{taken} at step {place}, marked first: {marked_first}");
+    for (first, place, taken, through) in rows {
+        let case = format!("{taken} at step {place} behind a first cut at {first:?}");
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
         let (_lock, _) = stored(&scratch);
         let marked = identity_of(&live);
         let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
-        if marked_first {
-            let script = cut_script(SYNC_BEHIND_MARKER);
+        let mut start = live.clone();
+        if let Some(cut) = first {
+            let script = cut_script(cut);
             let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
             assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")), "{case}");
-            assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+            if first == Some(SYNC_BEHIND_STAGING) {
+                start = dir.join("soak-store.removed");
+            }
+            let name = start.file_name().unwrap().to_str().unwrap();
+            assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
         }
         let under = |root: &Path| -> Entries {
             let found = entries(root).into_iter();
@@ -3065,7 +3086,7 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
                 .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_owned(), bytes))
                 .collect()
         };
-        let records = under(&live);
+        let records = under(&start);
         assert!(
             !records.is_empty(),
             "premise: the store holds records: {case}"
@@ -3087,14 +3108,13 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
         });
         let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, mixed));
         let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
-        let through: Vec<RecordStep> = RETIREMENT[..=last].iter().chain(behind).copied().collect();
         assert_eq!(steps, through, "{case}");
         let refused = format!("{taken} is another directory than the admitted store");
         assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
-        assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
-        assert_eq!(identity_of(&live), substitute, "{case}");
+        assert_eq!(leftovers(dir), [taken, RETIRING], "{case}");
+        assert_eq!(identity_of(&dir.join(taken)), substitute, "{case}");
         assert_eq!(
-            under(&live),
+            under(&dir.join(taken)),
             [(PathBuf::from("left"), Some(b"left\n".to_vec()))],
             "{case}"
         );
