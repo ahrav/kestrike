@@ -800,6 +800,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
+        self.keep_refusals(view, steps, &*effects);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -1004,10 +1005,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
                 let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
-                let missing = matches!(
-                    row_check(view, held, made),
-                    None | Some(Err(Mismatch::Missing))
-                );
+                let missing = row_check(view, held, made)
+                    .is_none_or(|checked| checked.is_err_and(|mismatch| !mismatch.retires()));
                 admitted && available && live && requests && missing
             }
         }

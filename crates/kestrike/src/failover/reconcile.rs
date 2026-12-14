@@ -125,7 +125,8 @@
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
 //!   that lacks one and is otherwise the record it creates. Both hold under a receipt that reads issued. Under a
 //!   receipt that records its created volume the create returns that volume's record as stored and names nothing,
-//!   so a record whose create finished without a shard holds none until a flip names it.
+//!   so a record whose create finished without a shard holds none until a flip names it. Where `Provider::admits`
+//!   refuses that record's layout, `Reconciler::create_replacement` returns the refusal in place of the record.
 //!   [`Reconciler::flip`] and [`Reconciler::flip_for`] name
 //!   the shard of the shard record they read on the two volumes that read names: the spare they activate, in the
 //!   write that raises its version (ACTIVATION-FENCE), and the active volume they displace, in the write that
@@ -608,7 +609,9 @@ pub enum ReconcileError {
     /// `Layout::check_floor` rejects the layout `provision` was asked to record or the layout of an issued
     /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
-    /// given. The same layout refuses again.
+    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
+    /// volume record [`Reconciler::create_replacement`] returns, whose volume the receipt then records. The same
+    /// layout refuses again.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -1593,9 +1596,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 5. The step reads the shard record again. An issued receipt whose generation the shard record holds, before
     ///    step 3 or by this read, returns `Stale` after step 4, with its volume recorded for the caller to retire.
     ///    The second read covers a flip that commits while the provider call is in flight.
-    /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the receipt's layout to
-    ///    [`Provider::admits`]. On refusal, `create_replacement` returns [`ReconcileError::Layout`], and the receipt
-    ///    keeps the volume it records.
+    /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the record's layout, the
+    ///    receipt's layout that step 4 recorded, to [`Provider::admits`]. On refusal, `create_replacement` returns
+    ///    [`ReconcileError::Layout`], and the receipt keeps the volume it records, which the caller reads there.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
     /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
@@ -1609,7 +1612,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// token under the floor check alone, since its create may have reached the provider. If
     /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
     /// the issue write. If [`Provider::admits`] refuses the layout at step 6, `create_replacement` returns
-    /// [`ReconcileError::Layout`] after the writes that record the volume;
+    /// [`ReconcileError::Layout`] with the volume recorded in the receipt;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
@@ -1631,8 +1634,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        let (record, layout) = self.create_at(gate, shard, others, None, provider)?;
-        provider.admits(&layout).map_err(ReconcileError::Layout)?;
+        let record = self.create_at(gate, shard, others, None, provider)?;
+        (provider.admits(&record.value().layout)).map_err(ReconcileError::Layout)?;
         Ok(record)
     }
 
@@ -1649,8 +1652,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// [`ReconcileError::Stale`] for a stored receipt of another request or attempt, and for a shard record whose
     /// generation differs from the request's predecessor generation, before the provider call or by the read after
-    /// it. `create_attempt` propagates the errors of steps 1 to 5 of [`Reconciler::create_replacement`] and
-    /// returns the volume record from step 2 or step 4.
+    /// it; otherwise, errors from steps 1 to 5 of
+    /// [`Reconciler::create_replacement`].
     pub fn create_attempt(
         &mut self,
         gate: &StandbyGate,
@@ -1658,13 +1661,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        let admitted = Some((request, attempt));
-        let created = self.create_at(gate, request.shard, others, admitted, provider);
-        created.map(|(record, _)| record)
+        self.create_at(
+            gate,
+            request.shard,
+            others,
+            Some((request, attempt)),
+            provider,
+        )
     }
 
-    /// Runs steps 1 to 5 of [`Reconciler::create_replacement`] and returns the volume record with the layout of
-    /// the receipt that its first read returned.
     fn create_at(
         &mut self,
         _gate: &StandbyGate,
@@ -1672,10 +1677,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         admitted: Option<(Request, u32)>,
         provider: &mut impl Provider,
-    ) -> Result<(Read<VolumeRecord>, Layout), ReconcileError> {
+    ) -> Result<Read<VolumeRecord>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
-        let layout = current.layout;
         if admitted.is_some_and(|admitted| admitted != (current.request, current.attempt)) {
             return Err(ReconcileError::Stale);
         }
@@ -1700,7 +1704,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if !due {
                 return Err(ReconcileError::Stale);
             }
-            return Ok((self.client.read(Key::Volume(volume))?, layout));
+            return Ok(self.client.read(Key::Volume(volume))?);
         }
         current
             .layout
@@ -1776,7 +1780,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !next_generation(shard.value(), read.value().request) {
             return Err(ReconcileError::Stale);
         }
-        Ok((record, layout))
+        Ok(record)
     }
 
     /// Moves the receipt of `shard` past `observed`, the caller's read of it recording its created volume, which

@@ -143,7 +143,11 @@ fn an_unread_or_ambiguous_settling_read_leaves_the_receipt_issued() {
     let clause = unread.admits(&issued.layout).unwrap_err();
     let settled = create(&store, &mut unread).map(|_| ());
     assert_eq!(settled, Err(ReconcileError::Layout(clause)));
-    assert_eq!(stored_volume(&store, first).volume, first);
+    let held = stored_volume(&store, first);
+    assert_eq!(
+        (held.volume, held.shard, held.layout),
+        (first, Some(sid()), issued.layout)
+    );
     assert_eq!(stored_receipt(&store).phase, Phase::Created(first));
     assert_eq!((unread.calls, unread.reads), (0, 3));
 }

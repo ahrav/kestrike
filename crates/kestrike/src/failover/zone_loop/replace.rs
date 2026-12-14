@@ -27,8 +27,9 @@
 //!   request's failed creates. `failures` counts an attempt once where a call of it got a `Failed` create or a
 //!   confirming empty settling read, also where the raise write behind that answer commits with its reply lost.
 //!   A create spends one write and one call of the tick's budget. The create step spends neither and raises
-//!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses, and for an open
-//!   receipt's layout that `Provider::admits` refuses, whose refusal the loop keeps in `Unissued`.
+//!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses. Its refusals include
+//!   the one `Provider::admits` gives an open receipt's layout, which the loop keeps in `Unissued` ahead of the
+//!   actuation's first step (`ZoneLoop::keep_refusals`).
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
@@ -167,16 +168,17 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{
-    complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
+    Step, complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending,
+    unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, the
-/// count of the request's calls that raised the attempt, a failed create or a settling read of zero volumes,
-/// whether the call was a settling read that listed zero volumes, and the time of the first survey after the
-/// call.
+/// count of the request's attempts that a call failed, by a `Failed` create or a confirming settling read of
+/// zero volumes, whether the call was a settling read that listed zero volumes, and the time of the first survey
+/// after the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Create {
     request: Request,
@@ -184,7 +186,7 @@ pub(crate) struct Create {
     last_us: u64,
     failures: u32,
     /// Whether `failures` already counts `attempt`, so a later call of the same attempt adds no failure.
-    raised: bool,
+    counted: bool,
     empty: bool,
     returned_us: Option<u64>,
 }
@@ -535,12 +537,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(refusal) = unissuable(receipt, self.unissued.get(&shard)) {
             return (self.failed(ReconcileError::Layout(refusal)), None);
         }
-        if receipt.phase == Phase::Open
-            && let Err(refusal) = effects.admits(&receipt.layout)
-        {
-            (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
-            return (self.failed(ReconcileError::Layout(refusal)), None);
-        }
         let last =
             (self.creates.get(&shard).copied()).filter(|last| last.request == receipt.request);
         if let Some(last) = last {
@@ -588,16 +584,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if reply.is_some() || settled.is_some() {
             let raised =
                 reply == Some(Err(CreateError::Failed)) || (confirms && settled == Some(Ok(None)));
-            let counted = last.is_some_and(|last| last.attempt == receipt.attempt && last.raised);
+            let prior = last.is_some_and(|last| last.attempt == receipt.attempt && last.counted);
             let failures = last
                 .map_or(0, |last| last.failures)
-                .saturating_add(u32::from(raised && !counted));
+                .saturating_add(u32::from(raised && !prior));
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
                 last_us: now_us,
                 failures,
-                raised: raised || counted,
+                counted: raised || prior,
                 empty: settled == Some(Ok(None)),
                 returned_us: None,
             };
@@ -619,6 +615,32 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(Replaced::Created)
             .or(settled.map(Replaced::Settled));
         (verdict, replaced)
+    }
+
+    /// Asks `provider` for the layout of each open receipt a `Replace` step of `steps` reads and keeps a refusal in
+    /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
+    /// the call's budget rules and the create step read the refusal through `plan::unissuable`.
+    pub(super) fn keep_refusals(
+        &mut self,
+        view: &ZoneView,
+        steps: &[Step],
+        provider: &impl Provider,
+    ) {
+        for step in steps {
+            let Step::Replace { shard, .. } = *step else {
+                continue;
+            };
+            let Some(receipt) = records(view, shard).and_then(pending) else {
+                continue;
+            };
+            let kept = self.unissued.get(&shard);
+            if receipt.phase != Phase::Open || unissuable(receipt, kept).is_some() {
+                continue;
+            }
+            if let Err(refusal) = provider.admits(&receipt.layout) {
+                (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+            }
+        }
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds

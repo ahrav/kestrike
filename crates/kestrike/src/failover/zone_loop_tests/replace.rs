@@ -1493,7 +1493,9 @@ fn the_confirming_read_is_timed_by_surveys_and_not_by_actuations() {
 }
 
 /// `next_settling_read` panics if 120 ticks elapse before a settling read.
-fn next_settling_read(cell: &mut Cell) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
+pub(super) fn next_settling_read(
+    cell: &mut Cell,
+) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
     for _ in 0..120 {
         let (_, outcomes) = cell.tick();
         if let Some(&read) = settled(&outcomes).first() {

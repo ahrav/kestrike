@@ -2,20 +2,23 @@
 //! counts the provider's answers for its backoff (CREATE-AFTER-ISSUE in `zone_loop::replace`).
 
 use crate::failover::attachments::InstanceId;
-use crate::failover::loss::{CreateError, Phase, Provider};
+use crate::failover::loss::{CreateError, Phase, Provider, Receipt};
 use crate::failover::reconcile::{ReconcileError, StandbyGate};
 use crate::failover::records::{Layout, LayoutRefusal, VolumeId, VolumeState, prefix_floor};
 use crate::failover::zone_loop::actuate::{Reason, Verdict, backoff_us, records};
 use crate::failover::zone_loop::evidence::loss_run;
-use crate::failover::zone_loop::plan::{Survey, complete_loss};
+use crate::failover::zone_loop::plan::{Survey, complete_loss, unissuable};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, shard};
 use super::config::config_of;
+use super::directory::instance;
 use super::observe::{S, error};
-use super::replace::{issued_at, lost_zone, open_with, peer, receipt, record_of};
+use super::replace::{
+    issued_at, lost_zone, next_settling_read, open_with, peer, receipt, record_of,
+};
 use super::turns::{recorded_third, replace_of, sent, two_attaches_requesting};
 use super::world::UNITS;
 
@@ -26,12 +29,38 @@ fn one_call_a_tick(cell: &mut Cell) {
     cell.bounds = bounds;
 }
 
-/// Makes the second write to `key` from this call on commit with its reply lost.
-fn lose_the_reply_of_the_second_write(cell: &Cell, key: Key) {
+/// Makes a write to `key` commit with its reply lost: the next one, or the one after it where `second` holds.
+fn lose_a_reply(cell: &Cell, key: Key, second: bool) {
     let (hook, store) = (cell.hook.clone(), cell.store().clone());
     let lose: Box<dyn FnOnce()> = Box::new(move || store.schedule(Arm::Timeout { commit: true }));
+    if !second {
+        *hook.borrow_mut() = Some((key, lose));
+        return;
+    }
     let install = move || *hook.borrow_mut() = Some((key, lose));
     *cell.after.borrow_mut() = Some((key, Box::new(install)));
+}
+
+/// The first `wanted` creates of at most `ticks` ticks, each with the cell's clock after its tick, its reply and its
+/// verdict.
+fn create_times(
+    cell: &mut Cell,
+    ticks: usize,
+    wanted: usize,
+) -> Vec<(u64, Result<(), CreateError>, Verdict)> {
+    let mut sent = Vec::new();
+    for _ in 0..ticks {
+        let (_, outcomes) = cell.tick();
+        for outcome in outcomes {
+            if let Some(Replaced::Created(result)) = outcome.replaced {
+                sent.push((cell.now_us, result, outcome.verdict));
+            }
+        }
+        if sent.len() == wanted {
+            break;
+        }
+    }
+    sent
 }
 
 /// CREATE-AFTER-ISSUE at `writes_per_tick = 1`: on the first survey that admits both losses, the provider refuses
@@ -97,6 +126,16 @@ fn an_open_receipt_the_provider_refuses_alarms_with_no_write_and_leaves_the_writ
     assert_eq!(receipt(&cell, 1), Some(refused.clone()));
     let kept = (refused.request, refused.attempt, clause);
     assert_eq!(cell.zone.unissued.get(&shard(1)), Some(&kept));
+    let key = Key::Replacement(shard(1));
+    let written = cell.store().0.borrow().commit_count(&key);
+    cell.restart();
+    assert!(cell.zone.unissued.is_empty());
+    let alarmed =
+        (0..40).any(|_| replace_of(&cell.tick().1, 1).map(|step| step.verdict) == Some(alarm));
+    assert!(alarmed, "the restarted loop raises the refusal");
+    assert_eq!(cell.zone.unissued.get(&shard(1)), Some(&kept));
+    assert_eq!(cell.store().0.borrow().commit_count(&key), written);
+    assert_eq!(receipt(&cell, 1), Some(refused));
 }
 
 /// `Reconciler::create_replacement` over an issued receipt whose layout the provider refuses settles the token by
@@ -130,7 +169,11 @@ fn create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses(
             false => Ok(made),
         };
         assert_eq!(answer, expected, "direct {direct}");
-        assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Created(made));
+        let recorded = Receipt {
+            phase: Phase::Created(made),
+            ..issued.clone()
+        };
+        assert_eq!(receipt(&cell, 1), Some(recorded), "direct {direct}");
         assert_eq!(record_of(&cell, made).state, VolumeState::Provisioning);
         let provider = &cell.fixture.world.provider;
         assert_eq!((provider.calls, provider.reads), (0, 1), "direct {direct}");
@@ -154,7 +197,7 @@ fn a_raise_that_commits_with_its_reply_lost_doubles_the_next_create_s_backoff() 
             }
             if held.attempt == 2 && !armed {
                 armed = true;
-                lose_the_reply_of_the_second_write(&cell, Key::Replacement(shard(1)));
+                lose_a_reply(&cell, Key::Replacement(shard(1)), true);
             }
         }
         let (_, outcomes) = cell.tick();
@@ -195,6 +238,85 @@ fn a_raise_that_commits_with_its_reply_lost_doubles_the_next_create_s_backoff() 
     assert_eq!(backoff_us(base, max, 1), 2 * base);
 }
 
+/// The backoff counts a confirming empty settling read whose raise commits with its reply lost. Attempt 1 stands
+/// issued at a layout the provider refuses, and its second empty read raises it while the reply of that write is
+/// lost. The provider then admits the layout and fails attempt 2's create, so attempt 3's create follows attempt
+/// 2's by the wait after two failures.
+#[test]
+fn a_confirming_empty_read_whose_raise_loses_its_reply_counts_for_the_next_backoff() {
+    let tick_us = 10 * S;
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_at(&mut cell, &lost, held, false);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    lose_a_reply(&cell, Key::Replacement(shard(1)), false);
+    let unknown = (Verdict::Wait(Reason::Unknown), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), unknown);
+    assert!(
+        cell.hook.borrow().is_none(),
+        "the raise write lost its reply"
+    );
+    let raised_us = cell.now_us;
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 1), Some(reopened.clone()));
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = None;
+    provider.failed.push(reopened.token());
+    let sent = create_times(&mut cell, 80, 2);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let failed = (Err(CreateError::Failed), Verdict::Wait(Reason::Settling));
+    assert_eq!((sent[0].1, sent[0].2), failed);
+    let config = cell.bounds.config();
+    let (base, max) = (config.create_backoff_us, config.create_backoff_max_us);
+    let gaps = [sent[0].0 - raised_us, sent[1].0 - sent[0].0];
+    for (gap, failures) in gaps.into_iter().zip(0u32..) {
+        let wait = backoff_us(base, max, failures);
+        assert!(
+            (wait..wait + tick_us).contains(&gap),
+            "{failures}: {gap}, {sent:?}"
+        );
+    }
+}
+
+/// CALL-ROTATION at one call a tick keeps no call for an open receipt whose layout the provider refuses, from the
+/// first tick that plans its step. One of the fixture's two attach steps sends its request on each tick, the step
+/// raises the refusal once the survey admits the loss, and the provider gets no create.
+#[test]
+fn an_open_receipt_the_provider_refuses_keeps_no_call_from_the_attach_steps() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    open_with(&mut cell, &before, wide, true);
+    cell.fixture.world.volume(before.active, error());
+    one_call_a_tick(&mut cell);
+    let clause = LayoutRefusal::TooWide {
+        units: wide.units,
+        max: held.units,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let mut alarmed = 0;
+    for tick in 1..=40 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1, "tick {tick}");
+        alarmed += usize::from(replace_of(&outcomes, 3).map(|step| step.verdict) == Some(alarm));
+        if alarmed == 2 {
+            break;
+        }
+    }
+    assert_eq!(alarmed, 2, "the survey admits the loss");
+    assert_eq!(cell.fixture.world.provider.calls, 0);
+}
+
 /// CALL-ROTATION at one call a tick keeps no call for an issued receipt whose layout `Layout::check_floor`
 /// refuses: its step raises the refusal with no provider call, and one of the fixture's two attach steps sends its
 /// request on the tick.
@@ -223,27 +345,106 @@ fn an_issued_receipt_below_the_floor_keeps_no_call_from_the_attach_steps() {
     assert_eq!((provider.calls, provider.reads), (0, 0));
 }
 
-/// CALL-ROTATION at one call a tick keeps no call for a created receipt whose listing row shows a foreign
-/// attachment: its step retires the replacement by a write with no control-plane call, and one of the fixture's
-/// two attach steps sends its request on the tick.
+/// What the created replacement's listing row holds beside the attaching instance's own entry, in the case below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Missing,
+    Foreign,
+    Duplicate,
+}
+
+/// CALL-ROTATION at one call a tick keeps a created receipt's call only where its listing row omits the attaching
+/// instance. A row that shows a foreign attachment or the instance twice retires the replacement by a write, and
+/// one of the fixture's two attach steps sends its request on the tick; over the row that omits the instance the
+/// replacement's step keeps the call for its own attach request.
 #[test]
-fn a_created_receipt_whose_row_shows_a_foreign_attachment_keeps_no_call_from_the_attach_steps() {
-    let (mut cell, before, _) = two_attaches_requesting();
-    cell.fixture.world.volume(before.active, error());
-    let layout = cell.bounds.config().replacement;
-    open_with(&mut cell, &before, layout, true);
-    let replacement = recorded_third(&mut cell);
-    let foreign = InstanceId::new("i-0000beef").unwrap();
-    cell.fixture.world.attach(replacement, foreign);
-    one_call_a_tick(&mut cell);
-    let requests = cell.attach_calls().len();
-    let (_, outcomes) = cell.tick();
-    let step = replace_of(&outcomes, 3).unwrap();
-    assert_eq!(
-        (step.verdict, step.replaced),
-        (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected))
+fn a_created_receipt_whose_row_shows_another_attachment_keeps_no_call_from_the_attach_steps() {
+    for row in [Row::Missing, Row::Foreign, Row::Duplicate] {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        let layout = cell.bounds.config().replacement;
+        open_with(&mut cell, &before, layout, true);
+        let replacement = recorded_third(&mut cell);
+        let own = instance(record_of(&cell, replacement).events[0].host.get());
+        let listed = match row {
+            Row::Missing => Vec::new(),
+            Row::Foreign => vec![InstanceId::new("i-0000beef").unwrap()],
+            Row::Duplicate => vec![own, own],
+        };
+        for id in listed {
+            cell.fixture.world.attach(replacement, id);
+        }
+        one_call_a_tick(&mut cell);
+        let requests = cell.attach_calls().len();
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 3).unwrap();
+        let attaches = sent(&outcomes, 1) + sent(&outcomes, 2);
+        assert_eq!(cell.attach_calls().len(), requests + 1, "{row:?}");
+        if row == Row::Missing {
+            assert!(
+                matches!(step.replaced, Some(Replaced::Requested(_))),
+                "{step:?}"
+            );
+            assert_eq!(attaches, 0, "{row:?}");
+            continue;
+        }
+        let rejected = (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected));
+        assert_eq!((step.verdict, step.replaced), rejected, "{row:?}");
+        assert_eq!(attaches, 1, "{row:?}");
+        assert_eq!(
+            record_of(&cell, replacement).state,
+            VolumeState::Retired,
+            "{row:?}"
+        );
+    }
+}
+
+/// `plan::unissuable` over each receipt phase, each class of layout and each kept refusal: an open receipt meets
+/// `Layout::check_created`, then the kept refusal of its own request and attempt; an issued receipt meets
+/// `Layout::check_floor` alone; a created receipt meets neither.
+#[test]
+fn unissuable_answers_by_the_receipt_s_phase_its_layout_and_its_own_kept_refusal() {
+    let held = crate::failover::sim::layout();
+    let base = crate::failover::loss::tests::receipt();
+    let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
+    let floor = prefix_floor(slots, entries).unwrap();
+    let bare = Layout {
+        units: floor,
+        ..held
+    };
+    let below = Layout {
+        units: floor - 1,
+        ..held
+    };
+    let (created, floored) = (
+        bare.check_created().unwrap_err(),
+        below.check_floor().unwrap_err(),
     );
-    assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1);
-    assert_eq!(cell.attach_calls().len(), requests + 1);
-    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    assert_eq!((held.check_created(), bare.check_floor()), (Ok(()), Ok(())));
+    let refusal = LayoutRefusal::TooWide {
+        units: held.units,
+        max: 0,
+    };
+    let made = VolumeId::new("vol-0c9").unwrap();
+    for phase in [Phase::Open, Phase::Issued, Phase::Created(made)] {
+        for (layout, class) in [(held, 0), (bare, 1), (below, 2)] {
+            for attempt in [None, Some(base.attempt), Some(base.attempt + 1)] {
+                let receipt = Receipt {
+                    layout,
+                    phase,
+                    ..base.clone()
+                };
+                let kept = attempt.map(|attempt| (base.request, attempt, refusal));
+                let own = attempt == Some(base.attempt);
+                let expected = match (phase, class) {
+                    (Phase::Open, 0) => own.then_some(refusal),
+                    (Phase::Open, 1) => Some(created),
+                    (Phase::Open | Phase::Issued, 2) => Some(floored),
+                    _ => None,
+                };
+                let answer = unissuable(&receipt, kept.as_ref());
+                assert_eq!(answer, expected, "{phase:?} {class} {attempt:?}");
+            }
+        }
+    }
 }
