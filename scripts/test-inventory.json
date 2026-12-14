@@ -3520,6 +3520,8 @@
             "storage::device::disk_contract_control_tests::a_device_that_reports_a_token_never_submitted_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_that_reports_a_token_twice_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_whose_geometry_changes_fails_the_disk_contract",
+            "storage::device::disk_contract_control_tests::a_no_latch_row_over_a_driver_that_hands_out_a_word_fails_unlatched",
+            "storage::device::disk_contract_control_tests::a_no_latch_row_over_a_driver_that_reports_a_loss_fails_unlatched",
             "storage::device::disk_contract_control_tests::a_whole_wrapper_forwards_its_simulated_device_s_loss_and_word",
             "storage::device::disk_contract_control_tests::a_wrapper_that_keeps_the_default_loss_word_fails_the_loss_pairing",
             "storage::device::disk_contract_control_tests::a_wrapper_that_keeps_the_default_lost_fails_the_loss_pairing",
