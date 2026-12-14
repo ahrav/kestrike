@@ -8,8 +8,8 @@
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
 //!   that shard that may hold a role ([`Reason::Inventory`]), on either of two sources. The first is the host's own
 //!   fresh report, which lists such a volume. The second is the survey's volume listing
-//!   ([`Observation::volumes`]), read for each volume that the held report of any zone host, one the directory
-//!   retired included, lists under such a shard ([`omitted_volumes`]). [`attached`] counts the volume as attached if the listing names the host's
+//!   ([`Observation::volumes`]), read for each volume that [`omitted_volumes`] names from the held reports under
+//!   such a shard. [`attached`] counts the volume as attached if the listing names the host's
 //!   instance or the listing rows are unreadable. The gate skips the listing for a volume that the host's own
 //!   fresh report lists with each entry retired or deleted.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees

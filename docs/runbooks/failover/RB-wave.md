@@ -640,7 +640,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   candidate's host, or of a handoff's target, lists a volume of a shard the directory omits whose
   `entries.volume_state` reads neither `retired` nor `deleted`, an unread state included, so the gate cannot read
   whether that shard's owner or standby is in flight. Two: the report the loop holds of any zone host, fresh or
-  stale, lists such a volume, and the zone's volume listing shows the instance of the candidate's host, or of a
+  stale, a retired host's included while the loop's evidence does not show that host down, lists such a volume,
+  and the zone's volume listing shows the instance of the candidate's host, or of a
   handoff's target, attached to that volume, or cannot show that volume's attachments (it holds no row of the
   volume, or a row of it names an attachment that is no instance ID), which counts as an attachment of every
   host. A host whose own fresh report lists that volume with every entry `retired` or `deleted` is outside the
@@ -686,7 +687,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   instance, a read keeps failing or the request's time was never recorded, the end is not shown, and the
   escalation stands with the last result of each read added. The end shown for one host clears that host alone: while a
   report lists the volume, each other host the listing shows attached to it stays refused. The hold also clears
-  by itself once every entry that lists that volume reads it retired or deleted;
+  by itself once no fresh report lists that volume in a state that counts and, where a stale report or a retired
+  host's still lists it so, a fresh report reads that shard's volume retired or deleted;
   once no such entry stands, the installed wave goes on. An entry that leaves a report while its volume's record
   reads neither retired nor deleted and the shard stays omitted closes no escalation: the escalation stands until
   the shard is listed again, the volume's record reads retired or deleted, or the end of its attachment is shown. The same check withholds the first copy, a resend or a rebuilt
