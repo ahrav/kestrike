@@ -104,6 +104,19 @@ pub(super) fn refused(path: &Path, error: &io::Error) -> Stop {
     Stop::refused(format!("{}: {error}", path.display()))
 }
 
+/// When [`crate::paths::pure_bytes`] returns `.`, `spelled` returns an empty base so joining a
+/// relative name preserves the name's spelling.
+pub(super) fn spelled(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let pure = crate::paths::pure_bytes(path.as_os_str().as_bytes());
+    if pure == b"." {
+        PathBuf::new()
+    } else {
+        PathBuf::from(OsString::from_vec(pure))
+    }
+}
+
 impl Summary<'_> {
     /// Whether an entry stands at `name` in the evidence directory, links followed.
     ///
@@ -266,7 +279,7 @@ pub fn report(
     evidence: &OsStr,
     module: &Text,
 ) -> Result<String, Stop> {
-    let evidence = host.top.join(evidence);
+    let evidence = host.top.join(spelled(Path::new(evidence)));
     let mut summary = Summary {
         host,
         lane: lane.clone(),

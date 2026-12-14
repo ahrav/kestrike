@@ -41,14 +41,14 @@ use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
-    superseded, taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
+    label_pending, superseded, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, ShardRecord, SuccessorRule, TenureBinding,
-    VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
+    TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -205,8 +205,6 @@ pub enum Alarm {
     /// held was absent or failed to decode at or below the marked version, or a create or exact-version write
     /// committed at a version other than the one it names.
     Regression,
-    /// A [`Regression::Checkpoint`]: at the adopted checkpoint's generation, a shard record named no checkpoint, an
-    /// older one, or another one with the adopted checkpoint's `(session, capture)`.
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
@@ -541,9 +539,13 @@ impl Tracked for ShardRecord {
     }
 
     /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
-    /// record.
+    /// record. A named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
     fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
+        if !self.names_own_session() {
+            return Err(CodecError::Field);
+        }
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -561,7 +563,10 @@ impl Tracked for ShardRecord {
         mark: &mut Watermark,
     ) -> Result<bool, Regression> {
         mark.check_checkpoint(self)?;
-        mark.observe(key, (version, (self.generation.get(), self.attempts)))
+        mark.check_presence(self, version)?;
+        let raised = mark.observe(key, (version, (self.generation.get(), self.attempts)))?;
+        mark.note_presence(self);
+        Ok(raised)
     }
 
     fn adopt(&self, mark: &mut Watermark) {
@@ -694,6 +699,13 @@ impl Tracked for Receipt {
 /// }
 /// ```
 ///
+/// ```compile_fail,E0624
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+/// fn named<S: Store, L: WatermarkLog>() {
+///     let _ = Client::<S, L>::drop_checkpoint;
+/// }
+/// ```
+///
 /// Callers outside the crate can name `Client::bump`:
 ///
 /// ```
@@ -744,11 +756,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        #[cfg(test)]
-        if self.single_reach_creates {
-            return value.encoded(key);
+        match value.creation(key) {
+            #[cfg(test)]
+            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            created => created,
         }
-        value.creation(key)
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -909,6 +921,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// does not encode as a record of `key`. After the request: the errors of the write and of the watermark check.
     /// For a shard record outside CREATE-WITHIN-WRITES, `create` returns [`StoreError::Codec`] before issuing a
     /// request.
+    /// A shard record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
@@ -933,6 +947,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Unavailable`] when the read of such a page returns no value;
     /// [`StoreError::Regression`], which withdraws the client, when such a page reads below the mark the client holds
     /// for it, or reads absent while the client holds a mark for it.
+    /// The record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
@@ -1290,6 +1306,26 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
     ) -> Result<Enrolled, StoreError> {
         self.replace(read, read.value).map(Enrolled)
+    }
+
+    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    ///
+    /// # Errors
+    ///
+    /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
+    /// Some(refused)` or the replacement fails `cleared`.
+    pub(crate) fn drop_checkpoint(
+        &mut self,
+        read: &Read<ShardRecord>,
+        session: &crate::storage::Session,
+        refused: NamedCheckpoint,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        if !identity(&read.value, session) {
+            return Err(StoreError::Stale(Stale::Target));
+        }
+        let next = dropped(&read.value, session.target(), refused)?;
+        self.shard_write(read, &next)
     }
 
     /// Writes the flipped, bumped, taken-over, transferred or designated `next` over `read` and persists its raised

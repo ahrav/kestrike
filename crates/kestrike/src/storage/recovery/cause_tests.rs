@@ -37,14 +37,24 @@ fn landed(units: &[Box<[u8; UNIT_LEN]>], limits: LoadLimits) -> Verdict {
 }
 
 fn caused(entries: &[CaptureEntry], limits: LoadLimits) -> Verdict {
+    let load = slot_load(entries, limits);
+    (load.verdict, load.cause)
+}
+
+fn slot_load(entries: &[CaptureEntry], limits: LoadLimits) -> SlotLoad {
     let units = encode(Crc32c::detect(), checkpoint(5), entries, u32::MAX).unwrap();
-    landed(&units, limits)
+    loaded(Fed::under(units.len(), limits, 4), &units)
 }
 
 fn suffixed(insert: CaptureEntry, limits: LoadLimits) -> Verdict {
+    let load = suffix_load(insert, limits);
+    (load.verdict, load.cause)
+}
+
+fn suffix_load(insert: CaptureEntry, limits: LoadLimits) -> SlotLoad {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(3), u32::MAX).unwrap();
     let suffix = [Record::Insert(insert)];
-    fed(Fed::with_suffix(units.len(), &suffix, limits), &units)
+    loaded(Fed::with_suffix(units.len(), &suffix, limits), &units)
 }
 
 fn at(start: u64, units: u32) -> u64 {
@@ -192,9 +202,10 @@ fn each_guard_rule_of_the_slot_refuses_with_its_class() {
         ),
     ];
     for (name, entries, limits, refusal, cause) in cases {
+        let load = slot_load(&entries, limits);
         assert_eq!(
-            caused(&entries, limits),
-            (Err(refusal), Some(cause)),
+            (load.verdict, load.cause, load.refused_by_final_set()),
+            (Err(refusal), Some(cause), false),
             "{name}"
         );
     }
@@ -227,6 +238,35 @@ fn a_final_set_past_the_entry_cap_or_the_capacity_reads_limit() {
     );
 }
 
+/// `refused_by_final_set()` returns `true` only when the slot fits both limits and the final set exceeds the entry or
+/// unit limit.
+#[test]
+fn a_refusal_by_the_final_set_s_rules_alone_reads_refused_by_the_final_set() {
+    let held = limits().payload_end - limits().payload_start;
+    let marked = |limits| {
+        let load = suffix_load(wide(5, 512, 1), limits);
+        (load.verdict, load.refused_by_final_set())
+    };
+    let capped = |n_max| LoadLimits { n_max, ..limits() };
+    let full = |capacity| LoadLimits {
+        reserve_units: held - capacity,
+        ..limits()
+    };
+    assert_eq!(marked(limits()), (Ok(()), false));
+    assert_eq!(marked(capped(3)), (Err(LoadRefusal::Entries), true));
+    assert_eq!(marked(full(6)), (Err(LoadRefusal::Units), true));
+    assert_eq!(
+        marked(capped(2)),
+        (Err(LoadRefusal::Entries), false),
+        "three slot entries pass a cap of two"
+    );
+    assert_eq!(
+        marked(full(5)),
+        (Err(LoadRefusal::Units), false),
+        "the slot's own six units pass a capacity of five"
+    );
+}
+
 #[test]
 fn an_inconsistent_slot_is_saved_unless_the_limits_fail_their_own_check() {
     let ours = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
@@ -247,6 +287,25 @@ fn an_inconsistent_slot_is_saved_unless_the_limits_fail_their_own_check() {
     );
     assert_eq!(landed(&ours, invalid), (Err(LoadRefusal::Limits), None));
     assert_eq!(landed(&ours, limits()), (Ok(()), None));
+    let suffix = [Record::Insert(wide(60, 4096, 1))];
+    let capped = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let limits = LoadLimits {
+            n_max: 60,
+            ..limits()
+        };
+        let load = loaded(Fed::with_suffix(units.len(), &suffix, limits), units);
+        (load.verdict, load.refused_by_final_set())
+    };
+    assert_eq!(
+        capped(&ours),
+        (Err(LoadRefusal::Entries), true),
+        "sixty slot entries and one insert pass a cap of sixty"
+    );
+    assert_eq!(
+        capped(&mixed),
+        (Err(LoadRefusal::StaleWrite), false),
+        "the inconsistent slot outranks the final set's limit"
+    );
 }
 
 #[test]

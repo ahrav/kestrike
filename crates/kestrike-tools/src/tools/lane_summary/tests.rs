@@ -322,16 +322,33 @@ fn an_inherited_marker_that_names_no_token_still_starts_the_second_run() {
     crate::restart::runs_its_own_rows(module_path!(), EOF_CASE, OPEN_INPUT, &[], 1);
 }
 
+/// Clearing the default ACL lets the rerun's umask govern token creation under `TMPDIR`.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_open_input_rerun_passes_under_a_umask_that_clears_the_owner_s_read_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("masked-rerun");
+    crate::paths::tests::clear_default_list(&scratch.0);
+    let control = scratch.0.join("control");
     let mut masked = std::process::Command::new("/bin/sh");
     masked
-        .args(["-c", "umask 0400 && exec \"$@\"", "sh"])
+        .args([
+            "-c",
+            "umask 0400 && : > \"$1\" && shift && exec \"$@\"",
+            "sh",
+        ])
+        .arg(&control)
         .arg(std::env::current_exe().expect("the test executable's path"))
         .args(["--exact", "--test-threads=1"])
         .arg(crate::restart::case_id(module_path!(), EOF_CASE))
-        .stdin(Stdio::null());
+        .env("TMPDIR", &scratch.0);
     let output = crate::restart::bounded(masked, std::time::Duration::from_secs(300));
+    let mode = fs::symlink_metadata(&control)
+        .expect("the shell made the control")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o266, "the control's mode is {mode:o}");
     let passed = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed");
     assert!(
         output.status.success() && passed,
@@ -367,19 +384,32 @@ fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
     const PRINTED: &str = "a line of the second run";
     const PAYLOAD: &str = "the second run fails";
     const ERROR: &str = "the second run's own standard error";
+    const DECOY: &str = "test result: FAILED. 9 passed; 9 failed; a line of standard error";
     let Some(second) = rerun_with_open_input(module_path!(), NAME) else {
         println!("{PRINTED}");
         std::io::stderr()
-            .write_all(ERROR.as_bytes())
+            .write_all(format!("{DECOY}\n{ERROR}").as_bytes())
             .expect("the second run writes its standard error");
         panic!("{PAYLOAD}");
     };
     let report = second.expect_err("the second run fails");
-    assert!(report.contains("ended with exit status: 101"), "{report}");
+    let id = crate::restart::case_id(module_path!(), NAME);
+    let [out, err] = crate::red_green::expected::QUOTED;
+    let (head, blocks) = report.split_once('\n').expect("a first line");
+    assert_eq!(
+        head,
+        format!("the second run of {id} ended with exit status: 101")
+    );
+    let (stdout, stderr) = blocks
+        .strip_prefix(&format!("{out}{id}\n"))
+        .and_then(|rest| rest.split_once(&format!("{err}{id}\n")))
+        .unwrap_or_else(|| panic!("a block of each stream under the run's ID:\n{report}"));
+    assert!(stdout.contains(&format!("\n| {PRINTED}\n")), "{report}");
     assert!(
-        report.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
+        stdout.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
         "{report}"
     );
+    assert_eq!(stderr, format!("| {DECOY}\n| {ERROR}\n"), "{report}");
     assert_eq!(
         summaries(&Text::from(report.as_str())),
         Vec::<Text>::new(),
@@ -389,4 +419,26 @@ fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
     for held in [PRINTED, PAYLOAD, ERROR] {
         assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
     }
+    for framing in [
+        "test result: FAILED. 0 passed",
+        "running 1 test",
+        "failures:",
+    ] {
+        assert!(
+            !kept.contains(&Text::from(framing)),
+            "{framing:?} in {kept:?}"
+        );
+    }
+}
+
+/// With `RUST_TEST_NOCAPTURE=1`, libtest prints a failed case's lines outside the
+/// `---- <test> stdout ----` block in the second run's report.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_second_run_is_reported_in_its_blocks_under_an_inherited_nocapture() {
+    crate::restart::passes_under(
+        module_path!(),
+        "a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line",
+        &["RUST_TEST_NOCAPTURE=1"],
+    );
 }

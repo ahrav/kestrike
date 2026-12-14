@@ -152,6 +152,23 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     made_private(path, owner_only)
 }
 
+/// A directory's default ACL filters each new entry's requested mode in place of the umask.
+/// With the list removed from `path`, the umask filters the mode of each entry made there.
+///
+/// # Panics
+///
+/// `clear_default_list` panics if `path` contains a NUL byte or if `lremovexattr` returns an
+/// error other than `ENODATA` or `ENOTSUP`.
+#[cfg(target_os = "linux")]
+pub(crate) fn clear_default_list(path: &Path) {
+    let at = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", path.display());
+}
+
 /// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
 /// which removes an empty directory only.
 fn made_private(path: &Path, restrict: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
