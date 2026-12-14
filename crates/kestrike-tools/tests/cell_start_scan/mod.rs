@@ -17,6 +17,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use scan::Start;
+use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
@@ -155,7 +156,7 @@ fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
 
 impl<'ast> Visit<'ast> for Rebound {
     fn visit_ident(&mut self, ident: &'ast Ident) {
-        if ident == "quiet" {
+        if ident.unraw() == "quiet" {
             self.named.push(ident.span().start());
         }
     }
@@ -261,7 +262,7 @@ impl<'ast> Visit<'ast> for Through {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let mut found = Vec::new();
         scan::idents(mac.tokens.clone(), &mut found);
-        let named = found.iter().map(|ident| ident.to_string());
+        let named = found.iter().map(|ident| ident.unraw().to_string());
         let named = named.filter(|named| through(named));
         let function = &self.function;
         self.paths
@@ -277,8 +278,8 @@ impl<'ast> Visit<'ast> for Through {
     }
 
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
-        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
-        let steps: Vec<String> = steps.collect();
+        let steps = path.path.segments.iter();
+        let steps: Vec<String> = steps.map(|step| step.ident.unraw().to_string()).collect();
         if steps.iter().any(|step| step == "child") {
             let path = format!("{} type {}", self.function, steps.join("::"));
             self.paths.push(path);
@@ -288,8 +289,8 @@ impl<'ast> Visit<'ast> for Through {
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         let quiet = std::mem::take(&mut self.quiet);
-        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
-        let steps: Vec<String> = steps.collect();
+        let steps = path.path.segments.iter();
+        let steps: Vec<String> = steps.map(|step| step.ident.unraw().to_string()).collect();
         if steps.split_last().is_some_and(|(last, module)| {
             last == "spawn_quiet" || module.iter().any(|step| step == "child")
         }) {

@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 49] = [
+pub const KINDS: [(&str, &str); 51] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -450,6 +450,21 @@ pub const KINDS: [(&str, &str); 49] = [
         ),
         "4|spawn, 5|spawn_under, 6|spawn, 10|spawn|h, 13|spawn_under, 19|spawn, 26|spawn, 32|spawn|g, 33|spawn|g, 38|spawn",
     ),
+    (
+        concat!(
+            "use {::std::io, crate::exact_child as ec};\nuse {::std::fmt, crate::exact_child::*};\nm!(use crate::exact_child as inner;);\n",
+            "fn aliased() {\n    let g = spawn_quiet();\n    ec::run(id, deadline, body);\n    m!(use crate::exact_child::*;);\n}\n",
+        ),
+        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*",
+    ),
+    (
+        concat!(
+            "fn yielded() {\n    let kept = {\n        let g = spawn_quiet();\n        g\n    };\n    drop(kept);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn optional(shared: bool) {\n    let kept = if shared { let q = super::binding::spawn_quiet(); Some(q) } else { None };\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
+            "fn control() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g);\n        1\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "7|run, 11|spawn, 19|run|crate::exact_child",
+    ),
 ];
 
 /// [`SPAWNER_PLANTS`] uses this source as its baseline.
@@ -467,7 +482,7 @@ pub const SPAWNER: &str = concat!(
 
 /// Each plant holds the text it replaces in [`SPAWNER`], its replacement, the one line the reading
 /// of the planted source gains over the baseline's and the baseline lines that reading loses.
-pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 20] = [
+pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 26] = [
     (
         "entered, is_child, report, signals_sent,\n};\n",
         "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
@@ -588,6 +603,42 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 20] = [
         "    child::run_through(",
         "    child::run_through(quiet, id, deadline, body);\n    child::run_through(",
         "run child::run_through quiet",
+        &[],
+    ),
+    (
+        "    child::run_through(",
+        "    let r#quiet = other;\n    child::run_through(",
+        "run child::run_through",
+        &["run child::run_through quiet"],
+    ),
+    (
+        "    child::run_through(",
+        "    use crate::other::unguarded as r#quiet;\n    child::run_through(",
+        "run child::run_through",
+        &["run child::run_through quiet"],
+    ),
+    (
+        "        child::ExactChild::spawn_through(quiet, id, env)",
+        "        let _quiet = r#spawn_quiet();\n        child::ExactChild::spawn_through(quiet, id, env)",
+        "spawn spawn_quiet",
+        &[],
+    ),
+    (
+        "    child::run_through(",
+        "    <r#child::ExactChild>::spawn_through(other, id, env);\n    child::run_through(",
+        "run type child::ExactChild",
+        &[],
+    ),
+    (
+        "    child::run_through(",
+        "    r#child::run(id, deadline, body);\n    child::run_through(",
+        "run child::run",
+        &[],
+    ),
+    (
+        "    child::run_through(",
+        "    let ran = vec![r#child::run(id, deadline, body)];\n    child::run_through(",
+        "run macro child",
         &[],
     ),
 ];

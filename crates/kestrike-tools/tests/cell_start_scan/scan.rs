@@ -81,7 +81,9 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 /// Each guard holds its name, whether it credits a start and whether its function still holds it.
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
 /// `PATH(NAME)` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
-/// block that binds its name again clears the name, so the hold lasts to the scope's end.
+/// block that binds its name again clears the name, so the hold lasts to the scope's end. Where the
+/// tail expression of the guard's own block names the guard while it is held, the scan reads the
+/// innermost body (a function's, a closure's or an async block's) as held through its end.
 type Guards = Vec<(String, bool, bool)>;
 fn at(ident: &Ident) -> LineColumn {
     ident.span().start()
@@ -165,6 +167,9 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
         && (matches!(named, "Command" | "libc" | "include") && word(1) == "as" || renamed)
     {
         format!("{named} as")
+    } else if strict && named == SPAWNER[1] && (word(1) == "as" || colons(1) && word(3) == "*") {
+        let imported = if word(1) == "as" { " as" } else { "::*" };
+        format!("{named}{imported}")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
     } else if strict && named == "link_name" {
@@ -486,6 +491,14 @@ impl<'ast> Visit<'ast> for Scan {
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
+            if let Some(Stmt::Expr(tail, None)) = block.stmts.last() {
+                let mut named = Names::default();
+                named.visit_expr(tail);
+                let yielded = |guard: &(String, bool, bool)| {
+                    guard.2 && named.0.iter().any(|ident| name(ident) == guard.0)
+                };
+                body.3 |= body.1[base..].iter().any(yielded);
+            }
             body.1.truncate(base);
         }
         self.blocks -= 1;
