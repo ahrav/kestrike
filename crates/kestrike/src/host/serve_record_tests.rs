@@ -257,6 +257,7 @@ fn tenure_over<'a>(
         arena,
         lineage: false,
         enrolled: None,
+        named: None,
     }
 }
 
@@ -2887,3 +2888,6 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 
 #[path = "serve_label_tests.rs"]
 mod label_tests;
+
+#[path = "serve_reach_fallback_tests.rs"]
+mod reach_fallback_tests;

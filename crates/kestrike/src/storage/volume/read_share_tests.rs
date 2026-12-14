@@ -291,7 +291,10 @@ fn close_and_loss_end_a_waiting_read_without_a_command() {
         assert_eq!(volume.waiting.members(), 1);
         let mut out = Vec::with_capacity(16);
         if lose {
-            control.set_gone();
+            control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
             control.release(token);
             let mut ended = Vec::new();
             for _ in 0..8 {
@@ -313,6 +316,37 @@ fn close_and_loss_end_a_waiting_read_without_a_command() {
         assert_eq!(volume.waiting.members(), 0);
         assert_eq!(volume.report().reads_submitted, 1);
     }
+}
+
+#[test]
+fn a_loss_the_pick_relays_ends_the_read_whose_bytes_it_returned_and_the_waiting_read_lost() {
+    let storage = storage_shared(2, 1);
+    let arena = arena_with(2, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let first = record(0, 0, CHUNK, SESSION, 1);
+    let second = record(10, 0, CHUNK, SESSION, 2);
+    place(&storage, &control, &first);
+    place(&storage, &control, &second);
+    let held = volume.read_raw(&first.read, u64::MAX).expect("admitted");
+    let token = last_submitted(&control);
+    control.hold(token);
+    let waiting = volume.read_raw(&second.read, u64::MAX).expect("admitted");
+    assert_eq!(volume.waiting.members(), 1);
+    let mut out = Vec::with_capacity(16);
+    control.set_gone();
+    control.release(token);
+    let mut ended = Vec::new();
+    for _ in 0..8 {
+        step(&mut volume, &control, 0, &mut out);
+        ended.extend(dones(&mut out));
+    }
+    assert_eq!(
+        ended,
+        [(held, ReadStatus::Lost), (waiting, ReadStatus::Lost)]
+    );
+    assert!(volume.is_lost());
+    assert_eq!(volume.waiting.members(), 0);
+    assert_eq!(volume.report().reads_submitted, 1);
 }
 
 /// When a terminal frees the share, the waiting read keeps priority over a read admitted before the tick.
