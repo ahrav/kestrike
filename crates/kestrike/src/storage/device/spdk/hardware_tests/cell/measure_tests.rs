@@ -921,7 +921,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     }
 
     let beside = |key: &str, stated: Provenance, stopped: Provenance, released: Released| {
+        let supplied = stated.generator.clone();
         let control = ends(stated, Ok(&freed), released.clone()).record;
+        assert_eq!(control["generator"], supplied, "{key}");
         let end = ends(stopped, Ok(&freed), released);
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{key}");
         let cuts = (control.get("cut"), &end.record["cut"]);
@@ -963,6 +965,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
 
     let unchanged = |ran: Result<&Ran, String>| {
         let stated = ends(provenance(), ran.clone(), released()).record;
+        assert_eq!(stated["generator"], stated_generator());
         let mut unmeasured_record = ends(unmeasured.clone(), ran, released()).record;
         let generator = unmeasured_record.get("generator");
         assert_eq!(generator, Some(&serde_json::Value::Null));
