@@ -1662,11 +1662,12 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
     std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
+    std::fs::write(dir.join("cell-start.9.4242.aside"), "").unwrap();
     std::fs::write(dir.join("cell-open"), "").unwrap();
     assert_eq!(
         last_start(dir).unwrap(),
         3,
-        "a staged name and another name"
+        "a staged name, a name a removal took a record aside to and another name"
     );
     cycle.publish(
         "start",
@@ -1680,6 +1681,12 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "cell-start.0",
         "cell-start.18446744073709551616",
         "cell-start.7.tmp.tmp",
+        "cell-start.7.aside",
+        "cell-start.7.0.aside",
+        "cell-start.7.042.aside",
+        "cell-start.07.42.aside",
+        "cell-start.7.42.aside.aside",
+        "cell-start.7.42.tmp.aside",
     ] {
         std::fs::write(dir.join(name), "").unwrap();
         assert!(last_start(dir).is_err(), "{name}");

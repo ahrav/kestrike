@@ -7659,6 +7659,13 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
         let aside = format!("cell-ready.1.{}.aside", std::process::id());
         let taken = std::fs::read_to_string(dir.join(aside)).ok();
         assert_eq!(taken, stays.then_some(pending), "an unlink that fails");
+        assert_eq!(
+            super::units::none_above(dir, 1),
+            Ok(()),
+            "the next history scan reads the record taken aside as no record: {reached:?}"
+        );
+        let listed = super::exercise::ordinals(dir, "ready").map_err(|error| error.kind());
+        assert_eq!(listed, Ok(Vec::new()), "{reached:?}");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),
