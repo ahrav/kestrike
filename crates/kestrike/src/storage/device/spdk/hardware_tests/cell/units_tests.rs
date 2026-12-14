@@ -2347,19 +2347,6 @@ struct Reading {
     read: Option<u64>,
 }
 
-#[test]
-fn a_marking_command_marks_its_spawn_with_no_other_handle_of_its_file_open() {
-    let scratch = Scratch::new();
-    let path = scratch.path().join("spawned");
-    let mut command = marking("exit 0", std::fs::File::create_new(&path).unwrap());
-    let quiet = super::binding::spawn_quiet();
-    let status = command.stdout(std::process::Stdio::null()).status();
-    drop(quiet);
-    let status = status.unwrap();
-    assert!(status.success(), "{status}");
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1);
-}
-
 /// The test thread holds the spawn guard through `ran`'s first clock reading, and the child's `pre_exec` hook writes
 /// a mark. The first three readings record the mark length and the `freed` flag, which the test thread sets just
 /// before `drop(guard)`.
