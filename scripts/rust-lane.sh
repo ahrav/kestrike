@@ -636,10 +636,8 @@ unheld_case() {
   [ ! -L "$EVIDENCE/unheld.txt" ] && [ "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ] \
     || fail "unheld.txt in the evidence is a link or a file this step did not create, behind the read of the run's lines"
   exec {log}>&-
-  # Cleanup preserves record paths listed in `$listed` and clears the remaining paths for later writers.
-  for name in run.txt exit.txt report.json failure.txt census.txt contract.txt; do
-    [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] || rm -f -- "$EVIDENCE/$name"
-  done
+  # Later steps write these records by name, so the lane removes any entry the run left at one of them.
+  rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json,failure.txt,census.txt,contract.txt}
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
   done

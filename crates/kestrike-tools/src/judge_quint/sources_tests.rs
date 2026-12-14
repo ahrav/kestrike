@@ -23,8 +23,9 @@ use crate::red_green::evidence::tests::mkfifo;
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Rust sources under `COMPILED` embed these files with `include_str!` or `include_bytes!`.
-const EMBEDDED: [&str; 5] = [
+const EMBEDDED: [&str; 6] = [
     "scripts/hardware-profiles.json",
+    "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
     "verification/obligations.json",
     "verification/pairs/model.pict",
@@ -42,7 +43,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 16] = [
+const FILES: [&str; 17] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -54,6 +55,7 @@ const FILES: [&str; 16] = [
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
     "scripts/hardware-profiles.json",
+    "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
     "verification/obligations.json",
     "verification/pairs/model.pict",
@@ -621,6 +623,37 @@ fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writ
     }
 }
 
+const SOURCE_LIMIT: u64 = 16 << 20;
+
+fn source_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let file = match file {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return None,
+        Err(error) => panic!("{path:?}: {error}"),
+    };
+    let status = file
+        .metadata()
+        .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    if !status.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(SOURCE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    assert!(
+        bytes.len() as u64 <= SOURCE_LIMIT,
+        "{path:?} passes {SOURCE_LIMIT} bytes"
+    );
+    Some(String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path:?}: {error}")))
+}
+
 fn embedded(top: &Path) -> Vec<String> {
     let mut pending: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
     let mut found = Vec::new();
@@ -636,10 +669,14 @@ fn embedded(top: &Path) -> Vec<String> {
         if !status.is_file() || path.extension() != Some(OsStr::new("rs")) {
             continue;
         }
-        let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
-        for head in ["include_str!(\"", "include_bytes!(\""] {
+        let Some(text) = source_text(&path) else {
+            continue;
+        };
+        for head in ["include_str!(", "include_bytes!("] {
             for (at, _) in text.match_indices(head) {
-                let rest = &text[at + head.len()..];
+                let Some(rest) = text[at + head.len()..].trim_start().strip_prefix('"') else {
+                    continue;
+                };
                 let (named, _) = rest.split_once('"').expect("the literal closes");
                 let full = path
                     .parent()
@@ -700,12 +737,13 @@ fn the_embedded_file_scan_reads_regular_sources_alone_and_returns_past_a_fifo() 
     fs::create_dir_all(&source).expect("the source directory is made");
     fs::create_dir_all(top.join("crates/spdk-sys")).expect("the package directory is made");
     fs::create_dir_all(top.join("scripts")).expect("the data directory is made");
-    for (name, text) in [("scripts/x.json", "{}\n"), ("scripts/y.json", "{}\n")] {
-        fs::write(top.join(name), text).expect("a data file is written");
+    for name in ["scripts/x.json", "scripts/y.json", "scripts/z.json"] {
+        fs::write(top.join(name), "{}\n").expect("a data file is written");
     }
     fs::write(
         source.join("a.rs"),
-        "const X: &str = include_str!(\"../../../scripts/x.json\");\n",
+        "const X: &str = include_str!(\"../../../scripts/x.json\");\n\
+         const Z: &[u8] = include_bytes!(\n    \"../../../scripts/z.json\"\n);\n",
     )
     .expect("the source is written");
     fs::write(
@@ -723,11 +761,50 @@ fn the_embedded_file_scan_reads_regular_sources_alone_and_returns_past_a_fifo() 
     });
     let found = received.recv_timeout(Duration::from_secs(20));
     if found.is_err() {
-        drop(fs::OpenOptions::new().write(true).open(&fifo));
+        use std::os::unix::fs::OpenOptionsExt;
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo),
+        );
     }
     assert_eq!(
         found.expect("the scan returns within 20 seconds"),
-        ["scripts/x.json"]
+        ["scripts/x.json", "scripts/z.json"]
+    );
+}
+
+#[test]
+fn a_source_read_returns_nothing_for_a_fifo_or_a_link_without_waiting() {
+    let scratch = Scratch::new("source-text");
+    let fifo = scratch.0.join("fifo.rs");
+    mkfifo(&fifo);
+    let link = scratch.0.join("link.rs");
+    fs::write(scratch.0.join("target.rs"), "fn f() {}\n").expect("the target is written");
+    symlink(scratch.0.join("target.rs"), &link).expect("the link is made");
+    let (sent, received) = std::sync::mpsc::channel();
+    let (read_fifo, read_link) = (fifo.clone(), link.clone());
+    std::thread::spawn(move || {
+        let _ = sent.send((source_text(&read_fifo), source_text(&read_link)));
+    });
+    let read = received.recv_timeout(Duration::from_secs(20));
+    if read.is_err() {
+        use std::os::unix::fs::OpenOptionsExt;
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo),
+        );
+    }
+    assert_eq!(
+        read.expect("the reads return within 20 seconds"),
+        (None, None)
+    );
+    assert_eq!(
+        source_text(&scratch.0.join("target.rs")).as_deref(),
+        Some("fn f() {}\n")
     );
 }
 

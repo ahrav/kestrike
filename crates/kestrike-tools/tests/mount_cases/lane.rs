@@ -901,17 +901,22 @@ fn links_a_passing_run_leaves_at_later_records_are_removed_and_their_targets_kep
         for name in RECORDS {
             fs::write(scratch.join(format!("outside-{name}")), "outside\n")
                 .expect("the target is written");
+            let link = if name == "report.json" { "-f" } else { "-s" };
             links.push_str(&format!(
-                "ln -s -- \"$PWD/outside-{name}\" \"$EVIDENCE/{name}\"\n"
+                "ln {link} -- \"$PWD/outside-{name}\" \"$EVIDENCE/{name}\"\n"
             ));
         }
+        fs::write(scratch.join("evidence/report.json"), "outside\n")
+            .expect("a listed record is written");
+        fs::write(scratch.join("outside-late.txt"), "outside\n").expect("the target is written");
         stand_in(
             scratch,
             "cargo",
             &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{links}exit 0\n"),
         );
     };
-    let after = "for name in run.txt exit.txt report.json census.txt contract.txt; do\n\
+    let after = "ln -s -- \"$PWD/outside-late.txt\" \"$EVIDENCE/failure.txt\"\n\
+                 for name in run.txt exit.txt report.json census.txt contract.txt; do\n\
                  printf 'written\\n' > \"$EVIDENCE/$name\"\ndone\n\
                  printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"";
     let plan = Plan {
@@ -926,6 +931,7 @@ fn links_a_passing_run_leaves_at_later_records_are_removed_and_their_targets_kep
                   run of the cases that mount outside the hold";
     assert_eq!(behind_the_run_s_line(out), format!("::error::{reason}\n"));
     assert!(lane.started(), "the lines behind the run did not start");
+    assert_eq!(lane.read("outside-late.txt").as_deref(), Some("outside\n"));
     for name in RECORDS {
         assert_eq!(
             lane.read(&format!("outside-{name}")).as_deref(),
