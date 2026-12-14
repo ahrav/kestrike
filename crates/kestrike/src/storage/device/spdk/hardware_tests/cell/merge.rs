@@ -134,8 +134,8 @@ cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha2
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
-device (a namespace in common, or a serial in common, which under the kinds ebs and hdd is a volume ID read
-alike with and without its - and under every other kind the text as stated) or of one owner CPU
+device (a namespace in common, or a serial in common: the same text, or, where either of the two units is of the
+kind ebs or hdd, a volume ID read alike with and without its -) or of one owner CPU
 (cpus.owner), which it refuses behind every unit's record and identity and ahead of every samples file's read,
 with a record that lists the units; hugepages set in one unit and not
 another, shares that differ, or shares that sum past the most free pages a unit read; units not in step, where
@@ -1242,17 +1242,20 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
 }
 
 fn distinct(heads: &[Head]) -> Result<(), String> {
-    let serial = |listed: &Listed| {
-        let kind = &listed.record["kind"];
-        match VOLUME_KINDS.iter().any(|volume| kind == *volume) {
-            true => serial_normal(&listed.serial),
-            false => listed.serial.clone(),
-        }
+    let volume = |listed: &Listed| {
+        VOLUME_KINDS
+            .iter()
+            .any(|kind| listed.record["kind"] == *kind)
     };
-    let serials: Vec<String> = heads.iter().map(|head| serial(&head.listed)).collect();
+    let one_serial = |unit: &Listed, other: &Listed| {
+        let normal = || serial_normal(&unit.serial) == serial_normal(&other.serial);
+        unit.serial == other.serial || ((volume(unit) || volume(other)) && normal())
+    };
     for (k, unit) in heads.iter().enumerate() {
         for (j, other) in heads.iter().enumerate().take(k) {
-            let one = serials[j] == serials[k] || unit.listed.namespace == other.listed.namespace;
+            let (listed, other_listed) = (&unit.listed, &other.listed);
+            let one =
+                one_serial(listed, other_listed) || listed.namespace == other_listed.namespace;
             let (j, k) = (j + 1, k + 1);
             if one {
                 return Err(format!("units {j} and {k} hold one device"));
