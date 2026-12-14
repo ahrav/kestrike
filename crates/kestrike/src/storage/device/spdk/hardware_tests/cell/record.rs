@@ -104,8 +104,7 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// Exit 0 with the judge's lines requires all five phases to complete, a `provenance.generator` object, a clean teardown, a successful release, a run below the limit, and an `Ok` result from `judge`.
-/// When all five phases complete and `provenance.generator` is `null`, `generator` serves as the fallback cut; an earlier cut takes precedence.
+/// Exit 0 with the judge's lines requires an `Ok` run with no open phase and no cut, a `provenance.generator` object, a clean teardown, a proven stop, a successful release, a run below the limit, and an `Ok` result from `judge`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -113,7 +112,7 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
-    let ungenerated = |ran: &Ran| ran.samples.whole() && provenance.generator.is_null();
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !provenance.generator.is_object();
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))

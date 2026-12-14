@@ -261,13 +261,16 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran, generator is an object and the judge exited 0.
+Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside
+the limit and printed no line the command refuses, where none of the ends of exit 1 below stands.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut, generator is null behind five uncut phases (the cut generator),
-an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
-the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
+an open or the release was refused, a step of the teardown failed or left a driver or the environment standing,
+the limit passed, the samples file was not published, the state directory's path did not name the locked
+directory at the judge or the tools binary's recheck behind it failed, the judge exited otherwise or printed a
+line the command refuses, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
 Exit 2: this text. A refusal ahead of the state directory's creation (a variable, an input, the directory's
 place, root and the PID namespace, an ENI, the kind) has no effect. The creation makes each missing level of
