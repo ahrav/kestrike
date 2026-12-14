@@ -255,7 +255,8 @@ pub(crate) enum Recorded {
     /// The refused line's write failed and the entry's removal succeeded.
     Removed,
     /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`; or another writer's entry remains at the name.
+    /// `Opened::Refused`; or a publish reported another writer's entry at the record name or staging name; or the
+    /// refused line's link failed.
     Unresolved,
 }
 
@@ -383,8 +384,8 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
-    /// `foreign` holds whether a publish of the open record reported another writer's entry at its name; `refused`
-    /// then preserves that entry.
+    /// `foreign` holds whether a publish of the open record reported another writer's entry at its name or its
+    /// staging name; `refused` then preserves the entry at the name.
     foreign: AtomicBool,
 }
 

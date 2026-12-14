@@ -1625,6 +1625,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     enum Row {
         FirstReplaced,
         SpareReplaced,
+        SpareForeignStagingOverOwnLine,
         SpareFailedOverOwnLine,
         SpareFailedOverOtherBytes,
     }
@@ -1636,12 +1637,14 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     for row in [
         Row::FirstReplaced,
         Row::SpareReplaced,
+        Row::SpareForeignStagingOverOwnLine,
         Row::SpareFailedOverOwnLine,
         Row::SpareFailedOverOtherBytes,
     ] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         let name = record_name("open", 1);
+        let staging = dir.join(format!("{name}.tmp"));
         let line = open_record(&base, 1, &opened(Opened::Warm));
         let spare = open_record(&base, 1, &super::commands::refusal("publication"));
         let planted = std::cell::Cell::new(None);
@@ -1651,6 +1654,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             std::fs::rename(&side, dir.join(name)).unwrap();
             planted.set(Some(identity(&dir.join(name))));
         };
+        let staged = std::rc::Rc::new(std::cell::Cell::new(None));
         let mut calls = 0;
         let mut publish = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
@@ -1659,9 +1663,21 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     plant(dir, name);
                     Err(state::another(dir, name))
                 }
-                (Row::SpareFailedOverOwnLine, 1) => {
+                (Row::SpareForeignStagingOverOwnLine | Row::SpareFailedOverOwnLine, 1) => {
                     state::publish(dir, name, bytes)?;
                     Err(std::io::Error::other("behind the rename"))
+                }
+                (Row::SpareForeignStagingOverOwnLine, 2) => {
+                    let (seen, staging) = (std::rc::Rc::clone(&staged), staging.clone());
+                    let observe = Box::new(move |step| {
+                        if step == super::binding::RecordStep::FileSync && seen.get().is_none() {
+                            std::fs::remove_file(&staging).unwrap();
+                            std::fs::write(&staging, OTHER).unwrap();
+                            seen.set(Some(identity(&staging)));
+                        }
+                    });
+                    let act = || state::publish(dir, name, bytes);
+                    super::owner_tests::scripted(vec![], observe, act).0
                 }
                 (Row::SpareFailedOverOtherBytes, 1) => {
                     plant(dir, name);
@@ -1676,14 +1692,36 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let error = published.expect_err("the first publish fails in every row");
         let first = matches!(row, Row::FirstReplaced);
         assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
+        if !matches!(row, Row::FirstReplaced | Row::SpareReplaced) {
+            assert_eq!(
+                error.to_string(),
+                "behind the rename",
+                "{row:?}: the first error returns"
+            );
+        }
         assert_eq!(
             calls,
             if first { 1 } else { 2 },
             "{row:?}: no spare behind a replaced name"
         );
         let held = state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
-        let stays = format!("{name} holds another writer's entry, which stays");
+        let note = |text: &str| vec![format!("{name}{text}")];
         match row {
+            Row::SpareForeignStagingOverOwnLine => {
+                assert_eq!(held, None, "{row:?}: this writer's line is removed");
+                let stands = std::fs::read(&staging).unwrap();
+                assert_eq!(stands, OTHER, "{row:?}: the staging entry's bytes");
+                let planted = staged
+                    .get()
+                    .expect("the premise: the staging file was planted");
+                assert_eq!(
+                    identity(&staging),
+                    planted,
+                    "{row:?}: the staging entry by its inode"
+                );
+                let stays = "'s staging name holds another writer's entry, which stays";
+                assert_eq!(notes, note(stays), "{row:?}");
+            }
             Row::SpareFailedOverOwnLine => {
                 assert_eq!(held, None, "{row:?}: this writer's line is removed");
                 assert_eq!(notes, [""; 0], "{row:?}");
@@ -1700,9 +1738,13 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     planted.get(),
                     "{row:?}: the other entry by its inode"
                 );
-                let noted = matches!(row, Row::FirstReplaced | Row::SpareReplaced);
-                let noted = noted.then_some(stays.as_str());
-                assert_eq!(notes, Vec::from_iter(noted), "{row:?}");
+                let stays = match row {
+                    Row::SpareFailedOverOtherBytes => {
+                        " holds an entry of no confirmed publication, which stays"
+                    }
+                    _ => " holds another writer's entry, which stays",
+                };
+                assert_eq!(notes, note(stays), "{row:?}");
             }
         }
     }
@@ -11555,6 +11597,10 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
     read_as(&ahead, &unset, &nvme, "an nvme kind that passes both names");
     for name in reads {
         assert_eq!(whole(&ahead, &format!("{UNSET}{name}")), 0, "{ahead:?}");
+    }
+    let source = include_str!("commands.rs");
+    for spelled in ["VOLUME", "SERIAL"] {
+        assert!(!source.contains(spelled), "commands.rs spells {spelled}");
     }
 }
 

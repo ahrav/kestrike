@@ -1666,51 +1666,62 @@ fn a_refused_open_behind_a_replaced_open_record_leaves_the_other_writer_s_entry(
         let meta = std::fs::symlink_metadata(path).unwrap();
         (meta.dev(), meta.ino())
     };
-    let setup = owner_setup();
-    let opens = AtomicU32::new(0);
-    let planted = std::sync::Mutex::new(None);
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) != 0 {
-            return state::publish(dir, name, bytes);
-        }
-        let side = dir.join("side");
-        std::fs::write(&side, OTHER)?;
-        std::fs::rename(&side, dir.join(name))?;
-        *planted.lock().unwrap() = Some(identity(&dir.join(name)));
-        Err(state::another(dir, name))
-    };
-    let run = Run {
-        publish: &publish,
-        ..Run::of(1)
-    };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-    assert_eq!(
-        (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "Exit::Fault"),
-        "{tenured:?}"
-    );
-    let path = setup.state.join("cell-open.1");
-    assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{tenured:?}");
-    let planted = planted
-        .lock()
-        .unwrap()
-        .expect("the premise: the file was planted");
-    assert_eq!(
-        identity(&path),
-        planted,
-        "{tenured:?}: the other entry by its inode"
-    );
-    assert_eq!(
-        opens.load(Ordering::Acquire),
-        1,
-        "{tenured:?}: no spare behind the replaced name"
-    );
-    assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
-    let stays = "cell-open.1 holds another writer's entry, which stays";
-    let ended = tenured.ended.as_deref().unwrap_or_default();
-    assert!(ended.contains(stays), "{tenured:?}");
+    for replaced_at in [0, 1] {
+        let setup = owner_setup();
+        let opens = AtomicU32::new(0);
+        let planted = std::sync::Mutex::new(None);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if !name.starts_with("cell-open.") {
+                return state::publish(dir, name, bytes);
+            }
+            let at = opens.fetch_add(1, Ordering::AcqRel);
+            if at < replaced_at {
+                return Err(io::Error::other("ahead of the rename"));
+            }
+            if at > replaced_at {
+                return state::publish(dir, name, bytes);
+            }
+            let side = dir.join("side");
+            std::fs::write(&side, OTHER)?;
+            std::fs::rename(&side, dir.join(name))?;
+            *planted.lock().unwrap() = Some(identity(&dir.join(name)));
+            Err(state::another(dir, name))
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let row = format!("replaced at publish {replaced_at}: {tenured:?}");
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "Exit::Fault"),
+            "{row}"
+        );
+        let path = setup.state.join("cell-open.1");
+        assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{row}");
+        let planted = planted
+            .lock()
+            .unwrap()
+            .expect("the premise: the file was planted");
+        assert_eq!(
+            identity(&path),
+            planted,
+            "{row}: the other entry by its inode"
+        );
+        let calls = opens.load(Ordering::Acquire);
+        assert_eq!(
+            calls,
+            replaced_at + 1,
+            "{row}: no publish behind the replaced name"
+        );
+        assert_eq!(tenured.record, Recorded::Unresolved, "{row}");
+        let stays = "cell-open.1 holds another writer's entry, which stays";
+        let ended = tenured.ended.as_deref().unwrap_or_default();
+        assert!(ended.contains(stays), "{row}");
+    }
 }
 
 #[test]
@@ -2526,6 +2537,10 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
             }
         }
     };
+    let aside = setup
+        .state
+        .join(format!("cell-open.1.{}.aside", std::process::id()));
+    std::fs::write(&aside, FOREIGN).unwrap();
     let run = Run {
         opened: &|_| notified.store(true, Ordering::Release),
         publish: &publish,
@@ -2538,9 +2553,12 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
         (Opened::Refused, Recorded::Unresolved),
         "{tenured:?}"
     );
-    let aside = format!("cell-open.1.{}.aside", std::process::id());
-    assert_eq!(record(&setup, &aside)["open"], "cold");
-    assert!(absent(&setup.state.join("cell-open.1")), "{tenured:?}");
+    assert_eq!(record(&setup, "cell-open.1")["open"], "cold");
+    assert_eq!(std::fs::read(&aside).unwrap(), FOREIGN);
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: AlreadyExists")),
+        "{tenured:?}"
+    );
     assert_eq!(opens.load(Ordering::Acquire), 3);
     assert!(!notified.load(Ordering::Acquire));
     assert_eq!(rig.stops, 1);
@@ -2569,6 +2587,10 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line
         }
         Err(io::Error::other("ahead of the rename"))
     };
+    let aside = setup
+        .state
+        .join(format!("cell-open.1.{}.aside", std::process::id()));
+    std::fs::write(&aside, FOREIGN).unwrap();
     let run = Run {
         publish: &publish,
         ..Run::of(1)
@@ -2580,10 +2602,11 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line
         "{tenured:?}"
     );
     assert!(
-        (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: PermissionDenied")),
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: AlreadyExists")),
         "the writer's cleanup left the accepted line: {tenured:?}"
     );
     assert!(absent(&setup.state.join("cell-open.1")));
+    assert_eq!(std::fs::read(&aside).unwrap(), FOREIGN);
     assert_eq!(opens.load(Ordering::Acquire), 3);
 }
 

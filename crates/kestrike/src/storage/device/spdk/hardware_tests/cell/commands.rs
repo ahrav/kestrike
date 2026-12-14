@@ -1274,10 +1274,10 @@ fn confirmed(
 }
 
 /// `published` appends diagnostics to `notes` and returns the original `line` error even if publishing `spare`
-/// succeeds. If `state::replaced` or `state::foreign_staging` matches either publish error, `published` preserves
-/// the other writer's entry at `name`. After any other `line` error, `published` tries `spare`; if that fails
-/// with an error matching neither predicate, `published` attempts removal only if the entry's bytes match `line`
-/// or `spare`.
+/// succeeds. If `state::replaced` matches either publish error, or `state::foreign_staging` matches the `line`
+/// error, `published` preserves the other writer's entry at `name` or at its staging name. After any other `line`
+/// error, `published` tries `spare`. A `state::replaced` error from `spare` ends recovery; on every other `spare`
+/// error, `published` attempts removal only if the entry's bytes match `line` or `spare`.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1288,24 +1288,35 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    let another = |error: &std::io::Error| state::replaced(error) || state::foreign_staging(error);
     let stays = |error: &std::io::Error| match state::foreign_staging(error) {
         true => format!("{name}'s staging name holds another writer's entry, which stays"),
         false => format!("{name} holds another writer's entry, which stays"),
     };
-    if another(&error) {
+    if state::replaced(&error) || state::foreign_staging(&error) {
         notes.push(stays(&error));
         return Err(error);
     }
-    match publish(dir, name, spare.as_bytes()) {
-        Ok(()) => {}
-        Err(failed) if another(&failed) => notes.push(stays(&failed)),
-        Err(_) => {
-            let own = |bytes: &[u8]| bytes == line.as_bytes() || bytes == spare.as_bytes();
-            if let Err(kept) = state::remove_read(dir, name, state::TEXT_LIMIT, own) {
-                notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
-            }
-        }
+    let failed = match publish(dir, name, spare.as_bytes()) {
+        Ok(()) => return Err(error),
+        Err(failed) => failed,
+    };
+    if state::replaced(&failed) || state::foreign_staging(&failed) {
+        notes.push(stays(&failed));
+    }
+    if state::replaced(&failed) {
+        return Err(error);
+    }
+    let other = std::cell::Cell::new(false);
+    let own = |bytes: &[u8]| {
+        other.set(bytes != line.as_bytes() && bytes != spare.as_bytes());
+        !other.get()
+    };
+    match state::remove_read(dir, name, state::TEXT_LIMIT, own) {
+        Ok(false) if other.get() => notes.push(format!(
+            "{name} holds an entry of no confirmed publication, which stays"
+        )),
+        Ok(_) => {}
+        Err(kept) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
     }
     Err(error)
 }
