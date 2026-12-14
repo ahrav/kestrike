@@ -1628,6 +1628,13 @@ fn a_signal_behind_a_start_s_traps_and_ahead_of_its_launch_ends_the_script_with_
     }
 }
 
+/// With `set -T`, `reap` inherits the `RETURN` trap, so Bash runs the trap when `reap` returns.
+const AT_THE_RETURN_OF_REAP: &str = "set -T\n\
+    trap 'if [[ ${FUNCNAME[0]-} == reap ]]; then\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s \"$REACH_SIGNAL\" $$\n\
+    fi' RETURN";
+
 #[test]
 fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
     for word in ["campaign-executable", "batches"] {
@@ -1656,6 +1663,19 @@ fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
             };
             assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
         }
+    }
+    for (name, _, _) in SIGNALS {
+        let mut host = Host::new(&format!("reaped-{name}"));
+        host.ahead_of_supervisor("batches", "  exit 125");
+        let mut command = host.measure_behind(AT_THE_RETURN_OF_REAP);
+        command.env("REACH_SIGNAL", name);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        assert!(
+            host.root.join("sent").exists(),
+            "premise: {name}: the signal went to the script as `reap` returned: {stderr}"
+        );
+        assert_eq!(code, Some(125), "{name}: {stderr}");
+        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
     }
 }
 
