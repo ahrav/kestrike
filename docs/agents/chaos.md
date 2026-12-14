@@ -273,9 +273,12 @@ the workstream lead's statement that the question was answered on the owner's be
 The ruling entered the file later that day, and A1 keeps the record of that order. The
 rule above holds for every later sweep, a run of record made again included.
 
-Before the first run of a session, before any run on a worker other than the one the
-fence receipts under `chaos/receipts/fences/` name, and once in every 24 hours of a
-session, the fences are checked in this order. First run the contract check. When it names
+Before the first run of a session, before any run on a worker other than the one that
+probed each fence for its receipt under `chaos/receipts/fences/`, and once in every 24
+hours of a session, the fences are checked in this order. A fence receipt names no
+worker: for each receipt, the dated entry of `chaos/loop/log.md` that records its probe
+is the repository's record of the worker that made it. First run the contract check.
+When it names
 a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
 or the workstream's lead. Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract", with the probe command there, since the probe
@@ -376,7 +379,9 @@ flags, no `alarm` and no missed run, the records that `trusted` checks with the 
 set aside, and each profile of the scenario with runs, a replay and suspects of class
 violation only. The row's reach minimums and the covered-pass floor are the invariant
 judge's to read, and neither reach judge asks for a caught control. A valid reach run can
-therefore record a sweep exit of 1, as the control run `reach-control-1213c` does. The
+therefore record a sweep exit of 1, as the control run of record of
+`ks-reach-required-events` does, which the newest note of `chaos/loop/log.md` that lists
+the runs of a make, each with its mode and the run it replaces, names. The
 invariant judge reads the two flags and each profile's `covered` and `reached` counts. It
 reports broken when the sweep lists a profile of the scenario under `unreached` or
 `no_pass`; held when the sweep exited 0 with neither flag and each profile has the row's
@@ -430,7 +435,10 @@ see a run whose evidence and receipts were removed together.
    change the row states is the one difference in its inputs. The session's dated note in
    `chaos/loop/log.md` names that commit and the digest of each archive and binary, since
    `control.how` of `ks-required-events-reached` points to that note for the commit and
-   `run.json` records a binary by its SHA-256 alone. A later campaign that keeps its own
+   `run.json` records a binary by its SHA-256 alone. The note also lists each run kept,
+   with its mode and the run it replaces: this guide, `chaos/interview.md` and
+   `chaos/tests/README.md` name a run of record by its scenario and its mode and point to
+   the newest such note, so a make edits none of the three. A later campaign that keeps its own
    log under `chaos/loop/<campaign>/` writes the note in `chaos/loop/log.md` as well.
 3. In the commit that adds the replacements, the session removes the approved stale run
    and receipt directories, renders the claim once, and runs `--check-claim` on that tree
