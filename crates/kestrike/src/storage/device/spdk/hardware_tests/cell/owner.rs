@@ -2003,7 +2003,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `set_aside` rechecks the staged entry against `root` before syncing `dir` because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` returns a `Cut` with the retirement marker still published and the rename still in effect.
+/// `set_aside` publishes `line` as the retirement marker before renaming the store. It rechecks the staged entry against `root`, the admitted store's descriptor, because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` leaves the marker published and the rename in effect, attempts to sync `dir`, and returns a `Cut` containing both errors if the sync also fails.
 fn set_aside(
     dir: &Path,
     name: &str,
@@ -2023,8 +2023,12 @@ fn set_aside(
     if let Some(between) = STAGED.take() {
         between();
     }
-    identified(&removed, root, mounted)?;
-    state::sync_directory(dir).map_err(failed)
+    let staged = identified(&removed, root, mounted);
+    let synced = state::sync_directory(dir).map_err(failed);
+    match (staged, synced) {
+        (Err(cut), Err(unsynced)) => Err(Cut::new(format!("{}; {}", cut.what, unsynced.what))),
+        (staged, synced) => staged.and(synced),
+    }
 }
 
 /// `identified` uses `root` as the identity of the admitted store. A device or inode mismatch returns a `Cut`; a match passes the open entry to [`admitted`] for the mount check.

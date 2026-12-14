@@ -6183,6 +6183,59 @@ fn a_directory_that_takes_the_kept_name_during_a_recovery_is_refused_and_the_kee
     }
 }
 
+/// If a substitute takes `soak-store.removed` during recovery, a second `recover_store` refuses the substitute and preserves the directory state.
+#[test]
+fn a_directory_that_takes_the_staging_name_during_a_recovery_is_refused_and_the_replaced_store_keeps_its_records()
+ {
+    let staged = "soak-store.removed";
+    for (at_install, steps) in [(false, 9), (true, 11)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, b"the kept store");
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        store_at(&dir.join("other-store"), b"another directory");
+        let kept = held_at(dir, owner::KEPT);
+        let replaced = held_at(dir, crate::soak::STORE_DIR);
+        let substitute = held_at(dir, "other-store");
+        let marker = keep_marker(dir);
+        assert!(marker.is_some(), "premise: the keep marker stands");
+        let observe = match at_install {
+            true => substituted(dir, staged, 10),
+            false => {
+                let state = dir.to_path_buf();
+                owner::STAGED.set(Some(Box::new(move || {
+                    std::fs::rename(state.join(staged), state.join("moved-store")).unwrap();
+                    std::fs::rename(state.join("other-store"), state.join(staged)).unwrap();
+                })));
+                Box::new(|_| {})
+            }
+        };
+        let (recovered, reached) = scripted(Vec::new(), observe, || owner::recover_store(dir));
+        assert!(owner::STAGED.take().is_none(), "premise: the seam ran");
+        let refused = "soak-store.removed is another directory than the admitted store";
+        assert_eq!(recovered, Err(Cut::new(refused)), "{at_install}");
+        assert_eq!(reached.len(), steps, "{at_install}");
+        let installed = match at_install {
+            true => crate::soak::STORE_DIR,
+            false => owner::KEPT,
+        };
+        let mut left = ["moved-store", owner::KEEPING, installed, staged, RETIRING];
+        left.sort_unstable();
+        assert_eq!(named(dir), left, "{at_install}");
+        assert_eq!(held_at(dir, installed), kept, "{at_install}");
+        assert_eq!(held_at(dir, staged), substitute, "{at_install}");
+        assert_eq!(held_at(dir, "moved-store"), replaced, "{at_install}");
+        assert_eq!(keep_marker(dir), marker, "{at_install}");
+        let retiring = state::read(dir, RETIRING).unwrap();
+        assert_eq!(retiring, replaced.map(|(_, line)| line), "{at_install}");
+        let before = standing(dir);
+        let again = owner::recover_store(dir).unwrap_err();
+        let unnamed = "the removed soak-store is no retirement of this owner";
+        assert_eq!(again.what, unnamed, "{at_install}");
+        assert_eq!(standing(dir), before, "{at_install}");
+    }
+}
+
 /// `recover_store_with` and `keep_store_with` reject a substitute at `from` if it takes that name during admission's mount check. If it takes `from` during the mount check after source identity verification, the rename moves it to `to`, where both functions detect the mismatch. In both cases the keep marker identifies the admitted store at `moved-store`.
 #[test]
 fn a_directory_that_takes_a_store_s_name_at_a_mount_check_is_refused_at_the_next_check_of_its_rename()

@@ -3357,11 +3357,10 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
     }
 }
 
-/// If a substitute takes `soak-store.removed` after the rename, retirement stops before the directory sync; if it takes the name after the records are unlinked, retirement stops before directory removal. In both cases, `RETIRING` remains, the live name stays vacant, and both directories retain their contents as of substitution.
 #[test]
 fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_records_unlink_is_refused()
  {
-    for (cleared, through) in [(false, SYNC_BEHIND_MARKER), (true, SYNC_BEHIND_STAGING)] {
+    for cleared in [false, true] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let (_lock, _) = stored(&scratch);
@@ -3392,7 +3391,7 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
         let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
         assert!(!unrun, "premise: the substitution ran: {cleared}");
         let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
-        assert_eq!(steps, RETIREMENT[..=through], "{cleared}");
+        assert_eq!(steps, RETIREMENT[..=SYNC_BEHIND_STAGING], "{cleared}");
         let refused = "soak-store.removed is another directory than the admitted store";
         assert_eq!(drawn, Err(Cut::new(refused)), "{cleared}");
         assert_eq!(
@@ -3429,7 +3428,7 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
             "soak-store",
             SYNC_BEHIND_MARKER,
         ),
-        (Covered::Staged, "soak-store.removed", SYNC_BEHIND_MARKER),
+        (Covered::Staged, "soak-store.removed", SYNC_BEHIND_STAGING),
         (
             Covered::At(SYNC_BEHIND_STAGING),
             "soak-store.removed",
