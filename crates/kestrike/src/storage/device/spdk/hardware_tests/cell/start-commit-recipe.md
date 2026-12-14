@@ -476,6 +476,10 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+fresh() {
+  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
 undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
@@ -535,9 +539,9 @@ else
   seeded="$(mktemp "$kind/start-form.XXXXXX")"
   closure="$(mktemp "$kind/closure.XXXXXX")"
   exec 7< "$seeded"
-  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 && test "$(stat -L -c %h:%s /dev/fd/7)" = 1:0 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }
+  fresh "$seeded" 7
   exec 8< "$closure"
-  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 && test "$(stat -L -c %h:%s /dev/fd/8)" = 1:0 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
+  fresh "$closure" 8
   cp Cargo.lock /dev/fd/7
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
@@ -577,16 +581,22 @@ copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pai
 staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
+exec 7< "$staged"
+fresh "$staged" 7
+cp "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
+exec 7< "$paired"
+fresh "$paired" 7
+cp "$binder" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 second="$(sha256sum < "$paired")"
 clean "$root"
 regular "$kind/start-form.lock" "$kind/closure.txt"
@@ -601,11 +611,17 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
+exec 7< "$summed"
+fresh "$summed" 7
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+exec 7< "$counted"
+fresh "$counted" 7
+printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
@@ -759,6 +775,10 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+fresh() {
+  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
 undo() {
   if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
@@ -847,16 +867,22 @@ copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-
 staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
+exec 7< "$staged"
+fresh "$staged" 7
+cp "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
+exec 7< "$paired"
+fresh "$paired" 7
+cp "$binder" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 second="$(sha256sum < "$paired")"
 clean "$root"
 locked
@@ -870,11 +896,17 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
+exec 7< "$summed"
+fresh "$summed" 7
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+exec 7< "$counted"
+fresh "$counted" 7
+printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
 mv -f -T "$staged" "$copy"
@@ -1434,6 +1466,16 @@ as no pair.
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
+- Each block writes the files it stages in `$kind` (the measure copy, the binder's copy, the count file and
+  the pair file, and in a first build the lock file and the listing) through a descriptor. Behind a file's
+  `mktemp` it opens the file once for reading on a descriptor, and the function `fresh` ends the block with
+  the message "<name> is not the file this block staged" where the staging name is then a symbolic link,
+  names another file than the descriptor's, or names a file with a second name or a byte, since `mktemp`
+  made the file empty with one name. The block then writes the file and sets its mode through
+  `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds, and
+  closes the descriptor ahead of the next file. A link planted at a staging name therefore leaves its target
+  as it stood, and the probes, the digests and the renames read and move the entries at the names, as the
+  bullets around this one state.
 - Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
   path its `--no-run` build named, and the measure copy in `$kind` behind its mode change and ahead of its
   probe. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the

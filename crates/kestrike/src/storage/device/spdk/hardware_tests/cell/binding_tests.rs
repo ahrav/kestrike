@@ -1632,7 +1632,7 @@ const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBU
 const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)";
 const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
-const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted""#;
+const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7"#;
 const PRINTED: &str = concat!(
     "printf 'trees %s\\n%s  %s\\n%s  %s\\n%s  codegen-units=1\\n' \"${copy##*/measure-}\" \"${digest%% *}\" \"${copy##*/}\" \\",
     "\n",
@@ -1822,6 +1822,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "unarmed",
             "plain",
             "regular",
+            "fresh",
             "undo",
             "configured",
         ],
@@ -1835,6 +1836,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "unarmed",
             "plain",
             "regular",
+            "fresh",
             "undo",
             "depends",
             "locked",
@@ -1908,7 +1910,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let staged = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
     let digest = r#"digest="$(sha256sum < "$staged")""#;
     let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
-    let mode = r#"chmod 0755 "$paired""#;
+    let mode = "chmod 0755 /dev/fd/7";
     let held_kind = [
         r#"plain "$kind/.publish.lock""#,
         r#"exec 9>> "$kind/.publish.lock""#,
@@ -1972,9 +1974,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  seeded="$(mktemp "$kind/start-form.XXXXXX")""#,
             r#"  closure="$(mktemp "$kind/closure.XXXXXX")""#,
             r#"  exec 7< "$seeded""#,
-            r#"  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 && test "$(stat -L -c %h:%s /dev/fd/7)" = 1:0 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }"#,
+            r#"  fresh "$seeded" 7"#,
             r#"  exec 8< "$closure""#,
-            r#"  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 && test "$(stat -L -c %h:%s /dev/fd/8)" = 1:0 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }"#,
+            r#"  fresh "$closure" 8"#,
             "  cp Cargo.lock /dev/fd/7",
             r#"  whole="$(sha256sum < Cargo.lock)""#,
             r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
@@ -2024,14 +2026,21 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "staged= paired= earlier= summed= counted=",
         "trap undo EXIT",
         r#"staged="$(mktemp "$kind/measure.XXXXXX")""#,
-        r#"cp "$measured" "$staged""#,
+        r#"exec 7< "$staged""#,
+        r#"fresh "$staged" 7"#,
+        r#"cp "$measured" /dev/fd/7"#,
+        mode,
+        "exec 7<&-",
         staged,
         digest,
         &binder,
         "  --message-format=json-render-diagnostics | bound)\"",
         r#"paired="$(mktemp "$kind/bind.XXXXXX")""#,
-        r#"cp "$binder" "$paired""#,
+        r#"exec 7< "$paired""#,
+        r#"fresh "$paired" 7"#,
+        r#"cp "$binder" /dev/fd/7"#,
         mode,
+        "exec 7<&-",
         r#"second="$(sha256sum < "$paired")""#,
         read,
     ]);
@@ -2060,11 +2069,17 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let tail = [
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
         r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
-        r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed""#,
-        r#"chmod 0644 "$summed""#,
+        r#"exec 7< "$summed""#,
+        r#"fresh "$summed" 7"#,
+        r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7"#,
+        "chmod 0644 /dev/fd/7",
+        "exec 7<&-",
         r#"counted="$(mktemp "$kind/units.XXXXXX")""#,
+        r#"exec 7< "$counted""#,
+        r#"fresh "$counted" 7"#,
         COUNTED,
-        r#"chmod 0644 "$counted""#,
+        "chmod 0644 /dev/fd/7",
+        "exec 7<&-",
         IGNORED,
         r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }"#,
         r#"mv -f -T "$staged" "$copy""#,
@@ -2095,8 +2110,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         at.and_then(|at| at.checked_sub(1)).map(|at| lines[at])
     };
     let follows = [
-        (mode, r#"cp "$binder" "$paired""#),
-        (r#"second="$(sha256sum < "$paired")""#, mode),
+        (r#"cp "$binder" /dev/fd/7"#, r#"fresh "$paired" 7"#),
+        (r#"second="$(sha256sum < "$paired")""#, "exec 7<&-"),
         (held, BUILT),
         (lane.as_str(), check),
         (kept, built_tail),
@@ -2230,11 +2245,29 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (checked, rebuilt.as_str(), between),
         (hold, late.as_str(), between),
         (probed, copied.as_str(), between),
-        ("cp \"$binder\" \"$paired\"\n", "", key),
-        ("chmod 0755 \"$paired\"\n", "", key),
         (
-            "chmod 0755 \"$paired\"\nsecond=",
-            "second=\"$(sha256sum < \"$paired\")\"\nchmod 0755 \"$paired\"\nsecond=",
+            "cp \"$binder\" /dev/fd/7\n",
+            "cp \"$binder\" \"$paired\"\n",
+            key,
+        ),
+        (
+            "cp \"$measured\" /dev/fd/7\n",
+            "cp \"$measured\" \"$staged\"\n",
+            key,
+        ),
+        ("fresh \"$staged\" 7\n", "", key),
+        ("fresh \"$paired\" 7\n", "", key),
+        ("fresh \"$summed\" 7\n", "", key),
+        ("fresh \"$counted\" 7\n", "", key),
+        ("exec 7< \"$summed\"\n", "", key),
+        (
+            ">| /dev/fd/7\nchmod 0644 /dev/fd/7\nexec 7<&-\ncounted=",
+            ">| \"$summed\"\nchmod 0644 \"$summed\"\nexec 7<&-\ncounted=",
+            key,
+        ),
+        (
+            "exec 7<&-\nsecond=",
+            "second=\"$(sha256sum < \"$paired\")\"\nexec 7<&-\nsecond=",
             key,
         ),
         ("(\nset -e -o pipefail", "set -e -o pipefail", key),
@@ -2689,20 +2722,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         (first, true, "  exec 8< \"$closure\"\n", "", key),
         (first, true, "  exec 7< \"$seeded\"\n", "", key),
-        (
-            first,
-            true,
-            "  test ! -L \"$seeded\" && test \"$seeded\" -ef /dev/fd/7 && test \"$(stat -L -c %h:%s /dev/fd/7)\" = 1:0 || ",
-            "  : || ",
-            key,
-        ),
-        (
-            first,
-            true,
-            " -ef /dev/fd/7 && test \"$(stat -L -c %h:%s /dev/fd/7)\" = 1:0 || ",
-            " -ef /dev/fd/7 || ",
-            key,
-        ),
+        (first, true, "  fresh \"$seeded\" 7\n", "", key),
         (
             first,
             true,
@@ -2724,20 +2744,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "  exec 7<&- 8<&-\n  chmod 0644 /dev/fd/7 /dev/fd/8\n",
             key,
         ),
-        (
-            first,
-            true,
-            "  test ! -L \"$closure\" && test \"$closure\" -ef /dev/fd/8 && test \"$(stat -L -c %h:%s /dev/fd/8)\" = 1:0 || ",
-            "  : || ",
-            key,
-        ),
-        (
-            first,
-            true,
-            " -ef /dev/fd/8 && test \"$(stat -L -c %h:%s /dev/fd/8)\" = 1:0 || ",
-            " -ef /dev/fd/8 || ",
-            key,
-        ),
+        (first, true, "  fresh \"$closure\" 8\n", "", key),
         (first, true, "\nshopt -u nocasematch\n", "\n", key),
         (later, false, "\nshopt -u nocasematch\n", "\n", key),
         (
@@ -2873,6 +2880,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "reads",
         "plain",
         "regular",
+        "fresh",
         "undo",
         "configured",
     ] {
@@ -2951,9 +2959,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
                 "a function of another name in the opening form",
                 "\ncargo() {\n  true\n}\nlane=\"$(",
                 if first {
-                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"undo\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"overlaid\", \"packages\", \"adapted\", \"listing\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"fresh\", \"undo\", \"configured\", \"cargo\"]"
                 } else {
-                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
+                    "the block defines the functions [\"built\", \"units\", \"compiler\", \"bound\", \"clean\", \"reads\", \"unarmed\", \"plain\", \"regular\", \"fresh\", \"undo\", \"depends\", \"locked\", \"configured\", \"cargo\"]"
                 },
             ),
         ] {
@@ -3202,7 +3210,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "}",
         ],
     );
-    for (name, count) in [("plain", 6), ("regular", 4), ("undo", 6)] {
+    checks(
+        first,
+        "fresh",
+        &[
+            "fresh() {",
+            r#"  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {"#,
+            r#"    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }"#,
+            "}",
+        ],
+    );
+    for (name, count) in [("plain", 6), ("regular", 4), ("fresh", 4), ("undo", 6)] {
         assert_eq!(function(first, name).lines().count(), count, "{name}");
     }
     let recipe = include_str!("start-commit-recipe.md");
@@ -5267,6 +5285,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     let helpers = [
         function(later, "plain"),
         function(later, "regular"),
+        function(later, "fresh"),
         function(later, "undo"),
         "kind=\"$PWD/kind\" root=\"$PWD\"\n",
     ]
@@ -6222,9 +6241,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     }
 
     let corrupted =
-        r#"chmod() { command chmod "$@"; case "${2##*/}" in units.*) echo other > "$2" ;; esac; }"#;
-    let trailed =
-        r#"chmod() { command chmod "$@"; case "${2##*/}" in units.*) echo >> "$2" ;; esac; }"#;
+        r#"chmod() { command chmod "$@"; test -z "$counted" || echo other > "$counted"; }"#;
+    let trailed = r#"chmod() { command chmod "$@"; test -z "$counted" || echo >> "$counted"; }"#;
     for (build, tail, setup, trails) in [
         ("thirteenth", tails[0], corrupted, false),
         ("fourteenth", tails[1], corrupted, false),
@@ -7260,7 +7278,7 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
         assert_eq!(
             around(*copy),
             (
-                r#"chmod 0755 "$staged""#,
+                "exec 7<&-",
                 r#"unarmed "$staged""#,
                 r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#
             )
@@ -9381,6 +9399,88 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
 }
 
 #[test]
+fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mode_change() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let victim = dir.join("victim");
+    std::fs::write(&victim, "victim\n").unwrap();
+    std::fs::set_permissions(&victim, PermissionsExt::from_mode(0o600)).unwrap();
+    let stands = || {
+        let meta = std::fs::symlink_metadata(&victim).ok();
+        let mode = meta.map(|meta| meta.permissions().mode() & 0o7777);
+        (std::fs::read_to_string(&victim).ok(), mode)
+    };
+    let untouched = (Some("victim\n".to_owned()), Some(0o600));
+    assert_eq!(stands(), untouched, "the victim of mode 0600");
+    let (measured, binder) = (dir.join("measured"), dir.join("binder"));
+    std::fs::write(&measured, "measure\n").unwrap();
+    std::fs::write(&binder, "binder\n").unwrap();
+    let named = "kind=\"$KIND\" measured=\"$MEASURED\" binder=\"$BINDER\" digest=d copy=c second=s kept=k\n";
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let fresh = function(block, "fresh");
+        for (name, pattern) in [
+            ("staged", "measure"),
+            ("paired", "bind"),
+            ("summed", "pair"),
+            ("counted", "units"),
+        ] {
+            let from = block
+                .find(&format!("\n{name}=\"$(mktemp "))
+                .expect("the staging")
+                + 1;
+            let to = from + block[from..].find("\nchmod 0").expect("the mode") + 1;
+            let end = to + block[to..].find('\n').expect("the mode's line") + 1;
+            let staging = &block[from..end];
+            let planted = format!(
+                "mktemp() {{\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
+                 case \"$made\" in */{pattern}.*) rm -f -- \"$made\" && ln -s \"$VICTIM\" \"$made\" \
+                 || return 1 ;; esac\n  printf '%s\\n' \"$made\"\n}}\n"
+            );
+            let behind = format!(
+                "chmod() {{\n  rm -f -- \"${name}\" && ln -s \"$VICTIM\" \"${name}\" || return 1\n  \
+                 command chmod \"$@\"\n}}\n"
+            );
+            for (how, stub, code) in [
+                ("a link after `mktemp`", planted, 1),
+                ("a link put behind the check, ahead of `chmod`", behind, 0),
+            ] {
+                let kind = dir.join(format!("kind-{at}-{name}-{code}"));
+                std::fs::create_dir(&kind).unwrap();
+                let set = [
+                    ("KIND", kind.as_os_str()),
+                    ("MEASURED", measured.as_os_str()),
+                    ("BINDER", binder.as_os_str()),
+                    ("VICTIM", victim.as_os_str()),
+                ];
+                let script = [options, fresh, &stub, named, staging].concat();
+                let (ended, output) = ran(dir, &script, &set);
+                assert_eq!(
+                    stands(),
+                    untouched,
+                    "block {at}, {how} at `${name}`: the link's target keeps its bytes and mode: \
+                     {output}"
+                );
+                let staged = format!("{}/{pattern}.", kind.display());
+                let refused = |line: &str| {
+                    line.starts_with(&staged)
+                        && line.ends_with(" is not the file this block staged")
+                };
+                let linked = std::fs::read_dir(&kind).unwrap().any(|entry| {
+                    std::fs::read_link(entry.unwrap().path()).ok().as_ref() == Some(&victim)
+                });
+                assert_eq!(
+                    (ended, output.lines().any(refused), linked),
+                    (Some(code), code == 1, true),
+                    "block {at}, {how} at `${name}`: {output}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_it_refuses() {
     let [first, later] = blocks();
     let scratch = Scratch::new();
@@ -9391,7 +9491,13 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     let set_up = |block: &'static str| {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let exported = "export CARGO_RESOLVER_LOCKFILE_PATH=/elsewhere/Cargo.lock\n";
-        [exported, options, function(block, "regular")].concat()
+        [
+            exported,
+            options,
+            function(block, "regular"),
+            function(block, "fresh"),
+        ]
+        .concat()
     };
     let (_, head) = TREES.split_once('-').expect("two ids");
     let kind = dir.join("kestrike-kind");
