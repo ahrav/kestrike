@@ -450,10 +450,14 @@ impl Swap {
         let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
         Some(match lines.as_slice() {
             [first, second] => match first.split_once(' ')? {
-                ("merged", merged) => Self::Full {
-                    merged: number(merged)?,
-                    original: number(second.strip_prefix("original ")?)?,
-                },
+                ("merged", merged) => {
+                    let merged = number(merged)?;
+                    let original = number(second.strip_prefix("original ")?)?;
+                    if merged == original {
+                        return None;
+                    }
+                    Self::Full { merged, original }
+                }
                 ("kept", kept) => Self::Kept {
                     kept: number(kept)?,
                     backup: Some(match second.split_once(' ')? {
@@ -596,6 +600,18 @@ fn beside(first: io::Error, pin: io::Result<()>) -> io::Error {
     }
 }
 
+fn rolled(first: io::Error, pin: io::Result<()>, later: io::Result<()>) -> io::Error {
+    match (pin, later) {
+        (Ok(()), Err(late)) => late,
+        (pin, Ok(())) => beside(first, pin),
+        (pin, Err(late)) => {
+            let first = beside(first, pin);
+            let reason = format!("{first}; a later step of the rollback failed as well: {late}");
+            io::Error::new(first.kind(), reason)
+        }
+    }
+}
+
 fn pinned(root: &crate::store::HeldDir, recorded: Option<Swap>, kept: Swap) -> io::Result<()> {
     match recorded {
         None | Some(Swap::Full { .. }) => written(root, kept),
@@ -664,6 +680,11 @@ fn recovered(root: &Path) -> io::Result<()> {
         }
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+    }
+    if let Some(Swap::Full { original, .. }) = recorded
+        && spare == Some(original)
+    {
+        return Err(unresolved("corpus.new gives the recorded original"));
     }
     if recorded.is_some_and(|swap| !swap.names(here, there)) {
         return Err(unresolved(match (here, there) {
@@ -742,20 +763,36 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus.new"));
     }
     let original = held.directory(&current)?;
-    let record = match &original {
-        Some(original) => Swap::Full {
-            merged: merged.identity().1,
-            original: original.identity().1,
-        },
-        None => Swap::Merged(merged.identity().1),
+    let unrecorded = |refused: &io::Error| match pending(&held) {
+        Ok(standing) => Ok(standing.is_none()),
+        Err(unread) => {
+            let reason = format!("{refused}; the read of {PENDING} failed as well: {unread}");
+            Err(io::Error::new(refused.kind(), reason))
+        }
+    };
+    let merged_alone = Swap::Merged(merged.identity().1);
+    if original.as_ref().map(|dir| dir.identity()) == install {
+        let reason = "corpus gives the directory the run made for its merge";
+        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
+        let pin = match unrecorded(&refused)? {
+            true => written(&held, merged_alone),
+            false => Ok(()),
+        };
+        return Err(beside(refused, pin));
+    }
+    let Some(original) = original else {
+        let reason = "the root holds no corpus for the swap to replace";
+        let refused = io::Error::new(io::ErrorKind::NotFound, reason);
+        if unrecorded(&refused)? {
+            written(&held, merged_alone)?;
+        }
+        return Err(refused);
+    };
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: original.identity().1,
     };
     written(&held, record)?;
-    let Some(original) = original else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the root holds no corpus for the swap to replace",
-        ));
-    };
     let stood = Some(original.identity());
     let restored = Swap::Original(original.identity().1);
     let left = |failed: io::Error| match named(&current) {
@@ -785,13 +822,11 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
             return Err(left(failed));
         }
         let pin = written(&held, restored);
-        if let Err(moved) = unmoved(&held, &current, stood) {
-            return Err(beside(moved, pin));
-        }
-        if pin.is_ok() {
-            settled_behind(&held, stood, None)?;
-        }
-        return Err(beside(failed, pin));
+        let later = unmoved(&held, &current, stood).and_then(|()| match &pin {
+            Ok(()) => settled_behind(&held, stood, None),
+            Err(_) => Ok(()),
+        });
+        return Err(rolled(failed, pin, later));
     }
     // The open handle keeps the inode of the directory read at `corpus`
     // from reuse, so `found` names that directory alone through the
@@ -809,20 +844,14 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         unmoved(&held, &old, stood)?;
         held.exchanged(&current, &old).map_err(left)?;
         let pin = written(&held, restored);
-        if let Err(moved) = unmoved(&held, &current, stood) {
-            return Err(beside(moved, pin));
-        }
-        unmoved(&held, &old, found)?;
-        match held.moved(&old, &candidate) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
-            moved => {
-                moved?;
-                if pin.is_ok() {
-                    settled_behind(&held, stood, None)?;
-                }
-            }
-        }
-        return Err(beside(foreign("corpus"), pin));
+        let later = unmoved(&held, &current, stood)
+            .and_then(|()| unmoved(&held, &old, found))
+            .and_then(|()| match held.moved(&old, &candidate) {
+                Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => held.sync(),
+                Ok(()) if pin.is_ok() => settled_behind(&held, stood, None),
+                moved => moved,
+            });
+        return Err(rolled(foreign("corpus"), pin, later));
     }
     drop(installed);
     let kept = merged.identity().1;

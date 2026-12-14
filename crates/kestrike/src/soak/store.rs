@@ -693,6 +693,10 @@ pub(crate) fn gated_client(
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
+    let (store, log) = (
+        super::scripted::Scripted(store),
+        super::scripted::Scripted(log),
+    );
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
 }
