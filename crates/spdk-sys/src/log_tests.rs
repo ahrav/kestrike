@@ -357,6 +357,13 @@ fn dpdk_s_lines_wait_in_the_hold_and_reach_standard_error_whole_outside_it() {
 static NESTS: AtomicBool = AtomicBool::new(false);
 static RENDERS: AtomicUsize = AtomicUsize::new(0);
 
+static CROSSES: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+static ANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// `CROSS_WAIT` limits how long `rendered` polls for the DPDK writer's acknowledgment before logging its own line.
+const CROSS_WAIT: Duration = Duration::from_secs(2);
+
 unsafe extern "C" fn rendered(
     stream: *mut c_void,
     _: *const c_void,
@@ -365,6 +372,14 @@ unsafe extern "C" fn rendered(
     RENDERS.fetch_add(1, Ordering::Relaxed);
     if NESTS.load(Ordering::Relaxed) {
         said(ERROR, c"nested");
+    }
+    if CROSSES.load(Ordering::Relaxed) {
+        let turn = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+        let began = Instant::now();
+        while ANSWERED.load(Ordering::SeqCst) < turn && began.elapsed() < CROSS_WAIT {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        dpdk_said(FROM_FORMAT);
     }
     let text = c"rendered";
     unsafe { fputs(text.as_ptr(), stream) };
@@ -425,6 +440,111 @@ fn a_formatter_child_logs_from_inside_a_held_line_s_format() {
 #[test]
 fn a_format_that_logs_is_held_with_its_line_and_a_refused_line_is_not_formatted() {
     assert_eq!(child_stderr(FORMATTER_CHILD), "");
+}
+
+/// `LONG` is a body length whose line exceeds `LINE` bytes.
+const LONG: usize = 2000;
+const FROM_FORMAT: &str = "from the format\n";
+const FROM_WRITER: &str = "from the writer\n";
+
+fn said_long_rendered() {
+    let (file, func, format) = (c"case.c", c"said", c"%s%K\n");
+    let text = CString::new("x".repeat(LONG)).unwrap();
+    // SAFETY: each string is NUL-terminated and outlives the call, the format's `%s` reads `text`, and `%K` reads no argument.
+    unsafe {
+        spdk_log(
+            ERROR,
+            file.as_ptr(),
+            7,
+            func.as_ptr(),
+            format.as_ptr(),
+            text.as_ptr(),
+        );
+    }
+}
+
+/// Releasing the hold leaves the shim's callback installed for subsequent lines on standard error.
+fn printing_with_the_conversion() {
+    unsafe { spdk_sys_log_disable_syslog() };
+    let registered =
+        unsafe { register_printf_specifier(c_int::from(b'K'), rendered, no_arguments) };
+    assert_eq!(registered, 0);
+    hold();
+    release();
+}
+
+const ONCE_CHILD: &str = "log_tests::a_long_child_prints_a_line_above_the_limit_outside_a_hold";
+
+#[test]
+fn a_long_child_prints_a_line_above_the_limit_outside_a_hold() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    said_long_rendered();
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of a printed line's conversion"
+    );
+}
+
+#[test]
+fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
+    let stderr = child_stderr(ONCE_CHILD);
+    let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
+    assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
+}
+
+const CROSS_CHILD: &str =
+    "log_tests::a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer";
+
+#[test]
+fn a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut answered = 0;
+            while !stop.load(Ordering::SeqCst) {
+                if ASKED.load(Ordering::SeqCst) > answered {
+                    dpdk_said(FROM_WRITER);
+                    answered += 1;
+                    ANSWERED.store(answered, Ordering::SeqCst);
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        CROSSES.store(true, Ordering::Relaxed);
+        said_long_rendered();
+        CROSSES.store(false, Ordering::Relaxed);
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(
+        (
+            ASKED.load(Ordering::SeqCst),
+            ANSWERED.load(Ordering::SeqCst)
+        ),
+        (1, 1),
+        "the writer's lines beside the format's one run"
+    );
+}
+
+#[test]
+fn a_format_that_logs_through_dpdk_outside_a_hold_returns_beside_a_dpdk_writer() {
+    let stderr = child_stderr(CROSS_CHILD);
+    let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
+    let native = format!("{FROM_WRITER}{FROM_FORMAT}");
+    assert_eq!(stderr.get(..native.len()), Some(&*native), "{stderr:?}");
+    assert_eq!(
+        stderr.get(native.len() + STAMP..),
+        Some(&*whole),
+        "{stderr:?}"
+    );
 }
 
 const LIMIT_CHILD: &str = "log_tests::a_limit_child_offers_a_line_at_the_buffer_s_last_byte";
