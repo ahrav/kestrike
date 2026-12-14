@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -203,7 +203,20 @@
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
-  `resumed`, or `moved` when the record changed. The retry is a request of its own under another operation id,
+  `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick, and its
+  last check refuses the retry `inventory` while a fresh report of the owner host or of the target lists a volume
+  of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`
+  (`Gate::check`). The published `gate` pair is the zone's one answer for the tick and names no action: a latched
+  halt and a zone input read ahead of every retry, and of several resumed actions the pair reads the refusal of
+  the first in admission order (`Gate::advance`), so `Held` with `inventory` alone does not show that this
+  handoff's retry was refused. Read that in one of two ways before routing it. The gate's action list shows
+  whether step 2's action is the first resumed action in admission order, whose refusal the pair reads; its
+  readback reads `TBD - BLOCKS EXECUTION`. Or the reports the check reads show the cause: the fresh report of the
+  owner host, or of the target of step 2's `Admitted` action, holds such an entry, and while it does the gate
+  admits no retry of this handoff, whatever the pair reads. Only then: the action stays unreleased and the gate
+  checks its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the gate admits
+  the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for `inventory`. The
+  retry is a request of its own under another operation id,
   which the gate derives from step 2's id (`retry_identity` in `failover/rollout/gate.rs`); the readback of that
   id, the gate's action list, reads `TBD - BLOCKS EXECUTION`. Watch the retry from this step's start under its own
   id. Until the retry reaches the owner, the entry still reads the first operation's `resumed-<reason>`: that is

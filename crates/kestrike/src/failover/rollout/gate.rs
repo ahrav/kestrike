@@ -2583,9 +2583,8 @@ impl Gate {
             || !super::tests::replaces(super::tests::Plant::ListingUnread, listed) && listed();
         let omitted = reported || listed();
         #[cfg(test)]
-        if super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) {
-            return Ok(());
-        }
+        let omitted =
+            !super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) && omitted;
         if omitted {
             return Err(Reason::Inventory);
         }

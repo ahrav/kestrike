@@ -553,8 +553,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 warming: survey.status().holds.warm_up || unreported,
                 designating,
                 // The survey reads the records of the directory's shards alone, so the gate refuses each `HostMove`
-                // `Inventory`, and each restart or transfer whose host or target reports an attached volume of a
-                // shard outside them.
+                // with `Inventory`.
                 inventory: false,
             },
         }

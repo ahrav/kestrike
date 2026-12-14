@@ -1153,6 +1153,10 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Verifying), Some(Reason::Owns)),
         (Some(State::Halted), Some(Reason::Inventory)),
         (Some(State::Verifying), Some(Reason::Inventory)),
+        (Some(State::Admitting), Some(Reason::Inventory)),
+        (Some(State::Done), Some(Reason::Inventory)),
+        (Some(State::Idle), Some(Reason::Inventory)),
+        (None, Some(Reason::Inventory)),
     ];
     for (state, reason) in refused {
         assert_eq!(

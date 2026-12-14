@@ -1342,6 +1342,58 @@ fn an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resen
     }
 }
 
+/// The owner resumes the handoff in place and then reports an active volume of a shard the directory omits: the
+/// gate withholds the retry and records `State::Held` with `Reason::Inventory`. The status writer seals the tick's
+/// zone part, and the status reader reads back the same pair.
+#[test]
+fn a_retry_refused_on_an_omitted_shard_s_volume_holds_and_seals_held_with_inventory() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Resumed(Resume::Deadline);
+    zone.step();
+    let resumed = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (resumed.state, resumed.reason),
+        (State::Held, Some(Reason::Resumed))
+    );
+    let record = zone.record();
+    zone.sibling = Some(VolumeEntry {
+        volume_state: Some(VolumeState::Active),
+        ..entry(
+            volume(2).as_str(),
+            2,
+            record.generation.get(),
+            record.attempts,
+        )
+    });
+    for _ in 0..3 {
+        zone.step();
+    }
+    let held = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Inventory))
+    );
+    zone.publish();
+    let directory = Ok(zone.fixture.directory());
+    let tick = (zone.fixture.zone).tick(directory, &mut zone.fixture.world, zone.now_us);
+    let pair = (Some(State::Held), Some(Reason::Inventory));
+    assert_eq!((tick.part.gate_state, tick.part.gate_reason), pair);
+    let bytes = crate::failover::report::status::tests::sealed(std::slice::from_ref(&tick.part));
+    let accepted = crate::failover::report::status::StatusReader::default()
+        .accept(&bytes, crate::failover::report::status::tests::key_of)
+        .unwrap();
+    let zone_part = &accepted.zones[0];
+    assert_eq!((zone_part.gate_state, zone_part.gate_reason), pair);
+    assert_eq!(zone.requests().len(), 1);
+}
+
 #[test]
 fn a_resend_waits_one_report_period_and_one_tick_under_a_shorter_deadline() {
     let mut zone = Zone::new();
