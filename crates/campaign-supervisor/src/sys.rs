@@ -315,7 +315,9 @@ fn openat2(
     how.mode = u64::from(mode);
     how.resolve = resolve;
     let vacant = zero_closed()?;
-    // SAFETY: the kernel has read-only access to the NUL-terminated path
+    // SAFETY: `openat2` takes the first word, `dir`, by value as the
+    // directory of the lookup: a descriptor number or `AT_FDCWD`. The
+    // kernel has read-only access to the NUL-terminated path
     // `name` through the second word and to the `open_how` value `how`
     // through the third; the fourth word gives `how`'s size in bytes. Both
     // values outlive the call.
@@ -561,8 +563,11 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 
 /// Reads the next entries of the directory `dir` refers to into `buffer`
 /// as kernel `linux_dirent64` records, returning the bytes filled; 0 at
-/// the end. Successive calls on one descriptor continue the listing.
+/// the end. Successive calls on one descriptor continue the listing. If
+/// `buffer.len()` exceeds `c_int::MAX`, `entries` returns an error before
+/// it writes `buffer` or reads.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
+    let count = read_count(buffer.len())?;
     // A reply that names a count and writes nothing then fails the
     // framing check on zeroed bytes.
     buffer.fill(0);
@@ -576,7 +581,7 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             [
                 Word::from(dir.as_raw_fd()),
                 buffer.as_mut_ptr().expose_provenance() as Word,
-                Word::try_from(buffer.len()).map_err(io::Error::other)?,
+                count,
                 0,
                 0,
                 0,
@@ -600,6 +605,15 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
         ));
     }
     Ok(filled)
+}
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    libc::c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
 }
 
 fn framed(records: &[u8]) -> bool {
@@ -2155,6 +2169,42 @@ pub(crate) mod tests {
         );
     }
 
+    /// While the child runs, `reap` returns `Ok(None)`. When `reap` returns
+    /// `Ok(Some(status))`, it consumes the child's exit status, so
+    /// `child.try_wait()` then fails with `ECHILD`. The 5-second deadline
+    /// starts after `spawn` returns. Each poll checks the exit before the
+    /// deadline, and on expiry the case kills and reaps the child and fails.
+    #[test]
+    fn a_process_descriptor_reaps_the_child_it_names() {
+        let _processes = processes();
+        let mut child = quiet("/bin/true").spawn().unwrap();
+        let begun = Instant::now();
+        let ended = |child: &mut Child, found: &dyn std::fmt::Debug| -> ! {
+            let (killed, reaped) = (child.kill(), child.wait());
+            panic!("the descriptor answered {found:?}: kill {killed:?}, reap {reaped:?}");
+        };
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        let process = match super::Process::open(&proc, &child) {
+            Ok(process) => process,
+            Err(refused) => ended(&mut child, &refused),
+        };
+        let status = loop {
+            match process.reap() {
+                Ok(Some(status)) => break status,
+                Ok(None) if begun.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+                unended => ended(&mut child, &unended),
+            }
+        };
+        assert!(status.success(), "{status:?}");
+        let again = child.try_wait().map_err(|error| error.raw_os_error());
+        assert_eq!(
+            again,
+            Err(Some(libc::ECHILD)),
+            "the wait through the descriptor reaped the child"
+        );
+    }
+
     #[test]
     fn a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused() {
         const ID: &str =
@@ -2445,6 +2495,51 @@ pub(crate) mod tests {
         let refused = super::entries(&root, &mut buffer)
             .expect_err("a count past the buffer's length is returned");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_read_count_carries_lengths_through_the_largest_int_and_refuses_longer_ones() {
+        let largest = usize::try_from(libc::c_int::MAX).unwrap();
+        assert_eq!(super::read_count(4096).unwrap(), 4096);
+        assert_eq!(
+            super::read_count(largest).unwrap(),
+            libc::c_long::from(libc::c_int::MAX)
+        );
+        for length in [largest + 1, 1 << 32] {
+            assert!(super::read_count(length).is_err(), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_listing_passes_its_buffer_s_length_as_its_count_and_makes_no_call_for_a_longer_buffer() {
+        const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count_and_makes_no_call_for_a_longer_buffer";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let (given, taken) = std::sync::mpsc::channel();
+        answered(libc::SYS_getdents64, move |data| {
+            let _ = given.send(data.args[2]);
+            Some(0)
+        });
+        let mut buffer = [0; 4096];
+        let filled = super::entries(&root, &mut buffer).expect("the listener answers 0");
+        assert_eq!(
+            (filled, taken.try_recv()),
+            (0, Ok(4096)),
+            "the count word of a 4096-byte buffer"
+        );
+        let longer = usize::try_from(libc::c_int::MAX).unwrap() + 1;
+        let mut buffer = vec![0_u8; longer];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a buffer longer than `c_int::MAX` bytes is listed");
+        assert_eq!(refused.kind(), io::ErrorKind::Other, "{refused}");
+        assert_eq!(
+            taken.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "the refused listing made a `getdents64` call"
+        );
     }
 
     /// Sets this thread's `errno`, as an earlier failed call leaves it.

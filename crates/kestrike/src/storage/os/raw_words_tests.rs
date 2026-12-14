@@ -14,9 +14,7 @@
 
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
-use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,11 +22,11 @@ use super::{
     LinuxPlatform, MAX_NODES, MEMORY_NODES_PATH, NodeMask, OsCode, POSSIBLE_NODES_PATH, Platform,
     read_at, read_node_list,
 };
-use crate::bind::Word;
 use crate::bind::tool_tests::{
     MATCHED, UNMATCHED, answer_compared_words, answer_words, assert_unmatched, on_own_thread,
     thread_filters,
 };
+use crate::bind::{Word, raw};
 use crate::exact_child;
 
 /// Bounds the case's fresh process from its spawn.
@@ -50,6 +48,9 @@ const MAXNODE: Word = MAX_NODES as Word + 1;
 
 /// Truncating `OFFSET` to 32 bits makes `read_at` read from offset 3.
 const OFFSET: u64 = (1 << 32) + 3;
+
+/// `QUERIED` lies outside the set of assigned Linux error numbers.
+const QUERIED: libc::c_int = 3000;
 
 /// Returns the first missing node list in `topology`'s pre-query read
 /// order, or `None` if both paths exist.
@@ -99,8 +100,11 @@ fn each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_one
 }
 
 fn read_at_row() {
-    let file = memory_file();
-    let mut bytes = [0_u8; 4];
+    // A `pread64` whose handler runs on `/dev/zero` writes zeros over the
+    // buffer's nonzero bytes.
+    let file = File::open("/dev/zero").expect("premise: open /dev/zero");
+    let unwritten = [0xa5_u8; 4];
+    let mut bytes = unwritten;
     let words = [
         Word::from(std::os::fd::AsRawFd::as_raw_fd(&file)),
         bytes.as_mut_ptr().expose_provenance() as Word,
@@ -117,7 +121,20 @@ fn read_at_row() {
     );
     let error = std::io::Error::last_os_error();
     assert_eq!(error.raw_os_error(), Some(MATCHED), "{error}");
-    assert_eq!(bytes, [0; 4], "the filter answered ahead of the handler");
+    assert_eq!(bytes, unwritten, "the filter answered ahead of the handler");
+    // `read_at` preserves `errno` when it rejects an offset above
+    // `Word::MAX`.
+    assert_eq!(
+        read_at(&file, &mut bytes, u64::MAX),
+        None,
+        "read_at at an offset above a word"
+    );
+    let error = std::io::Error::last_os_error();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(MATCHED),
+        "an offset above a word leaves the last error as it was: {error}"
+    );
     let address = bytes.as_mut_ptr().expose_provenance() as Word;
     assert_eq!(address, words[1], "the buffer's address");
     // SAFETY: `words[0]` is the descriptor of `file`, open across the call,
@@ -127,35 +144,16 @@ fn read_at_row() {
     unsafe { assert_unmatched(libc::SYS_pread64, words) };
 }
 
-/// Returns an unnamed memory file holding `0123456789` at `OFFSET - 3`, so
-/// a `pread64` that reads four bytes at [`OFFSET`] writes `3456` into the
-/// buffer. The returned `File` owns the file's one descriptor.
-fn memory_file() -> File {
-    // SAFETY: the name is a NUL-terminated literal, and the call reads no
-    // other memory of this process.
-    let descriptor = unsafe { libc::memfd_create(c"os-raw-words".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(
-        descriptor >= 0,
-        "premise: create the row's file: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: `descriptor` is open, and nothing else owns it.
-    let file = File::from(unsafe { OwnedFd::from_raw_fd(descriptor) });
-    file.write_all_at(b"0123456789", OFFSET - 3)
-        .expect("premise: write the row's file");
-    file
-}
-
 fn mbind_row() {
     let page = LinuxPlatform.page_size().expect("premise: the page size");
-    // A length of 4 GiB and one page has a nonzero upper 32 bits. The
-    // inaccessible mapping reserves virtual address space.
+    let base = LinuxPlatform
+        .map_inaccessible(page)
+        .expect("premise: map the row's page");
+    // A length of 4 GiB and one page has a nonzero upper 32 bits. The row
+    // maps the first page of `base..base + len`.
     let len = (1_usize << 32)
         .checked_add(page)
         .expect("premise: the row's length fits a usize");
-    let base = LinuxPlatform
-        .map_inaccessible(len)
-        .expect("premise: map the row's range");
     let mask = NodeMask::from_nodes(&[0]).expect("node 0 fits a mask");
     let words = [
         base.as_ptr().expose_provenance() as Word,
@@ -166,13 +164,14 @@ fn mbind_row() {
         0,
     ];
     answer_words(libc::SYS_mbind, words, MATCHED);
-    // SAFETY: `base..base + len` is the row's live mapping, which it unmaps
-    // below.
+    // SAFETY: `bind` uses `base` and `len` solely as syscall words. The
+    // filter returns `MATCHED` before the `mbind` handler runs.
     let bound = unsafe { LinuxPlatform.bind(base, len, &mask) };
     assert_eq!(bound, Err(OsCode(MATCHED)), "bind under the filter");
     // The strict check's sixth word is `MPOL_MF_STRICT`, 1 in
     // `linux/mempolicy.h`, so its call is the row's control.
-    // SAFETY: `base..base + len` remains mapped through `check_bound`.
+    // SAFETY: `check_bound` uses `base` and `len` solely as syscall words.
+    // The filter returns `UNMATCHED` before the `mbind` handler runs.
     let checked = unsafe { LinuxPlatform.check_bound(base, len, &mask) };
     assert_eq!(
         checked,
@@ -185,7 +184,8 @@ fn mbind_row() {
     let mut strict = words;
     strict[5] = MPOL_MF_STRICT;
     answer_words(libc::SYS_mbind, strict, MATCHED);
-    // SAFETY: `base..base + len` remains mapped through `check_bound`.
+    // SAFETY: `check_bound` uses `base` and `len` solely as syscall words.
+    // The strict filter returns `MATCHED` before the `mbind` handler runs.
     let checked = unsafe { LinuxPlatform.check_bound(base, len, &mask) };
     assert_eq!(
         checked,
@@ -194,7 +194,7 @@ fn mbind_row() {
     );
     // SAFETY: the mapping is the row's, and nothing refers to it after this
     // call.
-    unsafe { LinuxPlatform.unmap(base, len) }.expect("premise: unmap the row's range");
+    unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");
 }
 
 fn topology_row() {
@@ -217,9 +217,9 @@ fn topology_row() {
         Some(MPOL_F_MEMS_ALLOWED),
         Some(0),
     ];
-    answer_compared_words(libc::SYS_get_mempolicy, words, MATCHED);
+    answer_compared_words(libc::SYS_get_mempolicy, words, QUERIED);
     let answer = LinuxPlatform.topology().map(drop);
-    assert_eq!(answer, Err(OsCode(MATCHED)), "topology under the filter");
+    assert_eq!(answer, Err(OsCode(QUERIED)), "topology under the filter");
     let mut mask = NodeMask::default();
     let mask_address = mask.words_mut().as_mut_ptr().expose_provenance() as Word;
     let control = words.map(|word| word.unwrap_or(mask_address));
@@ -227,6 +227,25 @@ fn topology_row() {
     // kernel writes `MAXNODE - 1` bits, rounded up to whole words, into
     // `mask`, whose `MAX_NODES` bits hold them.
     unsafe { assert_unmatched(libc::SYS_get_mempolicy, control) };
+    // SAFETY: with `MPOL_F_MEMS_ALLOWED` and a null mode, mask and address,
+    // the kernel returns only the syscall status.
+    unsafe { assert_null_unmatched(words) };
+}
+
+/// Calls `get_mempolicy` with 0 in each `None` slot of `words` and asserts
+/// that the thread's filter answers [`UNMATCHED`].
+///
+/// # Safety
+///
+/// `get_mempolicy` with those six words meets [`raw`]'s contract as if its
+/// handler ran.
+unsafe fn assert_null_unmatched(words: [Option<Word>; 6]) {
+    let words = words.map(|word| word.unwrap_or(0));
+    // SAFETY: the caller's contract covers the call with these words.
+    let answer = unsafe { raw(libc::SYS_get_mempolicy, words) };
+    let error = std::io::Error::last_os_error();
+    assert_eq!(answer, -1, "get_mempolicy with {words:?}");
+    assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
 fn page_node_row() {
@@ -257,6 +276,21 @@ fn page_node_row() {
     // with `MPOL_F_NODE | MPOL_F_ADDR` the kernel accepts a null mask and
     // writes only the page's node into `node`.
     unsafe { assert_unmatched(libc::SYS_get_mempolicy, control) };
+    // SAFETY: the fourth word is the start of the row's readable page, and
+    // with `MPOL_F_NODE | MPOL_F_ADDR`, a null node pointer and a null mask
+    // the kernel returns only the syscall status.
+    unsafe { assert_null_unmatched(words) };
+    // The newer filter answers the row's words with 0 ahead of the handler,
+    // so the call returns success and the callee's node integer keeps its
+    // initial -1, which `page_node` reports as `EIO`.
+    answer_compared_words(libc::SYS_get_mempolicy, words, 0);
+    // SAFETY: `base` starts the row's readable page.
+    let unwritten = unsafe { LinuxPlatform.page_node(base) };
+    assert_eq!(
+        unwritten,
+        Err(OsCode(libc::EIO)),
+        "page_node where the call succeeds and the node stays unwritten"
+    );
     // SAFETY: the mapping is the row's, and nothing refers to it after this
     // call.
     unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");

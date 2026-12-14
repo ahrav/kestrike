@@ -720,7 +720,8 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// returns at most once, to its caller on the calling thread. A handler,
 /// callback or later kernel action that the call registers must be safe at
 /// each time it runs. The call's effect must leave each descriptor, mapping
-/// and thread that Rust code owns as that code expects.
+/// and thread that Rust code owns as that code expects, and each resource
+/// that Rust code borrows as its owner and the borrow expect.
 pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument

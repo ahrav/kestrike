@@ -434,6 +434,21 @@ fn an_errno_action_carries_zero_to_4095_and_refuses_every_other_number() {
     }
 }
 
+#[test]
+fn a_match_answer_of_unmatched_is_refused_and_installs_no_filter() {
+    let (before, refused, after) = thread::spawn(|| {
+        let before = thread_filters();
+        let refused = std::panic::catch_unwind(|| {
+            answer_compared_words(libc::SYS_getppid, [None; 6], UNMATCHED);
+        });
+        (before, refused.is_err(), thread_filters())
+    })
+    .join()
+    .expect("the case's thread");
+    assert!(refused, "a match answer of UNMATCHED was accepted");
+    assert_eq!(after, before, "the refusal leaves the thread's filters");
+}
+
 /// Each production call meets an [`answer_words`] filter that tests the
 /// system call number and all six argument words for equality, and its
 /// match answer (errno [`MATCHED`], or 0 for `kcmp`) shows that every
@@ -447,6 +462,7 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
         || {
             let before = thread_filters();
             on_own_thread("six words", six_words_row);
+            on_own_thread("a nonzero word", nonzero_word_row);
             on_own_thread("pidfd_open", pidfd_open_row);
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
             on_own_thread("getdents64", getdents64_row);
@@ -473,7 +489,7 @@ pub(crate) fn thread_filters() -> u64 {
 pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
 /// The [`answer_compared_words`] filter reports this errno for a call of its
-/// number when a `Some` word differs.
+/// number when a `Some` word differs or a `None` slot holds 0.
 pub(crate) const UNMATCHED: libc::c_int = libc::ERANGE;
 
 /// `answer_words` applies [`answer_compared_words`]'s matching and return
@@ -488,10 +504,10 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
 
 /// `answer_compared_words` installs on this thread a filter that answers
 /// each later invocation of `call` ahead of its handler. On an exact match
-/// of both 32-bit halves of each `Some` argument word of `words`, the
-/// filter reports errno `matched`, where 0 makes the call return 0; a
-/// `None` slot matches any word. On any other words it reports errno
-/// [`UNMATCHED`]. The filter returns `SECCOMP_RET_ALLOW` for other system
+/// of both 32-bit halves of each `Some` argument word of `words`, with a
+/// word other than 0 in each `None` slot, the filter reports errno
+/// `matched`, where 0 makes the call return 0. On any other words it
+/// reports errno [`UNMATCHED`]. The filter returns `SECCOMP_RET_ALLOW` for other system
 /// call numbers. The count check requires this thread's filter count to
 /// rise by exactly one. The second read of `/proc/thread-self/status` runs
 /// under the new filter. If that read invokes `call` (for example, `openat`
@@ -520,37 +536,46 @@ pub(crate) fn answer_compared_words(
         k,
     };
     let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    let jump = |distance: usize| u8::try_from(distance).expect("a jump fits 8 bits");
+    let equal = |k: u32| statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k);
     let unless = |k: u32, jf: usize| libc::sock_filter {
-        jf: u8::try_from(jf).expect("a jump fits 8 bits"),
-        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+        jf: jump(jf),
+        ..equal(k)
     };
     let answers = [errno_action(matched), errno_action(UNMATCHED)]
         .map(|action| statement(libc::BPF_RET, action));
-    // The arguments are the six 64-bit fields of `seccomp_data` from byte
-    // 16, and a BPF load reads the 32 bits at its offset in native order.
-    let halves: Vec<(u32, u32)> = (16_u32..)
-        .step_by(8)
-        .zip(words)
-        .filter_map(|(offset, word)| word.map(|word| (offset, word)))
-        .flat_map(|(offset, word)| {
-            let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
-            [
-                (offset, u32::from_ne_bytes([a, b, c, d])),
-                (offset + 4, u32::from_ne_bytes([e, f, g, h])),
-            ]
-        })
-        .collect();
-    // Statements 0 and 1 load and compare the number, each compared half
-    // takes a load and a compare, and the three returns follow: match,
+    // Statements 0 and 1 load and compare the number, each word takes two
+    // loads and two compares, and the three returns follow: match,
     // mismatch, allow.
-    let unmatched_at = 2 + 2 * halves.len() + 1;
+    let unmatched_at = 2 + 4 * words.len() + 1;
     let allowed_at = unmatched_at + 1;
     let number = u32::try_from(call).expect("a system call number");
     let mut statements = vec![load(0), unless(number, allowed_at - 2)];
-    for (offset, half) in halves {
-        statements.push(load(offset));
-        let at = statements.len();
-        statements.push(unless(half, unmatched_at - at - 1));
+    // The arguments are the six 64-bit fields of `seccomp_data` from byte
+    // 16, and a BPF load reads the 32 bits at its offset in native order.
+    for (offset, word) in (16_u32..).step_by(8).zip(words) {
+        let Some(word) = word else {
+            // A nonzero first half skips the second-half test. A zero first
+            // half falls through to the second half, where zero jumps to
+            // the mismatch return.
+            statements.extend([load(offset), unless(0, 2), load(offset + 4)]);
+            let at = statements.len();
+            statements.push(libc::sock_filter {
+                jt: jump(unmatched_at - at - 1),
+                ..equal(0)
+            });
+            continue;
+        };
+        let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
+        let halves = [
+            (offset, u32::from_ne_bytes([a, b, c, d])),
+            (offset + 4, u32::from_ne_bytes([e, f, g, h])),
+        ];
+        for (offset, half) in halves {
+            statements.push(load(offset));
+            let at = statements.len();
+            statements.push(unless(half, unmatched_at - at - 1));
+        }
     }
     statements.extend(answers);
     statements.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
@@ -571,6 +596,9 @@ pub(crate) fn answer_compared_words(
 /// where the thread's filter for `call` compares the sixth word against a
 /// value other than 1, its match answer differs from [`UNMATCHED`], and
 /// every other compared word of `words` equals the filter's.
+/// When several filters on the calling thread return `SECCOMP_RET_ERRNO`
+/// for `call`, the kernel returns the errno from the newest of those
+/// filters.
 ///
 /// # Safety
 ///
@@ -638,6 +666,52 @@ fn six_words_row() {
                 "word {slot} with bit {bit} changed"
             );
         }
+    }
+}
+
+/// A `None` slot of an [`answer_compared_words`] filter matches a word with
+/// either half nonzero and returns [`UNMATCHED`] for 0, in the first slot
+/// and in the last. A changed `Some` word behind a matching `None` slot
+/// returns [`UNMATCHED`].
+fn nonzero_word_row() {
+    let fixed: [tool::Word; 4] = [
+        0x0101_0101_0202_0202,
+        0x0303_0303_0404_0404,
+        0x0505_0505_0606_0606,
+        0x0707_0707_0808_0808,
+    ];
+    let [second, third, fourth, fifth] = fixed.map(Some);
+    answer_compared_words(
+        libc::SYS_getppid,
+        [None, second, third, fourth, fifth, None],
+        MATCHED,
+    );
+    let answered = |first: tool::Word, second: tool::Word, sixth: tool::Word| {
+        let words = [first, second, fixed[1], fixed[2], fixed[3], sixth];
+        // SAFETY: `getppid` takes no argument, accesses no user memory and
+        // changes no state for any six words.
+        let answer = unsafe { tool::raw(libc::SYS_getppid, words) };
+        (answer, std::io::Error::last_os_error().raw_os_error())
+    };
+    let (low, high): (tool::Word, tool::Word) = (1, 1 << 32);
+    for (first, sixth) in [(low, high), (high, low)] {
+        assert_eq!(
+            answered(first, fixed[0], sixth),
+            (-1, Some(MATCHED)),
+            "first word {first:#x}, sixth word {sixth:#x}"
+        );
+        assert_eq!(
+            answered(first, fixed[0] ^ 1, sixth),
+            (-1, Some(UNMATCHED)),
+            "first word {first:#x} with the second word changed"
+        );
+    }
+    for (first, sixth) in [(0, low), (0, high), (low, 0), (high, 0)] {
+        assert_eq!(
+            answered(first, fixed[0], sixth),
+            (-1, Some(UNMATCHED)),
+            "first word {first:#x}, sixth word {sixth:#x}"
+        );
     }
 }
 
