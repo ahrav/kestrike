@@ -770,7 +770,7 @@ impl Launch {
             )));
         }
         let mut errno = [0_u8; size_of::<libc::c_int>()];
-        match filled(&mut report, &mut errno, until) {
+        match filled(&mut report, &mut errno, until, false) {
             Ok(Filled::Read(0)) => Ok(launched),
             Ok(Filled::Read(count)) if count == errno.len() => {
                 launched.ended_by(until);
@@ -825,6 +825,7 @@ impl Launched {
             // process has exited.
             match polled(self.descriptor.as_raw_fd(), left) {
                 Ok(ready) => reported = ready,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return self.kept(),
             }
         }
@@ -870,7 +871,7 @@ impl Launched {
                 Err(_) => return false,
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || !paused(left.min(PACE)) {
+            if left.is_zero() || !paused(left.min(PACE)) || Instant::now() >= until {
                 return false;
             }
         }
@@ -1031,46 +1032,59 @@ enum Filled {
 
 /// `filled` reads `report` into `words` until `words` is full or the
 /// report ends, and returns the count of bytes read as [`Filled::Read`].
-/// `filled` calls `polled` even when `left` is zero. A ready result
-/// triggers a read. Where a poll gives no readiness, a read succeeds or a
-/// signal interrupts a read, and `filled` observes `now >= until`, it
-/// returns [`Filled::Late`] with the count.
+/// With `queued` set, `filled` calls `polled` even when `left` is zero, and
+/// a ready result triggers one read attempt at the deadline. Where a poll
+/// gives no readiness or a read succeeds, and `filled` observes
+/// `now >= until`, it returns [`Filled::Late`] with the count. With
+/// `queued` clear, `filled` returns [`Filled::Late`] with the count before
+/// a poll when `left` is zero, and before a read when the ready poll
+/// returns and `filled` then observes `now >= until`.
 ///
 /// # Errors
 ///
 /// Before `until`, `filled` propagates poll errors and read errors other
-/// than `Interrupted`, and polls again after an interrupted read. If
-/// `filled` observes `now >= until` after a poll error or a read error
-/// other than `Interrupted`, it returns a `TimedOut` error. The `TimedOut`
-/// message names the failed call and includes the original error message.
-fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Filled> {
+/// than `Interrupted`, and restarts the loop after an interrupted poll or
+/// read. A read that returns more bytes than `filled` offered it fails
+/// with `InvalidData`. If `filled` observes `now >= until` after a poll
+/// error or a read error, `Interrupted` and `InvalidData` included, it
+/// returns `failed_past("poll", &error)` for a poll error or
+/// `failed_past("read", &error)` for a read error.
+fn filled(report: &mut File, words: &mut [u8], until: Instant, queued: bool) -> io::Result<Filled> {
     let mut count = 0;
     while count < words.len() {
         let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() && !queued {
+            return Ok(Filled::Late(count));
+        }
         let ready = match polled(report.as_raw_fd(), left) {
             Ok(ready) => ready,
             Err(error) if left.is_zero() || Instant::now() >= until => {
                 return Err(failed_past("poll", &error));
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
         let late = left.is_zero() || Instant::now() >= until;
-        if !ready {
+        if !ready || (late && !queued) {
             if late {
                 return Ok(Filled::Late(count));
             }
             continue;
         }
         let room = words.get_mut(count..).unwrap_or_default();
-        let read = report.read(room);
+        let offered = room.len();
+        let read = report.read(room).and_then(|read| match read <= offered {
+            true => Ok(read),
+            false => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a read of the report returned {read} bytes for a room of {offered}"),
+            )),
+        });
         let late = late || Instant::now() >= until;
         match read {
             Ok(read) if late => return Ok(Filled::Late(count.saturating_add(read))),
             Ok(0) => break,
             Ok(read) => count = count.saturating_add(read),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted && late => {
-                return Ok(Filled::Late(count));
-            }
             Err(error) if late => return Err(failed_past("read", &error)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -1119,10 +1133,8 @@ pub(super) fn paused(time: Duration) -> bool {
 ///
 /// # Errors
 ///
-/// `polled` maps `EINTR` to `Ok(false)` and returns [`call_error`] for
-/// any other error number of [`called`]. It returns `InvalidData` for a
-/// count above 1, for `POLLERR` or `POLLNVAL`, and for a count of 1
-/// beside an event word that holds neither `POLLIN` nor `POLLHUP`.
+/// `polled` passes every error number from [`called`], `EINTR` included,
+/// to [`call_error`].
 fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
     let mut readable = libc::pollfd {
         fd: descriptor,
@@ -1152,7 +1164,6 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
     };
     let count = match polled {
         Ok(count) => count,
-        Err(libc::EINTR) => return Ok(false),
         Err(errno) => return Err(call_error(errno)),
     };
     // SAFETY: `readable` is a live, initialized record of this frame. The
@@ -1201,7 +1212,7 @@ fn confirmed(
     bound: Duration,
 ) -> io::Result<OwnedFd> {
     let mut thread = [0_u8; size_of::<libc::pid_t>()];
-    let read = filled(report, &mut thread, until);
+    let read = filled(report, &mut thread, until, true);
     let refused = |kind: io::ErrorKind, told: String| {
         io::Error::new(
             kind,

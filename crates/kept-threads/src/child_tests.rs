@@ -4996,7 +4996,7 @@ fn a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_
 /// whose writer the test holds open so `cat` waits for input until the
 /// launch sends `SIGKILL`.
 fn read_past_the_bound(id: &'static str, frame: usize, late: fn(Duration) -> String) {
-    held_past_the_bound(id, libc::SYS_read, frame, continued, late);
+    held_past_the_bound(id, libc::SYS_read, frame, continued(), late);
 }
 
 /// `held_past_the_bound` delays the launching thread's `frame`-th `call`
@@ -5007,8 +5007,8 @@ fn held_past_the_bound(
     id: &'static str,
     call: libc::c_long,
     frame: usize,
-    answer: fn() -> libc::seccomp_notif_resp,
-    late: fn(Duration) -> String,
+    answer: libc::seccomp_notif_resp,
+    late: impl Fn(Duration) -> String,
 ) {
     run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent());
@@ -5032,7 +5032,7 @@ fn held_past_the_bound(
                 reads += 1;
                 if reads == frame {
                     std::thread::sleep(hold);
-                    return Ok(answer());
+                    return Ok(answer);
                 }
             }
             Ok(continued())
@@ -5089,35 +5089,26 @@ fn a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_
         "child::tests::a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_with_its_child_killed",
         libc::SYS_ppoll,
         1,
-        continued,
+        continued(),
         |bound| format!("and its child reported its thread ID past {bound:?}"),
     );
 }
 
 /// `failed_past_the_bound` holds one call of the launching thread past the
-/// launch's bound and then fails it. `frame` counts the launching thread's
-/// polls or its reads of `size_of::<libc::c_int>()` bytes; frame 1 is the
-/// thread ID's and frame 2 the setup report's.
-fn failed_past_the_bound(id: &'static str, call: libc::c_long, frame: usize) {
-    type Failed = (fn() -> libc::seccomp_notif_resp, fn(Duration) -> String);
-    let (answer, late): Failed = if call == libc::SYS_ppoll {
-        (
-            || failure(libc::ENOMEM),
-            |_| {
-                let error = io::Error::from_raw_os_error(libc::ENOMEM);
-                format!("the report's poll failed past the deadline: {error}")
-            },
-        )
+/// launch's bound and then fails it with `errno`. `frame` counts the
+/// launching thread's polls or its reads of `size_of::<libc::c_int>()`
+/// bytes; frame 1 is the thread ID's and frame 2 the setup report's.
+fn failed_past_the_bound(id: &'static str, call: libc::c_long, frame: usize, errno: libc::c_int) {
+    let name = if call == libc::SYS_ppoll {
+        "poll"
     } else {
-        (
-            || failure(libc::EIO),
-            |_| {
-                let error = io::Error::from_raw_os_error(libc::EIO);
-                format!("the report's read failed past the deadline: {error}")
-            },
-        )
+        "read"
     };
-    held_past_the_bound(id, call, frame, answer, late);
+    let late = move |_| {
+        let error = io::Error::from_raw_os_error(errno);
+        format!("the report's {name} failed past the deadline: {error}")
+    };
+    held_past_the_bound(id, call, frame, failure(errno), late);
 }
 
 #[test]
@@ -5126,6 +5117,7 @@ fn a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_it
         "child::tests::a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_ppoll,
         1,
+        libc::ENOMEM,
     );
 }
 
@@ -5135,6 +5127,7 @@ fn a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_it
         "child::tests::a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_read,
         1,
+        libc::EIO,
     );
 }
 
@@ -5145,6 +5138,7 @@ fn a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with
         "child::tests::a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_ppoll,
         2,
+        libc::ENOMEM,
     );
 }
 
@@ -5154,6 +5148,177 @@ fn a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with
     failed_past_the_bound(
         "child::tests::a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_read,
+        2,
+        libc::EIO,
+    );
+}
+
+#[test]
+fn a_thread_ids_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_setup_reports_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        2,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_setup_reports_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        2,
+        libc::EINTR,
+    );
+}
+
+/// A listener holds the launching thread's poll of the setup report past
+/// the launch's bound before continuing the poll. The launch times out,
+/// kills its child and makes one read of `size_of::<libc::c_int>()`
+/// bytes.
+#[test]
+fn a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further() {
+    let id = "child::tests::a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_ppoll, &[]), (libc::SYS_read, &counted)]);
+        let bound = Duration::from_millis(500);
+        let hold = bound + Duration::from_millis(500);
+        let (polls, reads) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (polled, read) = (Arc::clone(&polls), Arc::clone(&reads));
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_read {
+                    read.fetch_add(1, Ordering::SeqCst);
+                } else if polled.fetch_add(1, Ordering::SeqCst) == 1 {
+                    std::thread::sleep(hold);
+                }
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let began = Instant::now();
+        let launched = launch.spawn_within(bound);
+        let took = began.elapsed();
+        drop(writer);
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose setup report it polled past its bound");
+        };
+        let told = error.to_string();
+        let late = format!("the child executed no program inside {bound:?}");
+        assert!(
+            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late),
+            "{told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (polls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+            (2, 1),
+            "the launch read its setup report behind a poll that returned past its bound"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+    });
+}
+
+/// `overcounted` answers the launching thread's `frame`-th read of
+/// `size_of::<libc::c_int>()` bytes with 5, a return value larger than the
+/// requested buffer length.
+fn overcounted(id: &'static str, frame: usize) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_read, &counted)]);
+        let mut reads = 0;
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                reads += 1;
+                if reads == frame {
+                    return Ok(value(5));
+                }
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let launched = launch.spawn_within(Duration::from_secs(5));
+        drop(writer);
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose report read returned 5 bytes for 4");
+        };
+        let told = error.to_string();
+        assert!(
+            error.kind() == io::ErrorKind::InvalidData
+                && told.ends_with("a read of the report returned 5 bytes for a room of 4"),
+            "{told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+    });
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
+        1,
+    );
+}
+
+#[test]
+fn a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
         2,
     );
 }
