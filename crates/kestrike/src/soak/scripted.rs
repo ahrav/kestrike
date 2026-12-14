@@ -11,11 +11,11 @@ use crate::storage::store::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
-    /// The store answers the write as not committed, with its condition failed, and commits nothing.
+    /// The store leaves the record unchanged and returns `NotCommitted(Refusal::Condition)`.
     WriteRefused,
-    /// The store commits the write and answers that its outcome is unknown.
+    /// The store commits the write and returns `Outcome::Unknown`.
     WriteUnanswered,
-    /// The store commits the write and answers with the first version, which the client's watermark is past.
+    /// The store commits the write and returns `Committed(Version::FIRST)`.
     WriteRegresses,
     WriteUnwinds,
     RaiseUnwinds,

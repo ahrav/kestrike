@@ -114,8 +114,8 @@ thread_local! {
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// The final status this thread's last completed hand-over left in its link's cell, as the gated owner took it
-    /// from that cell.
+    /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
+    /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
 }
 
@@ -1221,8 +1221,8 @@ where
             } = *unbrought;
             let last = unpublished.map(|last| *last);
             let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
-            // The gated owner takes the link's cell as the agent's caller does, so the hand-over is held to the
-            // status the cell then gives; a final status the take does not return reads as unpublished.
+            // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
+            // returns the handed status counts as published.
             let taken = handed.and_then(|_| link.status.take());
             if taken.is_some() {
                 HANDED.set(taken);
