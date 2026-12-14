@@ -303,18 +303,28 @@ pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
 
 /// `sha256_at` hashes the first `length` bytes of `file` at explicit offsets starting at 0 and keeps the file offset that its handles share. A premature end of the file returns `UnexpectedEof`. When `length` is 0, `sha256_at` probes a read at offset 0: a read error propagates, and a successful probe yields the empty input's digest.
 fn sha256_at(file: &File, length: u64) -> io::Result<String> {
+    sha256_read_at(|block, at| file.read_at(block, at), length)
+}
+
+/// `sha256_read_at` implements [`sha256_at`] using `read` as a positional reader. It retries `Interrupted` even when `length` is 0. Before `length`, a zero-byte read yields `UnexpectedEof`; after a positive short read, hashing resumes at the next unread byte.
+pub(crate) fn sha256_read_at(
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+    length: u64,
+) -> io::Result<String> {
     let (mut hasher, mut block, mut at) = (Sha256::new(), vec![0; BLOCK], 0);
-    if length == 0 {
-        file.read_at(&mut block[..1], 0)?;
-    }
-    while at < length {
+    loop {
         let most = usize::try_from(length - at).map_or(BLOCK, |left| left.min(BLOCK));
-        let read = &mut block[..most];
-        file.read_exact_at(read, at)?;
-        hasher.update(&*read);
-        at += most as u64;
+        let taken = match read(&mut block[..most.max(1)], at) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(0) if at < length => return Err(io::ErrorKind::UnexpectedEof.into()),
+            taken => taken?.min(most),
+        };
+        hasher.update(&block[..taken]);
+        at += taken as u64;
+        if at >= length {
+            return Ok(hex(&hasher.finalize()));
+        }
     }
-    Ok(hex(&hasher.finalize()))
 }
 
 pub(crate) fn built() -> io::Result<String> {

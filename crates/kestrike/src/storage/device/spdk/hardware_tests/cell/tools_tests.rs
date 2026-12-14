@@ -23,8 +23,8 @@ use super::tape::Tape;
 use super::tools::{
     Clock, Hashed, IMAGE_BYTES, Output, POLL, Pinned, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
-    read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
-    turn, until, watched,
+    read_apart, readable, relayed, sha256_of, sha256_read_at, sha256_through, sha256_within, taped,
+    threaded, tool, turn, until, watched,
 };
 use super::units::Ran;
 
@@ -2850,4 +2850,31 @@ fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let digest = Pinned::sealed_as(whole, bytes).map(|pinned| pinned.sha256().to_owned());
     let left = moved.stream_position().unwrap();
     assert_eq!((digest.ok(), left), (Some(sha256_of(bytes)), 3));
+}
+
+/// `sha256_read_at` retries `Interrupted` even when `length` is zero. Before `length`, it continues hashing after a positive short read and returns `UnexpectedEof` on a zero-byte read.
+#[test]
+fn an_interrupted_or_short_positional_read_leaves_the_digest_of_the_whole_input() {
+    let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
+    for given in [&[][..], bytes] {
+        let (mut calls, mut interrupted) = (0, false);
+        let read = |block: &mut [u8], at: u64| {
+            calls += 1;
+            if !interrupted {
+                interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let left = given
+                .get(usize::try_from(at).unwrap()..)
+                .unwrap_or_default();
+            let taken = left.len().min(block.len()).min(4);
+            block[..taken].copy_from_slice(&left[..taken]);
+            Ok(taken)
+        };
+        let digest = sha256_read_at(read, given.len() as u64);
+        assert_eq!(digest.ok(), Some(sha256_of(given)), "{} bytes", given.len());
+        assert_eq!(calls, 2 + given.len().div_ceil(4).saturating_sub(1));
+    }
+    let ended = sha256_read_at(|_, _| Ok(0), 1).map_err(|error| error.kind());
+    assert_eq!(ended, Err(io::ErrorKind::UnexpectedEof));
 }
