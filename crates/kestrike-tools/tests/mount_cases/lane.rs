@@ -596,6 +596,8 @@ fn failing_digest(scratch: &Path) {
     );
 }
 
+type Setup = fn(&Path);
+
 fn empty_digest(scratch: &Path) {
     stand_in(
         scratch,
@@ -608,15 +610,15 @@ fn empty_digest(scratch: &Path) {
 fn a_digest_read_that_fails_on_the_opened_log_ends_the_lane_with_the_run_s_exit() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let rows: [(i32, &dyn Fn(&Path)); 3] = [
-        (0, &failing_digest),
-        (101, &failing_digest),
-        (0, &empty_digest),
+    let rows: [(i32, Setup); 3] = [
+        (0, failing_digest),
+        (101, failing_digest),
+        (0, empty_digest),
     ];
     for (exit, digest) in rows {
         let plan = Plan {
             exit,
-            before: Some(digest),
+            before: Some(&digest),
             ..Plan::printing(green.clone())
         };
         let mut lane = lane(&plan);
