@@ -255,12 +255,17 @@ deadline() {
 }
 
 fail() {
+  local unwritten
   echo "::error::$1"
-  # `fail` unlinks `$EVIDENCE/failure.txt` so the redirect can create a fresh file under `noclobber`. `command -p`
-  # finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
-  command -p rm -f -- "$EVIDENCE/failure.txt" || true
-  set -o noclobber
-  printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
+  # Under `noclobber`, Bash can still open an existing FIFO for writing, and that open waits for a reader.
+  # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
+  # The command substitution's subshell scopes `noclobber` to the write.
+  if unwritten=$(command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1); then
+    unwritten=$({ set -o noclobber; printf '%s\n' "$1" > "$EVIDENCE/failure.txt"; } 2>&1) \
+      || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+  else
+    echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
+  fi
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1
 }

@@ -2,10 +2,12 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::python::hexdigest;
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
+use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, ran_within, top};
 use crate::pre_push_checks::push::BINARY;
 use crate::rust_lane::tool::supervising;
 
@@ -1036,6 +1038,79 @@ fn a_link_at_failure_txt_ahead_of_a_refusal_behind_the_run_is_replaced_and_its_t
         ));
     }
     assert_eq!(ended, expected);
+}
+
+/// `refusing` starts the lane script's `fail` alone, with `evidence` as `EVIDENCE`, under a limit
+/// of 20 seconds, and returns `None` for a `fail` that still ran at the limit.
+fn refusing(scratch: &Path, evidence: &Path, reason: &str) -> Option<Ran> {
+    let program = format!(
+        "set -Eeuo pipefail\n{}fail \"$1\"\n",
+        function(&lane_script(), "fail")
+    );
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", &program, "bash", reason])
+        .current_dir(scratch)
+        .env("EVIDENCE", evidence)
+        .env("GITHUB_STEP_SUMMARY", scratch.join("summary.md"));
+    ran_within(&mut command, scratch, Duration::from_secs(20))
+}
+
+/// Under `noclobber` Bash opens a FIFO for writing, and the open of a FIFO that no reader holds
+/// waits. The evidence directory's mode refuses the unlink, so the FIFO stands at the write.
+/// Root unlinks in a directory of mode 0500, so the case does not apply to uid 0 and says so.
+#[test]
+fn a_fifo_at_failure_txt_that_the_unlink_leaves_ends_fail_with_its_line_and_no_write() {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+        return;
+    }
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let fifo = evidence.join("failure.txt");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o500))
+        .expect("the evidence directory loses its write bit");
+    let reason = "a refusal of the lane";
+    let ended = refusing(&scratch.0, &evidence, reason);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory takes its write bit back");
+    let Ran { code, out, err } = ended.expect("fail ended within 20 seconds");
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    let lead = "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no \
+                line there: ";
+    let named = fifo.display().to_string();
+    assert!(err.starts_with(lead) && err.contains(&named), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    let status = fs::symlink_metadata(&fifo).expect("the FIFO stands");
+    assert!(status.file_type().is_fifo(), "{:?}", status.file_type());
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("summary.md")).ok(),
+        Some(format!("- red: {reason}\n"))
+    );
+}
+
+/// `rm -f` exits 0 for a name under an absent directory, so the create is the step that fails.
+#[test]
+fn a_failure_txt_that_fail_cannot_create_ends_fail_with_its_line_and_the_summary_s() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("absent");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } =
+        refusing(&scratch.0, &evidence, reason).expect("fail ended within 20 seconds");
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    let lead = "rust-lane.sh: the lane could not create failure.txt in the evidence for its \
+                refusal: ";
+    let named = evidence.join("failure.txt").display().to_string();
+    assert!(err.starts_with(lead) && err.contains(&named), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(!evidence.exists(), "the evidence directory was made");
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("summary.md")).ok(),
+        Some(format!("- red: {reason}\n"))
+    );
 }
 
 /// The stand-in tool replaces the log's name and then reads the opened log with the real tool.
