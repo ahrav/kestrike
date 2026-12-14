@@ -436,6 +436,107 @@ unsafe fn stderr() -> *mut libc::FILE {
     unsafe { stderr }
 }
 
+fn dpdk_stream() -> *mut libc::FILE {
+    // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
+    unsafe { spdk_sys::rte_log_get_stream().cast() }
+}
+
+const BESIDE: &str =
+    "native::env_tests::a_capture_beside_an_ahead_that_installs_nothing_restores_standard_error";
+
+/// The capture starts on another thread during the `Environment::ahead` callback and restores standard error after `Environment::ahead` returns.
+#[test]
+fn a_capture_beside_an_ahead_that_installs_nothing_restores_standard_error() {
+    crate::exact_child::run(BESIDE, Duration::from_secs(120), || {
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let (inside, entered) = std::sync::mpsc::channel::<()>();
+        let (leave, left) = std::sync::mpsc::channel::<()>();
+        let capture = std::thread::spawn(move || {
+            started.recv().unwrap();
+            super::env::capture(|| {
+                inside.send(()).unwrap();
+                left.recv().unwrap();
+            })
+            .1
+        });
+        let admitted = Environment::ahead(|| {
+            start.send(()).unwrap();
+            entered.recv().unwrap();
+        });
+        assert!(admitted, "premise: the child's latch is clear");
+        leave.send(()).unwrap();
+        capture.join().unwrap();
+        // SAFETY: the C library initialized its standard error before the child's main.
+        let error = unsafe { stderr() };
+        assert_eq!(dpdk_stream(), error, "the capture's restore");
+    });
+}
+
+const PASSING: &str =
+    "native::env_tests::a_stream_a_callback_of_ahead_made_dpdk_s_is_neither_restored_nor_echoed_to";
+
+#[test]
+fn a_stream_a_callback_of_ahead_made_dpdk_s_is_neither_restored_nor_echoed_to() {
+    crate::exact_child::run(PASSING, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        type Cell = (*mut libc::c_char, usize);
+        let cell: *mut Cell = Box::leak(Box::new((std::ptr::null_mut(), 0)));
+        // SAFETY: the leaked cell outlives the stream, which the child leaves open.
+        let passing = unsafe { libc::open_memstream(&raw mut (*cell).0, &raw mut (*cell).1) };
+        assert!(!passing.is_null(), "premise: the child's stream opened");
+        let admitted = Environment::ahead(|| {
+            // SAFETY: `passing` is open, and the child has one thread.
+            let _ = unsafe { sys::rte_openlog_stream(passing.cast()) };
+        });
+        assert!(admitted, "premise: the child's latch is clear");
+        // SAFETY: a null stream selects standard error, and the child has one thread.
+        let _ = unsafe { sys::rte_openlog_stream(std::ptr::null_mut()) };
+        // SAFETY: the C library initialized its standard error before the child's main.
+        let error = unsafe { stderr() };
+        assert_eq!(dpdk_stream(), error, "premise: DPDK left the stream");
+        let ((), _) = super::env::capture(|| ());
+        let restored = dpdk_stream();
+        super::env::echo("late\n");
+        // SAFETY: `passing` is open, and its flush stores the stream's length in the leaked cell.
+        let echoed = unsafe {
+            libc::fflush(passing);
+            (*cell).1
+        };
+        assert_eq!(
+            (restored == passing, echoed),
+            (false, 0),
+            "the capture's restore and the echo's bytes in a stream DPDK left"
+        );
+    });
+}
+
+const OUTSIDE: &str =
+    "native::env_tests::a_capture_under_a_hold_restores_the_shim_s_stream_installed_outside_ahead";
+
+#[test]
+fn a_capture_under_a_hold_restores_the_shim_s_stream_installed_outside_ahead() {
+    crate::exact_child::run(OUTSIDE, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        unsafe {
+            sys::spdk_sys_log_hold();
+            sys::spdk_sys_log_release();
+        }
+        let shim = dpdk_stream();
+        // SAFETY: the C library initialized its standard error before the child's main.
+        let error = unsafe { stderr() };
+        assert_ne!(shim, error, "premise: the shim's stream is DPDK's");
+        // SAFETY: The child starts the hold after installing the shim's callback and stream.
+        let admitted = Environment::ahead(|| unsafe { sys::spdk_sys_log_hold() });
+        assert!(admitted, "premise: the child's latch is clear");
+        let ((), _) = super::env::capture(|| ());
+        let restored = dpdk_stream();
+        // SAFETY: the call touches the shim's own state alone.
+        unsafe { sys::spdk_sys_log_release() };
+        assert_eq!(restored, shim, "the capture's restore under the hold");
+    });
+}
+
 /// The capture lifetime test's ID, which it runs in a fresh child so its
 /// late writer reaches no other test's capture.
 const SPANS: &str = "native::env_tests::a_saved_capture_stream_outlives_restore_and_later_captures";
