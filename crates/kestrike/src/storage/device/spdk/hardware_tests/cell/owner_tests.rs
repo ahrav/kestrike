@@ -6102,6 +6102,156 @@ fn a_recovery_cut_at_the_sync_behind_the_install_leaves_the_replaced_records_at_
     assert_eq!(stores(dir), replaced);
 }
 
+fn held_at(dir: &std::path::Path, name: &str) -> Option<(Vec<u8>, String)> {
+    let root = dir.join(name);
+    let mark = std::fs::read(root.join("watermark")).ok()?;
+    Some((mark, identity_of(&root)))
+}
+
+fn named(dir: &std::path::Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<_> = names
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn substituted(
+    dir: &std::path::Path,
+    name: &'static str,
+    place: usize,
+) -> Box<dyn FnMut(RecordStep)> {
+    let (state, mut reached) = (dir.to_path_buf(), 0);
+    Box::new(move |_| {
+        if reached == place {
+            std::fs::rename(state.join(name), state.join("moved-store")).unwrap();
+            std::fs::rename(state.join("other-store"), state.join(name)).unwrap();
+        }
+        reached += 1;
+    })
+}
+
+/// If a substitute takes the kept name during any of the nine live-store retirement steps, `recover_store` refuses the substitute and preserves the keep marker's bytes. `soak-store.removed` holds the original live store, and `RETIRING` records its identity. The substitute retains the kept name, and `moved-store` holds the admitted kept store. A retry refuses the substitute and preserves the directory state.
+#[test]
+fn a_directory_that_takes_the_kept_name_during_a_recovery_is_refused_and_the_keep_marker_stands() {
+    let (live, kept, other) = (
+        b"the live store".to_vec(),
+        b"the kept store".to_vec(),
+        b"another directory".to_vec(),
+    );
+    for place in 0..=8 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, &kept);
+        store_at(&dir.join(crate::soak::STORE_DIR), &live);
+        store_at(&dir.join("other-store"), &other);
+        let admitted = held_at(dir, owner::KEPT);
+        let retired = held_at(dir, crate::soak::STORE_DIR);
+        let substitute = held_at(dir, "other-store");
+        let marker = keep_marker(dir);
+        assert!(marker.is_some(), "premise: the keep marker stands");
+        let observe = substituted(dir, owner::KEPT, place);
+        let (recovered, reached) = scripted(Vec::new(), observe, || owner::recover_store(dir));
+        assert_eq!(
+            recovered,
+            Err(Cut::new(
+                "soak-store.kept is another directory than the admitted store"
+            )),
+            "{place}"
+        );
+        assert_eq!(reached.len(), 9, "the live store's move alone ran: {place}");
+        let left = [
+            "moved-store",
+            owner::KEEPING,
+            owner::KEPT,
+            "soak-store.removed",
+            RETIRING,
+        ];
+        assert_eq!(named(dir), left, "{place}");
+        assert_eq!(held_at(dir, "soak-store.removed"), retired, "{place}");
+        assert_eq!(held_at(dir, owner::KEPT), substitute, "{place}");
+        assert_eq!(held_at(dir, "moved-store"), admitted, "{place}");
+        assert_eq!(keep_marker(dir), marker, "{place}");
+        let retiring = state::read(dir, RETIRING).unwrap();
+        assert_eq!(retiring, retired.map(|(_, line)| line), "{place}");
+        let before = standing(dir);
+        let again = owner::recover_store(dir).unwrap_err();
+        let refused = format!("{KEPT_REFUSED}: the keep marker names another directory");
+        assert_eq!(again.what, refused, "{place}");
+        assert_eq!(standing(dir), before, "{place}");
+    }
+}
+
+/// If a substitute takes `owner::KEPT` during admission of the kept store, `recover_store_with` refuses the substitute before any record step. The substitute retains `owner::KEPT`, `moved-store` holds the admitted store, and the keep marker retains its original bytes.
+#[test]
+fn a_directory_that_takes_the_kept_name_during_its_admission_is_refused_before_the_install() {
+    let (kept, other) = (b"the kept store".to_vec(), b"another directory".to_vec());
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, &kept);
+    store_at(&dir.join("other-store"), &other);
+    let admitted = held_at(dir, owner::KEPT);
+    let substitute = held_at(dir, "other-store");
+    let marker = keep_marker(dir);
+    assert!(marker.is_some(), "premise: the keep marker stands");
+    let taken = std::cell::Cell::new(false);
+    let mounted = |_: &std::fs::File| {
+        if !taken.replace(true) {
+            std::fs::rename(dir.join(owner::KEPT), dir.join("moved-store"))?;
+            std::fs::rename(dir.join("other-store"), dir.join(owner::KEPT))?;
+        }
+        Ok(false)
+    };
+    let recover = || owner::recover_store_with(dir, &mounted);
+    let (recovered, reached) = scripted(Vec::new(), Box::new(|_| {}), recover);
+    assert_eq!(
+        recovered,
+        Err(Cut::new(
+            "soak-store.kept is another directory than the admitted store"
+        ))
+    );
+    assert_eq!(reached, [], "the refusal precedes every record step");
+    assert!(taken.get(), "premise: the admission's mount check ran");
+    assert_eq!(named(dir), ["moved-store", owner::KEEPING, owner::KEPT]);
+    assert_eq!(held_at(dir, owner::KEPT), substitute);
+    assert_eq!(held_at(dir, "moved-store"), admitted);
+    assert_eq!(keep_marker(dir), marker);
+}
+
+/// If a substitute takes the live name during any of the seven record steps that publish the keep marker, `keep_store` refuses the substitute. The substitute retains the live name, `moved-store` holds the original live store, and the keep marker records that store's identity.
+#[test]
+fn a_directory_that_takes_the_live_name_during_a_keep_is_refused_and_stays_at_the_live_name() {
+    let (live, other) = (b"the live store".to_vec(), b"another directory".to_vec());
+    for place in 0..=6 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(crate::soak::STORE_DIR), &live);
+        store_at(&dir.join("other-store"), &other);
+        let admitted = held_at(dir, crate::soak::STORE_DIR);
+        let substitute = held_at(dir, "other-store");
+        let observe = substituted(dir, crate::soak::STORE_DIR, place);
+        let (kept, reached) = scripted(Vec::new(), observe, || owner::keep_store(dir));
+        assert_eq!(
+            kept,
+            Err(Cut::new(
+                "soak-store is another directory than the admitted store"
+            )),
+            "{place}"
+        );
+        assert_eq!(
+            reached.len(),
+            7,
+            "the marker's publication alone ran: {place}"
+        );
+        let left = ["moved-store", crate::soak::STORE_DIR, owner::KEEPING];
+        assert_eq!(named(dir), left, "{place}");
+        assert_eq!(held_at(dir, crate::soak::STORE_DIR), substitute, "{place}");
+        assert_eq!(held_at(dir, "moved-store"), admitted, "{place}");
+        assert_eq!(keep_marker(dir), admitted.map(|(_, line)| line), "{place}");
+    }
+}
+
 /// A keep beside an earlier kept store, cut at any directory sync, leaves the live store's records at the live or the kept name. The recovery that follows leaves those records at the live name with no kept entry, no staged store and no marker. A keep that is tried again in place of the recovery leaves them at the kept name under the marker. Neither installs the earlier kept store.
 #[test]
 fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_installed() {

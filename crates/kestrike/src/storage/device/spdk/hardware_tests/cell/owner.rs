@@ -2084,7 +2084,7 @@ pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
-/// `keep_store_with` publishes the keep marker, retires the previous store at `KEPT`, then renames the live store to `KEPT`. The marker's first line identifies the live store and its second line the previous kept store. An admission refusal from [`store_admitted`] or [`kept_admitted`], or a `true` result from [`condemned`], returns before the publication.
+/// `keep_store_with` publishes the keep marker, retires the previous store at `KEPT`, then renames the live store to `KEPT`. The marker's first line identifies the live store and its second line the previous kept store. An admission refusal from [`store_admitted`] or [`kept_admitted`], or a `true` result from [`condemned`], returns before the publication. [`identified`] compares the entry at the live name with the admitted store before the rename and the entry at `KEPT` with it after the rename; a mismatch returns a `Cut` after the marker's publication and before the directory sync that follows the rename.
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2093,7 +2093,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
     }
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
-    let Some(((line, _), _)) = live else {
+    let Some(((line, _), root)) = live else {
         return Ok(());
     };
     let ((staged, earlier, marker), _) = kept_admitted(dir, mounted, owner)?;
@@ -2106,9 +2106,10 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
     let keeping = format!("{line}{superseded}");
     state::publish(dir, KEEPING, keeping.as_bytes()).map_err(failed)?;
     retired(dir, KEPT, (staged, earlier, marker), mounted)?;
-    state::aside(&store, &kept)
-        .and_then(|()| state::sync_directory(dir))
-        .map_err(failed)
+    identified(&store, &root)?;
+    state::aside(&store, &kept).map_err(failed)?;
+    identified(&kept, &root)?;
+    state::sync_directory(dir).map_err(failed)
 }
 
 /// [`redrawn`] treats a first-draw refusal with reason [`STATE_REFUSED`] as a terminal error.
@@ -2326,7 +2327,7 @@ pub(crate) fn recover_store(dir: &Path) -> Result<(), Cut> {
     recover_store_with(dir, &mount_root)
 }
 
-/// `recover_store_with` puts the store at the kept name back at the live name and removes the keep marker. The live entry passes [`store_admitted`] and the kept entry [`kept_admitted`] before either changes, so a refusal of the admission leaves every entry as it stood. The records of the store it replaces, the live store or with none standing the store an earlier call staged, stand until the kept store stands at the live name and the state directory is synced. A failure behind the admission leaves the kept store at the kept or the live name and the replaced store at the live or the staging name, where it holds every record and the keep marker stands until the install's sync has returned. A call that finds the keep marker with no entry at the kept name finishes the staged retirement behind a sync of the state directory and removes the marker. When [`kept_admitted`] sets `superseded` to `true`, the call retires the entry at `KEPT` and then removes the keep marker. A kept store that the keep marker's second line or the retirement marker names is retired in place of the install, with the live entry unchanged; where the retirement marker names the live store beside such a kept store, `recover_store_with` returns `Ok` with every entry as it stood.
+/// `recover_store_with` puts the store at the kept name back at the live name and removes the keep marker. The live entry passes [`store_admitted`] and the kept entry [`kept_admitted`] before either changes, so a refusal of the admission leaves every entry as it stood. The install calls [`identified`] on the kept name before its rename and on the live name after it, each against the kept store the admission opened; a mismatch returns a `Cut` before the install's sync, with the keep marker and the replaced store's records in place. The records of the store it replaces, the live store or with none standing the store an earlier call staged, stand until the kept store stands at the live name and the state directory is synced. An I/O failure behind the admission leaves the kept store at the kept or the live name and the replaced store at the live or the staging name, where it holds every record and the keep marker stands until the install's sync has returned. A call that finds the keep marker with no entry at the kept name finishes the staged retirement behind a sync of the state directory and removes the marker. When [`kept_admitted`] sets `superseded` to `true`, the call retires the entry at `KEPT` and then removes the keep marker. A kept store that the keep marker's second line or the retirement marker names is retired in place of the install, with the live entry unchanged; where the retirement marker names the live store beside such a kept store, `recover_store_with` returns `Ok` with every entry as it stood.
 pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2346,21 +2347,22 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
         return unmarked(dir, KEEPING);
     }
     let (_, replacement, _) = found;
-    let install = || {
-        state::aside(&kept, &store)
-            .and_then(|()| state::sync_directory(dir))
-            .map_err(failed)
+    let install = |root: &File| {
+        identified(&kept, root)?;
+        state::aside(&kept, &store).map_err(failed)?;
+        identified(&store, root)?;
+        state::sync_directory(dir).map_err(failed)
     };
     match (replacement, live) {
         (None, _) => resumed(dir, staged, marker, mounted)?,
-        (Some(_), Some(((line, names), root))) => {
+        (Some((_, kept_root)), Some(((line, names), root))) => {
             resumed(dir, staged, marker, mounted)?;
             set_aside(dir, crate::soak::STORE_DIR, &line, &root)?;
-            install()?;
+            install(&kept_root)?;
             emptied(dir, &root, names)?;
         }
-        (Some(_), None) => {
-            install()?;
+        (Some((_, kept_root)), None) => {
+            install(&kept_root)?;
             resumed(dir, staged, marker, mounted)?;
         }
     }
