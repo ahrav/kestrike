@@ -2345,35 +2345,38 @@ fn marking(script: &str, mark: std::fs::File) -> std::process::Command {
 #[derive(Debug, PartialEq, Eq)]
 struct Reading {
     spawned: Option<u64>,
-    freed: bool,
+    guarded: bool,
     read: Option<u64>,
 }
 
 /// The test thread holds the spawn guard through `ran`'s first clock reading, and the child's `pre_exec` hook writes
-/// a mark. The first three readings record the mark length and the `freed` flag, which the test thread sets just
-/// before `drop(guard)`.
+/// a mark. The calling thread's `SPAWN_GUARDED` hook sets `guarded` once `ran` holds the guard.
 #[test]
 fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the_spawn() {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     for listing in [false, true] {
         let scratch = Scratch::new();
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
         let command = marking("exit 0", mark.try_clone().unwrap());
-        let freed = AtomicBool::new(false);
+        let guarded = Arc::new(AtomicBool::new(false));
         let (told, first) = std::sync::mpsc::channel();
         let guard = super::binding::spawn_quiet();
-        let (mark, freed_at) = (&mark, &freed);
-        let (status, marked) = std::thread::scope(|scope| {
+        let (mark, hooked) = (&mark, Arc::clone(&guarded));
+        let (status, marked, taken) = std::thread::scope(|scope| {
             let call = scope.spawn(move || {
+                let held = Arc::clone(&hooked);
+                let hook = move || held.store(true, Ordering::SeqCst);
+                super::units::SPAWN_GUARDED.set(Some(Box::new(hook)));
                 let (mut since, mut marked) = (since_the_spawn(clock_us), Vec::new());
                 let mut clock = || {
                     let read = since();
                     if marked.len() < 3 {
                         let spawned = mark.metadata().map(|mark| mark.len()).ok();
-                        let freed = freed_at.load(Ordering::SeqCst);
+                        let guarded = hooked.load(Ordering::SeqCst);
                         marked.push(Reading {
                             spawned,
-                            freed,
+                            guarded,
                             read,
                         });
                         told.send(()).unwrap();
@@ -2381,23 +2384,23 @@ fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the
                     read
                 };
                 let ran = ran("sh", command, listing, (&mut clock, 10_000_000));
-                (ran.unwrap().0, marked)
+                let taken = super::units::SPAWN_GUARDED.take().is_none();
+                (ran.unwrap().0, marked, taken)
             });
             let landed = first.recv_timeout(Duration::from_secs(60));
-            // The 50 ms pause gives a second pre-guard clock reading time to observe `freed == false`.
-            std::thread::sleep(Duration::from_millis(50));
-            freed.store(true, Ordering::SeqCst);
             drop(guard);
             assert!(
                 landed.is_ok(),
-                "the first reading waited for the spawn guard"
+                "the first reading lands while the test thread holds the spawn guard"
             );
             call.join().unwrap()
         });
         assert!(status.success(), "{status}");
-        let reading = |spawned, freed| Reading {
+        assert!(taken, "ran took the hook: listing: {listing}");
+        assert!(guarded.load(Ordering::SeqCst), "listing: {listing}");
+        let reading = |spawned, guarded| Reading {
             spawned: Some(spawned),
-            freed,
+            guarded,
             read: Some(0),
         };
         let ahead = [reading(0, false), reading(0, true)];

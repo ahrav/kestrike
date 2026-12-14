@@ -640,6 +640,13 @@ pub(crate) fn over_budget(name: &str, ran: Ran) -> Ran {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `ran` takes and calls the calling thread's hook under the `spawn_quiet` guard, before its second `clock()` call.
+    pub(crate) static SPAWN_GUARDED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Acquiring the `spawn_quiet` guard can take `ran` past `limit_us`, so `ran` rechecks `clock()` before `spawn`.
 /// `ran` holds the `spawn_quiet` guard during the second `clock()` call, so `clock` must complete while `ran` holds
 /// the guard.
@@ -661,6 +668,10 @@ pub(crate) fn ran(
         Stdio::null()
     };
     let quiet = super::binding::spawn_quiet();
+    #[cfg(test)]
+    if let Some(guarded) = SPAWN_GUARDED.take() {
+        guarded();
+    }
     if !inside(clock(), limit_us) {
         return Err(unstarted());
     }
