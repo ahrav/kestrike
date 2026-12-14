@@ -2272,8 +2272,8 @@ pub(crate) struct Debt {
     ended: bool,
     /// This survey's restart pass named the volume (`Debts::name`).
     named: bool,
-    /// `retried` records whether the volume's previous debt charged the target host when the loop wrote the
-    /// attach record (`Debts::wrote`).
+    /// The volume's previous debt charged this host at the survey whose plan placed the write that started this
+    /// debt (`Debts::wrote`).
     retried: bool,
 }
 
@@ -2389,10 +2389,17 @@ impl Debts {
         }
     }
 
-    /// The loop's attach record write for `volume` on `host` at `now_us` starts the volume's debt (`Debts::owe`)
-    /// and marks the new debt `retried` if the previous debt charged `host` at the write.
-    pub(super) fn wrote(&mut self, volume: VolumeId, at: (Shard, Host), now_us: u64, max_us: u64) {
-        let charging = |debt: &Debt| debt.host == at.1 && debt.charges(now_us, max_us);
+    /// The loop's attach record write for `volume` on `host` at `now_us` starts the volume's debt (`Debts::owe`).
+    /// The new debt is `retried` if the previous debt charged `host` at `surveyed_us`, when the write's plan read
+    /// it (`Debts::retry`).
+    pub(super) fn wrote(
+        &mut self,
+        volume: VolumeId,
+        at: (Shard, Host),
+        (surveyed_us, now_us): (u64, u64),
+        max_us: u64,
+    ) {
+        let charging = |debt: &Debt| debt.host == at.1 && debt.charges(surveyed_us, max_us);
         let retried = self.held.get(&volume).is_some_and(charging);
         self.owe(volume, at, now_us);
         if let Some(debt) = self.held.get_mut(&volume) {

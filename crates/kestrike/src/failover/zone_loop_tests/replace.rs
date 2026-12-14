@@ -10,6 +10,7 @@ use crate::failover::report::alarm_tests::controls::slot as at;
 use crate::failover::report::status::{CREATES, Create, DECISIONS, Decided};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
+use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
@@ -3633,7 +3634,10 @@ fn replace_step(outcomes: &[Outcome], number: u32) -> (Option<Host>, Verdict, Op
 }
 
 fn one_slot(superseded: bool) -> OneSlot {
-    let mut config = super::config::config_of(8);
+    one_slot_under(superseded, super::config::config_of(8))
+}
+
+fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
     cell.run_until(200, Cell::designated);
@@ -4287,6 +4291,158 @@ fn a_second_lost_attach_record_write_leaves_the_slot_to_an_earlier_shard_once_it
     assert_eq!(replace_step(&outcomes, 1), recorded);
     assert_eq!(attachers(&cell, first), [owner]);
     assert_eq!(attachers(&cell, second), []);
+}
+
+/// The plan and the retry write both use shard 3's debt as of the survey.
+#[test]
+fn a_retry_written_behind_its_debt_s_bound_spends_the_one_leave_out_its_survey_gave() {
+    let mut config = super::config::config_of(8);
+    config.debt_max_us = config.detach_settle_us + TICK / 2;
+    let OneSlot {
+        mut cell,
+        owner,
+        second,
+        ..
+    } = one_slot_under(false, config);
+    let max_us = cell.bounds.config().debt_max_us;
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.fault_next(Arm::Timeout { commit: false });
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 3), unknown);
+    let written_us = cell.now_us;
+    cell.fixture.headroom.attachments = gauge(62);
+    let retry = [(1, None), (3, Some(owner))];
+    cell.now_us += TICK;
+    while cell.now_us + TICK < written_us + max_us {
+        assert_eq!(replace_hosts(&cell.survey()), retry, "{}", cell.now_us);
+        cell.now_us += TICK;
+    }
+    let mut granted = cell.survey();
+    assert_eq!(replace_hosts(&granted), retry);
+    assert!(
+        cell.now_us < written_us + max_us,
+        "the survey reads the debt"
+    );
+    let plan = &mut granted.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.now_us += TICK / 2;
+    assert!(cell.now_us >= written_us + max_us, "the write is past it");
+    cell.fault_next(Arm::Timeout { commit: false });
+    assert_eq!(replace_step(&cell.actuate(&granted), 3), unknown);
+    assert_eq!(attachers(&cell, second), []);
+    cell.now_us += TICK / 2;
+    assert_eq!(replace_hosts(&cell.survey()), [(1, None), (3, None)]);
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+}
+
+/// A retry whose record read fails sends no write, and the volume's debt keeps its one leave-out for the next plan.
+#[test]
+fn a_retry_that_sends_no_write_keeps_the_one_leave_out_for_the_next_tick() {
+    let OneSlot {
+        mut cell,
+        owner,
+        second,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.fault_next(Arm::Timeout { commit: false });
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 3), unknown);
+    cell.now_us += TICK;
+    cell.fixture.headroom.attachments = gauge(62);
+    let retry = [(1, None), (3, Some(owner))];
+    let mut granted = cell.survey();
+    assert_eq!(replace_hosts(&granted), retry);
+    let plan = &mut granted.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    let faults = cell.faults.clone();
+    let unread = move || faults.borrow_mut().unread = Some(Key::Volume(second));
+    cell.faults.borrow_mut().before = Some((Key::Shard(shard(3)), Box::new(unread)));
+    let sent = cell.fixture.world.events().len();
+    let unanswered = (Some(owner), Verdict::Wait(Reason::Store), None);
+    assert_eq!(replace_step(&cell.actuate(&granted), 3), unanswered);
+    assert_eq!(cell.writes_since(sent), 0, "the step sent no write");
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+    cell.faults.borrow_mut().unread = None;
+    cell.now_us += TICK;
+    let (kept, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&kept), retry);
+    let recorded = (Some(owner), Verdict::Advance, Some(Replaced::Recorded));
+    assert_eq!(replace_step(&outcomes, 3), recorded);
+    assert_eq!(attachers(&cell, second), [owner]);
+}
+
+fn activate(cell: &mut Cell, host: Host) {
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    let at = listing.hosts.iter().position(|entry| entry.host == host);
+    listing.hosts[at.unwrap()].state = DirectoryState::Active;
+    cell.fixture.listing = Some(listing);
+}
+
+/// When a retry sends nothing, the volume's debt stays on the host named by the parked write, so a later plan
+/// reserves that host's slot for the recorded attach.
+#[test]
+fn an_attach_record_write_that_sends_nothing_leaves_the_debt_on_the_host_a_parked_write_names() {
+    for landing in ["ahead of the read", "ahead of the write"] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+        let peer = hosts.find(|host| *host != owner).unwrap();
+        cell.fixture.headroom.attachments = gauge(61);
+        let mut roomy = cell.survey();
+        let plan = &mut roomy.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        cell.fault_next(Arm::Hold);
+        let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+        assert_eq!(replace_step(&cell.actuate(&roomy), 1), unknown);
+        assert_eq!(
+            attachers(&cell, first),
+            [],
+            "{landing}: the write is parked"
+        );
+        assert_eq!(charged_hosts(&cell), [(owner, 1)], "{landing}");
+        cell.now_us += TICK;
+        activate(&mut cell, peer);
+        cell.drain(owner);
+        let mut moved = cell.survey();
+        assert_eq!(replace_host_of(&moved, 1), Some(peer), "{landing}");
+        let plan = &mut moved.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        let store = cell.store().clone();
+        let release: Box<dyn FnOnce()> = Box::new(move || drop(store.release()));
+        match landing {
+            "ahead of the read" => {
+                cell.faults.borrow_mut().before = Some((Key::Shard(shard(1)), release));
+            }
+            _ => *cell.hook.borrow_mut() = Some((Key::Volume(first), release)),
+        }
+        let moved_on = (Some(peer), Verdict::Wait(Reason::Moved), None);
+        assert_eq!(
+            replace_step(&cell.actuate(&moved), 1),
+            moved_on,
+            "{landing}"
+        );
+        assert_eq!(attachers(&cell, first), [owner], "{landing}: it committed");
+        assert_eq!(charged_hosts(&cell), [(owner, 1)], "{landing}");
+        cell.now_us += TICK;
+        activate(&mut cell, owner);
+        cell.drain(peer);
+        cell.fixture.headroom.attachments = gauge(62);
+        cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+        let unread = cell.survey();
+        assert_eq!(replace_host_of(&unread, 3), None, "{landing}");
+    }
 }
 
 /// While the restart read is owed, both replacements wait for a host, the retry of the volume whose debt charges
