@@ -877,11 +877,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   `entries.load_refusal` `other-encoding`, which names a block whose bytes verify under the encoding of the other
   verdict, apart from a failed checkpoint's `stale-write`. A device verdict that changed between attaches is one
   cause of such a block; the check observes the block's encoding and reads no earlier verdict. The bring-up holds on this refusal as on every unloadable warm state: the
-  readiness is withheld and the bring-up ends held with the checkpoint still named; the refused load writes neither the device nor the shard record.
   The cold fallback covers this refusal under the cause `Limit`
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)): where the owner's composition
   calls it, the refusing tenure clears the named checkpoint and the next incarnation opens cold; where it does
-  not, each next incarnation loads warm and refuses the same way. A checkpoint of unit 0 alone whose unit 0 was read in full and failed its header or chunk check loads warm only where its suffix refuses nothing, since unit 0 holds counts alone and that damage loses no entry (rows `unit-header` and `unit-chunk`); beside a suffix block of the other encoding at or above the certified end the load ends `Unloadable(OtherEncoding)`, and a suffix's other refusals stand as well. A unit 0 that went unread refuses `Unloadable(Unreadable)` (row `unit-unread`), and a unit 0 that passes its checks and contradicts the named unit count or its own counts refuses `Unloadable(StaleWrite)` (rows `unit-count` and `unit-0-counts`). A
   suffix whose failed blocks lie at or above the certified end, verify under neither encoding and come after every
   block of their suffix that passed its checks loads warm without those blocks' records. A unit or block that went unread refuses `Unloadable(Unreadable)` ahead of this refusal. The limit of the check: a sector that holds bytes of
   no write of this encoding is read as its block's when its first 16 bytes equal the block's identity and the
@@ -926,10 +924,6 @@ The code tells a volume of another format from a damaged one by the root pair:
   end within the device's usable capacity, and a header there that holds the magic and records `U` needs every
   piece through byte `2U`; the largest such end is byte 524,288, for a unit of 262,144 bytes. On a device whose
   usable capacity ends short of a needed piece the attach ends `SlotUnreadable`.
-- A warm attach's root gate on a sealed area of a shard of shared reach judges each root slot on the 4096
-  bytes of its first read: a whole root of a longer unit, of this version or another, fails the crc over them and
-  reads as an invalid root, so the warm attach goes on to its load, where the `Foreign` item above says
-  `foreign-format` for a cold attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
   A load that opens makes those two root reads alone. Where the load ends refused with the cause `Saved` or
   `Limit` and nothing unread, and one of two things held at the gate (the gate's pair would reset or format; or
