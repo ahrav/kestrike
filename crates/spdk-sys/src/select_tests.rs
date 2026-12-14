@@ -641,7 +641,8 @@ fn built(root: &Path, case: &str, midr: Option<&[u8]>) -> Built {
         .arg(&prefix)
         .env("PATH", path)
         .env("STUB_WORDS", &dir)
-        // Under this locale's collation the bracket range `a-f` admits `é`.
+        // Under this locale's collation the bracket range `a-f` admits `é`. A host without the locale
+        // runs Bash in the C locale, where `[a-f]` and `[abcdef]` both match only ASCII `a` through `f`.
         .env("LC_ALL", "en_US.UTF-8")
         .env_remove("CC")
         .env_remove("CFLAGS")
