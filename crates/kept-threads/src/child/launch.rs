@@ -180,7 +180,11 @@ const CREATION: libc::c_int =
 /// The first result reports errors from size conversion, signal
 /// blocking, `clone3`, or [`written`]. A failed block creates no child
 /// and leaves the mask unchanged.
-fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_int>) {
+fn create(
+    stage: &Stage<'_>,
+    until: Instant,
+    bound: Duration,
+) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_int>) {
     let mut descriptor: RawFd = UNWRITTEN;
     let (mut in_parent, mut in_child): (libc::pid_t, libc::pid_t) = (0, 0);
     let creation = Creation {
@@ -201,6 +205,16 @@ fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_in
         Ok(saved) => saved,
         Err(errno) => return (Err(call_error(errno)), Ok(())),
     };
+    if Instant::now() >= until {
+        let late = io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the deadline passed ahead of the creation, and the launch created no child \
+                 inside {bound:?}"
+            ),
+        );
+        return (Err(late), masked(saved).map(drop));
+    }
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
@@ -715,18 +729,7 @@ impl Launch {
             error: error.as_raw_fd(),
             reports: reports.as_raw_fd(),
         };
-        // Returning here drops every pipe end ahead of the creation lock's
-        // guard.
-        if Instant::now() >= until {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "the deadline passed ahead of the creation, and the launch created no child \
-                     inside {bound:?}"
-                ),
-            ));
-        }
-        let (created, restored) = create(&stage);
+        let (created, restored) = create(&stage, until, bound);
         drop((input, output, error, reports, standard));
         drop(creating);
         let unrestored = |error: io::Error| match restored {
@@ -1023,9 +1026,11 @@ enum Filled {
 
 /// `filled` reads `report` into `words` until `words` is full or the
 /// report ends, and returns the count of bytes read as [`Filled::Read`].
-/// `filled` returns [`Filled::Late`] if it observes `now >= until` before
-/// polling, after polling, or after a successful read, so the bytes such
-/// a read returns count only as late.
+/// `filled` calls `polled` even when `left` is zero. A ready result
+/// triggers a read. When `filled` observes `now >= until`, it returns
+/// [`Filled::Late`] unless the read fails with an error other than
+/// `Interrupted`. The [`Filled::Late`] count includes bytes from that
+/// read.
 ///
 /// # Errors
 ///
@@ -1035,22 +1040,24 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Fil
     let mut count = 0;
     while count < words.len() {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(Filled::Late(count));
-        }
-        if !polled(report.as_raw_fd(), left)? {
+        let ready = polled(report.as_raw_fd(), left)?;
+        let late = left.is_zero() || Instant::now() >= until;
+        if !ready {
+            if late {
+                return Ok(Filled::Late(count));
+            }
             continue;
-        }
-        if Instant::now() >= until {
-            return Ok(Filled::Late(count));
         }
         let room = words.get_mut(count..).unwrap_or_default();
         let read = report.read(room);
-        let late = Instant::now() >= until;
+        let late = late || Instant::now() >= until;
         match read {
             Ok(read) if late => return Ok(Filled::Late(count.saturating_add(read))),
             Ok(0) => break,
             Ok(read) => count = count.saturating_add(read),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && late => {
+                return Ok(Filled::Late(count));
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }

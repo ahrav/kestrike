@@ -2962,6 +2962,20 @@ fn attending(
     )
 }
 
+fn attending_after(
+    case: &str,
+    mut filter: Vec<libc::sock_filter>,
+    mut answer: impl FnMut(&libc::seccomp_notif) -> Result<libc::seccomp_notif_resp, String>
+    + Send
+    + 'static,
+) -> Attended {
+    serving(
+        case,
+        move || listener(&mut filter),
+        move |_, notice| notice.map(&mut answer).transpose(),
+    )
+}
+
 fn serving(
     case: &str,
     install: impl FnOnce() -> OwnedFd,
@@ -4785,17 +4799,42 @@ fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
     run(id, DEADLINE, || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
-        let mut filter = reporting(&[(libc::SYS_pipe2, &[]), (libc::SYS_clone3, &[])]);
+        let filter = reporting(&[
+            (libc::SYS_pipe2, &[]),
+            (libc::SYS_clone3, &[]),
+            (
+                libc::SYS_rt_sigprocmask,
+                &[
+                    Arg::Low {
+                        index: 0,
+                        word: libc::SIG_SETMASK.cast_unsigned(),
+                    },
+                    Arg::LowDiffers { index: 1, word: 0 },
+                ],
+            ),
+        ]);
         let (bound, slack) = (Duration::from_millis(300), Duration::from_secs(2));
         let hold = bound + Duration::from_millis(300);
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let holding = Arc::new(AtomicBool::new(false));
-        let (made, holds) = (Arc::clone(&calls), Arc::clone(&holding));
-        let attended = attending(id, listener(&mut filter), move |notice| {
+        let (holding, masking) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (made, holds, masks) = (
+            Arc::clone(&calls),
+            Arc::clone(&holding),
+            Arc::clone(&masking),
+        );
+        let attended = attending_after(id, filter, move |notice| {
             if notice.pid == this {
                 let call = libc::c_long::from(notice.data.nr);
                 made.lock().unwrap().push(call);
-                if call == libc::SYS_pipe2 && holds.swap(false, Ordering::SeqCst) {
+                let held = match call {
+                    libc::SYS_pipe2 => holds.swap(false, Ordering::SeqCst),
+                    libc::SYS_rt_sigprocmask => masks.swap(false, Ordering::SeqCst),
+                    _ => false,
+                };
+                if held {
                     std::thread::sleep(hold);
                 }
             }
@@ -4837,10 +4876,37 @@ fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
         );
         assert!(took >= hold && took < hold + slack, "{took:?}");
         let made = std::mem::take(&mut *calls.lock().unwrap());
+        let pipes = made.iter().filter(|call| **call == libc::SYS_pipe2).count();
         assert!(
-            made.len() >= 4 && made.iter().all(|call| *call == libc::SYS_pipe2),
+            pipes >= 4 && !made.contains(&libc::SYS_clone3),
             "the calls of a launch whose deadline passed at its pipes: {made:?}"
         );
+
+        masking.store(true, Ordering::SeqCst);
+        let mask = blocked_signals();
+        let began = Instant::now();
+        let late = told(Launch::of("true").spawn_within(bound));
+        let took = began.elapsed();
+        assert_eq!(
+            late,
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no \
+                     child inside {bound:?}"
+                )
+            )
+        );
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        let masks = made
+            .iter()
+            .filter(|call| **call == libc::SYS_rt_sigprocmask);
+        assert!(
+            masks.count() == 2 && !made.contains(&libc::SYS_clone3),
+            "the calls of a launch whose deadline passed at its mask: {made:?}"
+        );
+        assert_eq!(blocked_signals(), mask, "the launch kept its blocked mask");
         assert_eq!(attended.ended(), Ok(()));
         assert_eq!((open_descriptors(), signals_sent()), before);
         assert!(childless(), "a launch past its deadline created a child");
@@ -4854,8 +4920,8 @@ fn a_launch_counts_its_bound_from_its_entry_across_the_creation_lock() {
         let sent = signals_sent();
         let (attended, release) = holding(id, &[], REAP, |_| Ok(continued()));
         let (hold, bound) = (Duration::from_millis(600), Duration::from_secs(1));
-        let began = Instant::now();
         let holder = holding_the_creation_lock(hold);
+        let began = Instant::now();
         let launched = Launch::of("/bin/sh").spawn_within(bound);
         let took = began.elapsed();
         holder.join().unwrap();
@@ -4926,6 +4992,18 @@ fn a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_
 /// whose writer the test holds open so `cat` waits for input until the
 /// launch sends `SIGKILL`.
 fn read_past_the_bound(id: &'static str, frame: usize, late: fn(Duration) -> String) {
+    held_past_the_bound(id, libc::SYS_read, frame, late);
+}
+
+/// `held_past_the_bound` delays the launching thread's `frame`-th `call`
+/// past the launch's bound. For `SYS_read`, `frame` counts only reads that
+/// request `size_of::<libc::c_int>()` bytes.
+fn held_past_the_bound(
+    id: &'static str,
+    call: libc::c_long,
+    frame: usize,
+    late: fn(Duration) -> String,
+) {
     run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
@@ -4934,11 +5012,16 @@ fn read_past_the_bound(id: &'static str, frame: usize, late: fn(Duration) -> Str
             index: 2,
             word: size,
         }];
-        let mut filter = reporting(&[(libc::SYS_read, &counted)]);
+        let words: &[Arg] = if call == libc::SYS_read {
+            &counted
+        } else {
+            &[]
+        };
+        let filter = reporting(&[(call, words)]);
         let bound = Duration::from_millis(500);
         let hold = bound + Duration::from_millis(500);
         let mut reads = 0;
-        let attended = attending(id, listener(&mut filter), move |notice| {
+        let attended = attending_after(id, filter, move |notice| {
             if notice.pid == this {
                 reads += 1;
                 if reads == frame {
@@ -4989,6 +5072,17 @@ fn a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed() {
         "child::tests::a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed",
         2,
         |bound| format!("the child executed no program inside {bound:?}"),
+    );
+}
+
+#[test]
+fn a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
     );
 }
 
