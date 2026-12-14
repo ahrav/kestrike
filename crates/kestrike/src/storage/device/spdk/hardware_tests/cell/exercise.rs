@@ -25,8 +25,9 @@ runs under a fixture authority with harness-saved coverage and whose open record
 and the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover,
 bring-up and serve under the test build's gate over the soak store, whose open records name gated and store.
 Each pair of words names the boundary of one volume on one host. fill, stop and check serve both and read the
-owner from the open record; where the last start left none, fill and check name the owner of its gated
-start's record cell-gated.<ordinal>. The gated cases exit 2 ahead of the launch where their sizing refuses
+owner from the open record; where the last start left none and its gated start's record cell-gated.<ordinal>
+stands whole, the refusal of fill and check names the owner that record names, and where that record is
+refused it carries the record's refusal. The gated cases exit 2 ahead of the launch where their sizing refuses
 the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
 refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
 instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, fill and
