@@ -436,8 +436,8 @@ runs is unverified from the repository** until a follow probes the four fences a
 under the reduced token and commits new receipts that name no role in any field. If
 the host files stop matching the digests above before that follow lands,
 the twelve runs are made again. "Answers of 13 December 2026 on the corrected cause and
-on the fence receipts" below holds the delegate's answer in full, with the follow's
-owner and minute. Read once on 13 December
+on the fence receipts" below holds the delegate's answer in full, and beside it the
+follow's owner, minute and due time, which the follow's owner named. Read once on 13 December
 2026, in a scratch copy of the tree of `2a94fa851794`, with the four files in
 place of the tree's: the contract check printed 4 lines, the tree's 8 without the
 `stale-probe` lines of those four fences. What the contract check prints for a receipt
@@ -900,11 +900,9 @@ repository.** The answer's points:
   each of the four receipts of 22:35 UTC and in the recorded refusal line, `output`, of
   three of them, as "A departure from the guide" above states. The follow's owner is the
   lead of cells-start-scan-parses.
-  Its minute is the landing of the pull request that holds this section: the follow is
-  placed then, and its receipts are due within 24 hours of that landing. The follow's
-  owner replaced that due time on 13 December 2026 at 13:37 UTC:
-  `chaos/loop/stops/app-identity-1212.md` holds the one that stands, under "The terms
-  read against this note", term (7).
+  The answer asks for "a named owner and minute" for the follow and names neither. So
+  the owner, the minute and the due time are no points of the answer: the follow's
+  owner named them, and "The follow's owner, minute and due time" below gives each.
 - Until the follow lands, **the fence record of the twelve runs is unverified from the
   repository**, and the note and the claim say so. This note says so here and under
   "Answer on the fence `ks-no-workflow-file-push`". The claim stays unrendered:
@@ -916,6 +914,26 @@ repository.** The answer's points:
   runs are made again.
 - The answer approves neither the identity the probes ran under nor a change to the
   guide.
+
+**The follow's owner, minute and due time.** The follow's owner named all three. They
+are no points of the answer of 04:50 UTC, which asks for "a named owner and minute" and
+names neither. The owner is the lead that the list above names. The minute is the
+landing of the pull request that holds this section, the merge `e52c9838623d` of
+13 December 2026 at 07:12 UTC: the follow was placed then, with its receipts due within
+24 hours of that landing. The follow's owner replaced that due time on 13 December 2026
+at 13:37 UTC (`chaos/loop/stops/app-identity-1212.md`, "The terms read against this
+note", term (7)). The bound that replaced it, in plain words: the fence receipts were
+due no later than 24 hours after the change to `scripts/tool.sh` landed or was set
+aside, counted from the probe change's landing where that came later. The change to
+`scripts/tool.sh` was set aside unlanded on 13 December 2026 at 16:30 UTC, under the
+maintainers' ruling on its bounded close. The task of the session that wrote this
+paragraph says so, and that session read the task's words and not the ruling. The probe
+change landed four minutes later, at 16:34 UTC, in the merge `922513786508d579`. So the
+receipts were due by 16:34 UTC on 14 December 2026. The four receipts that name no role
+reached `main` on 13 December 2026 at 23:01 UTC with the third make of the twelve runs,
+in the merge `2154563934f775d1e61478be73748efd30c89f6c`, inside that bound
+(`chaos/loop/stops/app-identity-1212.md`, "The third make of the twelve runs, on
+13 December 2026, behind the probe change").
 
 The commit that holds this section writes text alone. It changes no run, receipt,
 digest, ledger row, judge, harness file, frozen path, status or claim.

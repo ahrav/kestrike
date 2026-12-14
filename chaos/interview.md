@@ -373,10 +373,10 @@ with M0-3 of chaos-contract, those of `ks-no-fill-admitted-after-close` with M0-
 `record-escape-live-1125b`, `record-loop-1-1125b` and the control
 `record-escape-judged-open-1125b`, which left the tree on 13 December 2026 with no
 replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer"), so the tree holds no
-receipt of that row to show, and those of `ks-required-events-reached` with M2-4: `reach-live-1213c` and `reach-control-1213c`, which on 13 December 2026 replaced
-`reach-live-1212b` and `reach-control-1212b` (`chaos/loop/stops/app-identity-1212.md`), the
-replacements of 12 December 2026 for `reach-live-1125b` and `reach-control-1125b`
-(`chaos/loop/stops/scenario-rows-1210.md`). The owner
+receipt of that row to show, and those of `ks-required-events-reached` with M2-4:
+the live run and the control run of record of `ks-reach-required-events`, which the
+newest note of `chaos/loop/log.md` that lists the runs of a make, each with its mode and
+the run it replaces, names. The owner
 is then shown, for each row, the receipt of the run its check passes and the receipt of the run
 it rejects.
 

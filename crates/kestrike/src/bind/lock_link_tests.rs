@@ -215,6 +215,10 @@ fn a_state_path_re_pointed_while_the_owner_lock_is_taken_locks_the_entry_of_the_
     let held = OwnerLock::acquire(&state);
     drop(ahead);
     let outcome = held.as_ref().map(drop).map_err(io::Error::kind);
+    let holds_the_opened = match (&held, fs::metadata(&aside)) {
+        (Ok(lock), Ok(opened)) => lock.directory().is(&opened).ok(),
+        _ => None,
+    };
     let stand_in_entry = fs::symlink_metadata(state.join("bind.lock")).is_ok();
     let opened_locked = locked(&aside.join("bind.lock"));
     let second = OwnerLock::acquire(&aside)
@@ -229,6 +233,7 @@ fn a_state_path_re_pointed_while_the_owner_lock_is_taken_locks_the_entry_of_the_
         (
             acted.get(),
             outcome,
+            holds_the_opened,
             stand_in_entry,
             opened_locked,
             second,
@@ -237,12 +242,13 @@ fn a_state_path_re_pointed_while_the_owner_lock_is_taken_locks_the_entry_of_the_
         (
             (1, true),
             Ok(()),
+            Some(true),
             false,
             true,
             Err(io::ErrorKind::WouldBlock),
             Ok(())
         ),
-        "((act runs, re-pointed), acquire, a lock entry in the stand-in, the opened directory's entry locked, a second acquire of the opened directory, an acquire of it after the release)"
+        "((act runs, re-pointed), acquire, the lock's descriptor of the opened directory, a lock entry in the stand-in, the opened directory's entry locked, a second acquire of the opened directory, an acquire of it after the release)"
     );
 }
 

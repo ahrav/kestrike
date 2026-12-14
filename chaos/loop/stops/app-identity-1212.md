@@ -388,6 +388,13 @@ measured the launcher's change. That equality shows that the launcher's change h
 landed. It does not show that the change was set aside: that rests on the lead's words.
 On them this make stands behind the probe change alone.
 
+**The launcher change's close.** It was closed with no pull request under the
+maintainers' ruling on its bounded close, recorded on 13 December 2026 at 16:30 UTC,
+after its last sitting read revise in two seats of three, and `main`'s `scripts/tool.sh`
+stayed in force. That sentence is of the task that a later session of this work got on
+13 December 2026 at 23:13 UTC, behind this make's landing; the session added it here
+and read the task's words and not the ruling.
+
 **The fences, as term (7) asks.** The campaign's driver minted the reduced installation
 token on 13 December 2026 at 17:13:58 UTC, with no `workflows` permission, no
 `administration` permission and `ahrav/kestrike` as its one repository, and minted it
@@ -640,9 +647,10 @@ of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to r
 **The runs.** Twelve launches between 2026-12-13T17:27:04Z and 2026-12-13T18:09:13Z, one
 at a time, each after a dry run of its run id that exited 0 and each in a delegated scope
 of its own, while the driver kept the reduced token as the active credential of `gh`;
-the paragraph on the mint evidence above says for which launches the evidence shows that,
-eleven of the twelve. Each is the first attempt under its run id, each was valid, and
-each is the run kept; no other sweep started. Every run
+the paragraph on term (5) of 08:28 above says for which launches the evidence file shows
+the token's terms, nine of the twelve, and the read of the worker's journal above decides
+all twelve by term (2) of the answer of 20:35 UTC. Each is the first attempt under its
+run id, each was valid, and each is the run kept; no other sweep started. Every run
 records `complete` true, `left_a_process` 0 and `archive_verified` true. The sweep of
 `reach-control-1213c` exited 1, as a reach control's sweep does; every other sweep exited
 0. The entry of 2026-12-13T18:15Z in `chaos/loop/log.md` gives each launch with its
