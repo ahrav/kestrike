@@ -1593,6 +1593,42 @@ fn a_report_of_a_shard_with_no_record_holds_inventory_on_a_view_with_the_invento
 }
 
 #[test]
+fn a_restart_of_a_host_whose_first_entry_names_an_omitted_shard_is_refused_inventory() {
+    let mut world = solo();
+    world.inputs.inventory = false;
+    world.omitted.push(shard(1));
+    assert_eq!(world.report(host(1)).entries[0].shard, shard(1));
+    let mut gate = gate_with(2, 2);
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    world.omitted.clear();
+    world.later(1);
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&listed), [(1, 1)]);
+}
+
+#[test]
+fn a_host_reporting_a_listed_shard_with_no_record_is_admitted() {
+    let mut world = solo();
+    world.put(shard_record(6, 2, Some(1)));
+    world.inputs.inventory = false;
+    world.unread.push(shard(6));
+    {
+        let observation = world.observation();
+        let fact = observation.shard(shard(6)).expect("the view lists shard 6");
+        assert!(fact.record.is_none());
+    }
+    let listed = (world.report(host(1)).entries.iter()).any(|entry| entry.shard == shard(6));
+    assert!(listed, "host 1 reports a volume of shard 6");
+    let mut gate = gate_with(2, 2);
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&restart), [(1, 1)]);
+}
+
+#[test]
 fn two_gates_exceed_the_cap_only_by_actions_no_report_shows_yet() {
     let mut world = World::new();
     let (mut one, mut two) = (gate(), gate());
