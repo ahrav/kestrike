@@ -45,6 +45,12 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
+//! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
+//! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
+//! `DPDKBUILD_FLAGS`. To match that platform in a manual build, pass
+//! `-Dplatform=v2`. The install's flags then name `-mcpu=neoverse-v2`, as on
+//! Graviton4.
+//!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
@@ -98,7 +104,8 @@
 //! appended for an address-sanitized install. An aarch64 install targets the
 //! build host's core, so Graviton3 (`neoverse-v1`) and Graviton4
 //! (`neoverse-v2`) installs each have a record, as do the native and portable
-//! (`x86-64-v2`) x86_64 installs and the sanitized install of each. A record
+//! (`x86-64-v2`) x86_64 installs and the sanitized install of each. A
+//! Graviton5 install selects the `neoverse-v2` record. A record
 //! holds the install's target, sanitizer and flags, the digest of its installed
 //! headers and the name of the output its headers generate; installs whose
 //! headers generate the same files share one output. Each output's bindings

@@ -27,6 +27,17 @@
 # commits and the lineage `measure` takes of the fresh install), and runs
 # `record`.
 #
+# `build` reads the build host's Arm implementer and part from cpu0's
+# MIDR_EL1 and compares them with each ARM_PLATFORMS row. On a match, `build`
+# appends `-Dplatform=<platform>` to DPDKBUILD_FLAGS using the row's platform.
+# The row of Neoverse V3 (Graviton5, implementer 0x41, part 0xd84) holds
+# `v2`, the DPDK platform of Neoverse V2 (part 0xd4f), so the install's flags
+# name `-mcpu=neoverse-v2` and the install selects the record
+# <target>-neoverse-v2. If MIDR_EL1 is missing or the implementer and part
+# match no ARM_PLATFORMS row, `build` runs make with MAKE_VARIABLES unchanged.
+# When MIDR_EL1 is present, `build` requires a single hexadecimal value of at
+# most 64 bits. Malformed input stops `build` before cloning.
+#
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
 # the install's with the include root normalized and whose `Header digest`
@@ -43,7 +54,9 @@
 # INCLUDEDIR, and prints the lineage lines: `Patches` (the digest of the
 # repository's native/patches set), `Build inputs` (the sha256 of the install's
 # build-inputs.txt, `unrecorded` without one, or `stale` when it lacks a
-# configure option or make variable this script names), `Compilers` (the
+# configure option or make variable this script names; `build_inputs` also
+# accepts the DPDKBUILD_FLAGS line with ` -Dplatform=<platform>` appended for
+# a platform of ARM_PLATFORMS), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
 # LIBDIR. The lanes measure the selected install with it and compare against
@@ -65,6 +78,10 @@ CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examp
   --without-rbd --without-ublk --without-aio-fsdev --without-fc --without-vtune)
 MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
   "DPDK_DRIVERS=bus bus/pci bus/vdev mempool/ring net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm")
+# MIDR_EL1 bits 31:24 identify the implementer; bits 15:4 identify the part.
+MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
+# Each ARM_PLATFORMS row has the format "IMPLEMENTER PART DPDK_PLATFORM".
+ARM_PLATFORMS=("0x41 0xd84 v2")
 
 die() {
   echo "install.sh: $*" >&2
@@ -84,13 +101,37 @@ patches() {
     | sha256sum | cut -c1-64
 }
 
+# `dpdk_platform` prints `-Dplatform=<platform>` for the ARM_PLATFORMS row that matches the implementer and part
+# in MIDR_EL1. It prints nothing when no row matches or the host has no MIDR_EL1 file.
+dpdk_platform() {
+  local midr row implementer part platform
+  [ -e "$MIDR_EL1" ] || return 0
+  midr=$(< "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
+  [[ $midr =~ ^0x[0-9a-fA-F]{1,16}$ ]] || die "$MIDR_EL1 reads \`$midr\`, not one hexadecimal MIDR_EL1 value"
+  for row in "${ARM_PLATFORMS[@]}"; do
+    read -r implementer part platform <<<"$row"
+    if (((midr >> 24 & 0xff) == implementer && (midr >> 4 & 0xfff) == part)); then
+      echo "-Dplatform=$platform"
+      return
+    fi
+  done
+}
+
 build_inputs() {
-  local inputs=$1 option lines text
+  local inputs=$1 option lines text row
   [ -f "$inputs" ] || { echo unrecorded; return; }
   mapfile -t lines < "$inputs"
   printf -v text '\n%s' "${lines[@]}"
+  text+=$'\n'
   for option in "${CONFIGURE[@]/#/configure }" "${MAKE_VARIABLES[@]/#/make }"; do
-    [[ $text$'\n' == *$'\n'"$option"$'\n'* ]] || { echo stale; return; }
+    [[ $text != *$'\n'"$option"$'\n'* ]] || continue
+    # `build_inputs` accepts the DPDKBUILD_FLAGS line with ` -Dplatform=<platform>` appended for a platform of
+    # ARM_PLATFORMS.
+    for row in "${ARM_PLATFORMS[@]}"; do
+      [[ $option != "make DPDKBUILD_FLAGS="* || $text != *$'\n'"$option -Dplatform=${row##* }"$'\n'* ]] || continue 2
+    done
+    echo stale
+    return
   done
   sha256sum < "$inputs" | cut -c1-64
 }
@@ -208,7 +249,7 @@ record() (
 )
 
 build() (
-  local prefix=$1 tree spdk dpdk option
+  local prefix=$1 tree spdk dpdk option platform variable variables=()
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -219,6 +260,11 @@ build() (
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
   [ ! -e "$prefix" ] || [ -z "$(ls -A "$prefix")" ] \
     || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
+  platform=$(dpdk_platform)
+  for variable in "${MAKE_VARIABLES[@]}"; do
+    [[ -z $platform || $variable != DPDKBUILD_FLAGS=* ]] || variable+=" $platform"
+    variables+=("$variable")
+  done
   tree=$(mktemp -d)
   trap 'rm -rf "$tree"' EXIT
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
@@ -231,11 +277,11 @@ build() (
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
-  (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${MAKE_VARIABLES[@]}" \
+  (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
   mkdir -p "$prefix/share/spdk-sys"
   { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
-    printf 'make %s\n' "${MAKE_VARIABLES[@]}"
+    printf 'make %s\n' "${variables[@]}"
     printf 'cc %s\n' "$(${CC:-cc} --version | head -n 1)"
     printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"; } \
     > "$prefix/share/spdk-sys/build-inputs.txt"

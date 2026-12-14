@@ -335,13 +335,7 @@ fn lineage_text(archives: &[(String, String)]) -> String {
     text
 }
 
-/// In a temporary install, the lineage `native/install.sh measure` takes admits the archives it measured,
-/// and one archive changed while the headers stay byte for byte the same is refused, naming that archive; so
-/// is a linked archive the record does not list.
-#[test]
-fn a_changed_archive_under_unchanged_headers_fails_its_lineage() {
-    let root = std::env::temp_dir().join(std::format!("spdk-sys-lineage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn stand_in_install(root: &Path) -> Vec<PathBuf> {
     let (lib, include) = (root.join("lib"), root.join("include"));
     std::fs::create_dir_all(&lib).unwrap();
     std::fs::create_dir_all(include.join("spdk")).unwrap();
@@ -355,32 +349,47 @@ fn a_changed_archive_under_unchanged_headers_fails_its_lineage() {
         "#define RTE_MACHINE native\n",
     )
     .unwrap();
-    let header = include.join("spdk/version.h");
-    std::fs::write(&header, "#define SPDK_VERSION_MAJOR 25\n").unwrap();
     std::fs::write(root.join("x.c"), "int x;\n").unwrap();
-    let run = |command: &mut std::process::Command| assert!(command.status().unwrap().success());
-    run(std::process::Command::new("cc")
+    let run = |command: &mut Command| assert!(command.status().unwrap().success());
+    run(Command::new("cc")
         .arg("-c")
         .arg(root.join("x.c"))
         .arg("-o")
         .arg(root.join("x.o")));
-    let archives: Vec<_> = ["libspdk_nvme.a", "librte_eal.a", "librte_bus_pci.a"]
+    ["libspdk_nvme.a", "librte_eal.a", "librte_bus_pci.a"]
         .iter()
         .map(|name| {
             let path = lib.join(name);
-            run(std::process::Command::new("ar")
+            run(Command::new("ar")
                 .arg("rcs")
                 .arg(&path)
                 .arg(root.join("x.o")));
             path
         })
-        .collect();
-    let measured = std::process::Command::new("bash")
+        .collect()
+}
+
+fn measured(root: &Path) -> std::process::Output {
+    Command::new("bash")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh"))
-        .args(["measure"])
-        .args([&lib, &include, &root])
+        .arg("measure")
+        .args([root.join("lib"), root.join("include"), root.to_path_buf()])
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// In a temporary install, the lineage `native/install.sh measure` takes admits the archives it measured,
+/// and one archive changed while the headers stay byte for byte the same is refused, naming that archive; so
+/// is a linked archive the record does not list.
+#[test]
+fn a_changed_archive_under_unchanged_headers_fails_its_lineage() {
+    let root = std::env::temp_dir().join(std::format!("spdk-sys-lineage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let lib = root.join("lib");
+    let archives = stand_in_install(&root);
+    let header = root.join("include/spdk/version.h");
+    std::fs::write(&header, "#define SPDK_VERSION_MAJOR 25\n").unwrap();
+    let measured = measured(&root);
     assert!(
         measured.status.success(),
         "{}",
@@ -479,17 +488,16 @@ fn a_lineage_needs_every_line_once_and_a_digest_per_archive() {
     assert!(!installs().is_empty(), "every checked-in record parses");
 }
 
-/// `native/install.sh build` records the version of the compiler `CC` selects, the one SPDK's
-/// `configure` hands to `detect_cc.sh`, in `build-inputs.txt`. The stubs stand in for `git`, `make`
-/// and the compilers up to the install step; the build then stops at `measure`, which finds no
-/// headers in the empty prefix, after the build inputs are on disk.
-#[test]
-fn the_build_records_the_version_of_the_compiler_cc_selects() {
-    let root =
-        std::env::temp_dir().join(std::format!("spdk-sys-build-inputs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
-    std::fs::create_dir_all(&stub).unwrap();
+fn executable(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, std::format!("#!/usr/bin/env bash\n{body}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `build_stubs` stubs the programs `native/install.sh build` invokes through its install step.
+/// The `git` stub reports the script's pinned commits, so the build's commit check passes.
+fn build_stubs(stub: &Path, configure: &str, make: &str) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh");
     let text = std::fs::read_to_string(&script).unwrap();
     let commit = |name: &str| {
@@ -502,23 +510,35 @@ fn the_build_records_the_version_of_the_compiler_cc_selects() {
             .to_string()
     };
     let (spdk, dpdk) = (commit("SPDK_COMMIT"), commit("DPDK_COMMIT"));
-    let executable = |name: &str, body: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        let path = stub.join(name);
-        std::fs::write(&path, std::format!("#!/usr/bin/env bash\n{body}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
     executable(
+        stub,
         "git",
         &std::format!(
-            "case \"$*\" in\n  clone*) mkdir -p \"${{@: -1}}\"; printf '#!/usr/bin/env bash\\n' > \"${{@: -1}}/configure\"; \
-             chmod +x \"${{@: -1}}/configure\" ;;\n  *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
+            "case \"$*\" in\n  clone*) touch \"$(dirname \"$0\")/cloned\"; mkdir -p \"${{@: -1}}\"; \
+             cp \"$(dirname \"$0\")/configure\" \"${{@: -1}}/configure\" ;;\n  \
+             *dpdk\\ rev-parse*) echo {dpdk} ;;\n  *rev-parse*) echo {spdk} ;;\nesac\n"
         ),
     );
-    executable("make", "");
-    executable("nproc", "echo 1\n");
-    executable("cc", "echo 'stub cc 1.0'\n");
-    executable("stubclang", "echo 'stub clang 2.0'\n");
+    executable(stub, "configure", configure);
+    executable(stub, "make", make);
+    executable(stub, "nproc", "echo 1\n");
+    executable(stub, "cc", "echo 'stub cc 1.0'\n");
+}
+
+/// `native/install.sh build` records the version of the compiler `CC` selects, the one SPDK's
+/// `configure` hands to `detect_cc.sh`, in `build-inputs.txt`. The stubs stand in for `git`, `make`
+/// and the compilers up to the install step; the build then stops at `measure`, which finds no
+/// headers in the empty prefix, after the build inputs are on disk.
+#[test]
+fn the_build_records_the_version_of_the_compiler_cc_selects() {
+    let root =
+        std::env::temp_dir().join(std::format!("spdk-sys-build-inputs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    std::fs::create_dir_all(&stub).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh");
+    build_stubs(&stub, "", "");
+    executable(&stub, "stubclang", "echo 'stub clang 2.0'\n");
     let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
     let built = std::process::Command::new("bash")
         .arg(&script)
@@ -540,6 +560,242 @@ fn the_build_records_the_version_of_the_compiler_cc_selects() {
         "the compiler line names the compiler CC selects:\n{inputs}"
     );
     assert!(inputs.contains("\nenv CC=stubclang "), "{inputs}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `CONFIGURE` pins the expected `native/install.sh` configure arguments independently of the script.
+const CONFIGURE: [&str; 28] = [
+    "--without-shared",
+    "--disable-tests",
+    "--disable-unit-tests",
+    "--disable-examples",
+    "--disable-apps",
+    "--without-crypto",
+    "--without-fuse",
+    "--without-uring",
+    "--without-rdma",
+    "--without-vhost",
+    "--without-virtio",
+    "--without-vfio-user",
+    "--without-idxd",
+    "--without-iscsi-initiator",
+    "--without-xnvme",
+    "--without-nvme-cuse",
+    "--without-ocf",
+    "--without-fio",
+    "--without-usdt",
+    "--without-avahi",
+    "--without-golang",
+    "--without-sma",
+    "--without-daos",
+    "--without-rbd",
+    "--without-ublk",
+    "--without-aio-fsdev",
+    "--without-fc",
+    "--without-vtune",
+];
+const DPDK_FLAGS: &str = "DPDKBUILD_FLAGS=-Denable_driver_sdk=true";
+const DPDK_DRIVERS: &str = "DPDK_DRIVERS=bus bus/pci bus/vdev mempool/ring net/ena power/acpi power/amd_pstate \
+                            power/cppc power/intel_pstate power/intel_uncore power/kvm_vm";
+const CONFIGURE_STUB: &str = "printf '%s\\n' \"$@\" > \"$STUB_WORDS/configure\"\n";
+const MAKE_STUB: &str =
+    "[ \"${1:-}\" = install ] || printf '%s\\n' \"$@\" > \"$STUB_WORDS/make\"\n";
+
+fn read_if_present(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => std::panic!("{}: {error}", path.display()),
+    }
+}
+
+struct Built {
+    cloned: bool,
+    configure: Option<Vec<String>>,
+    make: Option<Vec<String>>,
+    inputs: Option<String>,
+    prefix: PathBuf,
+    stderr: String,
+}
+
+/// The script reads `MIDR_EL1` from a fixed sysfs path, so `built` sources the script and rebinds
+/// that variable before it calls `build`. `None` leaves the path naming no file, as on x86-64.
+fn built(root: &Path, case: &str, midr: Option<&str>) -> Built {
+    let (stub, dir) = (root.join("stub"), root.join(case));
+    std::fs::create_dir(&dir).unwrap();
+    let register = dir.join("midr_el1");
+    if let Some(midr) = midr {
+        std::fs::write(&register, midr).unwrap();
+    }
+    let cloned = stub.join("cloned");
+    assert!(read_if_present(&cloned).is_none(), "an earlier case cloned");
+    let prefix = dir.join("prefix");
+    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
+        ])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh"))
+        .arg(&register)
+        .arg(&prefix)
+        .env("PATH", path)
+        .env("STUB_WORDS", &dir)
+        .env_remove("CC")
+        .env_remove("CFLAGS")
+        .env_remove("LDFLAGS")
+        .output()
+        .unwrap();
+    let words = |name: &str| {
+        read_if_present(&dir.join(name))
+            .map(|text| text.lines().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    let built = Built {
+        cloned: read_if_present(&cloned).is_some(),
+        configure: words("configure"),
+        make: words("make"),
+        inputs: read_if_present(&prefix.join("share/spdk-sys/build-inputs.txt")),
+        prefix,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    if built.cloned {
+        std::fs::remove_file(&cloned).unwrap();
+    }
+    built
+}
+
+/// `native/install.sh build` appends `-Dplatform=v2` to `DPDKBUILD_FLAGS` when the MIDR_EL1 file holds
+/// implementer 0x41 and part 0xd84, at any variant and revision. Part `0xd4f`, part `0xd40`, part
+/// `0xd85`, part `0xd84` from another implementer, and a host with a missing `MIDR_EL1` file each give
+/// `configure` and `make` the pinned words, and `build-inputs.txt` records the words `make` received.
+/// A malformed `MIDR_EL1` file stops the build before `git clone`.
+#[test]
+fn the_build_appends_dpdk_s_v2_platform_for_arm_part_0xd84_alone() {
+    let root = crate::generators_tests::scratch("install-platform");
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    for (case, midr, platform) in [
+        ("neoverse-v3", Some("0x00000000410fd841\n"), true),
+        ("neoverse-v3-r1p2", Some("0x00000000411fd842\n"), true),
+        ("neoverse-v2", Some("0x00000000410fd4f1\n"), false),
+        ("neoverse-v1", Some("0x00000000411fd401\n"), false),
+        ("part-0xd85", Some("0x00000000410fd851\n"), false),
+        ("implementer-0x48", Some("0x00000000480fd841\n"), false),
+        ("no-register", None, false),
+    ] {
+        let built = built(&root, case, midr);
+        let flags = if platform {
+            std::format!("{DPDK_FLAGS} -Dplatform=v2")
+        } else {
+            DPDK_FLAGS.to_string()
+        };
+        let prefix = std::format!("--prefix={}", built.prefix.display());
+        let configure: Vec<String> = CONFIGURE
+            .iter()
+            .copied()
+            .chain([prefix.as_str()])
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            built.configure.as_ref(),
+            Some(&configure),
+            "{case}: {}",
+            built.stderr
+        );
+        let make = ["-j1".to_string(), flags.clone(), DPDK_DRIVERS.to_string()];
+        assert_eq!(built.make.as_deref(), Some(&make[..]), "{case}");
+        let mut inputs: String = configure
+            .iter()
+            .map(|option| std::format!("configure {option}\n"))
+            .collect();
+        inputs.push_str(&std::format!(
+            "make {flags}\nmake {DPDK_DRIVERS}\ncc stub cc 1.0\nenv CC= CFLAGS= LDFLAGS=\n"
+        ));
+        assert_eq!(built.inputs.as_deref(), Some(inputs.as_str()), "{case}");
+    }
+    for (case, midr) in [
+        ("no-0x", "410fd841\n"),
+        ("empty", ""),
+        ("two-lines", "0x00000000410fd841\n0x00000000410fd841\n"),
+        ("seventeen-digits", "0x100000000410fd841\n"),
+        ("a-second-word", "0x00000000410fd841 x\n"),
+    ] {
+        let built = built(&root, case, Some(midr));
+        assert!(
+            built.stderr.contains("not one hexadecimal MIDR_EL1 value"),
+            "{case}: {}",
+            built.stderr
+        );
+        assert!(!built.cloned, "{case}: the refused build cloned");
+        assert_eq!(
+            (built.configure, built.make, built.inputs),
+            (None, None, None),
+            "{case}"
+        );
+        assert!(
+            !built.prefix.exists(),
+            "{case}: the refused build made its prefix"
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// `native/install.sh measure` prints the SHA-256 of the build inputs that the build of part 0xd84
+/// records. It prints `stale` where `DPDKBUILD_FLAGS` continues with a platform outside
+/// `ARM_PLATFORMS`, has trailing content after the platform, or specifies the platform without
+/// `-Denable_driver_sdk=true`.
+#[test]
+fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
+    let root = crate::generators_tests::scratch("install-platform-inputs");
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, MAKE_STUB);
+    let recorded = built(&root, "neoverse-v3", Some("0x00000000410fd841\n"))
+        .inputs
+        .unwrap();
+    let platform = std::format!("make {DPDK_FLAGS} -Dplatform=v2\n");
+    assert!(recorded.contains(&platform), "{recorded}");
+    let install = root.join("install");
+    stand_in_install(&install);
+    let inputs = install.join("share/spdk-sys/build-inputs.txt");
+    std::fs::create_dir_all(inputs.parent().unwrap()).unwrap();
+    for (name, line, stale) in [
+        ("as the build recorded them", platform.clone(), false),
+        (
+            "under the generic platform",
+            std::format!("make {DPDK_FLAGS} -Dplatform=generic\n"),
+            true,
+        ),
+        (
+            "with an option behind the platform",
+            std::format!("make {DPDK_FLAGS} -Dplatform=v2 -Dmax_lcores=4\n"),
+            true,
+        ),
+        (
+            "with the platform alone",
+            "make DPDKBUILD_FLAGS=-Dplatform=v2\n".to_string(),
+            true,
+        ),
+    ] {
+        std::fs::write(&inputs, recorded.replace(&platform, &line)).unwrap();
+        let measured = measured(&install);
+        let stdout = String::from_utf8_lossy(&measured.stdout);
+        assert!(
+            measured.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&measured.stderr)
+        );
+        let expected = if stale {
+            "stale".to_string()
+        } else {
+            digests(std::slice::from_ref(&inputs))[0].1.clone()
+        };
+        assert!(
+            stdout.contains(&std::format!("\nBuild inputs: {expected}\n")),
+            "{name}: {stdout}"
+        );
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 
