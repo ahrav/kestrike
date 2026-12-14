@@ -629,6 +629,7 @@ pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
     recorded: Option<(VolumeState, usize)>,
     hold: bool,
+    kept: bool,
     landed: Option<bool>,
     health: Option<Health>,
 }
@@ -637,8 +638,8 @@ impl Staged {
     /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, the
     /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
     fn stands(&self, read: &Self) -> bool {
-        let records =
-            (self.receipt, self.recorded, self.hold) == (read.receipt, read.recorded, read.hold);
+        let records = (self.receipt, self.recorded, self.hold, self.kept)
+            == (read.receipt, read.recorded, read.hold, read.kept);
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
@@ -675,11 +676,13 @@ fn stage(
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let flags = [receipt.held, receipt.released, named];
-    let listed = made.filter(|made| !rejected.contains_key(made));
+    let kept = made.is_some_and(|made| rejected.contains_key(&made));
+    let listed = made.filter(|_| !kept);
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
         hold: hold_due(held),
+        kept,
         landed: listed.and_then(|made| landed(view, held, made)),
         health: listed.and_then(|made| volumes.health(made, tick)),
     })
@@ -702,6 +705,14 @@ fn fresh(survey: &Survey, shard: Shard) -> bool {
 /// Whether `step` is charged against `writes_per_tick`.
 fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
+}
+
+fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
+    let listed = view.shards.iter().any(|held| held.shard == shard);
+    match records(view, shard) {
+        Some(held) => held.record.active != volume,
+        None => !listed,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1112,7 +1123,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
         let planned = steps.iter().filter(counted).count();
-        let contended = planned.saturating_add(self.displaced.len()) > budget;
+        let displaced: Vec<_> = (self.displaced.iter())
+            .filter(|&(&pair, _)| due(view, pair))
+            .collect();
+        let contended = planned.saturating_add(displaced.len()) > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick, _) in self.tried.iter().filter(|_| contended) {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
@@ -1152,7 +1166,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => run.push(Turn::Step(at)),
             }
         }
-        for (&(shard, volume), &tried) in &self.displaced {
+        for (&(shard, volume), &tried) in displaced {
             let retire = Turn::Retire(shard, volume);
             match tried {
                 Some(tick) => last.push(((tick, shard, steps.len()), retire)),

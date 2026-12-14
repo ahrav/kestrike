@@ -166,7 +166,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::ZoneView;
+use crate::failover::zone_loop::observe::{ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
@@ -832,6 +832,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(judged) => judged,
             Err(error) => return (self.failed(error), None),
         };
+        let held = judged.volume();
+        if held.state < VolumeState::Retired && debtor(held).is_none() {
+            return (self.conflicted(), None);
+        }
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
@@ -878,8 +882,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// `retire_displaced` spends one write from `budget` per retirement attempt and requires a known active volume
-    /// distinct from `volume`. A failed attempt stores `self.ticks` in the pair's `displaced` entry; a settled one
-    /// removes the entry.
+    /// distinct from `volume`.
     pub(super) fn retire_displaced(
         &mut self,
         view: &ZoneView,
@@ -903,7 +906,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.displaced.remove(&(shard, volume));
             }
             Err(error) => {
-                self.displaced.insert((shard, volume), Some(self.ticks));
+                self.displaced.insert((shard, volume), Some(self.actuated));
                 self.failed(error);
             }
         }
