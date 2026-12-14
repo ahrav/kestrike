@@ -7,7 +7,7 @@ use super::{
     Facts, Fault, Kind, Place, Seen, Stand, Tag, allowed, directory, entry, screened, sentence,
     unlisted,
 };
-use crate::ownership::{PathError, SHARED, real_uid};
+use crate::ownership::{PathError, SHARED, real_uid, shared_directories};
 use crate::paths::tests::Scratch;
 
 const USER: u32 = 1000;
@@ -319,7 +319,26 @@ struct Layout {
 
 impl Layout {
     fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        Self::on(Scratch::new(label))
+    }
+
+    /// The judgment of a linked entry reads each directory of its route from `/`, so the
+    /// layout's own lineage must pass [`shared_directories`] with an empty result.
+    fn secluded(label: &str) -> Self {
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let beside = exe.parent().expect("the test executable has a directory");
+        let parent = [std::env::temp_dir(), beside.to_path_buf()]
+            .into_iter()
+            .filter_map(|tried| tried.canonicalize().ok())
+            .find(|tried| shared_directories(tried).is_ok_and(|shared| shared.is_empty()))
+            .expect(
+                "premise: this user or root owns each directory on the route of the temporary \
+                 directory or of the test executable's directory, and only its owner writes it",
+            );
+        Self::on(Scratch::under(&parent, label))
+    }
+
+    fn on(scratch: Scratch) -> Self {
         // SAFETY: `getegid` always succeeds.
         let own = unsafe { libc::getegid() };
         let reported = fs::metadata(&scratch.0)
@@ -954,7 +973,7 @@ fn a_judged_path_is_named_for_a_list_that_holds_more_than_deny_entries() {
 /// link.
 #[test]
 fn a_linked_entry_is_named_for_a_list_on_its_route_or_under_its_own_name() {
-    let layout = Layout::new("place-listed-link");
+    let layout = Layout::secluded("place-listed-link");
     layout.directory("elsewhere", 0o755);
     layout.file("elsewhere/toolchain", 0o644);
     symlink(
