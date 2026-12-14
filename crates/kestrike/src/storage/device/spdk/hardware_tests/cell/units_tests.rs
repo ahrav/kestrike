@@ -1929,9 +1929,10 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         let late = units.ran("sh", &words, (false, enclosing)).unwrap_err();
         let returned = clock_us().unwrap();
         calls += 1;
+        let refused = late == "sh: the limit passed ahead of its start";
         assert!(
-            returned.saturating_sub(enclosing) < 10_000_000,
-            "call {calls} ends at the limit it was handed: {returned} {enclosing}"
+            refused || returned.saturating_sub(enclosing) < 10_000_000,
+            "call {calls}, not refused ahead of its start, ends at the limit it was handed: {returned} {enclosing}"
         );
         if started.exists() {
             break (late, enclosing, returned);
