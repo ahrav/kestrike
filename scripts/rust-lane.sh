@@ -592,6 +592,7 @@ standing() {
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
 unheld_case() {
+  local -
   local listed changed name gap code=0 began=$SECONDS log shown=
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
@@ -599,12 +600,13 @@ unheld_case() {
       || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
   done
   rm -f "$EVIDENCE/unheld.txt"
+  set -o noclobber
   { exec {log}> "$EVIDENCE/unheld.txt"; } 2> /dev/null \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
     "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
   echo "unheld took $((SECONDS - began)) s of its 60s deadline"
-  [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
+  [ "$code" -ne 124 ] || { rm -f -- "$EVIDENCE/exit.txt"; printf '124\n' > "$EVIDENCE/exit.txt"; }
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
     !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
     <(standing 2>&1) <(printf '%s\n' "$listed"))
@@ -627,6 +629,8 @@ unheld_case() {
     tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
   }
+  [ ! -L "$EVIDENCE/unheld.txt" ] && [ "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ] \
+    || fail "unheld.txt in the evidence is a link or a file this step did not create, behind the read of the run's lines"
   exec {log}>&-
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
@@ -1546,11 +1550,11 @@ kani_setup() {
   # unstable switches (`CARGO_UNSTABLE_*`, `CARGO_UNSTABLE_HOST_CONFIG` among
   # them) from the environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
-    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" "${!CARGO_PROFILE_@}" \
-    "${!CARGO_ALIAS_@}" "${!CARGO_UNSTABLE_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
-    | cut -d= -f1 | sort | tr '\n' ' ')
+    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
+    CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" \
+    "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}" "${!CARGO_UNSTABLE_@}"
+  survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
+    | LC_ALL=C cut -z -d= -f1 | LC_ALL=C sort -z | tr '\0' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
   # caller's worker count, two for the pr profile and a comparison and four
@@ -1793,8 +1797,9 @@ genmc() {
     CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
     "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
-    | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
+  survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
+    | { LC_ALL=C grep -zavxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } \
+    | LC_ALL=C cut -z -d= -f1 | LC_ALL=C sort -z | tr '\0' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"

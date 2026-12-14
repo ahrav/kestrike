@@ -296,7 +296,7 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(
         at("$(standing)")
             < at(
-                "rm -f \"$EVIDENCE/unheld.txt\"\n  { exec {log}> \"$EVIDENCE/unheld.txt\"; } 2> /dev/null \\\n"
+                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  { exec {log}> \"$EVIDENCE/unheld.txt\"; } 2> /dev/null \\\n"
             )
     );
     assert!(at("{ exec {log}> ") < at("\n  deadline 60s env "));
@@ -308,7 +308,8 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     );
     let tail = format!("tail -n 40 \"/proc/self/fd/$log\" || echo \"{UNREAD}\"");
     assert_eq!(run.matches(&tail).count(), 2, "{run}");
-    assert_eq!(run.matches("\"$EVIDENCE/unheld.txt\"").count(), 4, "{run}");
+    assert_eq!(run.matches("\"$EVIDENCE/unheld.txt\"").count(), 6, "{run}");
+    assert!(run.starts_with("unheld_case() {\n  local -\n"), "{run}");
     let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"/proc/self/fd/$log\") || {\n";
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
     assert!(behind < at(read));
@@ -601,20 +602,28 @@ fn a_log_name_replaced_behind_the_open_ends_the_lane_with_none_of_the_replaced_f
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let shown = "unheld.txt in the evidence is a link or a file this step did not create";
-    let reason = format!("{shown}, in a run that exited 101; see unheld.txt in the evidence");
     let rows = [
-        REPLACE,
-        "ln -sfn -- \"$PWD/replacement.txt\" \"$EVIDENCE/unheld.txt\"",
-        "mv -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/kept.txt\"\n\
-         ln -s kept.txt \"$EVIDENCE/unheld.txt\"",
+        (REPLACE, 101),
+        (REPLACE, 0),
+        (
+            "ln -sfn -- \"$PWD/replacement.txt\" \"$EVIDENCE/unheld.txt\"",
+            101,
+        ),
+        (
+            "mv -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/kept.txt\"\n\
+             ln -s kept.txt \"$EVIDENCE/unheld.txt\"",
+            101,
+        ),
     ];
-    for put in rows {
+    for (put, exit) in rows {
+        let reason =
+            format!("{shown}, in a run that exited {exit}; see unheld.txt in the evidence");
         let before = move |scratch: &Path| {
             replacement(scratch);
             stand_in(
                 scratch,
                 "cargo",
-                &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{put}\nexit 101\n"),
+                &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{put}\nexit {exit}\n"),
             );
         };
         let plan = Plan {
@@ -650,11 +659,12 @@ fn a_log_name_replaced_by_the_tool_s_read_leaves_each_tail_on_the_opened_log() {
     for (read, exit, reason) in rows {
         let before = move |scratch: &Path| {
             replacement(scratch);
-            stand_in(
-                scratch,
-                "tool",
-                &format!("#!/bin/bash\n{REPLACE}\nexit {read}\n"),
-            );
+            let read = if read == 0 {
+                format!("exec '{BINARY}' \"$@\"")
+            } else {
+                format!("exit {read}")
+            };
+            stand_in(scratch, "tool", &format!("#!/bin/bash\n{REPLACE}\n{read}\n"));
         };
         let plan = Plan {
             tools: "./bin/tool",
@@ -699,4 +709,110 @@ fn an_unheld_txt_the_lane_cannot_open_ends_the_lane_ahead_of_the_run() {
     assert_eq!(lane.read("calls"), None, "the stand-in cargo ran");
     assert_eq!(lane.read("evidence/unheld.txt"), None);
     assert!(!lane.started(), "the lines behind the run started");
+}
+
+/// A stand-in `rm` removes the name and then puts an entry at it ahead of the lane's open.
+#[test]
+fn an_entry_put_at_unheld_txt_behind_its_removal_is_left_as_it_stands_and_ends_the_lane() {
+    let cases = cases();
+    let rows = [
+        "printf 'planted\\n' > \"$EVIDENCE/unheld.txt\"",
+        "ln -s -- \"$PWD/outside.txt\" \"$EVIDENCE/unheld.txt\"",
+        "ln -s -- \"$PWD/absent.txt\" \"$EVIDENCE/unheld.txt\"",
+    ];
+    for put in rows {
+        let before = move |scratch: &Path| {
+            fs::write(scratch.join("outside.txt"), "outside\n").expect("the target is written");
+            stand_in(
+                scratch,
+                "rm",
+                &format!(
+                    "#!/bin/bash\nPATH=/usr/bin:/bin rm \"$@\"\n\
+                     case \" $* \" in *\"/unheld.txt \"*) {put} ;; esac\n"
+                ),
+            );
+        };
+        let plan = Plan {
+            before: Some(&before),
+            ..Plan::printing(output(&passing(&cases), &cases))
+        };
+        let lane = lane(&plan);
+        let reason = "the lane could not open unheld.txt in the evidence for the run of the cases \
+                      that mount outside the hold";
+        assert_eq!(lane.ran.code, Some(1), "{put}: {}{}", lane.ran.out, lane.ran.err);
+        assert_eq!(lane.ran.out, format!("::error::{reason}\n"), "{put}");
+        assert_eq!(lane.read("calls"), None, "{put}: the stand-in cargo ran");
+        assert_eq!(lane.read("outside.txt").as_deref(), Some("outside\n"), "{put}");
+        assert_eq!(lane.read("absent.txt"), None, "{put}");
+        if put.starts_with("printf") {
+            assert_eq!(
+                lane.read("evidence/unheld.txt").as_deref(),
+                Some("planted\n")
+            );
+        }
+        assert!(!lane.started(), "the lines behind the run started");
+    }
+}
+
+/// A run that ends with 124 leaves links at exit.txt and failure.txt and replaces the log's name.
+#[test]
+fn links_a_run_leaves_at_the_lane_s_records_are_replaced_and_their_targets_kept() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let before = |scratch: &Path| {
+        replacement(scratch);
+        for name in ["outside-exit.txt", "outside-failure.txt"] {
+            fs::write(scratch.join(name), "outside\n").expect("the target is written");
+        }
+        stand_in(
+            scratch,
+            "cargo",
+            &format!(
+                "#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n\
+                 ln -s -- \"$PWD/outside-exit.txt\" \"$EVIDENCE/exit.txt\"\n\
+                 ln -s -- \"$PWD/outside-failure.txt\" \"$EVIDENCE/failure.txt\"\n\
+                 {REPLACE}\nexit 124\n"
+            ),
+        );
+    };
+    let plan = Plan {
+        before: Some(&before),
+        ..Plan::printing(green)
+    };
+    let mut lane = lane(&plan);
+    lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+    let shown = "unheld.txt in the evidence is a link or a file this step did not create";
+    let reason = format!("{shown}, in a run that exited 124; see unheld.txt in the evidence");
+    let line = format!("unheld: {shown}; the lane prints none of its lines\n");
+    assert_fails_ahead_of_the_suite(&lane, &reason, &line);
+    for name in ["outside-exit.txt", "outside-failure.txt"] {
+        assert_eq!(lane.read(name).as_deref(), Some("outside\n"), "{name}");
+    }
+    let exit = fs::symlink_metadata(lane.evidence().join("exit.txt")).expect("exit.txt stands");
+    assert!(exit.file_type().is_file(), "exit.txt is {:?}", exit.file_type());
+    assert_eq!(lane.read("evidence/exit.txt").as_deref(), Some("124\n"));
+}
+
+/// The stand-in tool replaces the log's name and then reads the opened log with the real tool.
+#[test]
+fn a_log_name_replaced_during_the_read_of_a_passing_run_ends_the_lane() {
+    let cases = cases();
+    let before = |scratch: &Path| {
+        replacement(scratch);
+        stand_in(
+            scratch,
+            "tool",
+            &format!("#!/bin/bash\n{REPLACE}\nexec '{BINARY}' \"$@\"\n"),
+        );
+    };
+    let plan = Plan {
+        tools: "./bin/tool",
+        before: Some(&before),
+        ..Plan::printing(output(&passing(&cases), &cases))
+    };
+    let mut lane = lane(&plan);
+    lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+    let reason = "unheld.txt in the evidence is a link or a file this step did not create, behind \
+                  the read of the run's lines";
+    assert_fails_ahead_of_the_suite(&lane, reason, "");
 }

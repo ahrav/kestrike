@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha1::Sha1;
 use sha2::Sha256;
@@ -17,13 +17,14 @@ use sha2::Sha256;
 use super::models::MODELS;
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Error, tool_failure};
-use crate::git::{REPOSITORY_VARIABLES, git_spawned, is_object_id};
+use crate::git::{REPOSITORY_VARIABLES, git_spawned, is_object_id, without_pathspec_modes};
 use crate::kani::top::{CEILING, LEVEL, below, ceiling};
 use crate::ownership::PathError;
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
 use crate::red_green::tree::{
-    EXECUTABLE, Entries, Entry, FILE, LINK, Malformed, blob_id, named_entries, tree_difference,
+    EXECUTABLE, Entries, Entry, FILE, LINK, Malformed, SUBMODULE, blob_id, named_entries,
+    tree_difference,
 };
 use crate::text::{Text, strip_str, text};
 
@@ -45,7 +46,8 @@ pub const BUILT: [&str; 10] = [
 /// The path below the checkout's top that Cargo reads in place of `.cargo/config.toml`.
 const UNBOUND_CONFIG: &str = ".cargo/config";
 
-/// Each Git child of [`sources`] has 60 seconds to exit and close both streams.
+/// Each Git child of [`sources`] has 60 seconds to exit and close both streams, and a single built
+/// file under another process's write lease has 60 seconds to open.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// In each listing Git ignores replace refs, bypasses the file system monitor, and matches paths
@@ -79,7 +81,7 @@ pub(super) fn sources_within(
                 Text::from_os(revision).repr()
             ))
         })?;
-    let mut own = environ.clone();
+    let mut own = without_pathspec_modes(environ.clone());
     for name in REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
     }
@@ -138,7 +140,7 @@ pub(super) fn sources_within(
             shown(entry)
         )));
     }
-    if let Some(path) = differing(top, &git.named(read)?)? {
+    if let Some(path) = differing(top, &git.named(read)?, limit)? {
         return Err(tool_failure(format!(
             "{NAMED} differ from the commit's blobs: {}",
             shown(path.to_string().as_bytes())
@@ -167,12 +169,14 @@ fn looked_up(path: &Path) -> Result<Option<fs::Metadata>, Error> {
 
 /// `differing` compares the worktree state at each path in [`BUILT`] with `named`, the commit's
 /// entries keyed relative to `top`, and returns the first path that differs.
-fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
+fn differing(top: &Path, named: &Entries, limit: Duration) -> Result<Option<Text>, Error> {
     for built in BUILT {
         let full = top.join(built);
         let path = Text::from(built);
         if let Some(entry) = named.get(&path) {
-            if blob_differs(&full, entry).map_err(|error| unread(PathError::new(&full, error)))? {
+            if blob_differs(&full, entry, limit)
+                .map_err(|error| unread(PathError::new(&full, error)))?
+            {
                 return Ok(Some(path));
             }
             continue;
@@ -197,6 +201,13 @@ fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
         if !status.is_some_and(|status| status.is_dir()) {
             return Ok(Some(path));
         }
+        if let Some((key, _)) = inner.iter().find(|(_, entry)| entry.mode == SUBMODULE) {
+            return Ok(Some(text!(built, "/", key)));
+        }
+        // `tree_difference` excludes the path `.git` at the top of the tree it walks.
+        if looked_up(&full.join(".git"))?.is_some() {
+            return Ok(Some(text!(built, "/.git")));
+        }
         if let Some(found) = tree_difference(&full, &inner).map_err(unread)? {
             return Ok(Some(if found == "." {
                 path
@@ -204,16 +215,12 @@ fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
                 text!(built, "/", found)
             }));
         }
-        // `tree_difference` excludes the path `.git` at the top of the tree it walks.
-        if looked_up(&full.join(".git"))?.is_some() {
-            return Ok(Some(text!(built, "/.git")));
-        }
     }
     Ok(None)
 }
 
-fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
-    let Some(data) = worktree_bytes(full, entry)? else {
+fn blob_differs(full: &Path, entry: &Entry, limit: Duration) -> io::Result<bool> {
+    let Some(data) = worktree_bytes(full, entry, limit)? else {
         return Ok(true);
     };
     let id = if entry.id.len() == 40 {
@@ -227,7 +234,7 @@ fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
 /// `worktree_bytes` returns `None` where the worktree entry differs from `entry`'s mode in kind or in
 /// the owner execute bit, when the worktree entry is missing, or where `entry`'s mode is outside the
 /// file, executable and link modes.
-fn worktree_bytes(full: &Path, entry: &Entry) -> io::Result<Option<Vec<u8>>> {
+fn worktree_bytes(full: &Path, entry: &Entry, limit: Duration) -> io::Result<Option<Vec<u8>>> {
     if entry.mode == LINK {
         return match fs::read_link(full) {
             Ok(target) => Ok(Some(target.into_os_string().into_vec())),
@@ -252,7 +259,7 @@ fn worktree_bytes(full: &Path, entry: &Entry) -> io::Result<Option<Vec<u8>>> {
         Ok(file) => file,
         Err(error) => match fs::symlink_metadata(full) {
             Ok(status) if differs(&status) => return Ok(None),
-            Ok(_) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => open(0)?,
+            Ok(_) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => leased(&open, limit)?,
             Err(lookup) if missing(&lookup) => return Ok(None),
             _ => return Err(error),
         },
@@ -263,6 +270,22 @@ fn worktree_bytes(full: &Path, entry: &Entry) -> io::Result<Option<Vec<u8>>> {
     let mut data = Vec::new();
     file.read_to_end(&mut data)?;
     Ok(Some(data))
+}
+
+/// `leased` repeats the nonblocking open while it fails with `EWOULDBLOCK`, as it does while
+/// another process holds a write lease on the file, and returns that error once `limit` has passed.
+fn leased(open: &impl Fn(libc::c_int) -> io::Result<fs::File>, limit: Duration) -> io::Result<fs::File> {
+    let began = Instant::now();
+    loop {
+        match open(libc::O_NONBLOCK) {
+            Err(error)
+                if error.raw_os_error() == Some(libc::EWOULDBLOCK) && began.elapsed() < limit =>
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            opened => return opened,
+        }
+    }
 }
 
 /// A refusal that quotes an entry stays one line: the entry ends at its first line feed or

@@ -609,6 +609,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("CARGO_HOST_RUNNER", "/elsewhere/run"),
         ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
         ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "true"),
+        ("CARGO_BUILD_BUILD_DIR", "/elsewhere/build"),
     ];
     let run = run_file(&lane, "listed\n");
     let dump = lane.path("cargo-env-dump.txt");
@@ -748,14 +749,21 @@ fn the_kani_lane_refuses_a_relative_cargo_home_where_its_starting_directory_does
 /// only to shell identifiers, so the dotted entries survive `unset`.
 #[test]
 fn the_kani_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_the_environment() {
-    for name in ["CARGO_HOST_A.B", "CARGO_UNSTABLE_A.B"] {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8]); 3] = [
+        ("CARGO_HOST_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"\xff"),
+    ];
+    for (name, value) in rows {
         let lane = Lane::new();
         let toolchain = kani_toolchain(&lane);
         let run = run_file(&lane, "listed\n");
         let calls = lane.path("cargo-calls.txt");
         let mut env = borrowed(&toolchain);
         env.extend([
-            (name, OsStr::new("1")),
+            (name, OsStr::from_bytes(value)),
+            ("LC_ALL", OsStr::new("C.UTF-8")),
             ("RUNNER_TEMP", lane.dir().as_os_str()),
             ("STUB_RUN", run.as_os_str()),
             ("STUB_ENV", calls.as_os_str()),

@@ -774,7 +774,7 @@ fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase
 fn an_entry_the_commit_lacks_that_git_s_status_leaves_out_is_refused_by_its_path() {
     let rows = [
         ("crates/kestrike/src", "crates/kestrike/src/.git/HEAD"),
-        ("quint", "quint/.git/HEAD"),
+        ("quint", "quint/.git"),
         ("quint/.git", "quint/.git"),
         ("quint/empty", "quint/empty"),
         ("quint/pipe", "quint/pipe"),
@@ -1017,4 +1017,86 @@ fn a_built_path_of_another_kind_than_the_commit_s_is_refused_behind_an_empty_sta
             "row {row}"
         );
     }
+}
+
+#[test]
+fn a_pathspec_mode_the_caller_sets_leaves_each_listing_reading_the_built_paths() {
+    let modes = [
+        "GIT_GLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+    ];
+    for mode in modes {
+        let mut checkout = committed();
+        let head = checkout.head();
+        environ::set(&mut checkout.environ, mode, "1".into());
+        checkout
+            .checked(&head)
+            .unwrap_or_else(|error| panic!("{mode}: {error:?}"));
+        checkout.write(".gitattributes", "Cargo.toml filter=same\n");
+        checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+        checkout.write("Cargo.toml", "two\n");
+        checkout.dated("Cargo.toml", past());
+        assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"), "{mode}");
+        checkout.write("Cargo.toml", "three\n");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            differs(" M Cargo.toml"),
+            "{mode}"
+        );
+    }
+}
+
+/// A gitlink's directory that holds no checkout reads clean in Git's status.
+#[test]
+fn a_gitlink_below_a_built_directory_is_refused_by_its_path() {
+    let checkout = committed();
+    let id = checkout.head();
+    let link = "crates/kestrike/src/sub";
+    let entry = format!("160000,{id},{link}");
+    checkout.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    checkout.git(&["commit", "--quiet", "-m", "gitlink"]);
+    let head = checkout.head();
+    fs::create_dir(checkout.top.join(link)).expect("the directory is made");
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs(link));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_single_built_file_whose_write_lease_outlasts_the_bound_is_a_refusal_that_names_it() {
+    use std::os::fd::AsRawFd;
+    const F_SETSIG: libc::c_int = 10;
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.cached("scripts/tool.sh");
+    let full = checkout.top.join("scripts/tool.sh");
+    let held = File::open(&full).expect("the leased file opens");
+    // SAFETY: `held` stays open across both calls, and each command takes an integer argument.
+    let taken = unsafe {
+        libc::fcntl(held.as_raw_fd(), F_SETSIG, libc::SIGURG) == 0
+            && libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) == 0
+    };
+    if !taken {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return;
+    }
+    let limit = Duration::from_secs(2);
+    let began = std::time::Instant::now();
+    let checked = sources_within(&checkout.top, OsStr::new(&head), &checkout.environ, limit);
+    let took = began.elapsed();
+    drop(held);
+    assert_eq!(
+        refusal(checked),
+        format!(
+            "the sources the Quint lane builds could not be compared with the commit's blobs: {}: \
+             Resource temporarily unavailable (os error 11)",
+            full.display()
+        )
+    );
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    checkout
+        .checked(&head)
+        .expect("the file reads once its lease is gone");
 }
