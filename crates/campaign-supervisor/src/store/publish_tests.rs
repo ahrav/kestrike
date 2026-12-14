@@ -2053,6 +2053,82 @@ fn a_held_removal_empties_the_directory_it_read_and_unnames_an_empty_one_alone()
 }
 
 #[test]
+fn a_held_emptying_reads_its_name_again_only_where_its_listing_ends_as_absent() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    const ID: &str = "store::publish_tests::\
+        a_held_emptying_reads_its_name_again_only_where_its_listing_ends_as_absent";
+    const KERNEL: u8 = 0;
+    const REFUSED: u8 = 1;
+    const ASIDE: u8 = 2;
+    const MOVED: u8 = 3;
+    const REMOVED: u8 = 4;
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the root opens");
+    let (old, aside) = (case.root.join("old"), case.root.join("aside"));
+    fs::create_dir(&old).expect("a directory of the root");
+    fs::write(old.join("kept"), b"kept").expect("a file of the directory");
+    let read = held
+        .directory(&name("old"))
+        .expect("the lookup runs")
+        .expect("the directory stands");
+    let listing = Arc::new(AtomicU8::new(KERNEL));
+    let (answer, from, to) = (Arc::clone(&listing), old.clone(), aside.clone());
+    let absent = -i64::from(libc::ENOENT);
+    sys::tests::answered(libc::SYS_getdents64, move |_| {
+        let answer = answer.load(Ordering::SeqCst);
+        if answer == ASIDE || answer == MOVED {
+            fs::rename(&from, &to).ok();
+        } else if answer == REMOVED {
+            fs::remove_dir(&from).ok();
+        }
+        (answer == REFUSED || answer == ASIDE).then_some(absent)
+    });
+    let emptying = |answer: u8| {
+        listing.store(answer, Ordering::SeqCst);
+        let walked = held.empty_dir(&name("old"), &read);
+        listing.store(KERNEL, Ordering::SeqCst);
+        walked.map_err(|error| error.kind())
+    };
+    assert_eq!(
+        (emptying(REFUSED), old.join("kept").exists()),
+        (Err(std::io::ErrorKind::Other), true),
+        "the emptying whose listing is answered with ENOENT while the name gives the \
+         directory, and the directory's file"
+    );
+    assert_eq!(
+        (emptying(ASIDE), old.exists(), aside.join("kept").exists()),
+        (Ok(false), false, true),
+        "the emptying of a directory that leaves its name between its open and a listing \
+         answered with ENOENT, the name, and the file of the directory that moved away"
+    );
+    fs::rename(&aside, &old).expect("the directory moves back");
+    assert_eq!(
+        (
+            emptying(MOVED),
+            old.exists(),
+            aside.exists(),
+            aside.join("kept").exists()
+        ),
+        (Ok(true), false, true, false),
+        "the emptying of a directory that leaves its name between its open and a listing \
+         that reaches its end: a walk, with no later read of the name, the name, the \
+         directory that moved away and its file"
+    );
+    fs::rename(&aside, &old).expect("the emptied directory moves back");
+    assert_eq!(
+        (emptying(REMOVED), old.exists()),
+        (Ok(false), false),
+        "the emptying of a directory that is removed between its open and its listing, \
+         and the directory's name"
+    );
+}
+
+#[test]
 fn a_held_read_refuses_a_file_whose_length_changes_behind_its_open() {
     let case = Case::new();
     let held = super::HeldDir::open(&case.root).expect("the directory opens");

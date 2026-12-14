@@ -596,6 +596,18 @@ fn beside(first: io::Error, pin: io::Result<()>) -> io::Error {
     }
 }
 
+fn rolled(first: io::Error, pin: io::Result<()>, later: io::Result<()>) -> io::Error {
+    match (pin, later) {
+        (Ok(()), Err(late)) => late,
+        (pin, Ok(())) => beside(first, pin),
+        (pin, Err(late)) => {
+            let first = beside(first, pin);
+            let reason = format!("{first}; a later step of the rollback failed as well: {late}");
+            io::Error::new(first.kind(), reason)
+        }
+    }
+}
+
 fn pinned(root: &crate::store::HeldDir, recorded: Option<Swap>, kept: Swap) -> io::Result<()> {
     match recorded {
         None | Some(Swap::Full { .. }) => written(root, kept),
@@ -790,13 +802,11 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
             return Err(left(failed));
         }
         let pin = written(&held, restored);
-        if let Err(moved) = unmoved(&held, &current, stood) {
-            return Err(beside(moved, pin));
-        }
-        if pin.is_ok() {
-            settled_behind(&held, stood, None)?;
-        }
-        return Err(beside(failed, pin));
+        let later = unmoved(&held, &current, stood).and_then(|()| match &pin {
+            Ok(()) => settled_behind(&held, stood, None),
+            Err(_) => Ok(()),
+        });
+        return Err(rolled(failed, pin, later));
     }
     // The open handle keeps the inode of the directory read at `corpus`
     // from reuse, so `found` names that directory alone through the
@@ -814,20 +824,14 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         unmoved(&held, &old, stood)?;
         held.exchanged(&current, &old).map_err(left)?;
         let pin = written(&held, restored);
-        if let Err(moved) = unmoved(&held, &current, stood) {
-            return Err(beside(moved, pin));
-        }
-        unmoved(&held, &old, found)?;
-        match held.moved(&old, &candidate) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
-            moved => {
-                moved?;
-                if pin.is_ok() {
-                    settled_behind(&held, stood, None)?;
-                }
-            }
-        }
-        return Err(beside(foreign("corpus"), pin));
+        let later = unmoved(&held, &current, stood)
+            .and_then(|()| unmoved(&held, &old, found))
+            .and_then(|()| match held.moved(&old, &candidate) {
+                Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => held.sync(),
+                Ok(()) if pin.is_ok() => settled_behind(&held, stood, None),
+                moved => moved,
+            });
+        return Err(rolled(foreign("corpus"), pin, later));
     }
     drop(installed);
     let kept = merged.identity().1;

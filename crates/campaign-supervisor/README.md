@@ -1253,8 +1253,10 @@ A run goes through these steps:
    swap leaves the replaced corpus there, so the merged directory at
    `corpus/` does not show that the swap installed it. Under a record of the merged
    directory alone, which a swap writes where it finds no `corpus/`,
-   that directory alone at `corpus/` is kept. Under a record of a
-   restore, the recorded directory alone at `corpus/` is kept, and alone
+   that directory alone at `corpus/` is kept. Under a record of one
+   corpus alone, `original <inode>`, which a restore, a start that ends
+   with exit 4 or a swap that keeps the corpus it meant to replace
+   writes, the recorded directory alone at `corpus/` is kept, and alone
    at `corpus.old/` it comes back by rename. Under a record of a start's
    or a swap's removals, the recorded directory at `corpus/` is kept
    and the recorded backup at `corpus.old/` removed. That record holds
@@ -1312,7 +1314,15 @@ A run goes through these steps:
    behind its own rename of that corpus, ahead of its read of
    `corpus/`. A swap that ends on a failed rename or on a read of
    `corpus/` that gives another directory than the merged one writes
-   `original <inode>` once it reads that corpus at `corpus/`. A
+   `original <inode>` once it reads that corpus at `corpus/`. A swap
+   that cancels ahead of its first rename has moved no corpus
+   directory: where its second read of `corpus.new/`, behind its record
+   of both directories, fails or gives another directory than the
+   merged one, it writes `original <inode>` of the corpus it has read
+   at `corpus/` since that record. Where that read gave another
+   directory, it then removes the record once `corpus/` still gives that
+   corpus and `corpus.old/` is vacant; where the read failed, the record
+   stays. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4

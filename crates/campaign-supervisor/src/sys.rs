@@ -1205,16 +1205,19 @@ pub(crate) fn restrict_descriptor_limit(soft: u64) -> io::Result<()> {
 
 #[cfg(test)]
 pub(crate) fn restrict_file_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_FSIZE, soft, hard)
+    restrict_limit(libc::RLIMIT_FSIZE as u64, soft, hard)
 }
 
 #[cfg(test)]
 pub(crate) fn restrict_process_limit(soft: u64, hard: u64) -> io::Result<()> {
-    restrict_limit(libc::RLIMIT_NPROC, soft, hard)
+    restrict_limit(libc::RLIMIT_NPROC as u64, soft, hard)
 }
 
 #[cfg(test)]
-fn restrict_limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> io::Result<()> {
+fn restrict_limit(resource: u64, soft: u64, hard: u64) -> io::Result<()> {
+    let resource = resource
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     let limit = libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
@@ -2633,6 +2636,58 @@ pub(crate) mod tests {
             "the hard limit of a pair of zeros, of an ordered pair, of an unlimited pair, of a \
              soft limit one above the hard one, and of the pair a query's storage holds ahead \
              of the call"
+        );
+    }
+
+    #[test]
+    fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
+        const ID: &str = "sys::tests::\
+            a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let setters = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let set = std::sync::Arc::clone(&setters);
+        answered(libc::SYS_prlimit64, move |data| {
+            if data.args[2] != 0 {
+                set.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Some(0);
+            }
+            let (soft, hard) = match data.args[1] {
+                resource if resource == libc::RLIMIT_CPU as u64 => (11, 10),
+                resource if resource == libc::RLIMIT_FSIZE as u64 => (33, 32),
+                _ => return None,
+            };
+            let pair = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: hard,
+            };
+            let storage = data.args[3] as usize as *mut libc::rlimit;
+            if storage.is_null() {
+                return None;
+            }
+            // SAFETY: `storage` is the query's writable storage for one
+            // pair, and the thread that owns it waits in the query until
+            // this answer is sent.
+            unsafe { storage.write(pair) };
+            Some(0)
+        });
+        let code = |error: io::Error| error.raw_os_error();
+        let read = (
+            super::dispatch_limits(1, 1).map_err(code),
+            super::cpu_limit().map_err(code),
+            super::file_limit().map_err(code),
+            super::controller_file_limit().map_err(code),
+            setters.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        assert_eq!(
+            read,
+            (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
+            "a budget of one second and one byte, the hard CPU and file limits, the \
+             controller's file limit and the count of calls that set a limit, where each \
+             query writes a soft limit of 11 above a hard CPU limit of 10 and a soft limit \
+             of 33 above a hard file limit of 32"
         );
     }
 
