@@ -886,7 +886,7 @@ parting's end that the shared text states. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
 comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
 end. Where that end has passed or is unread, or the stop was
-requested before the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
+requested before or behind the owner's serve, the owner makes no device step, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.
 An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested, and reads the block node back inside

@@ -2775,7 +2775,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let stated = [
         "Under these two kinds the owner's release behind its stop also waits for the device, until 100 ms ahead of the parting's end that the shared text states.",
         "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
-        "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
+        "Where that end has passed or is unread, or the stop was requested before or behind the owner's serve, the owner makes no device step",
     ];
     for sentence in stated {
         assert!(note.contains(sentence), "{sentence}: {note}");
@@ -3012,7 +3012,7 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     use super::super::super::measure::NODE_POLL;
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
-    const END: u64 = 115_000;
+    const END: u64 = 130_000;
     let handed = Handed::new();
     assert!(handed.local.waits_behind_its_bind());
     let state = &handed.cell.state;
@@ -3054,7 +3054,10 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     assert_eq!(paused, expected);
     let cut = |(_, length): &(u64, Duration)| !length.is_zero() && *length < NODE_POLL;
     assert!(paused.iter().any(cut), "a pause the end cut: {paused:?}");
-    assert_eq!(paused[0].1, NODE_POLL, "a whole poll ahead of the end");
+    assert_eq!(
+        paused[0].1, NODE_POLL,
+        "a whole poll ahead of the end: {paused:?}"
+    );
 }
 
 /// The parting hand reports a clean end only behind a read of the block node that returned one whole block. A short read and a failed read, under the labels `read_label` gives them, end the parting as a failed one behind the release, and the hand reads the node once.

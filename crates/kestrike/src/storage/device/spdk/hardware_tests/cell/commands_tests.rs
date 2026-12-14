@@ -768,89 +768,123 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
+    const UNRETURNED: &str = "the volume's block node did not return inside the limit";
+    const UNREAD: &str = "the block node is unread: the parting's end has passed or is unread";
     let _quiet = super::binding::spawn_quiet();
     let rows = [
-        ("an answer", Some(END), Some(WHOLE_READ), (true, 1, 5)),
-        ("no answer", Some(END), None, (false, 4, 10)),
-        ("a short read", Some(END), Some("Short 512"), (false, 1, 4)),
-        ("an unread end", None, Some(WHOLE_READ), (false, 0, 1)),
-        ("a passed end", Some(0), Some(WHOLE_READ), (false, 0, 1)),
-        ("the owner's read", Some(END), None, (false, 0, 0)),
-    ];
-    for (row, until, answer, (clean, reads, seconds)) in rows {
-        let bound = Bound::on("nvme");
-        let (base, binding) = admitted_on(&bound);
-        let state = bound.state.as_path();
-        let (_, boot) = bound.mappings.pair();
-        let binder = Told(
-            bound.binder(),
-            Ok(None),
-            Default::default(),
-            Seams::default(),
-        );
-        assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
-        let now = std::cell::Cell::new(0);
-        let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
-            binder.2.borrow_mut().push("read");
-            let read = (serial, whole);
-            assert_eq!(
-                read,
-                (SERIAL, &binding),
-                "{row}: the read's serial and record"
-            );
-            let node: NodeRead = Box::new(move || answer.map(str::to_owned));
-            answer.is_some().then_some(node)
-        };
-        let hand = Hand {
-            base: &base,
-            ordinal: 1,
-            serial: SERIAL,
-            binder: &binder,
-            early: false,
-            clock: &|| stepped(&now),
-            read: match row {
-                "the owner's read" => &kernel_node,
-                _ => &planted,
-            },
-            stop_asked: &|| false,
-            pause: &|_| {},
-        };
-        taken(state, 1, boot, false).unwrap();
-        let parted = hand.parted(boot.to_owned(), &binding, Clean, (locked(state), until));
-        assert_eq!(
-            parted, clean,
-            "{row}: a clean parting behind a whole answer alone"
-        );
-        assert_eq!(
-            bound.record(),
+        ("an answer", Some(END), Some(WHOLE_READ), None, Some((1, 5))),
+        ("no node", Some(END), None, Some(UNRETURNED), Some((4, 10))),
+        (
+            "a short read",
+            Some(END),
+            Some("Short 512"),
+            Some("the block node's read answered Short 512"),
+            Some((1, 4)),
+        ),
+        (
+            "an unread end",
             None,
-            "{row}: the release removed the record"
-        );
-        let steps = binder.2.take();
-        let (release, behind) = steps.split_first().expect("the parting's steps");
-        assert_eq!(*release, "release_under", "{row}: {steps:?}");
-        if row == "the owner's read" {
-            assert!(!behind.is_empty(), "{row}: {steps:?}");
+            Some(WHOLE_READ),
+            Some(UNREAD),
+            Some((0, 1)),
+        ),
+        (
+            "a passed end",
+            Some(0),
+            Some(WHOLE_READ),
+            Some(UNREAD),
+            Some((0, 1)),
+        ),
+        ("the owner's read", Some(END), None, Some(UNRETURNED), None),
+    ];
+    for (row, until, answer, said, figures) in rows {
+        for through_parted in [true, false] {
+            let bound = Bound::on("nvme");
+            let (base, binding) = admitted_on(&bound);
+            let state = bound.state.as_path();
+            let (_, boot) = bound.mappings.pair();
+            let binder = Told(
+                bound.binder(),
+                Ok(None),
+                Default::default(),
+                Seams::default(),
+            );
+            assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+            let now = std::cell::Cell::new(0);
+            let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
+                binder.2.borrow_mut().push("read");
+                let read = (serial, whole);
+                assert_eq!(
+                    read,
+                    (SERIAL, &binding),
+                    "{row}: the read's serial and record"
+                );
+                let node: NodeRead = Box::new(move || answer.map(str::to_owned));
+                answer.is_some().then_some(node)
+            };
+            let hand = Hand {
+                base: &base,
+                ordinal: 1,
+                serial: SERIAL,
+                binder: &binder,
+                early: false,
+                clock: &|| stepped(&now),
+                read: match row {
+                    "the owner's read" => &kernel_node,
+                    _ => &planted,
+                },
+                stop_asked: &|| false,
+                pause: &|_| {},
+            };
+            taken(state, 1, boot, false).unwrap();
+            let lock = locked(state);
+            match through_parted {
+                true => {
+                    let parted = hand.parted(boot.to_owned(), &binding, Clean, (lock, until));
+                    assert_eq!(
+                        parted,
+                        said.is_none(),
+                        "{row}: a clean parting behind a whole answer alone"
+                    );
+                }
+                false => {
+                    let released = hand.released(lock, &binding, until);
+                    assert_eq!(
+                        released.err().as_deref(),
+                        said,
+                        "{row}: the parting's words"
+                    );
+                }
+            }
+            assert_eq!(
+                bound.record(),
+                None,
+                "{row}: the release removed the record"
+            );
+            let steps = binder.2.take();
+            let (release, behind) = steps.split_first().expect("the parting's steps");
+            assert_eq!(*release, "release_under", "{row}: {steps:?}");
+            let Some((reads, seconds)) = figures else {
+                assert!(!behind.is_empty(), "{row}: {steps:?}");
+                let resolved = behind.iter().all(|step| *step == "resolved");
+                assert!(resolved, "{row}: {steps:?}");
+                assert!(
+                    now.get() >= END,
+                    "{row}: the polls ran to the parting's end"
+                );
+                continue;
+            };
+            assert_eq!(behind.len(), reads, "{row}: {steps:?}");
             assert!(
-                behind.iter().all(|step| *step == "resolved"),
+                behind.iter().all(|step| *step == "read"),
                 "{row}: {steps:?}"
             );
-            assert!(
-                now.get() >= END,
-                "{row}: the polls ran to the parting's end"
+            assert_eq!(
+                now.get(),
+                seconds * 1_000_000,
+                "{row}: the clock's readings"
             );
-            continue;
         }
-        assert_eq!(behind.len(), reads, "{row}: {steps:?}");
-        assert!(
-            behind.iter().all(|step| *step == "read"),
-            "{row}: {steps:?}"
-        );
-        assert_eq!(
-            now.get(),
-            seconds * 1_000_000,
-            "{row}: the clock's readings"
-        );
     }
 }
 
