@@ -1382,7 +1382,10 @@ fn control_omitted_unread_fails_the_omitted_exclusion_scenario() {
     assert_eq!(admitted_pairs(&restart), [(1, 1)]);
     let mut failures = Vec::new();
     judged(&gate, &mut world, 2, &mut failures);
-    assert_eq!(failures, [EXCLUSION]);
+    assert_eq!(
+        failures,
+        ["an admission put a shard's owner host and standby host in flight together"]
+    );
 }
 
 #[test]
