@@ -200,7 +200,12 @@
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
-  `resumed`, or `moved` when the record changed. The retry is a request of its own under another operation id,
+  `resumed`, or `moved` when the record changed. From then on it reads `Held` with `inventory` while a fresh report
+  of the owner host or of the target lists a volume of a shard the directory omits whose `entries.volume_state`
+  reads neither `retired` nor `deleted`: the gate refused the retry, the action stays unreleased and the gate checks
+  its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the gate admits the
+  retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for `inventory`. The retry
+  is a request of its own under another operation id,
   which the gate derives from step 2's id (`retry_identity` in `failover/rollout/gate.rs`); the readback of that
   id, the gate's action list, reads `TBD - BLOCKS EXECUTION`. Watch the retry from this step's start under its own
   id. Until the retry reaches the owner, the entry still reads the first operation's `resumed-<reason>`: that is

@@ -1475,6 +1475,35 @@ fn a_retry_on_a_host_reporting_an_omitted_shard_holds_inventory_until_the_view_l
     assert_eq!(retried.admitted[0].retry, 1);
 }
 
+/// The gate enters `Held` with `Inventory` on a resumed transfer's retry when only the target, of the two transfer
+/// endpoints, reports a volume of the omitted shard, and it admits the retry once the view lists the shard.
+#[test]
+fn a_transfer_retry_whose_target_alone_reports_an_omitted_shard_holds_inventory() {
+    let mut world = World::new();
+    let mut gate = gate_with(2, 2);
+    let command = handoff(&world, 2, 1);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(2).exit = exit(action.id, resumed());
+    let resumed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed.reason, Some(Reason::Resumed));
+    world.put(shard_record(6, 3, Some(4)));
+    world.inputs.inventory = false;
+    world.omitted.push(shard(6));
+    world.later(100);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (held.state, held.reason, held.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    world.omitted.clear();
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&retried), [(2, 2)]);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
 type Reported = Option<(
     Option<crate::failover::records::VolumeState>,
     Option<RecordedRole>,

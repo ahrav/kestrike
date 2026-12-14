@@ -722,7 +722,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified` (the
   gate can also withhold the delivery of an action not yet delivered for a volume of a shard the directory omits,
   and its readback of that verdict is `TBD - BLOCKS EXECUTION`: for every `progress-unverified`, read the reports
-  as step 4 reads them for `inventory`),
+  as step 4 reads them for `inventory` and escalate each entry found at once as step 4 escalates it; the read
+  neither shows nor rules out a withheld delivery, and a found entry releases no action of the halted gate),
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
   an `Abandon`.
