@@ -2126,8 +2126,8 @@ started no tool before these reads, so each pays the build in such a checkout.
 ### Fuzz credit and the scan summaries
 
 `fuzz-credit control LOG CODE` judges the fuzz lane's wrong-byte control: it exits 0 where `CODE`, read
-as Python's `int` reads it, is nonzero and none of 124, 125, 129, 130 and 143, the codes of a stop
-at a deadline, of an exit that was not read and of SIGHUP, SIGINT and SIGTERM, and `LOG` holds the line
+as Python's `int` reads it, is nonzero and none of 124, 125, 129, 130, 137 and 143, the codes of a stop
+at a deadline, of an exit that was not read and of SIGHUP, SIGINT, SIGKILL and SIGTERM, and `LOG` holds the line
 `fuzz: audited and tore down planted: planted: complete violation` ahead of the words `deadly signal`,
 and 1 otherwise: with nothing on either stream for a control that earns no credit, and with one line on
 standard error, `fuzz-credit: <reason>`, for a `LOG` it cannot read or a `CODE` that is no integer.
@@ -2501,8 +2501,10 @@ The ends:
 - Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
   126 for every other failed start.
 - The launch is cut. The tool starts the command on a thread of its own and waits for the start's
-  return, which follows the return of the child's `execve`, up to 60 seconds (`LAUNCH`) or a recorded
-  SIGTERM, SIGINT or SIGHUP. A child that stalls ahead of that return, in a program on a file system
+  return up to 60 seconds (`LAUNCH`) or a recorded SIGTERM, SIGINT or SIGHUP. The start returns once
+  the kernel has closed the child's close-on-exec descriptors inside `execve`, so the bound covers the
+  child up to that point, and the time `execve` takes behind it counts under the command's limit and
+  ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
   signal the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
@@ -2533,12 +2535,14 @@ The ends:
   their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). The controls of the ThreadSanitizer, Miri and
-  fuzz lanes fail at 124 and 125, and at 129, 130 and 143 with
-  `ended with <code>, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143)`: the tool returns those
-  three for a command it stopped at a signal and for a command the signal ended, and a control passes
+  fuzz lanes fail at 124 and 125, and at 129, 130, 137 and 143 with
+  `ended with <code>, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143)`: the tool
+  returns 129, 130 and 143 for a command it stopped at a signal and for a command the signal ended,
+  137 is the code of a command or of a tool that SIGKILL ended, and a control passes
   on its own nonzero exit alone. `fuzz-credit control` and the Miri credit's control rule
-  (`control_gaps` of `crates/kestrike-tools/src/verify_receipts/controls.rs`) refuse the same five
-  codes for a recorded control.
+  (`control_gaps` of `crates/kestrike-tools/src/verify_receipts/controls.rs`) refuse the same six
+  codes for a recorded control. A tool that another signal ends, one it does not record, gives the
+  lane 128 plus that signal's number, which a control still reads as its own exit.
 
 A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
 the launcher's own 127 reads as the command's.
