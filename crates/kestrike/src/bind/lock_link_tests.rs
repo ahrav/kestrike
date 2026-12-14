@@ -229,6 +229,42 @@ fn a_lock_entry_replaced_behind_its_open_refuses_the_owner_lock() {
     );
 }
 
+/// The act replaces the `bind.lock` entry while `acquire` holds the entry's lock, ahead of `acquire`'s
+/// comparison of the state path. `acquire` returns `io::ErrorKind::Other` and leaves both files unlocked.
+#[test]
+fn a_lock_entry_replaced_while_the_state_path_is_compared_refuses_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let (entry, aside) = (state.join("bind.lock"), state.join("bind.lock.aside"));
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false, false)));
+    let (ran, at, moved) = (std::rc::Rc::clone(&acted), entry.clone(), aside.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockNames", move || {
+        let (runs, ..) = ran.get();
+        let held = locked(&at);
+        let replaced = fs::rename(&at, &moved).is_ok() && fs::write(&at, "").is_ok();
+        ran.set((runs + 1, held, replaced));
+    });
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let still_locked = [locked(&aside), locked(&entry)];
+    let later = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(fixture);
+    assert_eq!(
+        (acted.get(), refused, still_locked, later),
+        (
+            (1, true, true),
+            Err(io::ErrorKind::Other),
+            [false, false],
+            Ok(())
+        ),
+        "((act runs, the entry locked at the act, replaced), acquire, [the file acquire locked, the replacement] still locked, a later acquire)"
+    );
+}
+
 #[test]
 fn the_owner_lock_keeps_the_path_it_was_taken_with_as_an_absolute_path_that_resolves_no_link() {
     let fixture = Fixture::new(4096);

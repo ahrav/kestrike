@@ -136,14 +136,17 @@ impl OwnerLock {
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`.
-    /// - The error of [`HeldDirectory::links`] on the `bind.lock` entry after its lock is taken.
-    /// - `Other` when the `bind.lock` entry was replaced while its lock was taken.
     /// - The read error of the held directory's `/proc/thread-self/fd` entry, `NotFound` when procfs is not
     ///   mounted at `/proc`, and the lookup error of the reported path or of `state_dir`, `NotFound` for a
     ///   path that names no entry by then.
     /// - `Other` when the final entry of the reported path or the directory resolved from `state_dir` differs
-    ///   from the held directory, as after a rename of the state directory during the call. The call then
-    ///   releases the lock and leaves any `bind.lock` entry it created in the opened directory.
+    ///   from the held directory, as after a rename of the state directory during the call.
+    /// - The lookup error of the `bind.lock` entry itself, `NotFound` for an entry removed by then.
+    /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
+    ///   took, as after a replacement of the entry during the call.
+    ///
+    /// A call that returns an error once it holds the lock releases the lock and leaves any `bind.lock` entry
+    /// it created in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
@@ -160,13 +163,6 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("ownerLockLook");
-        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
-            return Err(io::Error::other(
-                "the lock entry was replaced while its lock was taken",
-            ));
-        }
         let state_dir = directory.shown()?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
@@ -175,6 +171,13 @@ impl OwnerLock {
         if !(shown && reached) {
             return Err(io::Error::other(
                 "the state path names another directory than the one its lock holds",
+            ));
+        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
+            return Err(io::Error::other(
+                "the lock entry was replaced while its lock was taken",
             ));
         }
         Ok(Self {
