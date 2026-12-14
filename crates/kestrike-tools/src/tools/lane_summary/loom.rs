@@ -83,7 +83,10 @@ fn enters(path: &Path, kind: Kind) -> io::Result<bool> {
 }
 
 /// `listing` reads the entries of `directory` other than `.` and `..` to the listing's end and
-/// closes the stream before the walk descends. At the turn of an entry of `Kind::Unknown`,
+/// closes the stream before the walk descends. It takes each entry's type from the stream's
+/// record, preserving `Kind::Unknown` for `enters`. `fs::DirEntry::file_type` resolves an unknown
+/// type through the open directory, and that lookup can succeed for an entry whose whole path a
+/// lookup refuses. At the turn of an entry of `Kind::Unknown`,
 /// `enters` resolves its type by its whole path.
 fn listing(directory: &Path, raw: &dyn Fn(u8) -> u8) -> io::Result<Vec<Entry>> {
     let name = CString::new(directory.as_os_str().as_bytes())
@@ -116,7 +119,9 @@ fn listing(directory: &Path, raw: &dyn Fn(u8) -> u8) -> io::Result<Vec<Entry>> {
                 _ => Err(error),
             };
         }
-        // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
+        // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The stream owns
+        // those bytes, and the next `readdir` or the `closedir` may overwrite or free them, so
+        // the loop copies `name` into the owned path within this iteration. The raw place
         // projection addresses the first byte of `d_name` even when the record holds fewer bytes
         // than the field's declared length.
         let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
@@ -516,6 +521,54 @@ mod tests {
         assert_eq!(visited.len(), 8);
     }
 
+    /// For `Kind::Unknown`, `enters` uses the entry's own type to decide whether to descend. A
+    /// link is a leaf once the lookup of its target succeeds.
+    #[test]
+    fn an_entry_of_unknown_type_is_entered_where_its_own_lookup_gives_a_directory() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("loom-untyped");
+        for below in ["a/c", "b"] {
+            fs::create_dir_all(scratch.0.join(below)).expect("the directories are made");
+        }
+        symlink(scratch.0.join("a"), scratch.0.join("b/link")).expect("the link is made");
+        symlink("missing", scratch.0.join("dangling")).expect("the link is made");
+        fs::write(scratch.0.join("a/file.rs"), "").expect("the file is written");
+        let unknown = |name: &str| {
+            enters(&scratch.0.join(name), Kind::Unknown).map_err(|error| error.raw_os_error())
+        };
+        assert_eq!(unknown("a"), Ok(true));
+        assert_eq!(unknown("b/link"), Ok(false));
+        assert_eq!(unknown("a/file.rs"), Ok(false));
+        assert_eq!(unknown("dangling"), Err(Some(libc::ENOENT)));
+        assert_eq!(unknown("absent"), Err(Some(libc::ENOENT)));
+        let visits = |raw: &dyn Fn(u8) -> u8| {
+            let mut visited = Vec::new();
+            walk(&scratch.0, raw, &mut |directory| {
+                visited.push(directory.to_path_buf());
+                Ok(())
+            })
+            .expect("the tree is walked");
+            visited
+        };
+        let typed = visits(&identity);
+        assert_eq!(visits(&|_| libc::DT_UNKNOWN), typed);
+        assert_eq!(typed.len(), 4, "{typed:?}");
+        let long = scratch.0.join("b/long");
+        symlink("a".repeat(300), &long).expect("the link is made");
+        let given = fs::metadata(&long).expect_err("the target's lookup fails");
+        if given.raw_os_error() != Some(libc::ENAMETOOLONG) {
+            println!("skipped: the lookup of a name of 300 bytes gives {given}");
+            return;
+        }
+        let stop = walk(&scratch.0, &|_| libc::DT_UNKNOWN, &mut |_| Ok(()))
+            .expect_err("the lookup of the link's target fails");
+        assert_eq!(
+            (stop.code, stop.stderr),
+            (1, format!("{}: {given}", long.display()))
+        );
+    }
+
     fn below(base: &Path, length: usize) -> PathBuf {
         let mut path = base.to_path_buf();
         loop {
@@ -552,7 +605,11 @@ mod tests {
         let given = listed(&held, &identity).expect("the directory lists");
         assert_eq!(given.len(), 1, "{given:?}");
         let untyped = walk(&scratch.0, &|_| libc::DT_UNKNOWN, &mut |_| Ok(()));
-        let typed = walk(&scratch.0, &identity, &mut |_| Ok(()));
+        let mut visited = Vec::new();
+        let typed = walk(&scratch.0, &identity, &mut |directory| {
+            visited.push(directory.to_path_buf());
+            Ok(())
+        });
         fs::rename(&long, &short).expect("the directory takes its shorter name");
         let stop = untyped.expect_err("the lookup of the entry fails");
         let reason = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
@@ -562,6 +619,11 @@ mod tests {
         );
         if given[0].1 != Kind::Unknown {
             typed.expect("an entry of a listed type is taken by that type");
+            assert!(
+                visited.contains(&held),
+                "the walk visits {}",
+                held.display()
+            );
         }
     }
 }
