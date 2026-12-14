@@ -3,11 +3,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::super::binding::{Binder, Check, Record, Recorded, spawn_quiet};
+use super::super::binding::{Binder, Check, Record, RecordStep, Recorded, spawn_quiet};
 use super::super::device::unmarked;
 use super::super::measure_steps_tests::{freed, made_host};
-use super::super::owner::{KEPT, keep_store};
-use super::super::owner_tests::{Scratch, shape};
+use super::super::owner::{KEEPING, KEPT, keep_store};
+use super::super::owner_tests::{Scratch, scripted, shape};
 use super::{Tenures, driven};
 use crate::native::Environment;
 
@@ -36,6 +36,16 @@ fn private(dir: &Path) {
 }
 
 fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce()) {
+    driven_under(root, locked, given, rebound, Box::new(|_| {}));
+}
+
+fn driven_under(
+    root: &Path,
+    locked: &Path,
+    given: &Path,
+    rebound: impl FnOnce(),
+    observe: Box<dyn FnMut(RecordStep)>,
+) {
     let mappings = Record::sample();
     mappings.write(locked);
     let (instance, boot) = mappings.pair();
@@ -65,7 +75,8 @@ fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce(
         boot,
     };
     let (mut io, mut custody) = (None, None);
-    let (lock, _) = driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
+    let drive = || driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
+    let ((lock, _), _) = scripted(Vec::new(), observe, drive);
     assert!(lock.is_some());
 }
 
@@ -95,8 +106,9 @@ fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_hol
         assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
     });
 
-    let (_, live, kept) = standing(&locked);
+    let (names, live, kept) = standing(&locked);
     assert_eq!((live.as_deref(), kept), (Some("the locked run\n"), None));
+    assert!(!names.iter().any(|name| name == KEEPING), "{names:?}");
     assert_eq!(standing(&elsewhere), before);
 }
 
@@ -126,12 +138,66 @@ fn a_directory_that_takes_the_lock_s_saved_path_keeps_its_stores_while_the_held_
         std::fs::rename(&elsewhere, &locked).unwrap();
     });
 
-    let (_, live, kept) = standing(&moved);
+    let (names, live, kept) = standing(&moved);
     let held = "the directory the lock holds";
     assert_eq!(
         (live.as_deref(), kept),
         (Some("the locked run\n"), None),
         "{held}"
+    );
+    assert!(
+        !names.iter().any(|name| name == KEEPING),
+        "{held}: {names:?}"
+    );
+    assert_eq!(standing(&locked), before, "the directory at the saved path");
+}
+
+#[test]
+fn directories_that_move_at_the_first_directory_open_of_a_kept_only_install_leave_the_recovery_in_the_held_directory()
+ {
+    if include_str!("../binding.rs") == include_str!("../binding_start.rs") {
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let ours = Scratch::new();
+    let root = ours.path();
+    let (locked, elsewhere, moved) = (root.join("state"), root.join("other"), root.join("moved"));
+    private(&locked);
+    private(&elsewhere);
+    stored(&locked, "the locked run\n");
+    assert_eq!(keep_store(&locked), Ok(()));
+    stored(&elsewhere, "the other volume\n");
+    assert_eq!(keep_store(&elsewhere), Ok(()));
+    stored(&elsewhere, "the other run\n");
+    let before = standing(&elsewhere);
+
+    let installed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (seen, from, to, other) = (installed.clone(), locked.clone(), moved.clone(), elsewhere);
+    let mut opens = 0;
+    let observe = Box::new(move |step| {
+        opens += usize::from(step == RecordStep::DirectoryOpen);
+        if step == RecordStep::DirectoryOpen && opens == 1 {
+            let live = from.join(crate::soak::STORE_DIR).join("watermark");
+            seen.set(Some(std::fs::read_to_string(live).ok()));
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::rename(&other, &from).unwrap();
+        }
+    });
+    driven_under(root, &locked, &locked, || {}, observe);
+
+    let renamed = Some(Some("the locked run\n".to_owned()));
+    let premise = "premise: the move ran behind the install's rename";
+    assert_eq!(installed.take(), renamed, "{premise}");
+    let (names, live, kept) = standing(&moved);
+    let held = "the directory the lock holds";
+    assert_eq!(
+        (live.as_deref(), kept),
+        (Some("the locked run\n"), None),
+        "{held}"
+    );
+    assert!(
+        !names.iter().any(|name| name == KEEPING),
+        "{held}: {names:?}"
     );
     assert_eq!(standing(&locked), before, "the directory at the saved path");
 }
