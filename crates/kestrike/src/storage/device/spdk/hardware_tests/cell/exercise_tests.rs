@@ -1701,15 +1701,31 @@ fn a_removal_s_aside_name_beside_the_open_records_is_passed_over_by_the_ordinal_
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
-    let directory = dir.join("cell-open.1.7.aside");
-    std::fs::create_dir(&directory).unwrap();
-    let refused = ordinals(dir, "open").unwrap_err();
-    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
-    assert!(
-        directory.is_dir(),
-        "the scan leaves the directory at the aside name"
-    );
-    std::fs::remove_dir(&directory).unwrap();
+    let aside = dir.join("cell-open.1.7.aside");
+    type Made = fn(&Path);
+    let entries: [(&str, Made); 2] = [
+        ("a directory", |path| std::fs::create_dir(path).unwrap()),
+        ("a link", |path| {
+            std::os::unix::fs::symlink("cell-open.9", path).unwrap();
+        }),
+    ];
+    for (what, made) in entries {
+        made(&aside);
+        assert_eq!(
+            ordinals(dir, "open").unwrap(),
+            [2],
+            "{what} at the aside name"
+        );
+        let kind = std::fs::symlink_metadata(&aside).unwrap().file_type();
+        assert!(
+            kind.is_dir() || kind.is_symlink(),
+            "{what}: the scan leaves it"
+        );
+        match kind.is_dir() {
+            true => std::fs::remove_dir(&aside).unwrap(),
+            false => std::fs::remove_file(&aside).unwrap(),
+        }
+    }
     assert_eq!(ordinals(dir, "open").unwrap(), [2]);
 }
 

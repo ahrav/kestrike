@@ -484,16 +484,16 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 }
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
-/// name `cell-<kind>.<ordinal>.tmp` and each regular file with an aside name `cell-<kind>.<ordinal>.<pid>.aside`.
+/// name `cell-<kind>.<ordinal>.tmp` and each entry named `cell-<kind>.<ordinal>.<pid>.aside`, whatever its type.
 /// Both the ordinal and the pid of an aside name are canonical, and the pid fits `u32`. Skipped entries count
 /// toward the budget.
 ///
 /// # Errors
 ///
-/// Each name under the prefix must match the ordinal, staging or aside form, and each entry at an ordinal or aside
-/// name must be a regular file; any other entry under the prefix ends the walk with `InvalidData`. An entry's own
-/// error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`, whose text names
-/// the budget.
+/// Each name under the prefix must match the ordinal, staging or aside form, and each entry named
+/// `cell-<kind>.<ordinal>` must be a regular file; any other entry under the prefix ends the walk with `InvalidData`.
+/// An entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`,
+/// whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -529,17 +529,8 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
         return Ok(None);
     };
-    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
+    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() || is_aside(rest) {
         return Ok(None);
-    }
-    if is_aside(rest) {
-        return match entry.file_type()?.is_file() {
-            true => Ok(None),
-            false => Err(invalid(format!(
-                "{prefix}{} is no regular file",
-                String::from_utf8_lossy(rest)
-            ))),
-        };
     }
     let ordinal = canonical(rest)
         .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
