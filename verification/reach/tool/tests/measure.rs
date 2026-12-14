@@ -220,6 +220,8 @@ impl Host {
     /// unless the caller sets it, and with SIGHUP, SIGINT and SIGTERM at
     /// their default action. A test process can inherit each as ignored,
     /// and a shell traps no signal that was ignored when it started.
+    /// `REACH_SIGNALS` holds further options of `env`, which set a signal
+    /// the script inherits to its default action or to ignored.
     /// The script starts without the runner's `POSIXLY_CORRECT`,
     /// `SHELLOPTS` and `BASH_ENV`, which set the mode, the options and the
     /// startup file of each Bash that inherits them; a case sets the one
@@ -244,7 +246,7 @@ impl Host {
         command
             .args([
                 "-c",
-                "umask \"$REACH_UMASK\" && exec env --default-signal=HUP,INT,TERM \
+                "umask \"$REACH_UMASK\" && exec env --default-signal=HUP,INT,TERM $REACH_SIGNALS \
                  ${REACH_ZERO:+bash -c 'exec -a \"$REACH_ZERO\" bash \"$0\" \"$@\"'} \"$0\" \"$@\"",
             ])
             .arg(script)
@@ -264,6 +266,7 @@ impl Host {
             .env_remove("REACH_HOST")
             .env_remove("REACH_UNTRACKED")
             .env_remove("REACH_ZERO")
+            .env_remove("REACH_SIGNALS")
             .env_remove("POSIXLY_CORRECT")
             .env_remove("SHELLOPTS")
             .env_remove("BASH_ENV")
@@ -955,16 +958,17 @@ fn a_case_runs_alone_only_under_its_own_marker_and_its_exact_arguments() {
 }
 
 /// On the calling thread, `filtered` installs a seccomp filter that
-/// applies the action `action` to `pidfd_open` and allows every other
-/// system call. It returns the result of `seccomp` called with `flags`.
-fn filtered(action: u32, flags: libc::c_long) -> libc::c_long {
+/// applies the action `action` to the system call `call` and allows every
+/// other system call. It returns the result of `seccomp` called with
+/// `flags`.
+fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,
         jf: 0,
         k,
     };
-    let call = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
+    let call = u32::try_from(call).expect("a system call number");
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
         statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
@@ -993,7 +997,7 @@ fn filtered(action: u32, flags: libc::c_long) -> libc::c_long {
 /// that answer.
 fn answering(number: i32) -> std::sync::mpsc::Receiver<bool> {
     let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
-    let listener = filtered(libc::SECCOMP_RET_USER_NOTIF, flags);
+    let listener = filtered(libc::SYS_pidfd_open, libc::SECCOMP_RET_USER_NOTIF, flags);
     let listener = i32::try_from(listener).ok().filter(|&fd| fd > 2);
     let listener = listener.unwrap_or_else(|| {
         let error = std::io::Error::last_os_error();
@@ -1027,6 +1031,87 @@ fn answering(number: i32) -> std::sync::mpsc::Receiver<bool> {
     answers
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Kill {
+    thread: u32,
+    target: i32,
+    signal: i32,
+}
+
+/// On the calling thread, `kills` installs a filter that reports each
+/// `kill` system call to a listener. Each process that the thread starts
+/// after the installation inherits the filter. A thread records each
+/// reported call before it answers the call with
+/// `SECCOMP_USER_NOTIF_FLAG_CONTINUE`. The thread holds the listener for
+/// the life of this process.
+fn kills() -> std::sync::Arc<std::sync::Mutex<Vec<Kill>>> {
+    let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
+    let listener = filtered(libc::SYS_kill, libc::SECCOMP_RET_USER_NOTIF, flags);
+    let listener = i32::try_from(listener).ok().filter(|&fd| fd > 2);
+    let listener = listener.unwrap_or_else(|| {
+        let error = std::io::Error::last_os_error();
+        panic!("premise: the installation returns a listener: {error}")
+    });
+    // SAFETY: `seccomp` returned `listener` for
+    // `SECCOMP_FILTER_FLAG_NEW_LISTENER`, a new descriptor that this value
+    // alone owns.
+    let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+    let record = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reported = std::sync::Arc::clone(&record);
+    // `seccomp_data.args` stores each argument in a 64-bit slot. `word`
+    // returns the low 32 bits as a signed number, the width of the ID and
+    // of the signal that `kill` takes.
+    let word = |register: u64| {
+        u32::try_from(register & 0xffff_ffff)
+            .expect("32 bits")
+            .cast_signed()
+    };
+    let proceed = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).expect("a flag");
+    std::thread::spawn(move || {
+        loop {
+            // SAFETY: every field of `seccomp_notif`, including the nested
+            // `seccomp_data`, admits an all-zero bit pattern.
+            let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            // SAFETY: the `ioctl` writes `notice`, storage for one `seccomp_notif`.
+            let received = unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_RECV,
+                    &raw mut notice,
+                )
+            };
+            if received != 0 {
+                // The 1 ms pause limits the retry rate after a failed read.
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            reported
+                .lock()
+                .expect("the record of `kill` calls")
+                .push(Kill {
+                    thread: notice.pid,
+                    target: word(notice.data.args[0]),
+                    signal: word(notice.data.args[1]),
+                });
+            let mut response = libc::seccomp_notif_resp {
+                id: notice.id,
+                val: 0,
+                error: 0,
+                flags: proceed,
+            };
+            // SAFETY: the `ioctl` reads `response`, which lives through the call.
+            let _ = unsafe {
+                libc::ioctl(
+                    listener.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_SEND,
+                    &raw mut response,
+                )
+            };
+        }
+    });
+    record
+}
+
 /// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so
 /// the case runs in a process of its own. `Process::open` returns `None`
 /// there, and descriptor 0 stays the file it was.
@@ -1041,7 +1126,7 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
     let before = zero().expect("premise: descriptor 0 is open");
     let child = Sleeper::start();
     let id = libc::pid_t::try_from(child.0.id()).expect("a process id fits");
-    let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
+    let installed = filtered(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO, 0);
     assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
     // SAFETY: `pidfd_open` takes a PID and flags by value.
     let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
@@ -1102,7 +1187,7 @@ fn an_open_owns_no_zero_that_a_filter_answers_while_descriptor_zero_is_closed() 
     // descriptor 0 there.
     let shut = unsafe { libc::close(0) };
     assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
-    let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
+    let installed = filtered(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO, 0);
     assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
     let opened = Process::open(child.0.id()).is_some();
     assert_eq!(
@@ -1508,6 +1593,89 @@ fn a_signal_to_the_script_s_group_stops_a_start_and_ends_the_script() {
                 None,
                 "{word} {name}: the start's child outlives the script"
             );
+        }
+    }
+}
+
+#[test]
+fn an_interrupt_to_the_script_s_group_stops_a_start_under_an_inherited_ignored_sigterm() {
+    std::thread::scope(|scope| {
+        for (word, next) in STARTS {
+            scope.spawn(move || {
+                let mut host = Host::new(&format!("ignored-term-{word}"));
+                host.ahead_of(word, HELD_120);
+                let mut command = host.measure("count", None);
+                command.env("REACH_SIGNALS", "--ignore-signal=TERM");
+                let held = started(&mut host, &mut command, word);
+                let script = host.script.as_ref().expect("the script");
+                assert!(send_to_group(libc::SIGINT, script), "{word}");
+                assert_eq!(ended(&mut host, 100), Some(130), "{word}");
+                assert_eq!(
+                    unended(&held),
+                    None,
+                    "{word}: the start's child outlives the script"
+                );
+                assert!(!host.root.join(next).exists(), "{word}: {next}");
+            });
+        }
+    });
+}
+
+#[test]
+fn an_interrupt_to_the_script_s_group_ends_a_child_of_the_supervisor_s_launcher() {
+    for (word, next) in STARTS {
+        let mut host = Host::new(&format!("launcher-child-{word}"));
+        host.ahead_of_supervisor(word, HELD_120);
+        let held = started_at(&mut host, word, "INT");
+        let script = host.script.as_ref().expect("the script");
+        assert!(send_to_group(libc::SIGINT, script), "{word}");
+        assert_eq!(ended(&mut host, 60), Some(130), "{word}");
+        assert_eq!(
+            unended(&held),
+            None,
+            "{word}: the launcher's child outlives the script"
+        );
+        assert!(!host.root.join(next).exists(), "{word}: {next}");
+    }
+}
+
+#[test]
+fn a_start_takes_sigint_as_the_script_inherited_it_and_ignores_sigquit() {
+    const MASK: &str = "  grep '^SigIgn:' /proc/self/status > \"$REACH_FIXTURE/ignored\" || exit 3";
+    let holds = |mask: u64, signal: i32| mask & (1 << (signal - 1)) != 0;
+    let legs = [
+        ("default", "--default-signal=QUIT", false),
+        ("ignored", "--default-signal=QUIT --ignore-signal=INT", true),
+    ];
+    for (word, next) in STARTS {
+        for (leg, options, inherited) in legs {
+            for (place, status) in [("launcher", 125), ("command", 9)] {
+                let mut host = Host::new(&format!("dispositions-{word}-{leg}-{place}"));
+                let lines = format!("{MASK}\n  exit {status}");
+                if place == "launcher" {
+                    host.ahead_of_supervisor(word, &lines);
+                } else {
+                    host.ahead_of(word, &lines);
+                }
+                let mut command = host.measure("count", None);
+                command.env("REACH_SIGNALS", options);
+                let (code, _, stderr) = within(&mut host, &mut command, 120);
+                let label = format!("{word} {leg} {place}");
+                assert_eq!(code, Some(status), "{label}: {stderr}");
+                let line = std::fs::read_to_string(host.root.join("ignored")).unwrap_or_default();
+                let mask = line.strip_prefix("SigIgn:").map(str::trim);
+                let mask = mask.and_then(|mask| u64::from_str_radix(mask, 16).ok());
+                let mask = mask.unwrap_or_else(|| {
+                    panic!("premise: {label}: the lines wrote a mask: {line:?}: {stderr}")
+                });
+                assert_eq!(
+                    holds(mask, libc::SIGINT),
+                    inherited,
+                    "{label}: SIGINT: {line}"
+                );
+                assert!(holds(mask, libc::SIGQUIT), "{label}: SIGQUIT: {line}");
+                assert!(!host.root.join(next).exists(), "{label}: {next}");
+            }
         }
     }
 }
@@ -1967,21 +2135,23 @@ fn a_stand_in_that_writes_no_held_name_ends_with_3() {
     );
 }
 
-const AHEAD: &str = "reach_sent=\n\
-    trap 'if [[ -z $reach_sent && \
-    $BASH_COMMAND == *lane-supervise*\"reach-measure $REACH_WORD\"* ]]; then\n  \
-    reach_sent=1\n  \
-    kill -s \"$REACH_SIGNAL\" $$\n\
-    fi' DEBUG";
+const AHEAD: &str = "reach_starts=0\n\
+    trap() {\n  \
+    builtin trap \"$@\"\n  \
+    if [[ $# == 2 && $2 == TERM && $1 == code=* ]]; then\n    \
+    reach_starts=$((reach_starts + 1))\n    \
+    if [[ $reach_starts == \"$REACH_START\" ]]; then kill -s \"$REACH_SIGNAL\" $$; fi\n  \
+    fi\n\
+    }";
 
 #[test]
 fn a_signal_behind_a_start_s_traps_and_ahead_of_its_launch_ends_the_script_with_no_launch() {
-    for word in ["campaign-executable", "batches"] {
+    for (word, start) in [("campaign-executable", "1"), ("batches", "2")] {
         for (name, _, code) in SIGNALS {
             let mut host = Host::new(&format!("ahead-{word}-{name}"));
             host.ahead_of_supervisor(word, "  : > \"$REACH_FIXTURE/held/$$\"\n  exit 7");
             let mut command = host.measure_behind(AHEAD);
-            command.env("REACH_WORD", word).env("REACH_SIGNAL", name);
+            command.env("REACH_START", start).env("REACH_SIGNAL", name);
             let (ended, _, stderr) = within(&mut host, &mut command, 120);
             assert_eq!(ended, Some(code), "{word} {name}: {stderr}");
             assert_eq!(
@@ -2105,6 +2275,76 @@ fn a_signal_at_the_start_of_the_exit_trap_leaves_the_stop_of_a_start_whole() {
             );
             assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
         }
+    }
+}
+
+const ENDS_AT_A_FILE: &str = "  true > \"$REACH_FIXTURE/held/$$\" || exit 3\n  \
+     tries=0\n  \
+     until [ -e \"$REACH_FIXTURE/end\" ]; do\n    \
+     tries=$((tries + 1))\n    \
+     if [ \"$tries\" -gt 2400 ]; then exit 3; fi\n    \
+     sleep 0.05\n  \
+     done\n  \
+     exit 7";
+
+const BEHIND_THE_RECORD: &str = "set -T\n\
+    exit() {\n  \
+    builtin exit \"$@\"\n\
+    }\n\
+    reach_ended=\n\
+    trap 'if [[ -z $reach_ended && -n ${record-} ]]; then\n  \
+    reach_ended=1\n  \
+    : > \"$REACH_FIXTURE/end\"\n  \
+    reach_until=$((SECONDS + 30))\n  \
+    while [[ -e /proc/$!/stat && $SECONDS -lt $reach_until ]]; do :; done\n  \
+    [[ -e /proc/$!/stat ]] || echo \"$!\" > \"$REACH_FIXTURE/reaped\"\n  \
+    kill -0 $$\n\
+    fi' DEBUG";
+
+#[test]
+fn the_exit_trap_makes_no_kill_call_on_an_id_that_bash_reaped_behind_the_read_of_its_record() {
+    const ID: &str =
+        "the_exit_trap_makes_no_kill_call_on_an_id_that_bash_reaped_behind_the_read_of_its_record";
+    if !alone(ID) {
+        return;
+    }
+    let record = kills();
+    for (word, next) in STARTS {
+        let mut host = Host::new(&format!("reaped-{word}"));
+        host.ahead_of_supervisor(word, ENDS_AT_A_FILE);
+        let mut command = host.measure_behind(BEHIND_THE_RECORD);
+        let earlier = record.lock().expect("the record of `kill` calls").len();
+        let held = started(&mut host, &mut command, word);
+        let pid = host.script.as_ref().expect("the script").id();
+        assert!(
+            send_to_child(libc::SIGTERM, std::process::id(), pid),
+            "{word}"
+        );
+        assert_eq!(ended(&mut host, 60), Some(143), "{word}");
+        let reaped = std::fs::read_to_string(host.root.join("reaped")).unwrap_or_default();
+        assert_eq!(
+            reaped.trim(),
+            held,
+            "premise: {word}: Bash reaped the stand-in behind the read of its record"
+        );
+        let calls = record.lock().expect("the record of `kill` calls")[earlier..].to_vec();
+        let own = i32::try_from(pid).expect("a process id fits");
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.thread == pid && call.target == own && call.signal == 0),
+            "premise: {word}: the record holds the signal 0 of the script's shell: {calls:?}"
+        );
+        let id: i32 = held.parse().expect("a process id");
+        let named: Vec<&Kill> = calls
+            .iter()
+            .filter(|call| call.target == id || call.target == -id)
+            .collect();
+        assert!(
+            named.is_empty(),
+            "{word}: a `kill` call names the reaped ID {id} or its group: {named:?}"
+        );
+        assert!(!host.root.join(next).exists(), "{word}: {next}");
     }
 }
 

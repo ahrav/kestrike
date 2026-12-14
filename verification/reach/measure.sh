@@ -11,8 +11,8 @@ set -euo pipefail
 # environment holds them, and a child Bash then starts with those options:
 # with `monitor` among them, each batch's shell puts its worker in a
 # process group apart from the pool's. The script keeps both variables to
-# its own shell. Each `lane-supervise` process shares the script's process
-# group and receives a `HUP` or `TERM` sent to that group.
+# its own shell. Group-directed signals reach every `lane-supervise`
+# process in the script's process group.
 export -n SHELLOPTS BASHOPTS
 set +m
 
@@ -105,7 +105,10 @@ fi
 # file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
 # bound of `campaign-executable` starts after the `campaign-supervisor`
 # build finishes. `mktemp` creates the output directory with mode 0700.
-# After Bash starts `lane-supervise`, `$!` holds its PID. A trapped `HUP`,
+# The `exec` in each start's background group keeps `$!` at the PID of
+# `lane-supervise` and starts `lane-supervise` with the disposition of
+# `INT` that the script inherited. The group's `trap "" QUIT` keeps `QUIT`
+# ignored in `lane-supervise` and its command. A trapped `HUP`,
 # `INT` or `TERM` interrupts `wait`, and Bash then runs the trap, where
 # `$?` holds the status of `wait`: the exit status of `lane-supervise`, or
 # 128 plus the signal's number for an interrupted `wait`. Each trap over a
@@ -113,10 +116,16 @@ fi
 # the trap of a second signal between two commands of a running trap.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 answer=
-# The `EXIT` trap sends SIGTERM to `$!` only when `/proc/$!/stat` names
-# `$$` as its parent, which holds while `lane-supervise` is an unreaped
-# child of this shell. The check precedes the `kill`, and Bash can reap
-# `lane-supervise` between the two. The trap then waits for `$!` while
+# The `EXIT` trap sends SIGTERM only when `/proc/$!/stat` names `$$` as
+# the parent of `$!`, which holds while `lane-supervise` is an unreaped
+# child of this shell. The `kill` names the job whose command text holds
+# `lane-supervise`. For a job started with job control off, Bash 5.2
+# signals the job's process only while its job table holds that process
+# as running, and it records there each child that its `SIGCHLD` handler
+# reaps. If Bash reaps the child after the parent check, its job-table
+# state makes `kill` skip that PID. The parent check covers the job
+# table's stale state: a trapped signal can end `wait` after the kernel
+# released the PID and before Bash recorded the exit. The trap then waits for `$!` while
 # ignoring `HUP`, `INT`
 # and `TERM`, which prevents those signals from interrupting that `wait`,
 # and a 125 from that `wait` becomes the script's exit status.
@@ -132,7 +141,7 @@ trap 'exit 143' TERM
 trap 'trap "" HUP INT TERM
 record=
 [[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
-[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "$!" 2> /dev/null || :
+[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
 stopped=0
 [[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
 trap : HUP INT TERM
@@ -142,9 +151,11 @@ answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
-"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
-  <<< "$messages" > "$answer/campaign" &
+{
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable
+} <<< "$messages" > "$answer/campaign" &
 wait "$!"
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -255,7 +266,7 @@ pool=
 trap 'trap "" HUP INT TERM
 record=
 [[ -z ${!-} ]] || builtin read -r -d "" record 2> /dev/null < "/proc/$!/stat" || :
-[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "$!" 2> /dev/null || :
+[[ ${record##*) } != ?" $$ "* ]] || kill -TERM "%?lane-supervise" 2> /dev/null || :
 stopped=0
 [[ -z ${!-} ]] || wait "$!" 2> /dev/null || stopped=$?
 trap : HUP INT TERM
@@ -263,10 +274,13 @@ trap : HUP INT TERM
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 129))' HUP
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 130))' INT
 trap 'code=$?; trap "" HUP INT TERM; exit $((code == 125 ? 125 : 143))' TERM
-"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
-  "$scratch" "$profiles" "$recovery" "$restarts" \
-  "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build" &
+{
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
+    "$scratch" "$profiles" "$recovery" "$restarts" \
+    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build"
+} &
 wait "$!"
 trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
