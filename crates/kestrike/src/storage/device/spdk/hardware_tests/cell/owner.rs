@@ -1759,7 +1759,7 @@ fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
     Ok(names)
 }
 
-fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
+fn clear(root: &File, names: &[std::ffi::CString]) -> Result<(), Cut> {
     for name in names {
         // SAFETY: `name` owns the NUL-terminated string for the duration of the `unlinkat` call.
         if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
@@ -1874,21 +1874,27 @@ pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), 
     remove_store_owned(dir, mounted, state_owner(dir)?)
 }
 
-type Admitted = Option<((String, Vec<std::ffi::CString>), File)>;
+struct Store {
+    line: String,
+    names: Vec<std::ffi::CString>,
+    root: File,
+}
+
+type Admitted = (Option<Store>, Option<Store>, bool);
 
 fn store_admitted(
     dir: &Path,
     name: &str,
     mounted: Mounted<'_>,
     owner: u32,
-) -> Result<(Admitted, Admitted, bool), Cut> {
+) -> Result<Admitted, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let store = dir.join(name);
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
     let device = std::fs::metadata(dir).map_err(failed)?.dev();
-    let admit = |root: &File| -> Result<(String, Vec<std::ffi::CString>), Cut> {
-        let (on, line) = identity(root).map_err(failed)?;
+    let admit = |root: File| -> Result<Store, Cut> {
+        let (on, line) = identity(&root).map_err(failed)?;
         if on != device {
             return Err(Cut::new("soak-store is on another device"));
         }
@@ -1896,20 +1902,16 @@ fn store_admitted(
         if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
             return Err(Cut::new("soak-store is no private directory of its owner"));
         }
-        admitted(root, "soak-store", mounted)?;
-        Ok((line, listed(root, owner)?))
+        admitted(&root, "soak-store", mounted)?;
+        let names = listed(&root, owner)?;
+        Ok(Store { line, names, root })
     };
-    let staged = match held(&removed, "the removed soak-store")? {
-        Some(root) => Some((admit(&root)?, root)),
-        None => None,
-    };
-    let live = match held(&store, "soak-store")? {
-        Some(root) => Some((admit(&root)?, root)),
-        None => None,
-    };
+    let staged = held(&removed, "the removed soak-store")?;
+    let staged = staged.map(admit).transpose()?;
+    let live = held(&store, "soak-store")?.map(admit).transpose()?;
     let marker = retirement(dir)?;
-    if let Some(((line, _), _)) = &staged
-        && marker.as_ref() != Some(line)
+    if let Some(staged) = &staged
+        && marker.as_ref() != Some(&staged.line)
     {
         return Err(Cut::new(
             "the removed soak-store is no retirement of this owner",
@@ -1949,7 +1951,7 @@ fn retire_owned(dir: &Path, name: &str, mounted: Mounted<'_>, owner: u32) -> Res
 fn retired(
     dir: &Path,
     name: &str,
-    (staged, live, marker): (Admitted, Admitted, bool),
+    (staged, live, marker): Admitted,
     mounted: Mounted<'_>,
 ) -> Result<(), Cut> {
     let (other, refused) = match name == crate::soak::STORE_DIR {
@@ -1967,21 +1969,26 @@ fn retired(
     }
     resumed(dir, staged, marker, mounted)?;
     match live {
-        Some(((line, names), root)) => {
-            set_aside(dir, name, &line, &root, mounted)?;
-            emptied(dir, &root, names, mounted)
+        Some(live) => {
+            set_aside(dir, name, &live, mounted)?;
+            emptied(dir, &live, mounted)
         }
         None => Ok(()),
     }
 }
 
 /// `resumed` finishes a retirement staged by an earlier call by unlinking the staged store's records. A marker with no staged store behind it is a leftover unless it names the store at the live name or the store at the kept name: removing the first would end the store's [`condemned`] state while the store still stands there, and removing the second would drop the record of a kept store's retirement that ended ahead of its rename, which a recovery then finishes. `resumed` reads both names through [`names`] and removes a leftover through [`unmarked`].
-fn resumed(dir: &Path, staged: Admitted, marker: bool, mounted: Mounted<'_>) -> Result<(), Cut> {
+fn resumed(
+    dir: &Path,
+    staged: Option<Store>,
+    marker: bool,
+    mounted: Mounted<'_>,
+) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     match staged {
-        Some(((_, names), root)) => {
+        Some(staged) => {
             state::sync_directory(dir).map_err(failed)?;
-            emptied(dir, &root, names, mounted)
+            emptied(dir, &staged, mounted)
         }
         None if marker
             && !retirement_names(dir, crate::soak::STORE_DIR, mounted)?
@@ -2003,27 +2010,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `set_aside` publishes `line` as the retirement marker before renaming the store. It rechecks the staged entry against `root`, the admitted store's descriptor, because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` leaves the marker published and the rename in effect, attempts to sync `dir`, and returns a `Cut` containing both errors if the sync also fails.
-fn set_aside(
-    dir: &Path,
-    name: &str,
-    line: &str,
-    root: &File,
-    mounted: Mounted<'_>,
-) -> Result<(), Cut> {
+fn set_aside(dir: &Path, name: &str, store: &Store, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let (store, removed) = (
-        dir.join(name),
-        dir.join(format!("{}.removed", crate::soak::STORE_DIR)),
-    );
-    state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-    identified(&store, root, mounted)?;
-    state::aside(&store, &removed).map_err(failed)?;
+    let removed = format!("{}.removed", crate::soak::STORE_DIR);
+    state::publish(dir, RETIRING, store.line.as_bytes()).map_err(failed)?;
+    identified(dir, name, store, mounted)?;
+    state::aside(&dir.join(name), &dir.join(&removed)).map_err(failed)?;
     #[cfg(test)]
     if let Some(between) = STAGED.take() {
         between();
     }
-    let staged = identified(&removed, root, mounted);
+    // `identified` rechecks `removed` because `name` can refer to a different directory between the first check and the rename. On mismatch, `set_aside` still attempts the directory sync and leaves `RETIRING` published and the rename in effect.
+    let staged = identified(dir, &removed, store, mounted);
     let synced = state::sync_directory(dir).map_err(failed);
     match (staged, synced) {
         (Err(cut), Err(unsynced)) => Err(Cut::new(format!("{}; {}", cut.what, unsynced.what))),
@@ -2031,55 +2029,45 @@ fn set_aside(
     }
 }
 
-/// `identified` uses `root` as the identity of the admitted store. A device or inode mismatch returns a `Cut`; a match passes the open entry to [`admitted`] for the mount check.
-fn identified(path: &Path, root: &File, mounted: Mounted<'_>) -> Result<(), Cut> {
+/// `identified` compares the device and inode of the entry at `name` in `dir` with those of `store`. An absent entry and a mismatch each return a `Cut`; a match passes the open entry to [`admitted`] for the mount check.
+fn identified(dir: &Path, name: &str, store: &Store, mounted: Mounted<'_>) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let Some(entry) = held(path, &name)? else {
+    let Some(entry) = held(&dir.join(name), name)? else {
         return Err(Cut::new("soak-store NotFound"));
     };
     let found = entry.metadata().map_err(failed)?;
-    let store = root.metadata().map_err(failed)?;
-    if (found.dev(), found.ino()) != (store.dev(), store.ino()) {
+    let admitted_as = store.root.metadata().map_err(failed)?;
+    if (found.dev(), found.ino()) != (admitted_as.dev(), admitted_as.ino()) {
         return Err(Cut::new(format!(
             "{name} is another directory than the admitted store"
         )));
     }
-    admitted(&entry, &name, mounted)
+    admitted(&entry, name, mounted)
 }
 
-/// `emptied` checks the staging name against `root` before `clear` and again before the directory removal, because the entry at the staging name can change after each check. `clear` acts on the open `root` handle; directory removal acts on the staging name.
-fn emptied(
-    dir: &Path,
-    root: &File,
-    names: Vec<std::ffi::CString>,
-    mounted: Mounted<'_>,
-) -> Result<(), Cut> {
+/// `clear` unlinks through the descriptor of `store`. Directory removal uses the staging name, so `emptied` rechecks that name against `store` before removal: the entry can change after the pre-`clear` check.
+fn emptied(dir: &Path, store: &Store, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
-    identified(&removed, root, mounted)?;
-    clear(root, names)?;
+    let removed = format!("{}.removed", crate::soak::STORE_DIR);
+    identified(dir, &removed, store, mounted)?;
+    clear(&store.root, &store.names)?;
     #[cfg(test)]
     if let Some(between) = CLEARED.take() {
         between();
     }
-    identified(&removed, root, mounted)?;
-    std::fs::remove_dir(&removed).map_err(failed)?;
+    identified(dir, &removed, store, mounted)?;
+    std::fs::remove_dir(dir.join(&removed)).map_err(failed)?;
     unmarked(dir, RETIRING)
 }
 
 /// `kept_admitted` applies [`store_admitted`] at `KEPT`. A kept store's identity must match a line of the keep marker. The returned flag is `false` for a first-line match (the store a keep moved aside) and for an absent kept store, and `true` for a second-line match (the earlier kept store, which that keep retires). A refusal names the kept store and the unchanged state.
-fn kept_admitted(
-    dir: &Path,
-    mounted: Mounted<'_>,
-    owner: u32,
-) -> Result<((Admitted, Admitted, bool), bool), Cut> {
+fn kept_admitted(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(Admitted, bool), Cut> {
     let refused = "the kept soak-store is refused, and it and the soak-store stand as they were";
     let cut = |what: &str| Cut::new(format!("{refused}: {what}"));
     let found = store_admitted(dir, KEPT, mounted, owner).map_err(|shape| cut(&shape.what))?;
     let marker = keeping(dir).map_err(|unread| cut(&unread.what))?;
-    let kept = found.1.as_ref().map(|((line, _), _)| line.as_str());
+    let kept = found.1.as_ref().map(|kept| kept.line.as_str());
     let lines = marker.as_deref().map(|marker| {
         let moved = marker.find('\n').map_or(marker.len(), |end| end + 1);
         marker.split_at(moved)
@@ -2135,7 +2123,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
     }
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
-    let Some(((line, _), root)) = live else {
+    let Some(live) = live else {
         return Ok(());
     };
     let ((staged, earlier, marker), _) = kept_admitted(dir, mounted, owner)?;
@@ -2144,13 +2132,13 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
             "the retirement marker names the soak-store, which stays at its name until that removal ends",
         ));
     }
-    let superseded = earlier.as_ref().map_or("", |((line, _), _)| line.as_str());
-    let keeping = format!("{line}{superseded}");
+    let superseded = earlier.as_ref().map_or("", |earlier| earlier.line.as_str());
+    let keeping = format!("{}{superseded}", live.line);
     state::publish(dir, KEEPING, keeping.as_bytes()).map_err(failed)?;
     retired(dir, KEPT, (staged, earlier, marker), mounted)?;
-    identified(&store, &root, mounted)?;
+    identified(dir, crate::soak::STORE_DIR, &live, mounted)?;
     state::aside(&store, &kept).map_err(failed)?;
-    identified(&kept, &root, mounted)?;
+    identified(dir, KEPT, &live, mounted)?;
     state::sync_directory(dir).map_err(failed)
 }
 
@@ -2313,14 +2301,14 @@ fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut
         return Ok(());
     };
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
-    let Some(((line, names), root)) = live else {
+    let Some(live) = live else {
         return Ok(());
     };
-    if line != marker {
+    if live.line != marker {
         return Ok(());
     }
-    set_aside(dir, crate::soak::STORE_DIR, &marker, &root, mounted)?;
-    emptied(dir, &root, names, mounted)
+    set_aside(dir, crate::soak::STORE_DIR, &live, mounted)?;
+    emptied(dir, &live, mounted)
 }
 
 /// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` is the state directory whose store supplies the sessions of `draw`. If the first draw contains refusals and all have reason [`MARKED`] or [`RECORDS_REFUSED`], `drawn_behind_zero` runs [`retire_marked`] followed by [`remove_store_owned`] on `dir`, behind [`state_owner`], which refuses a link at the last component of `dir`. If all succeed, `drawn_behind_zero` retries `draw` once. Any other first-draw refusal, a cleanup failure or a second refusal yields `Err(Cut)`.
@@ -2402,22 +2390,22 @@ fn recover_store_by(
         return unmarked(dir, KEEPING);
     }
     let (_, replacement, _) = found;
-    let install = |root: &File| {
-        identified(&kept, root, mounted)?;
+    let install = |replacement: &Store| {
+        identified(dir, KEPT, replacement, mounted)?;
         state::aside(&kept, &store).map_err(failed)?;
-        identified(&store, root, mounted)?;
+        identified(dir, crate::soak::STORE_DIR, replacement, mounted)?;
         state::sync_directory(dir).map_err(failed)
     };
     match (replacement, live) {
         (None, _) => resumed(dir, staged, marker, mounted)?,
-        (Some((_, kept_root)), Some(((line, names), root))) => {
+        (Some(replacement), Some(live)) => {
             resumed(dir, staged, marker, mounted)?;
-            set_aside(dir, crate::soak::STORE_DIR, &line, &root, mounted)?;
-            install(&kept_root)?;
-            emptied(dir, &root, names, mounted)?;
+            set_aside(dir, crate::soak::STORE_DIR, &live, mounted)?;
+            install(&replacement)?;
+            emptied(dir, &live, mounted)?;
         }
-        (Some((_, kept_root)), None) => {
-            install(&kept_root)?;
+        (Some(replacement), None) => {
+            install(&replacement)?;
             resumed(dir, staged, marker, mounted)?;
         }
     }
