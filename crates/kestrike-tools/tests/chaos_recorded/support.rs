@@ -1096,6 +1096,62 @@ pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<
     Ok(recorded)
 }
 
+/// `probe_words` writes `<role>` for the bytes between `; aws role ` and the next `;`, and between
+/// `assumed-role/` and the next `/`. It then writes `<instance>` for each `i-` followed by a
+/// maximal run of 8 or 17 lowercase hexadecimal digits.
+pub fn probe_words(recorded: &[u8]) -> Vec<u8> {
+    let leads: [(&[u8], u8); 2] = [(b"; aws role ", b';'), (b"assumed-role/", b'/')];
+    let mut named = Vec::with_capacity(recorded.len());
+    let mut rest = recorded;
+    loop {
+        let name = |(lead, end): (&[u8], u8)| {
+            let at = rest.windows(lead.len()).position(|bytes| bytes == lead)?;
+            let start = at + lead.len();
+            let length = rest[start..].iter().position(|byte| *byte == end)?;
+            Some((start, length))
+        };
+        let Some((start, length)) = leads.into_iter().filter_map(name).min() else {
+            break;
+        };
+        named.extend_from_slice(&rest[..start]);
+        named.extend_from_slice(b"<role>");
+        rest = &rest[start + length..];
+    }
+    named.extend_from_slice(rest);
+    let mut owed = Vec::with_capacity(named.len());
+    let mut rest = named.as_slice();
+    while let Some(at) = rest.windows(2).position(|bytes| bytes == b"i-") {
+        let behind = &rest[at + 2..];
+        let hex = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        let digits = behind.iter().take_while(|byte| hex(byte)).count();
+        if matches!(digits, 8 | 17) {
+            owed.extend_from_slice(&rest[..at]);
+            owed.extend_from_slice(b"<instance>");
+            rest = &behind[digits..];
+        } else {
+            owed.extend_from_slice(&rest[..at + 2]);
+            rest = behind;
+        }
+    }
+    owed.extend_from_slice(rest);
+    owed
+}
+
+/// `unnamed` gives a row's recorded text with [`probe_words`] applied to standard output. It panics
+/// if the row names a rule.
+pub fn unnamed(
+    row: &Object,
+    part: Part<'_>,
+    recorded: String,
+    gave: &[u8],
+) -> Result<String, String> {
+    let recorded = unruled(row, part, recorded, gave)?;
+    if part != Part::Stdout {
+        return Ok(recorded);
+    }
+    String::from_utf8(probe_words(recorded.as_bytes())).map_err(|error| error.to_string())
+}
+
 pub fn with_text(row: &Object, key: &str, text: &str) -> Object {
     let mut row = row.clone();
     row.insert(key, Value::String(text.into()));

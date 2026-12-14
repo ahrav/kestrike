@@ -30,7 +30,7 @@ const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
 
 /// The library's own sentence for each row whose recorded outcome is a fault of the script: the
 /// sentence names the member read and the step reading it, which a fault's kind leaves open.
-const FAULTS: [(&str, &str); 55] = [
+const FAULTS: [(&str, &str); 50] = [
     (
         "a prefixed platform row a list",
         "platform row aarch64-r8gb-4xlarge-ebs of type list reads no member by name",
@@ -144,28 +144,8 @@ const FAULTS: [(&str, &str); 55] = [
         "the Quint manifest's blocked of type NoneType is tested for a member of type str",
     ),
     (
-        "the acceptance record without a parent",
-        "the acceptance record holds no member parent",
-    ),
-    (
-        "the acceptance record without a parent beside a parent member extra",
-        "the acceptance record holds no member parent",
-    ),
-    (
         "the acceptance record without unrun",
         "the acceptance record holds no member unrun",
-    ),
-    (
-        "the acceptance record's parent a text",
-        "the acceptance record's parent is of type str, which holds no member digest",
-    ),
-    (
-        "the acceptance record's parent without a contract",
-        "the acceptance record's parent holds no member contract",
-    ),
-    (
-        "the acceptance record's parent without a digest",
-        "the acceptance record's parent holds no member digest",
     ),
     (
         "the acceptance record's unrun a number",
@@ -749,14 +729,6 @@ fn a_null_pin_is_an_open_item_and_never_a_match() {
 }
 
 #[test]
-fn the_parent_is_the_contract_the_acceptance_record_pins_and_the_plan() {
-    case_rows(
-        "the_parent_is_the_contract_the_acceptance_record_pins_and_the_plan",
-        8,
-    );
-}
-
-#[test]
 fn the_record_shape_kinds_and_version_are_fixed() {
     case_rows("the_record_shape_kinds_and_version_are_fixed", 7);
 }
@@ -765,7 +737,7 @@ fn the_record_shape_kinds_and_version_are_fixed() {
 fn a_container_of_another_json_type_is_refused_by_its_own_rule() {
     case_rows(
         "a_container_of_another_json_type_is_refused_by_its_own_rule",
-        6,
+        4,
     );
 }
 
@@ -1122,8 +1094,7 @@ fn a_gate_deferred_twice_takes_both_reasons() {
     );
 }
 
-const STORE_GATE: &str =
-    "acceptance check lists the store gate 'Conditional: #123 records no ST1 to ST8 qualification'";
+const STORE_GATE: &str = "acceptance check lists the store gate 'Conditional: no ST1 to ST8 store qualification is recorded'";
 const ONE_OPEN: &str = "acceptance check lists 1 open gates, so no receipt is accepted";
 
 /// The library gives the store gate's reason and the open gates' count under [`LISTS`], in a list
@@ -1287,7 +1258,7 @@ fn the_recorded_deferred_gates_and_owning_judges_are_the_library_s() {
 fn each_row_of_no_carried_case_gives_the_script_s_result() {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case.is_none()).collect();
-    assert_eq!(held.len(), 188);
+    assert_eq!(held.len(), 179);
     checked(&held);
 }
 

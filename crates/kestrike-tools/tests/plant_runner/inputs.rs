@@ -772,7 +772,7 @@ fn a_run_holds_every_checked_input() {
         .iter()
         .map(|(name, _)| name.to_string())
         .collect();
-    assert_eq!(fix, ["pull_request", "commit"]);
+    assert_eq!(fix, ["commit"]);
     assert_eq!(alpha.patch(), patch("src/lib.rs").as_bytes());
     assert_eq!(inputs.lock(), LOCK.as_bytes());
     assert_eq!(inputs.campaign(), repository.bin.join("campaign"));
@@ -826,7 +826,7 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
     for (name, value) in &mut members {
         match name.as_str() {
             "files" => *value = "[\"src/util.rs\", \"src/lib.rs\"]".to_owned(),
-            "fix" => *value = "{\"commit\": \"0123abc\", \"pull_request\": 12}".to_owned(),
+            "fix" => *value = "{\"commit\": \"0123abc\"}".to_owned(),
             _ => {}
         }
     }
@@ -862,16 +862,10 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
     let fix: Vec<&(Text, kestrike_tools::json::Value)> = alpha.fix().iter().collect();
     assert_eq!(
         fix,
-        [
-            &(
-                Text::from("commit"),
-                kestrike_tools::json::Value::String(Text::from("0123abc"))
-            ),
-            &(
-                Text::from("pull_request"),
-                kestrike_tools::json::Value::Integer(Integer::from(12u64))
-            )
-        ]
+        [&(
+            Text::from("commit"),
+            kestrike_tools::json::Value::String(Text::from("0123abc"))
+        )]
     );
     assert_eq!(
         alpha.files(),

@@ -2,7 +2,6 @@
   "id": "i2-warm-coverage",
   "row": 13,
   "fix": {
-    "pull_request": 680,
     "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
   },
   "files": [

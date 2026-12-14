@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-saved-state-is-served-only-on-its-device-in-its-generation",
+  "kind": "contract-change",
+  "changed": "A model under tla/ is added: tla/Device.tla with tla/DeviceMC.tla and tla/Device.cfg, the identity of the device behind one single-reach shard across label enrollment, the open's decision on the label and the roots, substitution and return of a device, the successor write and the late writes of an old tenure behind it. tla/check.py gains the model's twenty cases and, for a violation case, the named action of its counterexample's last step, which the tool judge-tlc also checks; verification/tlc/expected.json gains the cases' entries with the model's three Safety conjuncts, and verification/obligations.json the record saved-state-is-served-only-on-its-device-in-its-generation. No existing model, invariant, rule text or item that a row of verification/models/links.json cites changes, and the model is enrolled in no row of that registry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "saved-state-is-served-only-on-its-device-in-its-generation",
+    "reason": "Its invariant states the new contract: every served state was written on the device that serves it and in the record's generation at the serve; a generation serves only a device it enrolled, enrolls at most one, and the record never stands below a generation that enrolled a device; and no blank device and no device whose roots carry an ID drawn in a lower generation than the record's at the serve is served. The three invariants are checked under the provider's statement that the predecessor's processes have ended, which the model reads as a premise on serving, so every serve of the checked model is the owner's; the case provider-statement-false carries the limit, an old tenure's serve without that premise, which violates the first invariant. Its tests are the positive case, a completing case with the statement false that covers the old tenure's serve, and nine witnesses; its nine controls are the mutation cases, eight that each violate one of the three invariants or a named part of one and one that violates the action property of the commit."
+  }
+}
