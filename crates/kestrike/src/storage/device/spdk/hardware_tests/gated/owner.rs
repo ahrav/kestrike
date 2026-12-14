@@ -16,6 +16,11 @@
 //! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
 //! - READY-BEFORE-OPEN: The serving loop waits for the operations' session to read `Active` and their shard route
 //!   to read `Bound` before submitting the open record.
+//! - RECORDS-IN-THE-LOCKED-DIRECTORY: The tenure writes its start, open and refusal records, checks their staging
+//!   names, reads the retirement marker and binds the channel's socket in the directory the owner lock holds,
+//!   through the lock's descriptor path, whatever directory the state path names. On drop, the server attempts to
+//!   unlink the socket there. If a record write fails, cleanup attempts to unlink the entry at the record's name
+//!   there. The rule rests on the held directory's HELD-DIRECTORY rule.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -207,7 +212,10 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// Like `state::publish`, a `Publisher` writes a named record in the supplied directory.
+/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
+/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
+/// its own thread or its scoped writer thread, whose descriptor table holds that descriptor, so the path names the
+/// held directory for the length of the call.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -376,8 +384,9 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 }
 
 struct Scope<'d> {
-    /// `dir` names the directory descriptor `gated.local.lock` holds for the whole tenure, whatever the state path
-    /// names.
+    /// `dir` is the `/proc/thread-self/fd/<fd>` path of the directory descriptor `gated.local.lock` holds for the
+    /// whole tenure, so a name under it resolves in the held directory, whatever the state path names. The tenure's
+    /// thread and the scoped `open-record-writer` thread share the descriptor table that the lookup reads.
     dir: PathBuf,
     run: String,
     cycle: u64,
@@ -1463,6 +1472,8 @@ enum Write {
 /// inside its window, and raises the serving loop's stop.
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
+    /// `Server` stores the socket's path under `Scope::dir` and on drop calls `remove_file` on that path, ignoring
+    /// the result. The serving loop drops it on the tenure's thread while the owner lock holds the directory.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
