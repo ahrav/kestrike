@@ -125,7 +125,8 @@
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
 //!   ranked step keeps a call where the survey reads it able to send one: an issued receipt whose layout meets the
 //!   floor, over a loss the survey admits or of a layout the provider refuses, which its settling read needs; an
-//!   open receipt over a loss the survey admits; and a created receipt over such a loss whose volume lists
+//!   open receipt whose layout `plan::unissuable` admits over a loss the survey admits; and a created receipt over
+//!   such a loss whose volume lists
 //!   available outside the loop's rejected volumes, whose volume record reads unused for the host of its attach
 //!   event, whose host the view admits, whose shard record names no spare, and whose listing row is unread or
 //!   omits that host's instance (`Mismatch::Missing`). Every other ranked step keeps no call: one whose effect on
@@ -800,7 +801,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
-        self.keep_refusals(view, steps, &*effects);
+        self.keep_refusals(view, &*effects);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -962,8 +963,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
     /// outside `Self::free` keeps a call, and only where its receipt names the generation after the shard
-    /// record's. `Self::free` holds for an issued receipt whose layout `Layout::check_floor` refuses, whose step
-    /// raises its layout alarm with no call. An issued receipt keeps a call over a loss that `complete_loss` admits,
+    /// record's. `Self::free` holds for a receipt whose layout `plan::unissuable` refuses, whose step raises its
+    /// layout alarm with no call where it reaches the create step. An issued receipt keeps a call over a loss that
+    /// `complete_loss` admits,
     /// where its step repeats the create, and over a layout that `provider` refuses, where its step makes the
     /// settling read, which needs no admitted loss; over an admitted layout and a loss the survey does not admit its
     /// step waits `Unconfirmed` and keeps none. An open receipt keeps a call over a loss that `complete_loss` admits.

@@ -610,8 +610,8 @@ pub enum ReconcileError {
     /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
     /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
-    /// volume record [`Reconciler::create_replacement`] returns, whose volume the receipt then records. The same
-    /// layout refuses again.
+    /// volume record that step 2 or step 4 of [`Reconciler::create_replacement`] yields, whose volume the receipt
+    /// then records. The same layout refuses again.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),

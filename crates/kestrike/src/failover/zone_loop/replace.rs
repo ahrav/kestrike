@@ -168,8 +168,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{
-    Step, complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending,
-    unissuable,
+    complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
@@ -617,24 +616,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (verdict, replaced)
     }
 
-    /// Asks `provider` for the layout of each open receipt a `Replace` step of `steps` reads and keeps a refusal in
+    /// Asks `provider` for the layout of each pending, unheld open receipt of `view` and keeps a refusal in
     /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
-    /// the call's budget rules and the create step read the refusal through `plan::unissuable`.
-    pub(super) fn keep_refusals(
-        &mut self,
-        view: &ZoneView,
-        steps: &[Step],
-        provider: &impl Provider,
-    ) {
-        for step in steps {
-            let Step::Replace { shard, .. } = *step else {
-                continue;
-            };
+    /// the call's budget rules and the create step read the refusal through `plan::unissuable`, and so does the next
+    /// survey's plan, which gives the receipt its step with no unit of `replacements_inflight_max`.
+    pub(super) fn keep_refusals(&mut self, view: &ZoneView, provider: &impl Provider) {
+        for shard in view.shards.iter().map(|held| held.shard) {
             let Some(receipt) = records(view, shard).and_then(pending) else {
                 continue;
             };
             let kept = self.unissued.get(&shard);
-            if receipt.phase != Phase::Open || unissuable(receipt, kept).is_some() {
+            if receipt.held || receipt.phase != Phase::Open || unissuable(receipt, kept).is_some() {
                 continue;
             }
             if let Err(refusal) = provider.admits(&receipt.layout) {
