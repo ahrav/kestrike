@@ -569,6 +569,57 @@ fn the_parse_admits_the_gated_words_with_the_cache_s_codes_alone() {
     assert_eq!(Opening::parse(&mixed), None, "{mixed}");
 }
 
+/// Behind the cache's fall back the gated owner writes a refused open whose `fallback` is a word. The parse admits,
+/// beside a refused open under the gated words, each word the owner's source writes there and no other text, and
+/// admits none beside a warm or cold gated open or under the fixture's words.
+#[test]
+fn the_parse_admits_a_refused_gated_open_that_carries_the_fall_back_s_word() {
+    use super::super::cell::rules::CACHE_FALLBACKS;
+    let source = include_str!("owner.rs");
+    let written = &source[source.find("let fallback = match &fallen {").unwrap()..];
+    let written = &written[..written.find("};").unwrap()];
+    let mut words: Vec<&str> = (written.split("Some(\"").skip(1))
+        .map(|rest| &rest[..rest.find('"').unwrap()])
+        .collect();
+    words.sort_unstable();
+    let mut admitted = CACHE_FALLBACKS.to_vec();
+    admitted.sort_unstable();
+    assert_eq!(words, admitted, "the words the gated owner writes");
+    let code = "Exit::Stopped";
+    let plain = Opening::parse(&gated_line("refused", code, (false, None))).unwrap();
+    let worded = |line: &str| line.replace("\"gated\"", "\"fixture\"");
+    let fixture = |line: &str| worded(line).replace("\"store\"", "\"harness\"");
+    let unworded = fixture(&gated_line("refused", code, (false, None)));
+    assert!(Opening::parse(&unworded).is_some(), "{unworded}");
+    for word in CACHE_FALLBACKS {
+        let noted = (false, Some(word));
+        let line = gated_line("refused", code, noted);
+        assert_eq!(Opening::parse(&line).as_ref(), Some(&plain), "{line}");
+        let accepted = [
+            ("warm", OPENED_WARM),
+            ("cold", OPENED_COLD),
+            ("cold", OPENED_FRESH),
+        ];
+        for (open, code) in accepted {
+            let line = gated_line(open, code, noted);
+            assert_eq!(Opening::parse(&line), None, "{line}");
+        }
+        let filed = gated_line("refused", code, (true, Some(word)));
+        assert_eq!(Opening::parse(&filed), None, "{filed}");
+        assert_eq!(Opening::parse(&fixture(&line)), None, "{word}: the fixture");
+    }
+    for word in ["", "harness", "kept", "Dropped", "dropped ", "held,dropped"] {
+        let line = gated_line("refused", code, (false, Some(word)));
+        assert_eq!(Opening::parse(&line), None, "{line}");
+    }
+    let null = gated_line("refused", code, (false, None));
+    for other in ["1", "true", "[\"dropped\"]", "{\"word\":\"dropped\"}"] {
+        let line = null.replace("\"fallback\":null", &format!("\"fallback\":{other}"));
+        assert_ne!(line, null);
+        assert_eq!(Opening::parse(&line), None, "{line}");
+    }
+}
+
 type Changed = Box<dyn Fn(&Acts, &mut [Replied])>;
 
 struct Answers(Vec<Replied>, u64);

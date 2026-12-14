@@ -1468,12 +1468,22 @@ fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_st
         "Each pair of words names the boundary of one volume on one host.",
         "fill, stop and check serve both and read the owner from the open record; where the last start left none, fill and check name the owner of its gated start's record cell-gated.<ordinal>.",
         "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one where it stands malformed or names another owner;",
-        "beside a warm or cold one. Run each ignored case as root in the host's PID namespace: <test executable>",
     ] {
         assert!(words.contains(sentence), "{sentence}");
     }
     let shipped = "no shipped binary serves here";
     assert_eq!(words.matches(shipped).count(), 1, "{shipped}");
+    let run = "\nRun each ignored case as root in the host's PID namespace:\n  <test executable> --ignored";
+    assert_eq!(
+        USAGE.matches(run).count(),
+        1,
+        "the run instruction opens its line"
+    );
+    let fallen = format!(
+        "A refused gated open may carry a word of the cache's fall back as its fallback ({}), and fill, stop and check read it as a refused open; a warm or cold gated open carries a null fallback.",
+        super::rules::CACHE_FALLBACKS.join(", ")
+    );
+    assert!(words.contains(&fallen), "{fallen}");
 }
 
 /// `open_record` writes the words of the calling thread's composition. A guard of `composing` holds its composition
@@ -1525,6 +1535,63 @@ fn a_composition_s_guard_gives_the_earlier_composition_back_at_its_drop_and_thro
     });
     assert!(unwound.is_err());
     assert_eq!(written(), fixture, "the outer guard's drop on an unwind");
+}
+
+/// A start can leave a refused open under the gated words whose `fallback` is one of `CACHE_FALLBACKS`. `clean`
+/// reads through that start to the tenure ahead of it, as it reads through any refused open, and refuses the
+/// record where its `fallback` is another word.
+#[test]
+fn a_clean_stop_is_read_through_a_refused_gated_open_that_carries_the_fall_back_s_word() {
+    use super::exercise::composing;
+    use super::rules::{CACHE_FALLBACKS, Composition, OPENED_COLD};
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let _words = composing(Composition::Cache { named: false });
+    let record = |open: Opened, code: &str| super::owner::OpenRecord {
+        open,
+        reason: None,
+        reason_code: code.to_owned(),
+        generation: (open != Opened::Refused).then_some(3),
+        session: (open != Opened::Refused).then_some((3 << 32) + 2),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    };
+    let cold = |ordinal: u64| open_record(base, ordinal, &record(Opened::Cold, OPENED_COLD));
+    for ordinal in 1..=3 {
+        let start = start_record(base, ordinal, BOOT, (5, None, None), true);
+        cycle.publish("start", ordinal, &start);
+    }
+    cycle.publish("open", 1, &cold(1));
+    cycle.publish("open", 3, &cold(3));
+    let third = opening(dir, 3, base).unwrap().unwrap().0;
+    let refused = open_record(base, 2, &record(Opened::Refused, "Unloadable"));
+    let fallen = |word: &str| {
+        let line = refused.replace("\"fallback\":null", &format!("\"fallback\":\"{word}\""));
+        assert_ne!(line, refused);
+        line
+    };
+    cycle.publish("end", 2, &end_record(base, 2, Ended::Failed));
+    for word in CACHE_FALLBACKS {
+        cycle.publish("open", 2, &fallen(word));
+        let read = opening(dir, 2, base).unwrap().unwrap().0;
+        assert_eq!(read.open, Opened::Refused, "{word}");
+        for (end, stopped) in [(Ended::Failed, false), (Ended::Clean, true)] {
+            cycle.publish("end", 1, &end_record(base, 1, end));
+            assert_eq!(clean(dir, 3, &third, base), Ok(stopped), "{word}: {end:?}");
+        }
+    }
+    cycle.publish("open", 2, &fallen("kept"));
+    assert!(
+        opening(dir, 2, base).is_err(),
+        "a word outside the fall back's"
+    );
+    assert!(
+        clean(dir, 3, &third, base).is_err(),
+        "a word outside the fall back's"
+    );
 }
 
 #[test]

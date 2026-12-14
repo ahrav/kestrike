@@ -31,6 +31,9 @@ instance and volume, or its open is refused with local or pair. Behind a warm or
 exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one
 where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling
 object beside a refused open, and that object with a turn_us of a non-negative integer beside a warm or cold one.
+A refused gated open may carry a word of the cache's fall back as its fallback (dropped, held,
+dropped-log-error, unknown, refused), and fill, stop and check read it as a refused open; a warm or cold gated
+open carries a null fallback.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture

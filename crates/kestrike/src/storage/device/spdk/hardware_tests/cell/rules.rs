@@ -39,6 +39,11 @@ pub(crate) const OPENED_COLD: &str = "opened cold";
 pub(crate) const OPENED_FRESH: &str = "opened fresh";
 const CACHE_OPENED: [&str; 3] = [OPENED_WARM, OPENED_COLD, OPENED_FRESH];
 
+/// `CACHE_FALLBACKS` are the words the gated owner writes as `fallback` in a refused open record. The parse admits
+/// each of them beside a refused open of `Composition::Cache`.
+pub(crate) const CACHE_FALLBACKS: [&str; 5] =
+    ["dropped", "held", "dropped-log-error", "unknown", "refused"];
+
 /// `Composition` is the owner an open record names by its pair of words, `authority` and `coverage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Composition {
@@ -81,7 +86,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`. `fallback` is `harness` beside a cold open of `Composition::Fixture` that names an owner file and null beside every other open, except that a refused open of `Composition::Cache` carries null or one of `CACHE_FALLBACKS`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -118,9 +123,14 @@ impl Opening {
         };
         let (generation, session) = (number("generation")?, number("session")?);
         let owner_file = object.get("owner_file")?.as_bool()?;
-        let fallback = match object.get("fallback")? {
-            serde_json::Value::Null => false,
-            value if value.as_str() == Some("harness") => true,
+        let fallen = |value: &serde_json::Value| {
+            let word = value.as_str();
+            open == Opened::Refused && word.is_some_and(|word| CACHE_FALLBACKS.contains(&word))
+        };
+        let fallback = match (object.get("fallback")?, composition) {
+            (serde_json::Value::Null, _) => false,
+            (value, Composition::Fixture) if value.as_str() == Some("harness") => true,
+            (value, Composition::Cache { .. }) if fallen(value) => false,
             _ => return None,
         };
         let opening = Self {
