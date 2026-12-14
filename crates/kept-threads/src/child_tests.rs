@@ -6004,15 +6004,17 @@ fn a_launch_whose_first_poll_is_refused_kills_and_reaps_its_child() {
 
 /// A filter returns `EPERM` for each call in [`POLLS`] that the launching
 /// thread makes, and a listener holds the child's write of its thread ID
-/// for `hold`, past `bound`. The launch returns `PermissionDenied` with
-/// `bound <= took && took < hold` and the signal count unchanged. The
+/// for `hold`, past `bound`. With `unset`, a filter also answers each
+/// `fcntl` whose command is `F_SETFL` with 0, which leaves the report's
+/// read end blocking. The launch returns `PermissionDenied` with the
+/// signal count and the count of [`unreaped`] children unchanged: with
+/// `took < bound` under `unset`, and with
+/// `bound <= took && took < hold` otherwise. The
 /// creation's process descriptor is the one descriptor the launch leaves
 /// open, and the case takes that descriptor and reaps the child.
-#[test]
-fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound() {
-    let id = "child::tests::a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound";
-    run(id, DEADLINE, || {
-        let before = (open_descriptors(), signals_sent());
+fn unreported(id: &'static str, unset: bool) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent(), unreaped());
         let this = caller().cast_unsigned();
         let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
         let counted = [Arg::Low {
@@ -6031,6 +6033,26 @@ fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_insid
         });
         let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
         answered(POLLS, refusal);
+        if unset {
+            let command = libc::F_SETFL.cast_unsigned();
+            answered_where(libc::SYS_fcntl, 1, command, libc::SECCOMP_RET_ERRNO);
+            let (probe, _held) = io::pipe().expect("premise: the case makes a pipe");
+            let probe = probe.as_raw_fd();
+            // SAFETY: `fcntl` takes the descriptor, the command and the
+            // flags by value, and the pipe's read end stays open across
+            // both calls.
+            let (set, flags) = unsafe {
+                (
+                    libc::fcntl(probe, libc::F_SETFL, libc::O_NONBLOCK),
+                    libc::fcntl(probe, libc::F_GETFL),
+                )
+            };
+            assert_eq!(
+                (set, flags & libc::O_NONBLOCK),
+                (0, 0),
+                "premise: the filter answers `F_SETFL` with 0 and the flag stays clear"
+            );
+        }
         let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
         let mut launch = Launch::of("cat");
         launch.stdin(input);
@@ -6047,11 +6069,16 @@ fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_insid
             error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&failed),
             "{told}"
         );
-        assert!(took >= bound && took < hold, "{took:?}");
+        let inside = if unset {
+            took < bound
+        } else {
+            took >= bound && took < hold
+        };
+        assert!(inside, "the launch returned after {took:?}: {told}");
         assert_eq!(
-            signals_sent(),
-            before.1,
-            "the launch sent a signal to the child that reported no thread ID: {told}"
+            (signals_sent(), unreaped()),
+            (before.1, before.2),
+            "the launch sent a signal to the child that reported no thread ID, or kept it: {told}"
         );
         let created = told
             .strip_prefix("the creation of child ")
@@ -6069,19 +6096,14 @@ fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_insid
             after.is_superset(&before.0),
             "the refused launch closed a descriptor"
         );
-        let names = fs::read_link(format!("/proc/thread-self/fd/{written}"));
-        assert!(
-            names
-                .as_ref()
-                .is_ok_and(|names| names.as_os_str() == "anon_inode:[pidfd]"),
-            "{names:?}"
-        );
+        names_process(written, created);
         // SAFETY: `written` names the process descriptor that the kernel
         // wrote for the creation and that the refused launch left unowned.
         // The new `OwnedFd` takes sole ownership of `written`.
         let written = unsafe { OwnedFd::from_raw_fd(written) };
-        // After the listener releases the child's write, the report has
-        // no reader, the write fails and the child exits, so the
+        // The child holds the report's read end itself until its
+        // `execve`, so the released write can succeed and the child can
+        // execute `cat`, which exits at the end of its input. The
         // `SIGKILL` can reach a child that has already exited.
         let _ = send(written.as_raw_fd(), libc::SIGKILL);
         let mut left = Unreaped {
@@ -6095,6 +6117,22 @@ fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_insid
             "premise: the case reaps the created child: {reaped:?}"
         );
     });
+}
+
+#[test]
+fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound() {
+    unreported(
+        "child::tests::a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound",
+        false,
+    );
+}
+
+#[test]
+fn a_launch_whose_report_stays_blocking_behind_an_answered_flag_call_returns_inside_its_bound() {
+    unreported(
+        "child::tests::a_launch_whose_report_stays_blocking_behind_an_answered_flag_call_returns_inside_its_bound",
+        true,
+    );
 }
 
 /// The listener holds the child's `execve` and returns `forged` from the

@@ -1355,7 +1355,8 @@ fn confirmed(
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
 }
 
-/// `retold` sets `O_NONBLOCK` on the open file description of `report`
+/// `retold` sets `O_NONBLOCK` on the open file description of `report`,
+/// reads the description's status flags back with `F_GETFL`,
 /// and accumulates four bytes from `report`, which `retold` returns as a
 /// native-endian thread ID. After a read that returns `WouldBlock` or
 /// `Interrupted`, `retold` sleeps at most [`PACE`] through [`paused`] and
@@ -1365,8 +1366,12 @@ fn confirmed(
 /// room the read was offered, or an error other than `WouldBlock` and
 /// `Interrupted`. `retold` returns `None` if `until` has arrived when
 /// `retold` checks the clock after `WouldBlock` or `Interrupted`, if the
-/// sleep fails, and if `fcntl` returns a result other than 0.
+/// sleep fails, if `F_SETFL` fails or returns a nonzero value, and if
+/// `F_GETFL` fails or returns flags with `O_NONBLOCK` clear. With
+/// `O_NONBLOCK` clear, a read can block past `until` if the child keeps
+/// the report open and empty.
 fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
+    let nonblocking = Word::from(libc::O_NONBLOCK);
     // SAFETY: `fcntl` takes the descriptor, the command and the status
     // flags by value, and `report` keeps the descriptor open across the
     // call. The call changes the status flags of the report's read end,
@@ -1377,7 +1382,7 @@ fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
             [
                 Word::from(report.as_raw_fd()),
                 Word::from(libc::F_SETFL),
-                Word::from(libc::O_NONBLOCK),
+                nonblocking,
                 0,
                 0,
                 0,
@@ -1385,6 +1390,25 @@ fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
         )
     };
     if set != Ok(0) {
+        return None;
+    }
+    // SAFETY: `fcntl` takes the descriptor and the command by value and
+    // returns the status flags of the report's read end, and `report`
+    // keeps the descriptor open across the call.
+    let flags = unsafe {
+        called(
+            libc::SYS_fcntl,
+            [
+                Word::from(report.as_raw_fd()),
+                Word::from(libc::F_GETFL),
+                0,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    if !flags.is_ok_and(|flags| flags & nonblocking != 0) {
         return None;
     }
     let mut thread = [0_u8; size_of::<libc::pid_t>()];
