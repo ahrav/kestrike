@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Setup {
     pub(crate) lock: OwnerLock,
     host: Fixture,
+    root: PathBuf,
     pub(crate) state: PathBuf,
 }
 impl Setup {
@@ -29,6 +30,7 @@ impl Setup {
     }
     fn seeded(seed: &LocalRecord) -> Self {
         let host = Fixture::new(512);
+        let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
         let states = std::env::var_os("HOME")
             .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
@@ -47,7 +49,12 @@ impl Setup {
             &state.join("assignment"),
             &sample().sign(&HOST_KEY).unwrap(),
         );
-        Self { host, state, lock }
+        Self {
+            host,
+            root,
+            state,
+            lock,
+        }
     }
     pub(crate) fn host(&self) -> &super::Host {
         &self.host.host
@@ -56,10 +63,10 @@ impl Setup {
         self.lock
             .prepare_verified(&self.host.host, &Placement, assignment())
     }
-    /// Assigning the `host.root` lock to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
+    /// Assigning the lock of `root` to `self.lock` drops the setup's lock before `OwnerLock::acquire(&self.state)`
     /// runs.
     fn relock(&mut self) {
-        self.lock = OwnerLock::acquire(&self.host.root).unwrap();
+        self.lock = OwnerLock::acquire(&self.root).unwrap();
         self.lock = OwnerLock::acquire(&self.state).unwrap();
     }
 }
@@ -4154,11 +4161,65 @@ fn refused_check(
     retained
 }
 
+/// `CleanupRun` holds the `symlink_metadata` status of `locked_record` ahead of the cleanup, the `retain_refusal`
+/// result, the record steps reached and the count of scripted outcomes left untaken.
+type CleanupRun = (
+    Result<(), io::ErrorKind>,
+    Result<(), AdmissionError>,
+    Vec<RecordStep>,
+    usize,
+);
+
+fn cleanup_run(
+    setup: &Setup,
+    locked_record: &Path,
+    plant: Option<&[u8]>,
+    outcomes: Vec<(RecordStep, Scripted)>,
+) -> CleanupRun {
+    use crate::failover::fresh::LocalRecords;
+    let stands = || {
+        fs::symlink_metadata(locked_record)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    if let Some(bytes) = plant
+        && stands() == Err(io::ErrorKind::NotFound)
+    {
+        private(locked_record, bytes);
+    }
+    let stood = stands();
+    let (refused, reached, untaken) =
+        scripted_leaving(outcomes, || fresh_records(setup).retain_refusal(&record()));
+    (stood, refused, reached, untaken.len())
+}
+
+fn removed_then_failed_at_the_locked_sync() -> [CleanupRun; 3] {
+    [
+        (
+            Ok(()),
+            Err(AdmissionError::StateDirectory),
+            REMOVAL.to_vec(),
+            0,
+        ),
+        (
+            Ok(()),
+            Err(AdmissionError::DurableWrite),
+            REMOVAL.to_vec(),
+            0,
+        ),
+        (
+            Err(io::ErrorKind::NotFound),
+            Err(AdmissionError::DurableWrite),
+            REMOVAL.to_vec(),
+            0,
+        ),
+    ]
+}
+
 /// Refusal cleanup removes the `authority` record of the directory the owner lock holds, syncs that directory, and
 /// preserves the record of a stand-in at the state path.
 #[test]
 fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_record_alone() {
-    use crate::failover::fresh::LocalRecords;
     const ROWS: [(&str, bool, u32); 3] = [
         ("a link to a stand-in", true, 0o700),
         ("a stand-in directory", false, 0o700),
@@ -4169,24 +4230,28 @@ fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_recor
     let mut outcomes = vec![];
     for (row, link, mode) in ROWS {
         let setup = Setup::new();
+        let stored = fs::read(setup.state.join("authority")).unwrap();
         let stand_in = StandIn::new(&setup, link);
         private(
             &stand_in.stand_in.join("authority"),
             b"the stand-in's record",
         );
         fs::set_permissions(&stand_in.stand_in, fs::Permissions::from_mode(mode)).unwrap();
-        let failures = [
+        let (on_stand_in, on_locked) = (
             sync_failure_of(&stand_in.stand_in),
             sync_failure_of(&setup.state),
-        ];
+        );
         stand_in.re_point();
 
-        let retained = failures.map(|failure| {
-            let (refused, reached, untaken) =
-                scripted_leaving(vec![(RecordStep::DirectorySync, failure)], || {
-                    fresh_records(&setup).retain_refusal(&record())
-                });
-            (refused, reached, untaken.len())
+        let locked_record = stand_in.aside.join("authority");
+        let retained = [
+            (on_stand_in, None),
+            (on_locked, Some(&stored[..])),
+            (on_locked, None),
+        ]
+        .map(|(failure, plant)| {
+            let outcomes = vec![(RecordStep::DirectorySync, failure)];
+            cleanup_run(&setup, &locked_record, plant, outcomes)
         });
 
         let planted = (
@@ -4205,19 +4270,17 @@ fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_recor
         outcomes,
         ROWS.map(|(row, ..)| (
             row,
-            [
-                (Err(AdmissionError::StateDirectory), REMOVAL.to_vec(), 0),
-                (Err(AdmissionError::DurableWrite), REMOVAL.to_vec(), 0)
-            ],
+            removed_then_failed_at_the_locked_sync(),
             (
                 vec!["authority".to_owned()],
                 Some(b"the stand-in's record".to_vec())
             ),
             [Some(io::ErrorKind::NotFound); 2]
         )),
-        "(the row, (the retention, the record steps reached, the outcomes untaken) with a sync failure scripted on \
-         the stand-in and then on the locked directory, the stand-in's names and record, the locked directory's \
-         record and marker)"
+        "(the row, (the locked directory's record ahead of the run, the retention, the record steps reached, the \
+         outcomes untaken) with a sync failure scripted on the stand-in, then on the locked directory with the \
+         record planted again, then on the locked directory with no record, the stand-in's names and record, the \
+         locked directory's record and marker)"
     );
 }
 
@@ -4226,33 +4289,34 @@ fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_recor
 /// replacement file's bytes; a lock taken afresh on the directory reads no local record.
 #[test]
 fn a_cleanup_behind_an_absent_or_file_state_path_removes_the_locked_directory_s_record() {
-    use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
     const FILE: &[u8] = b"a file at the state path";
     let mut outcomes = vec![];
     for file in [false, true] {
         let mut setup = Setup::new();
-        let aside = setup.state.with_extension("aside");
-        let failure = sync_failure_of(&setup.state);
-        fs::rename(&setup.state, &aside).unwrap();
+        let stored = fs::read(setup.state.join("authority")).unwrap();
+        let on_locked = sync_failure_of(&setup.state);
+        let moved = Aside::of(&setup);
         if file {
             private(&setup.state, FILE);
         }
 
-        let retained = [vec![], vec![(RecordStep::DirectorySync, failure)]].map(|outcomes| {
-            let (refused, reached, untaken) =
-                scripted_leaving(outcomes, || fresh_records(&setup).retain_refusal(&record()));
-            (refused, reached, untaken.len())
-        });
+        let locked_record = moved.aside.join("authority");
+        let retained = [
+            (vec![], None),
+            (
+                vec![(RecordStep::DirectorySync, on_locked)],
+                Some(&stored[..]),
+            ),
+            (vec![(RecordStep::DirectorySync, on_locked)], None),
+        ]
+        .map(|(outcomes, plant)| cleanup_run(&setup, &locked_record, plant, outcomes));
 
-        let locked = fs::symlink_metadata(aside.join("authority"))
+        let locked = fs::symlink_metadata(&locked_record)
             .err()
             .map(|error| error.kind());
-        let planted = fs::read(&setup.state).ok();
-        if file {
-            fs::remove_file(&setup.state).unwrap();
-        }
-        fs::rename(&aside, &setup.state).unwrap();
+        let planted = fs::read(&setup.state).map_err(|error| error.kind());
+        drop(moved);
         setup.relock();
         outcomes.push((file, retained, locked, planted, setup.lock.local()));
     }
@@ -4260,23 +4324,25 @@ fn a_cleanup_behind_an_absent_or_file_state_path_removes_the_locked_directory_s_
         outcomes,
         [false, true].map(|file| (
             file,
-            [
-                (Err(AdmissionError::StateDirectory), REMOVAL.to_vec(), 0),
-                (Err(AdmissionError::DurableWrite), REMOVAL.to_vec(), 0)
-            ],
+            removed_then_failed_at_the_locked_sync(),
             Some(io::ErrorKind::NotFound),
-            file.then(|| FILE.to_vec()),
+            if file {
+                Ok(FILE.to_vec())
+            } else {
+                Err(io::ErrorKind::NotFound)
+            },
             Err(Local::Absent)
         )),
-        "(a file at the state path, (the retention, the record steps reached, the outcomes untaken) with no failure \
-         and then a sync failure scripted on the locked directory, the locked directory's record, the file's bytes, \
-         a fresh lock's read of the local record)"
+        "(a file at the state path, (the locked directory's record ahead of the run, the retention, the record \
+         steps reached, the outcomes untaken) with no failure, then with a sync failure scripted on the locked \
+         directory and the record planted again, then with that failure and no record, the locked directory's \
+         record, the read of the state path, a fresh lock's read of the local record)"
     );
 }
 
 #[test]
 fn a_cleanup_whose_unlink_fails_refuses_with_durable_write_and_keeps_the_local_record() {
-    use crate::failover::fresh::LocalRecords;
+    use std::os::unix::fs::DirBuilderExt;
     let setup = Setup::new();
     let stored = fs::read(setup.state.join("authority")).unwrap();
     let refused = refused_check(
@@ -4286,34 +4352,52 @@ fn a_cleanup_whose_unlink_fails_refuses_with_durable_write_and_keeps_the_local_r
     let kept = fs::read(setup.state.join("authority")).ok();
 
     let held = Setup::new();
-    fs::remove_file(held.state.join("authority")).unwrap();
-    fs::create_dir(held.state.join("authority")).unwrap();
-    let aside = held.state.with_extension("aside");
-    fs::rename(&held.state, &aside).unwrap();
-    let (failed, reached, untaken) =
-        scripted_leaving(vec![], || fresh_records(&held).retain_refusal(&record()));
-    let standing = fs::symlink_metadata(aside.join("authority"))
+    let entry = held.state.join("authority");
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    let planted = fs::symlink_metadata(&entry).unwrap();
+    let moved = Aside::of(&held);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&held.state)
+        .unwrap();
+    private(&held.state.join("authority"), b"the stand-in's record");
+    let locked_entry = moved.aside.join("authority");
+    let failed = cleanup_run(&held, &locked_entry, None, vec![]);
+    let removable = (
+        names_in(&held.state),
+        fs::read(held.state.join("authority")).ok(),
+    );
+    let standing = fs::symlink_metadata(&locked_entry)
         .ok()
-        .map(|meta| meta.is_dir());
-    fs::rename(&aside, &held.state).unwrap();
+        .map(|meta| meta.is_dir() && (meta.dev(), meta.ino()) == (planted.dev(), planted.ino()));
+    drop(moved);
 
     assert_eq!(
-        ((refused, kept), (failed, reached, untaken.len(), standing)),
+        ((refused, kept), (failed, removable, standing)),
         (
             (
                 (Err(AdmissionError::DurableWrite), vec![RecordStep::Unlink]),
                 Some(stored)
             ),
             (
-                Err(AdmissionError::DurableWrite),
-                vec![RecordStep::Unlink],
-                0,
+                (
+                    Ok(()),
+                    Err(AdmissionError::DurableWrite),
+                    vec![RecordStep::Unlink],
+                    0
+                ),
+                (
+                    vec!["authority".to_owned()],
+                    Some(b"the stand-in's record".to_vec())
+                ),
                 Some(true)
             )
         ),
-        "(((the retention, the record steps reached), the local record) with a scripted unlink failure, (the \
-         retention, the record steps reached, the outcomes untaken, a directory at the locked directory's \
-         `authority`) behind an absent state path)"
+        "(((the retention, the record steps reached), the local record) with a scripted unlink failure, ((the \
+         locked directory's entry ahead of the run, the retention, the record steps reached, the outcomes \
+         untaken), the stand-in's names and record, the planted directory standing at the locked directory's \
+         `authority`) behind a stand-in whose `authority` an unlink removes)"
     );
 }
 
@@ -4456,6 +4540,56 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     );
 }
 
+struct Aside {
+    state: PathBuf,
+    aside: PathBuf,
+}
+
+impl Aside {
+    fn of(setup: &Setup) -> Self {
+        let aside = setup.state.with_extension("aside");
+        fs::rename(&setup.state, &aside).unwrap();
+        Self {
+            state: setup.state.clone(),
+            aside,
+        }
+    }
+
+    fn cleared(&self) -> io::Result<()> {
+        match fs::symlink_metadata(&self.state) {
+            Ok(entry) if entry.is_dir() => {
+                for entry in fs::read_dir(&self.state)? {
+                    fs::remove_file(entry?.path())?;
+                }
+                fs::remove_dir(&self.state)
+            }
+            Ok(_) => fs::remove_file(&self.state),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let restored = self
+            .cleared()
+            .and_then(|()| fs::rename(&self.aside, &self.state));
+        if !std::thread::panicking() {
+            restored.unwrap();
+        }
+    }
+}
+
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 /// A stand-in directory for a setup's state path. `re_point` moves the locked directory aside and puts the
 /// stand-in at the path, as a link to it or as the directory itself; `restore` removes the stand-in and moves the
 /// locked directory back.
@@ -4513,12 +4647,7 @@ impl StandIn {
 
     /// The names the stand-in holds, sorted.
     fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.state)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
+        names_in(&self.state)
     }
 
     fn restore(&self) {
