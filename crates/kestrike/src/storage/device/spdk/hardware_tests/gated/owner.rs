@@ -16,6 +16,7 @@
 //! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
 //! - READY-BEFORE-OPEN: The serving loop waits for the operations' session to read `Active` and their shard route
 //!   to read `Bound` before submitting the open record.
+//! - FALLBACK: The gated test composition calls [`fall_back`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -38,6 +39,7 @@ use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, vari
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
+use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
@@ -55,10 +57,11 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::duties::{Open, Periods, Records};
+use crate::host::fallback::{Fallback, fall_back};
 use crate::host::fencer::{Fencer, Release};
-use crate::host::recover::{Reached, Recovery, Role, Sources};
+use crate::host::recover::{Reached, Recovery, Role, Sources, hand_over};
 use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
-use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal};
+use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal, Rerun};
 use crate::net::link::Faults;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, OwnerConfig, PacketPool};
@@ -111,6 +114,10 @@ thread_local! {
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
+    /// this thread.
+    pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -127,7 +134,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
 /// `Inside` adapts the rig's capped driver for the cache and reports the reservation pair, volume binding, and stop
 /// status.
 pub(crate) trait Inside<'a, R: CellRig<'a>> {
-    type Disk: Disk;
+    type Inner: Disk;
 
     /// Both timeouts are microseconds of the turn clock.
     fn limits(&self) -> ReservationLimits;
@@ -143,9 +150,9 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     /// `unproven` returns true when `rig` records a driver stop it could not prove.
     fn unproven(&self, rig: &R) -> bool;
 
-    fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Self::Disk;
+    fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner>;
 
-    fn unwrap(&mut self, disk: Self::Disk) -> R::Disk;
+    fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -165,7 +172,7 @@ pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
-    type Disk = Capped<SpdkDisk<'l>>;
+    type Inner = SpdkDisk<'l>;
 
     fn limits(&self) -> ReservationLimits {
         self.limits
@@ -196,11 +203,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         rig.unstopped || rig.registration.is_some()
     }
 
-    fn wrap(&mut self, capped: Self::Disk, _: Pair) -> Self::Disk {
+    fn wrap(&mut self, capped: Capped<SpdkDisk<'l>>, _: Pair) -> Capped<SpdkDisk<'l>> {
         capped
     }
 
-    fn unwrap(&mut self, disk: Self::Disk) -> Self::Disk {
+    fn unwrap(&mut self, disk: Capped<SpdkDisk<'l>>) -> Capped<SpdkDisk<'l>> {
         disk
     }
 }
@@ -273,6 +280,7 @@ struct Ending {
     reason: Option<String>,
     stopped: Stopped,
     record: Option<String>,
+    fallback: Option<&'static str>,
 }
 
 impl Ending {
@@ -282,6 +290,7 @@ impl Ending {
             reason: None,
             stopped: Stopped::Clean,
             record: None,
+            fallback: None,
         }
     }
 
@@ -456,7 +465,13 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
-    fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
+    fn line(
+        &self,
+        open: Opened,
+        code: &str,
+        session: Option<(u64, u64)>,
+        fallback: Option<&str>,
+    ) -> String {
         let mut value = json!({
             "open": open.word(),
             "reason_code": code,
@@ -464,7 +479,7 @@ impl Scope<'_> {
             "generation": session.map(|(generation, _)| generation),
             "session": session.map(|(_, session)| session),
             "owner_file": false,
-            "fallback": Value::Null,
+            "fallback": fallback,
             "authority": WORDS.0,
             "coverage": WORDS.1,
             "form": FORM,
@@ -479,8 +494,8 @@ impl Scope<'_> {
     }
 
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
-        let line = self.line(open, code, Some(session));
-        let spare = self.line(Opened::Refused, "record", None);
+        let line = self.line(open, code, Some(session), None);
+        let spare = self.line(Opened::Refused, "record", None, None);
         let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
@@ -492,9 +507,9 @@ impl Scope<'_> {
         )
     }
 
-    fn refused(&self, code: &str) -> (Recorded, Option<String>) {
+    fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, None);
+        let line = self.line(Opened::Refused, code, None, fallback);
         let Err(error) = self.written(&name, line.as_bytes()) else {
             return (Recorded::Written, None);
         };
@@ -608,7 +623,7 @@ where
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
         Err(ending) => {
-            let (record, written) = scope.refused(&ending.code);
+            let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
@@ -1074,7 +1089,10 @@ where
             return Err(ConnectError::Attach(refused));
         }
         match rig.borrow_mut().driver() {
-            Ok(capped) => Ok((inside.borrow_mut().wrap(capped, pair), pair)),
+            Ok(capped) => {
+                let capped = inside.borrow_mut().wrap(capped, pair);
+                Ok((Relayed::over(capped), pair))
+            }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
                     (true, what) => {
@@ -1115,8 +1133,8 @@ where
         Box::new(BootClock::default()),
         (&mut status, started),
     );
-    let stop = |disk| {
-        let capped = inside.borrow_mut().unwrap(disk);
+    let stop = |disk: Relayed<W::Inner>| {
+        let capped = inside.borrow_mut().unwrap(disk.into_capped());
         rig.borrow_mut().stop_driver(capped)
     };
     let tenure = match recovered {
@@ -1199,13 +1217,49 @@ where
     );
     let owner = match brought {
         Ok(owner) => owner,
-        Err(unbrought) => {
-            let Unbrought { exit, custody, .. } = *unbrought;
-            let coded = |outcome| Ending {
+        Err(mut unbrought) => {
+            UNBROUGHT.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook();
+                }
+            });
+            let fallen = crate::storage::contain(|| {
+                fall_back(&gate, &mut unbrought, &mut client, &mut status)
+            });
+            if fallen.is_err() {
+                unbrought.exit = Exit::Rerun(Rerun::Unwound);
+                unbrought.unpublished = None;
+            }
+            let Unbrought {
+                exit,
+                custody,
+                unpublished,
+                ..
+            } = *unbrought;
+            let last = unpublished.map(|last| *last);
+            let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
+            // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
+            // returns the handed status counts as published.
+            let taken = handed.and_then(|_| link.status.take());
+            if taken.is_some() {
+                HANDED.set(taken);
+            }
+            let unpublished = last.filter(|last| taken != Some(*last));
+            let fallback = match &fallen {
+                Ok(Fallback::Kept) => None,
+                Ok(Fallback::Dropped(_)) => Some("dropped"),
+                Ok(Fallback::Held(_)) => Some("held"),
+                Ok(Fallback::Refused(StoreError::Log)) => Some("dropped-log-error"),
+                Ok(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))) | Err(_) => {
+                    Some("unknown")
+                }
+                Ok(Fallback::Refused(_)) => Some("refused"),
+            };
+            let coded = |reason: OpenReason| Ending {
                 reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
                 ..match exit {
                     Exit::Fault(_) => Ending::clean(exit_code(&exit)),
-                    _ => Ending::clean(OpenReason::Metadata(outcome).to_string()),
+                    _ => Ending::clean(reason.to_string()),
                 }
             };
             let (ending, released) = match custody {
@@ -1217,12 +1271,12 @@ where
                     (ending, stop(disk))
                 }
                 Custody::Volume { volume, .. } => {
-                    let ending = coded(volume.metadata_outcome());
+                    let ending = coded(OpenReason::Metadata(volume.metadata_outcome()));
                     let patience = gated.patience_us;
                     (ending, released(&rig, &turns, *volume, &stop, patience))
                 }
                 Custody::Owner(owner) => {
-                    let ending = coded(owner.volume_metadata_outcome());
+                    let ending = coded(owner.open_reason());
                     let ended = teardown(&gate, *owner, || turns.now(), gated.patience_us);
                     let released = match ended {
                         Ok(shutdown) => stop(shutdown.disk),
@@ -1231,8 +1285,11 @@ where
                     (ending, released)
                 }
             };
+            let record = unpublished.map(|_| "final status unpublished".to_owned());
             return Err(clocked(Ending {
                 stopped: self::stopped(released),
+                record,
+                fallback,
                 ..ending
             }));
         }

@@ -10,9 +10,11 @@
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. After every step it requires the PUT frames the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
-//! the key's visibility to equal what the model's state gives, and each
-//! range's write command to be outstanding on the device exactly while the
-//! model's range is `submitted`. At a
+//! the key's visibility to match the model state. At the DATA where the
+//! model submits both ranges, the replay attributes the upload's two write
+//! commands to their ranges; from then on the replay requires each attributed
+//! command to be outstanding on the device exactly while the model's range is
+//! `submitted`. At a
 //! trace's end it reads the key back and requires the bytes of the upload the
 //! model published. Range 0 of the model is the write that carries the
 //! record's header, the command at the lower device offset, and range 1 the
@@ -83,20 +85,22 @@ enum Driver {
 }
 
 /// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
+fn plain(v: &mut Value) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
                 .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
+                .filter(|_| map.len() == 1)
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or("fixture number")?
                 .into();
         }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
+        Value::Number(number) if !number.is_u64() => return Err("fixture number".into()),
+        Value::Object(map) => map.values_mut().try_for_each(plain)?,
+        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
         _ => {}
     }
+    Ok(())
 }
 
 fn n(v: &Value, key: &str) -> u64 {
@@ -293,9 +297,12 @@ impl Replay {
                 Self::deliver(scene, 1, &header, &[]);
             }
             act @ ("data" | "differ") => {
+                let index = u32::try_from(arg)
+                    .ok()
+                    .filter(|index| *index < 2)
+                    .ok_or("no fragment of that number")?;
                 let object = self.object.clone();
-                let (header, mut body) =
-                    fragment(scene, 1, self.at, self.serial, &object, arg as u32);
+                let (header, mut body) = fragment(scene, 1, self.at, self.serial, &object, index);
                 if act == "differ" {
                     body[0] ^= 1;
                 }
@@ -331,7 +338,14 @@ impl Replay {
                 }
             }
             "terminal" => {
-                let token = self.writes[arg as usize].ok_or("no write command of that range")?;
+                let slot = usize::try_from(arg)
+                    .ok()
+                    .and_then(|range| self.writes.get(range))
+                    .ok_or("no range of that number")?;
+                let token = slot.ok_or("no write command of that range")?;
+                if delivered(scene).contains(&token) {
+                    return Err("the range's write command has already completed".into());
+                }
                 self.end(scene, token, ok);
             }
             "sbegin" => {
@@ -371,6 +385,9 @@ impl Replay {
             }
             "sterminal" => {
                 let token = self.successor.ok_or("no successor write command")?;
+                if delivered(scene).contains(&token) {
+                    return Err("the successor's write command has already completed".into());
+                }
                 self.end(scene, token, ok);
             }
             action => return Err(format!("unknown action {action}")),
@@ -400,20 +417,15 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// # Errors
 ///
 /// A trace that does not parse or whose model digest or length is wrong,
-/// or a directed trace whose recipe holds another number of entries than
-/// the trace holds steps; otherwise the first state whose recorded action
-/// differs from its event's, whose action and arguments differ from its
-/// recipe entry, whose production input fails (an unexpected reply, another
+/// or a nonempty recipe with more or fewer entries than the trace has
+/// steps; otherwise the first state whose recorded action differs from its
+/// event's, whose action and arguments differ from its entry of a nonempty
+/// recipe, whose production input fails (an unexpected reply, another
 /// number or order of accepted write commands, an invalidation that revokes
 /// another serial), or whose production frames, live upload count,
 /// outstanding device commands, delivered range commands or visibility
 /// differ from the model's state, each named with its index; or `read back` when the bytes the key holds at the trace's end are
 /// another upload's than the one the model published.
-///
-/// # Panics
-///
-/// If a number, flag or reply the trace records is missing or has another
-/// type.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -423,9 +435,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if trace["#meta"]["put"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as u64 != n(&trace["#meta"]["put"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["put"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let recipe = trace["#meta"]["put"]["recipe"]
@@ -704,5 +717,116 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
     assert_eq!(
         edited(&|trace| trace["#meta"]["put"]["recipe"][8] = "terminal(0, false)".into()),
         "action 9: recipe"
+    );
+}
+
+#[test]
+fn negative_control_a_number_outside_the_model_fails_the_replay() {
+    let edited = |name: &str, edit: &dyn Fn(&mut Value)| {
+        let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+        edit(&mut trace);
+        replay(&trace.to_string(), Driver::Faithful)
+    };
+    for steps in [Some(u64::MAX.into()), Some(Value::Null), None] {
+        let emptied = edited("step_a", &|trace| {
+            trace["states"] = serde_json::json!([]);
+            let meta = trace["#meta"]["put"].as_object_mut().unwrap();
+            match steps.clone() {
+                Some(steps) => meta.insert("steps".into(), steps),
+                None => meta.remove("steps"),
+            };
+        });
+        assert_eq!(emptied, Err("fixture length".into()), "{steps:?}");
+    }
+    assert_eq!(
+        edited("step_a", &|trace| {
+            trace["#meta"]["put"]["steps"] = serde_json::json!({ "#bigint": "-5" });
+        }),
+        Err("fixture number".into())
+    );
+    // Truncating the first edited DATA argument to 32 bits would yield fragment number 1.
+    for fragment in [(1_u64 << 32) + 1, 2, u64::from(u32::MAX), u64::MAX] {
+        assert_eq!(
+            edited("step_a", &|trace| {
+                trace["states"][3][STATE]["ev"]["arg"] =
+                    serde_json::json!({ "#bigint": fragment.to_string() });
+            }),
+            Err("data at 3: no fragment of that number".into()),
+            "{fragment}"
+        );
+    }
+    // Matching the recipe entry to the edited terminal action isolates the range check.
+    assert_eq!(
+        edited("published", &|trace| {
+            trace["states"][6][STATE]["ev"]["arg"] = serde_json::json!({ "#bigint": "2" });
+            trace["#meta"]["put"]["recipe"][5] = "terminal(2, true)".into();
+        }),
+        Err("terminal at 6: no range of that number".into())
+    );
+}
+
+#[test]
+fn negative_control_a_differing_data_outside_the_upload_fails_by_name() {
+    let mut trace: Value = serde_json::from_str(fixture("conflict_ended")).unwrap();
+    assert_eq!(trace["states"][4][STATE]["ev"]["act"], "differ");
+    trace["states"][4][STATE]["ev"]["arg"] = serde_json::json!({ "#bigint": "2" });
+    trace["#meta"]["put"]["recipe"][3] = "differ(2)".into();
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("differ at 4: no fragment of that number".into())
+    );
+}
+
+#[test]
+fn negative_control_a_number_in_another_form_than_the_models_fails_the_trace() {
+    for fragment in [
+        serde_json::json!({ "#bigint": "1", "extra": "1" }),
+        serde_json::json!({ "#bigint": "18446744073709551616" }),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+    ] {
+        let mut trace: Value = serde_json::from_str(fixture("step_a")).unwrap();
+        trace["states"][3][STATE]["ev"]["arg"] = fragment.clone();
+        assert_eq!(
+            replay(&trace.to_string(), Driver::Faithful),
+            Err("fixture number".into()),
+            "{fragment}"
+        );
+    }
+}
+
+#[test]
+fn negative_control_a_repeated_terminal_fails_at_its_second_state() {
+    let mut trace: Value = serde_json::from_str(fixture("out_of_order")).unwrap();
+    let terminal = trace["states"][5].clone();
+    assert_eq!(terminal[STATE]["ev"]["act"], "terminal");
+    let states = trace["states"].as_array_mut().unwrap();
+    states.insert(6, terminal);
+    let steps = states.len() - 1;
+    let meta = &mut trace["#meta"]["put"];
+    meta["steps"] = steps.into();
+    let entry = meta["recipe"][4].clone();
+    meta["recipe"].as_array_mut().unwrap().insert(5, entry);
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("terminal at 6: the range's write command has already completed".into())
+    );
+}
+
+#[test]
+fn negative_control_a_repeated_successor_terminal_fails_at_its_second_state() {
+    let mut trace: Value = serde_json::from_str(fixture("revoked_at_data")).unwrap();
+    let terminal = trace["states"][8].clone();
+    assert_eq!(terminal[STATE]["ev"]["act"], "sterminal");
+    let states = trace["states"].as_array_mut().unwrap();
+    states.push(terminal);
+    let steps = states.len() - 1;
+    let meta = &mut trace["#meta"]["put"];
+    meta["steps"] = steps.into();
+    let recipe = meta["recipe"].as_array_mut().unwrap();
+    recipe.push("sterminal(false)".into());
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("sterminal at 9: the successor's write command has already completed".into())
     );
 }
