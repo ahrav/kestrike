@@ -1038,7 +1038,11 @@ fn a_pathspec_mode_the_caller_sets_leaves_each_listing_reading_the_built_paths()
         checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
         checkout.write("Cargo.toml", "two\n");
         checkout.dated("Cargo.toml", past());
-        assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"), "{mode}");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            blobs("Cargo.toml"),
+            "{mode}"
+        );
         checkout.write("Cargo.toml", "three\n");
         assert_eq!(
             refusal(checkout.checked(&head)),
@@ -1095,7 +1099,7 @@ fn a_single_built_file_whose_write_lease_outlasts_the_bound_is_a_refusal_that_na
             full.display()
         )
     );
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took >= limit && took < Duration::from_secs(20), "{took:?}");
     checkout
         .checked(&head)
         .expect("the file reads once its lease is gone");
