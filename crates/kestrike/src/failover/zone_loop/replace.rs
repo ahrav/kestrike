@@ -147,7 +147,7 @@
 //! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
 //! retired by that record and its own listings, and names and flips it when they read clean.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
@@ -213,7 +213,7 @@ pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
-pub(crate) type Displaced = BTreeSet<(Shard, VolumeId)>;
+pub(crate) type Displaced = BTreeMap<(Shard, VolumeId), Option<u64>>;
 
 /// The replacement volumes whose attachment listing showed a mismatch that retires, each with the trigger of its
 /// retirement, until that retirement settles.
@@ -862,7 +862,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        self.displaced.insert((shard, displaced));
+        self.displaced.entry((shard, displaced)).or_insert(None);
         match self.reconciler.flip_to(gate, shard, target, spare) {
             Ok(Flip::Flipped(_)) => {}
             Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
@@ -877,32 +877,34 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// RETIRE-DISPLACED for each pair in this loop's memory whose shard record names another active volume than the
-    /// pair's displaced one: one `Reconciler::retire` of the displaced volume, within `budget`'s writes. The shard
-    /// record is the one `view` read, or, for a shard the tick's directory omits, a read of this call. A pair
-    /// leaves the memory once its retirement settles.
-    pub(super) fn retire_displaced(&mut self, view: &ZoneView, budget: &mut Budget) {
-        let pairs: Vec<(Shard, VolumeId)> = self.displaced.iter().copied().collect();
-        for (shard, volume) in pairs {
-            let listed = view.shards.iter().any(|held| held.shard == shard);
-            let active = match records(view, shard) {
-                Some(records) => Some(records.record.active),
-                None if listed => None,
-                None => self.omitted_active(shard),
-            };
-            if active.is_none_or(|active| active == volume) {
-                continue;
+    /// `retire_displaced` spends one write from `budget` per retirement attempt and requires a known active volume
+    /// distinct from `volume`. A failed attempt stores `self.ticks` in the pair's `displaced` entry; a settled one
+    /// removes the entry.
+    pub(super) fn retire_displaced(
+        &mut self,
+        view: &ZoneView,
+        (shard, volume): (Shard, VolumeId),
+        budget: &mut Budget,
+    ) {
+        if !budget.writes_left() {
+            return;
+        }
+        let listed = view.shards.iter().any(|held| held.shard == shard);
+        let active = match records(view, shard) {
+            Some(records) => Some(records.record.active),
+            None if listed => None,
+            None => self.omitted_active(shard),
+        };
+        if active.is_none_or(|active| active == volume) || !budget.spend_write() {
+            return;
+        }
+        match self.reconciler.retire(shard, volume) {
+            Ok(_) => {
+                self.displaced.remove(&(shard, volume));
             }
-            if !budget.spend_write() {
-                return;
-            }
-            match self.reconciler.retire(shard, volume) {
-                Ok(_) => {
-                    self.displaced.remove(&(shard, volume));
-                }
-                Err(error) => {
-                    self.failed(error);
-                }
+            Err(error) => {
+                self.displaced.insert((shard, volume), Some(self.ticks));
+                self.failed(error);
             }
         }
     }
@@ -935,10 +937,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(request) = request else {
             return (self.conflicted(), None);
         };
+        let judged = match self.reconciler.judge_spare(shard, &request) {
+            Ok(judged) => judged,
+            Err(error) => return (self.failed(error), None),
+        };
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        let retired = self.reconciler.retire_spare(shard, &request);
+        let retired = self.reconciler.retire_judged(judged);
         if retired.is_ok() {
             self.rejected.remove(&volume);
         }

@@ -214,13 +214,13 @@ use crate::failover::standbys::{
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeMemory, loss_run};
 use crate::failover::zone_loop::observe::{
-    Observation, ShardRecords, ShardView, ZoneView, active_in,
+    Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
     Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, retired, unissuable,
+    next_generation, pending, unissuable,
 };
-use crate::failover::zone_loop::replace::{self, Replaced};
+use crate::failover::zone_loop::replace::{self, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -426,14 +426,16 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
 /// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
 /// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
 fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
-    records(view, shard).is_some_and(|held| retiring(view, held).is_some())
+    let unheld = |held: &&ShardRecords| pending(held).is_some_and(|receipt| !receipt.held);
+    let held = records(view, shard).filter(unheld);
+    held.is_some_and(|held| retiring(view, held).is_some())
 }
 
 pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId, Mismatch)> {
-    let receipt = pending(held).filter(|receipt| !receipt.held)?;
-    let made = receipt.phase.volume()?;
+    let made = pending(held)?.phase.volume()?;
+    debtor(created(held, made)?)?;
     let mismatch = row_check(view, held, made)?.err()?;
-    (mismatch.retires() && !retired(held)).then_some((made, mismatch))
+    mismatch.retires().then_some((made, mismatch))
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
@@ -662,19 +664,24 @@ fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Res
 }
 
 /// The stage `view` reads of `shard`'s replacement on tick `tick`, whose listing `volumes` holds.
-fn stage(view: &ZoneView, shard: Shard, (volumes, tick): (&VolumeMemory, u64)) -> Stage {
+fn stage(
+    view: &ZoneView,
+    shard: Shard,
+    (volumes, tick, rejected): (&VolumeMemory, u64, &Rejected),
+) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
     let made = receipt.phase.volume();
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let flags = [receipt.held, receipt.released, named];
+    let listed = made.filter(|made| !rejected.contains_key(made));
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
         hold: hold_due(held),
-        landed: made.and_then(|made| landed(view, held, made)),
-        health: made.and_then(|made| volumes.health(made, tick)),
+        landed: listed.and_then(|made| landed(view, held, made)),
+        health: listed.and_then(|made| volumes.health(made, tick)),
     })
 }
 
@@ -695,6 +702,12 @@ fn fresh(survey: &Survey, shard: Shard) -> bool {
 /// Whether `step` is charged against `writes_per_tick`.
 fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    Step(usize),
+    Retire(Shard, VolumeId),
 }
 
 /// Whether `step` is the release the plan gives a census entry whose shard is outside `view` (DIRECTORY-SCOPE in
@@ -748,6 +761,10 @@ impl Budget {
 
     pub(super) fn return_write(&mut self) {
         self.writes = self.writes.saturating_add(1);
+    }
+
+    pub(super) fn writes_left(&self) -> bool {
+        self.writes > 0
     }
 }
 
@@ -827,7 +844,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        let listed = (&self.volumes, self.ticks);
+        let listed = (&self.volumes, self.ticks, &self.rejected);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
         self.tried.retain_mut(|(tried, _, staged)| {
             let shard = tried.shard();
@@ -847,18 +864,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
-        let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
-            .into_iter()
-            .partition(|&at| outside(view, &steps[at]));
-        // `None` is the place of RETIRE-DISPLACED: behind the steps of the view's shards and ahead of the release of
-        // a census entry outside the view, which so takes a write only when both leave one.
-        let run = (first.into_iter().map(Some))
-            .chain([None])
-            .chain(last.into_iter().map(Some));
-        for at in run {
-            let Some(at) = at else {
-                self.retire_displaced(view, &mut budget);
-                continue;
+        for turn in self.yielding(survey, view, order) {
+            let at = match turn {
+                Turn::Step(at) => at,
+                Turn::Retire(shard, volume) => {
+                    self.retire_displaced(view, (shard, volume), &mut budget);
+                    continue;
+                }
             };
             let step = steps[at];
             let shard = step.shard();
@@ -907,7 +919,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| {
-                        let mut read = stage(view, shard, (&self.volumes, self.ticks));
+                        let memory = (&self.volumes, self.ticks, &self.rejected);
+                        let mut read = stage(view, shard, memory);
                         if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
                             read.landed = Some(true);
                         }
@@ -1093,15 +1106,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
     /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
     /// places. The release of a census entry outside `view` is no write step of this count.
-    fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
+    /// Each volume in `self.displaced` counts as one write toward `writes_per_tick` when determining contention.
+    fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<Turn> {
         let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
-        if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
-            return order;
-        }
+        let planned = steps.iter().filter(counted).count();
+        let contended = planned.saturating_add(self.displaced.len()) > budget;
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
-        for (step, tick, _) in &self.tried {
+        for (step, tick, _) in self.tried.iter().filter(|_| contended) {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
                 continue;
             };
@@ -1129,12 +1142,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .map(|&(tick, _)| tick),
             }
         };
-        let mut last: Vec<usize> = (0..steps.len()).filter(|&at| turn(at).is_some()).collect();
-        last.sort_by_key(|&at| (turn(at), steps[at].shard(), at));
-        let mut run: Vec<usize> = (order.into_iter())
-            .filter(|&at| turn(at).is_none())
-            .collect();
-        run.extend(last);
+        let (released, planned): (Vec<usize>, Vec<usize>) =
+            (order.into_iter()).partition(|&at| outside(view, &steps[at]));
+        let mut run: Vec<Turn> = Vec::new();
+        let mut last: Vec<((u64, Shard, usize), Turn)> = Vec::new();
+        for at in planned {
+            match turn(at) {
+                Some(tick) => last.push(((tick, steps[at].shard(), at), Turn::Step(at))),
+                None => run.push(Turn::Step(at)),
+            }
+        }
+        for (&(shard, volume), &tried) in &self.displaced {
+            let retire = Turn::Retire(shard, volume);
+            match tried {
+                Some(tick) => last.push(((tick, shard, steps.len()), retire)),
+                None => run.push(retire),
+            }
+        }
+        last.sort_by_key(|&(turn, _)| turn);
+        run.extend(last.into_iter().map(|(_, turn)| turn));
+        run.extend(released.into_iter().map(Turn::Step));
         run
     }
 
