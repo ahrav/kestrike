@@ -3489,15 +3489,30 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
         let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
         let draw = || drawn_behind_zero(dir, mixed);
         let script = match unsynced {
-            true => cut_script(SYNC_BEHIND_STAGING),
+            true => cut_with(SYNC_BEHIND_STAGING, eio_on(dir)),
             false => Vec::new(),
         };
-        let (drawn, reached) = scripted(script, Box::new(|_| {}), draw);
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (state, notes) = (dir.to_owned(), Rc::clone(&opened));
+        let observe = at_steps(SYNC_BEHIND_STAGING - 1..=SYNC_BEHIND_STAGING, move || {
+            notes.borrow_mut().push(descriptors_on(&state));
+        });
+        let (drawn, reached) = scripted(script, observe, draw);
         let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
         assert!(!unrun, "premise: the substitution ran: {case}");
         let failed = reached.last().and_then(|(_, outcome)| *outcome);
-        let cut = unsynced.then_some(Scripted::Errno(libc::EIO));
+        let cut = unsynced.then(|| eio_on(dir));
         assert_eq!(failed, cut, "the outcome of the last step: {case}");
+        let opened = opened.take();
+        let [ahead, held] = &opened[..] else {
+            panic!("the observer read {} steps: {case}", opened.len());
+        };
+        let added = held.iter().filter(|number| !ahead.contains(number));
+        assert_eq!(
+            added.count(),
+            1,
+            "the descriptors the sync's open added on the state directory: {case}"
+        );
         let steps = steps_of(reached);
         assert_eq!(steps, RETIREMENT[..=SYNC_BEHIND_STAGING], "{case}");
         let (refused, stands): (&str, &[&str]) = match left {
