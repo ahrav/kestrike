@@ -3087,6 +3087,7 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
         let mut sessions = Sessions::new(&mut lock);
         if staging != Staging::File {
             let stands = entries(dir);
+            let link = std::fs::symlink_metadata(&name).unwrap();
             for draw in 0..2 {
                 let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
                 let refused = Cut::new("the retirement marker's staging name is no file");
@@ -3094,6 +3095,16 @@ fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republ
                 assert_eq!(reached, [], "a record step: {staging:?} {draw}");
                 assert_eq!(entries(dir), stands, "{staging:?} {draw}");
                 assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
+                let found = std::fs::symlink_metadata(&name).unwrap();
+                assert_eq!(
+                    (found.file_type(), found.ino()),
+                    (link.file_type(), link.ino()),
+                    "the entry at the staging name: {staging:?} {draw}"
+                );
+                if staging == Staging::Link {
+                    let target = std::fs::read_link(&name).unwrap();
+                    assert_eq!(target, Path::new(RETIRING), "the link: {draw}");
+                }
             }
             match staging {
                 Staging::Directory => std::fs::remove_dir(&name).unwrap(),
