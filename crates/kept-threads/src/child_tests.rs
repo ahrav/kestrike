@@ -10,12 +10,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::launch::{UNWRITTEN, Word, Written, piped, raw, send, status, waits};
+use super::launch::{CREATING, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
 use super::{
     CUT, DRAINS, ExactChild, GRACE, KEPT_BYTES, Launch, Launched, Outcome, UNREAPED, credited,
     entered, enters, is_child, reap_unreaped, report, run, signals_sent,
@@ -41,6 +41,11 @@ fn a_control_child() {
         Ok("pass") => report("passing"),
         Ok("release") => released(None),
         Ok("chatter") => released(Some(Duration::from_millis(1))),
+        Ok("silent") => {
+            report("silencing");
+            silenced();
+            released(None);
+        }
         Ok("prompted") => prompted(),
         Ok("bears") => {
             let mut borne = std::process::Command::new("cat")
@@ -107,6 +112,22 @@ impl Drop for Watchdog {
         if let Some(thread) = self.thread.take() {
             forget_payload(thread.join());
         }
+    }
+}
+
+/// `silenced` points the child's standard output and standard error at
+/// `/dev/null`, which closes the child's ends of both pipes while it runs.
+fn silenced() {
+    let null = fs::OpenOptions::new().write(true).open("/dev/null");
+    let null = null.expect("premise: the child opens `/dev/null`");
+    for target in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: `dup2` takes both descriptors by value, and `null` stays
+        // open across the call.
+        let placed = unsafe { libc::dup2(null.as_raw_fd(), target) };
+        assert_eq!(
+            placed, target,
+            "premise: the child points {target} at `/dev/null`"
+        );
     }
 }
 
@@ -1265,7 +1286,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         );
         assert!(!credited(CONTROL, &outcome), "{outcome:?}");
         assert!(
-            format!("{outcome:?}").starts_with("left running behind a refused kill\n"),
+            format!("{outcome:?}").starts_with("left unreaped behind its kill\n"),
             "{outcome:?}"
         );
         assert!(took >= GRACE && took < GRACE + DRAINS + slack, "{took:?}");
@@ -1489,7 +1510,7 @@ fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refus
         let eperm = io::Error::from_raw_os_error(libc::EPERM);
         assert_eq!(told, Some(format!("kill child {}: {eperm}", pids[0])));
         assert!(kill_took < GRACE, "{kill_took:?}");
-        assert_eq!(ended, "left running behind a refused kill");
+        assert_eq!(ended, "left unreaped behind its kill");
         assert!(finish_took < DRAINS + GRACE, "{finish_took:?}");
         assert_eq!(
             signals, 3,
@@ -2307,6 +2328,7 @@ fn a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused() {
         "child::tests::a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused",
         failure(libc::EPERM),
         "`EPERM`",
+        Duration::ZERO,
     );
 }
 
@@ -2936,6 +2958,20 @@ fn attending(
     serving(
         case,
         move || listener,
+        move |_, notice| notice.map(&mut answer).transpose(),
+    )
+}
+
+fn attending_after(
+    case: &str,
+    mut filter: Vec<libc::sock_filter>,
+    mut answer: impl FnMut(&libc::seccomp_notif) -> Result<libc::seccomp_notif_resp, String>
+    + Send
+    + 'static,
+) -> Attended {
+    serving(
+        case,
+        move || listener(&mut filter),
         move |_, notice| notice.map(&mut answer).transpose(),
     )
 }
@@ -3790,21 +3826,27 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
     run(id, DEADLINE, || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
-        let blocking = u32::try_from(libc::WEXITED).unwrap();
+        let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
         let mut filter = reporting(&[
             (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
             (
                 libc::SYS_waitid,
                 &[Arg::Low {
                     index: 3,
-                    word: blocking,
+                    word: polling,
                 }],
             ),
         ]);
+        let launching = Arc::new(AtomicBool::new(true));
+        let refusing = Arc::clone(&launching);
         let mut calls = 0;
         let attended = attending(id, listener(&mut filter), move |notice| {
             if libc::c_long::from(notice.data.nr) == libc::SYS_waitid {
-                return Ok(failure(libc::EPERM));
+                return Ok(if refusing.load(Ordering::SeqCst) {
+                    failure(libc::EPERM)
+                } else {
+                    continued()
+                });
             }
             if notice.pid != this {
                 return Ok(continued());
@@ -3820,6 +3862,7 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
         let mut launch = Launch::of("cat");
         launch.stdin(input);
         let launched = launch.spawn();
+        launching.store(false, Ordering::SeqCst);
         let Err(error) = launched else {
             panic!("a launch returns a child behind a refused restore of its mask");
         };
@@ -4193,6 +4236,280 @@ fn a_finish_whose_wait_writes_nothing_keeps_its_child() {
     });
 }
 
+fn on_the_descriptor(number: RawFd) -> Vec<libc::sock_filter> {
+    let word = u32::try_from(number).unwrap();
+    reporting(&[
+        (libc::SYS_pidfd_send_signal, &[Arg::Low { index: 0, word }]),
+        (libc::SYS_waitid, &[Arg::Low { index: 1, word }]),
+    ])
+}
+
+#[test]
+fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() {
+    let id =
+        "child::tests::a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let (killed, answering) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let (seen, nothing) = (Arc::clone(&killed), Arc::clone(&answering));
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    seen.store(true, Ordering::SeqCst);
+                    return Ok(continued());
+                }
+                let empty = seen.load(Ordering::SeqCst) && nothing.load(Ordering::SeqCst);
+                Ok(if empty { value(0) } else { continued() })
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = stalled.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
+        assert!(
+            killed.load(Ordering::SeqCst),
+            "premise: the finish sent its kill"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED
+            .lock()
+            .unwrap()
+            .first()
+            .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
+        assert_eq!((unreaped(), listed), (1, Some((pid, number))));
+        exits(pid);
+        answering.store(false, Ordering::SeqCst);
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    let id = "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it";
+    run(id, DEADLINE, || {
+        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
+            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let until = Instant::now() + REAP;
+        let silencing =
+            std::iter::from_fn(|| child.next_report(until)).find(|line| line == "silencing");
+        assert!(silencing.is_some(), "premise: the child closes its pipes");
+        let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
+        let hold = GRACE + Duration::from_millis(500);
+        let kill = u64::try_from(libc::SIGKILL).unwrap();
+        let (mut killed, mut waited) = (false, false);
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    killed |= notice.data.args[1] == kill;
+                    return Ok(if killed { value(0) } else { continued() });
+                }
+                if killed && !std::mem::replace(&mut waited, true) {
+                    std::thread::sleep(hold);
+                }
+                Ok(continued())
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(
+            took >= hold && took < GRACE + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
+        assert_eq!((unreaped(), listed), (1, Some(pid)));
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "premise: the listener's answer delivered no kill to child {pid}"
+        );
+        drop(release);
+        exits(pid);
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    let id =
+        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let (mut killed, mut failed) = (false, false);
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    killed = true;
+                    return Ok(continued());
+                }
+                if killed && !std::mem::replace(&mut failed, true) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    return Ok(failure(libc::EIO));
+                }
+                Ok(continued())
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = stalled.finish(began);
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED
+            .lock()
+            .unwrap()
+            .first()
+            .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
+        assert_eq!((unreaped(), listed), (1, Some((pid, number))));
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace() {
+    let id = "child::tests::a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace";
+    run(id, DEADLINE, || {
+        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
+            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let until = Instant::now() + REAP;
+        let silencing =
+            std::iter::from_fn(|| child.next_report(until)).find(|line| line == "silencing");
+        assert!(silencing.is_some(), "premise: the child closes its pipes");
+        let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
+        let word = u32::try_from(number).unwrap();
+        let this = caller().cast_unsigned();
+        let filter = reporting(&[
+            (libc::SYS_pidfd_send_signal, &[Arg::Low { index: 0, word }]),
+            (libc::SYS_waitid, &[Arg::Low { index: 1, word }]),
+            (libc::SYS_clock_nanosleep, &[]),
+        ]);
+        let hold = GRACE + Duration::from_millis(500);
+        let kill = u64::try_from(libc::SIGKILL).unwrap();
+        let waits = Arc::new(AtomicUsize::new(0));
+        let waited = Arc::clone(&waits);
+        let (mut killed, mut slept, mut release) = (false, false, Some(release));
+        let attended = attending_after(id, filter, move |notice| {
+            let call = libc::c_long::from(notice.data.nr);
+            if call == libc::SYS_pidfd_send_signal {
+                killed |= notice.data.args[1] == kill;
+                return Ok(if killed { value(0) } else { continued() });
+            }
+            if !killed {
+                return Ok(continued());
+            }
+            if call == libc::SYS_waitid {
+                waited.fetch_add(1, Ordering::SeqCst);
+            } else if notice.pid == this && !std::mem::replace(&mut slept, true) {
+                let at = Instant::now();
+                drop(release.take());
+                exits(pid);
+                std::thread::sleep(hold.saturating_sub(at.elapsed()));
+            }
+            Ok(continued())
+        });
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert_eq!(
+            waits.load(Ordering::SeqCst),
+            1,
+            "the finish waited behind a sleep that ended past the grace"
+        );
+        assert!(
+            took >= hold && took < hold + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
+        assert_eq!((unreaped(), listed), (1, Some(pid)));
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_kill_whose_wait_writes_nothing_keeps_its_child() {
+    let id = "child::tests::a_kill_whose_wait_writes_nothing_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let killer = std::thread::spawn(move || {
+            answered(&[libc::SYS_waitid], libc::SECCOMP_RET_ERRNO);
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stalled.kill()));
+            killed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<String>().cloned())
+        });
+        let told = killer.join().expect("premise: the killer's thread returns");
+        let written = "`waitid` returned 0 and wrote no state";
+        assert_eq!(told, Some(format!("wait for child {pid}: {written}")));
+        let kept = UNREAPED.lock().unwrap().pop();
+        let mut kept = kept.expect("the kill dropped the child whose wait wrote nothing");
+        assert_eq!((kept.id(), kept.descriptor().as_raw_fd()), (pid, number));
+        let status = kept
+            .wait()
+            .expect("premise: the case's thread waits for the kept child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    });
+}
+
 #[test]
 fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
     unnamed(
@@ -4446,16 +4763,20 @@ fn a_launch_kills_at_its_bound_the_child_that_stands_behind_its_setup_error() {
 /// notification for `SIGKILL` while it holds the child's `execve`. The
 /// launch returns `TimedOut` with the live child in `UNREAPED` for later
 /// reaping.
-fn stands_behind_a_kill(id: &'static str, answer: libc::seccomp_notif_resp, named: &'static str) {
-    run(id, DEADLINE, || {
+fn stands_behind_a_kill(
+    id: &'static str,
+    answer: libc::seccomp_notif_resp,
+    named: &'static str,
+    waited: Duration,
+) {
+    run(id, DEADLINE, move || {
         let sent = signals_sent();
         let kill = Arg::Low {
             index: 1,
             word: u32::try_from(libc::SIGKILL).unwrap(),
         };
-        let stall = Duration::from_secs(4);
         let calls = [(libc::SYS_pidfd_send_signal, &[kill][..])];
-        let (attended, release) = holding(id, &calls, stall, move |_| Ok(answer));
+        let (attended, release) = holding(id, &calls, REAP, move |_| Ok(answer));
         let bound = Duration::from_millis(300);
         let began = Instant::now();
         let launched = Launch::of("/bin/sh").spawn_within(bound);
@@ -4466,7 +4787,7 @@ fn stands_behind_a_kill(id: &'static str, answer: libc::seccomp_notif_resp, name
         );
         let slack = Duration::from_secs(2);
         assert!(
-            took >= bound && took < bound + slack,
+            took >= bound + waited && took < bound + waited + slack,
             "the launch waited {took:?} behind a kill answered with {named}"
         );
         assert_eq!(signals_sent(), sent + 1);
@@ -4495,6 +4816,7 @@ fn a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_proc
         "child::tests::a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_process",
         failure(libc::ESRCH),
         "`ESRCH`",
+        Duration::ZERO,
     );
 }
 
@@ -4504,7 +4826,729 @@ fn a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_a_positive_r
         "child::tests::a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_a_positive_result",
         value(1),
         "the result 1",
+        Duration::ZERO,
     );
+}
+
+/// A kill that the listener answers with 0, which delivers no signal,
+/// leaves the child standing: the launch waits [`GRACE`] for its exit
+/// record and retains the live child when [`GRACE`] expires.
+#[test]
+fn a_launch_keeps_the_child_that_stands_past_the_grace_behind_an_accepted_kill() {
+    stands_behind_a_kill(
+        "child::tests::a_launch_keeps_the_child_that_stands_past_the_grace_behind_an_accepted_kill",
+        value(0),
+        "the result 0",
+        GRACE,
+    );
+}
+
+fn holding_the_creation_lock(hold: Duration) -> std::thread::JoinHandle<()> {
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = held.send(());
+        std::thread::sleep(hold);
+    });
+    let taken = holds.recv_timeout(REAP);
+    assert!(taken.is_ok(), "premise: the thread takes the creation lock");
+    holder
+}
+
+#[test]
+fn a_launch_waits_for_the_creation_lock_inside_its_bound() {
+    let id = "child::tests::a_launch_waits_for_the_creation_lock_inside_its_bound";
+    run(id, DEADLINE, || {
+        let (bound, slack) = (Duration::from_millis(200), Duration::from_secs(2));
+        let before = (open_descriptors(), signals_sent());
+        let holder = holding_the_creation_lock(Duration::from_secs(3));
+        let began = Instant::now();
+        let held = Launch::of("true").spawn_within(bound);
+        let took = began.elapsed();
+        let Err(error) = held else {
+            panic!("a launch created a child behind a creation lock held past its bound");
+        };
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the creation lock stayed held, and the launch created no child inside \
+                     {bound:?}"
+                )
+            )
+        );
+        assert!(took >= bound && took < bound + slack, "{took:?}");
+        assert_eq!((open_descriptors(), signals_sent()), before, "{error}");
+        assert!(
+            childless(),
+            "the launch behind the held lock created a child"
+        );
+        holder.join().unwrap();
+
+        let hold = Duration::from_millis(300);
+        let began = Instant::now();
+        let holder = holding_the_creation_lock(hold);
+        let launched = Launch::of("true").spawn_within(Duration::from_secs(10));
+        let took = began.elapsed();
+        holder.join().unwrap();
+        let mut launched =
+            launched.expect("a launch fails behind a hold that ends inside its bound");
+        assert!(took >= hold, "{took:?}");
+        assert!(launched.wait().is_ok_and(|status| status.success()));
+
+        let poisoner = std::thread::spawn(|| {
+            let _creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+            panic!("the case poisons the creation lock");
+        });
+        forget_payload::<()>(Err(poisoner
+            .join()
+            .expect_err("premise: the thread panics")));
+        assert!(
+            CREATING.is_poisoned(),
+            "premise: the creation lock is poisoned"
+        );
+        let launched = Launch::of("true").spawn_within(Duration::from_secs(10));
+        let mut launched = launched.expect("a launch fails behind a poisoned creation lock");
+        assert!(launched.wait().is_ok_and(|status| status.success()));
+        assert!(childless(), "a launch left its child unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
+    let id = "child::tests::a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let mask = blocked_signals();
+        let this = caller().cast_unsigned();
+        let filter = reporting(&[
+            (libc::SYS_pipe2, &[]),
+            (libc::SYS_clone3, &[]),
+            (
+                libc::SYS_rt_sigprocmask,
+                &[
+                    Arg::Low {
+                        index: 0,
+                        word: libc::SIG_SETMASK.cast_unsigned(),
+                    },
+                    Arg::LowDiffers { index: 1, word: 0 },
+                ],
+            ),
+        ]);
+        let (bound, slack) = (Duration::from_millis(300), Duration::from_secs(2));
+        let hold = bound + Duration::from_millis(300);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (holding, masking) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (made, holds, masks) = (
+            Arc::clone(&calls),
+            Arc::clone(&holding),
+            Arc::clone(&masking),
+        );
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                let call = libc::c_long::from(notice.data.nr);
+                made.lock().unwrap().push(call);
+                let held = match call {
+                    libc::SYS_pipe2 => holds.swap(false, Ordering::SeqCst),
+                    libc::SYS_rt_sigprocmask => masks.swap(false, Ordering::SeqCst),
+                    _ => false,
+                };
+                if held {
+                    std::thread::sleep(hold);
+                }
+            }
+            Ok(continued())
+        });
+        let told = |launched: io::Result<Launched>| {
+            let error = launched
+                .err()
+                .expect("a launch past its deadline returns a child");
+            (error.kind(), error.to_string())
+        };
+        let zero = Duration::ZERO;
+        assert_eq!(
+            told(Launch::of("true").spawn_within(zero)),
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the launch took the creation lock past its deadline, and the launch created \
+                     no child inside {zero:?}"
+                )
+            )
+        );
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(made, [], "a launch that took the lock past its deadline");
+
+        holding.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        let late = told(Launch::of("true").spawn_within(bound));
+        let took = began.elapsed();
+        assert_eq!(
+            late,
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no \
+                     child inside {bound:?}"
+                )
+            )
+        );
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        let pipes = made.iter().filter(|call| **call == libc::SYS_pipe2).count();
+        let masks = made
+            .iter()
+            .filter(|call| **call == libc::SYS_rt_sigprocmask);
+        assert!(
+            pipes >= 4 && masks.count() == 0 && !made.contains(&libc::SYS_clone3),
+            "the calls of a launch whose deadline passed at its pipes: {made:?}"
+        );
+        assert_eq!(blocked_signals(), mask, "the launch changed its mask");
+
+        masking.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        let late = told(Launch::of("true").spawn_within(bound));
+        let took = began.elapsed();
+        assert_eq!(
+            late,
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the deadline passed ahead of the creation, and the launch created no \
+                     child inside {bound:?}"
+                )
+            )
+        );
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        let made = std::mem::take(&mut *calls.lock().unwrap());
+        let masks = made
+            .iter()
+            .filter(|call| **call == libc::SYS_rt_sigprocmask);
+        assert!(
+            masks.count() == 2 && !made.contains(&libc::SYS_clone3),
+            "the calls of a launch whose deadline passed at its mask: {made:?}"
+        );
+        assert_eq!(blocked_signals(), mask, "the launch kept its blocked mask");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!((open_descriptors(), signals_sent()), before);
+        assert!(childless(), "a launch past its deadline created a child");
+    });
+}
+
+#[test]
+fn a_launch_counts_its_bound_from_its_entry_across_the_creation_lock() {
+    let id = "child::tests::a_launch_counts_its_bound_from_its_entry_across_the_creation_lock";
+    run(id, DEADLINE, || {
+        let sent = signals_sent();
+        let (attended, release) = holding(id, &[], REAP, |_| Ok(continued()));
+        let (hold, bound) = (Duration::from_millis(600), Duration::from_secs(1));
+        let holder = holding_the_creation_lock(hold);
+        let began = Instant::now();
+        let launched = Launch::of("/bin/sh").spawn_within(bound);
+        let took = began.elapsed();
+        holder.join().unwrap();
+        drop(release);
+        let error = launched
+            .err()
+            .expect("a launch returns the child whose `execve` the listener holds");
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (
+                io::ErrorKind::TimedOut,
+                format!("the child executed no program inside {bound:?}")
+            )
+        );
+        assert!(
+            took >= bound && took < bound + Duration::from_millis(500),
+            "a launch that waited {hold:?} for the creation lock returned after {took:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!((signals_sent(), unreaped()), (sent + 1, 0));
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_child() {
+    let id = "child::tests::a_launch_whose_sleep_between_two_tries_of_the_creation_lock_fails_creates_no_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let holder = holding_the_creation_lock(Duration::from_secs(3));
+        let bound = Duration::from_secs(30);
+        let launching = std::thread::spawn(move || {
+            let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+            answered(&[libc::SYS_nanosleep, libc::SYS_clock_nanosleep], refused);
+            let began = Instant::now();
+            let launched = Launch::of("true").spawn_within(bound);
+            let told = launched
+                .map(|_| ())
+                .map_err(|error| (error.kind(), error.to_string()));
+            (told, began.elapsed(), signals_sent())
+        });
+        let (told, took, signals) = launching
+            .join()
+            .expect("premise: the launching thread returns");
+        holder.join().unwrap();
+        assert_eq!(
+            told,
+            Err((
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the sleep between two tries of the held creation lock failed, and the launch \
+                     created no child inside {bound:?}"
+                )
+            ))
+        );
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(signals, 0, "the launching thread sent a signal");
+        assert_eq!((open_descriptors(), signals_sent()), before);
+        assert!(
+            childless(),
+            "a launch behind a failed sleep created a child"
+        );
+    });
+}
+
+/// `frame` selects the report read to delay past the launch's bound: 1 for
+/// the thread ID, 2 for the setup report. The child runs `cat` on a pipe
+/// whose writer the test holds open so `cat` waits for input until the
+/// launch sends `SIGKILL`.
+fn read_past_the_bound(id: &'static str, frame: usize, late: fn(Duration) -> String) {
+    held_past_the_bound(id, libc::SYS_read, frame, continued(), late);
+}
+
+/// `held_past_the_bound` delays the launching thread's `frame`-th `call`
+/// past the launch's bound, then returns the response from `answer()` for
+/// that call. For `SYS_read`, `frame` counts only reads that request
+/// `size_of::<libc::c_int>()` bytes.
+fn held_past_the_bound(
+    id: &'static str,
+    call: libc::c_long,
+    frame: usize,
+    answer: libc::seccomp_notif_resp,
+    late: impl Fn(Duration) -> String,
+) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let words: &[Arg] = if call == libc::SYS_read {
+            &counted
+        } else {
+            &[]
+        };
+        let filter = reporting(&[(call, words)]);
+        let bound = Duration::from_millis(500);
+        let hold = bound + Duration::from_millis(500);
+        let mut reads = 0;
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                reads += 1;
+                if reads == frame {
+                    std::thread::sleep(hold);
+                    return Ok(answer);
+                }
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let began = Instant::now();
+        let launched = launch.spawn_within(bound);
+        let took = began.elapsed();
+        drop(writer);
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose report it read past its bound");
+        };
+        let told = error.to_string();
+        assert!(
+            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late(bound)),
+            "{told}"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+    });
+}
+
+#[test]
+fn a_thread_id_read_past_the_bound_ends_the_launch_with_its_child_killed() {
+    read_past_the_bound(
+        "child::tests::a_thread_id_read_past_the_bound_ends_the_launch_with_its_child_killed",
+        1,
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
+    );
+}
+
+#[test]
+fn a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed() {
+    read_past_the_bound(
+        "child::tests::a_setup_report_read_past_the_bound_ends_the_launch_with_its_child_killed",
+        2,
+        |bound| format!("the child executed no program inside {bound:?}"),
+    );
+}
+
+#[test]
+fn a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+        continued(),
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
+    );
+}
+
+#[test]
+fn a_thread_id_queued_at_a_deadline_that_passes_ahead_of_its_first_poll_ends_the_launch_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_id_queued_at_a_deadline_that_passes_ahead_of_its_first_poll_ends_the_launch_with_its_child_killed",
+        libc::SYS_rt_sigprocmask,
+        2,
+        continued(),
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
+    );
+}
+
+/// `failed_past_the_bound` holds one call of the launching thread past the
+/// launch's bound and then fails it with `errno`. `frame` counts the
+/// launching thread's polls or its reads of `size_of::<libc::c_int>()`
+/// bytes; frame 1 is the thread ID's and frame 2 the setup report's.
+fn failed_past_the_bound(id: &'static str, call: libc::c_long, frame: usize, errno: libc::c_int) {
+    let name = if call == libc::SYS_ppoll {
+        "poll"
+    } else {
+        "read"
+    };
+    let late = move |_| {
+        let error = io::Error::from_raw_os_error(errno);
+        format!("the report's {name} failed past the deadline: {error}")
+    };
+    held_past_the_bound(id, call, frame, failure(errno), late);
+}
+
+#[test]
+fn a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed() {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+        libc::ENOMEM,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed() {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        libc::EIO,
+    );
+}
+
+#[test]
+fn a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+{
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        2,
+        libc::ENOMEM,
+    );
+}
+
+#[test]
+fn a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+{
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        2,
+        libc::EIO,
+    );
+}
+
+#[test]
+fn a_thread_ids_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_setup_reports_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_poll_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        2,
+        libc::EINTR,
+    );
+}
+
+#[test]
+fn a_setup_reports_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    failed_past_the_bound(
+        "child::tests::a_setup_reports_read_that_a_signal_interrupts_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        2,
+        libc::EINTR,
+    );
+}
+
+/// A listener holds the launching thread's poll of the setup report past
+/// the launch's bound before continuing the poll. The launch times out,
+/// kills its child and makes one read of `size_of::<libc::c_int>()`
+/// bytes.
+#[test]
+fn a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further() {
+    let id = "child::tests::a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_ppoll, &[]), (libc::SYS_read, &counted)]);
+        let bound = Duration::from_millis(500);
+        let hold = bound + Duration::from_millis(500);
+        let (polls, reads) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (polled, read) = (Arc::clone(&polls), Arc::clone(&reads));
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_read {
+                    read.fetch_add(1, Ordering::SeqCst);
+                } else if polled.fetch_add(1, Ordering::SeqCst) == 1 {
+                    std::thread::sleep(hold);
+                }
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let began = Instant::now();
+        let launched = launch.spawn_within(bound);
+        let took = began.elapsed();
+        drop(writer);
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose setup report it polled past its bound");
+        };
+        let told = error.to_string();
+        let late = format!("the child executed no program inside {bound:?}");
+        assert!(
+            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late),
+            "{told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (polls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+            (2, 1),
+            "the launch read its setup report behind a poll that returned past its bound"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+    });
+}
+
+/// `overcounted` answers the launching thread's `frame`-th read of
+/// `size_of::<libc::c_int>()` bytes with `answer`.
+fn overcounted(id: &'static str, frame: usize, answer: i64) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_read, &counted)]);
+        let mut reads = 0;
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid == this {
+                reads += 1;
+                if reads == frame {
+                    return Ok(value(answer));
+                }
+            }
+            Ok(continued())
+        });
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let launched = launch.spawn_within(Duration::from_secs(5));
+        drop(writer);
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose report read returned {answer} for 4 bytes");
+        };
+        let told = error.to_string();
+        let returned = isize::try_from(answer).unwrap().cast_unsigned();
+        let overcount = format!("a read of the report returned {returned} bytes for a room of 4");
+        assert!(
+            error.kind() == io::ErrorKind::InvalidData && told.ends_with(&overcount),
+            "{told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, kept a descriptor or kept the child: {told}"
+        );
+        assert!(childless(), "the launch left its child unreaped: {told}");
+    });
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
+        1,
+        5,
+    );
+}
+
+#[test]
+fn a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
+        2,
+        5,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reaps_the_child",
+        1,
+        BELOW_ERRORS,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_a_value_below_the_error_numbers_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_ids_read_that_returns_a_value_below_the_error_numbers_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        value(BELOW_ERRORS),
+        |_| {
+            let returned = isize::try_from(BELOW_ERRORS).unwrap().cast_unsigned();
+            format!(
+                "the report's read failed past the deadline: a read of the report returned \
+                 {returned} bytes for a room of 4"
+            )
+        },
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_more_bytes_than_its_room_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_ids_read_that_returns_more_bytes_than_its_room_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        value(5),
+        |_| {
+            "the report's read failed past the deadline: a read of the report returned 5 bytes \
+             for a room of 4"
+                .to_owned()
+        },
+    );
+}
+
+#[test]
+fn a_childs_error_report_whose_write_eintr_interrupts_is_repeated() {
+    let id = "child::tests::a_childs_error_report_whose_write_eintr_interrupts_is_repeated";
+    run(id, DEADLINE, || {
+        let this = caller().cast_unsigned();
+        let frame = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: frame,
+        }];
+        let mut filter = reporting(&[(libc::SYS_write, &counted)]);
+        let (writes, row) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counts, rows) = (Arc::clone(&writes), Arc::clone(&row));
+        let attended = attending(id, listener(&mut filter), move |notice| {
+            if notice.pid == this {
+                return Ok(continued());
+            }
+            let write = counts.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(match (rows.load(Ordering::SeqCst), write) {
+                (_, 2) | (0, 3) => failure(libc::EINTR),
+                (_, 3) => value(-4096),
+                _ => continued(),
+            })
+        });
+        let mut missing = Launch::of("/kept-threads/no/such/program");
+        assert_eq!(refusal(&mut missing), os(libc::ENOENT));
+        assert_eq!(
+            writes.swap(0, Ordering::SeqCst),
+            4,
+            "premise: the child writes its thread ID, two interrupted reports and the report again"
+        );
+        row.store(1, Ordering::SeqCst);
+        let launched = Launch::of("/kept-threads/no/such/program").spawn();
+        let mut launched = launched
+            .expect("a child that wrote no report behind a malformed result reads as executed");
+        let status = launched
+            .wait()
+            .expect("premise: the case waits for the child");
+        assert_eq!(status.code(), Some(127), "{status}");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            3,
+            "the child repeated its report behind a result that names no error"
+        );
+        assert!(childless(), "a launch left the child whose setup failed");
+    });
 }
 
 /// A listener whose filter's last thread has ended reports `POLLHUP`, and
@@ -4628,6 +5672,9 @@ fn a_listeners_guard_fails_its_case_by_name_behind_a_worker_that_outlives_its_bo
 /// The child of a launch reports `ENOENT` and exits. The listener
 /// returns 0 from the launch's `waitid` calls with `WEXITED | WNOHANG`
 /// and sets `si_signo` to 0.
+/// The listener keeps that answer for [`WITHHELD`] past the launch's
+/// `SIGKILL`, inside [`GRACE`], so the launch paces its retries behind the
+/// kill until the kernel's own wait reaps the child.
 #[test]
 fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
     let id = "child::tests::a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable";
@@ -4635,18 +5682,29 @@ fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
         let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
-        let mut filter = reporting(&[(
-            libc::SYS_waitid,
-            &[Arg::Low {
-                index: 3,
-                word: polling,
-            }],
-        )]);
-        let withheld = Arc::new(AtomicBool::new(true));
+        let mut filter = reporting(&[
+            (
+                libc::SYS_waitid,
+                &[Arg::Low {
+                    index: 3,
+                    word: polling,
+                }],
+            ),
+            (libc::SYS_pidfd_send_signal, &[]),
+        ]);
+        let killed = Arc::new(std::sync::Mutex::new(None::<(Instant, usize)>));
         let waits = Arc::new(AtomicUsize::new(0));
-        let (withholds, counted) = (Arc::clone(&withheld), Arc::clone(&waits));
+        let (kill, counted) = (Arc::clone(&killed), Arc::clone(&waits));
         let attended = attending(id, listener(&mut filter), move |notice| {
-            if notice.pid != this || !withholds.load(Ordering::SeqCst) {
+            if notice.pid != this {
+                return Ok(continued());
+            }
+            let mut kill = kill.lock().unwrap();
+            if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                *kill = Some((Instant::now(), counted.load(Ordering::SeqCst)));
+                return Ok(continued());
+            }
+            if kill.is_some_and(|(at, _)| at.elapsed() >= WITHHELD) {
                 return Ok(continued());
             }
             counted.fetch_add(1, Ordering::SeqCst);
@@ -4665,31 +5723,33 @@ fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
         let took = began.elapsed();
         let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
         assert_eq!(refused, Err(Some(libc::ENOENT)));
-        let waits = waits.load(Ordering::SeqCst);
+        assert_eq!(attended.ended(), Ok(()));
+        let killed = killed.lock().unwrap().map(|(_, waits)| waits);
+        let ahead = killed.expect("premise: the launch sent its kill");
         assert!(
-            (3..=200).contains(&waits),
-            "the launch made {waits} waits inside {bound:?} behind a descriptor that stays readable"
+            (3..=200).contains(&ahead),
+            "the launch made {ahead} waits inside {bound:?} behind a descriptor that stays readable"
+        );
+        let behind = waits.load(Ordering::SeqCst) - ahead;
+        assert!(
+            (2..=200).contains(&behind),
+            "the launch made {behind} withheld waits behind its kill inside {WITHHELD:?}"
         );
         let slack = Duration::from_secs(2);
         assert!(
-            took >= bound && took < bound + slack,
+            took >= bound + WITHHELD && took < bound + WITHHELD + slack,
             "the launch waited {took:?} for the child whose exit record its waits withhold"
         );
         assert_eq!(
-            (signals_sent(), unreaped()),
-            (before.1 + 1, 1),
-            "the launch sent other than one `SIGKILL`, or dropped the child it did not reap"
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent other than one `SIGKILL`, or kept the child it reaped inside the grace"
         );
-        let pid = UNREAPED.lock().unwrap()[0].id();
-        assert_eq!(state_of(pid), Some('Z'), "premise: child {pid} has exited");
-        withheld.store(false, Ordering::SeqCst);
-        reap_unreaped(None);
-        assert_eq!(unreaped(), 0, "a later sweep leaves child {pid} unreaped");
-        assert_eq!(attended.ended(), Ok(()));
-        assert_eq!(open_descriptors(), before.0);
-        assert!(childless(), "a later sweep leaves child {pid} unreaped");
+        assert!(childless(), "the launch left its child unreaped");
     });
 }
+
+const WITHHELD: Duration = Duration::from_secs(1);
 
 #[test]
 fn a_launch_whose_sleep_between_its_waits_is_refused_kills_and_keeps_its_child() {
