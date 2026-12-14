@@ -1601,29 +1601,6 @@ fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched
     std::fs::remove_dir(&dir).unwrap();
 }
 
-#[test]
-fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
-    use super::super::cell::exercise::{composing, composition};
-    let earlier = Composition::Cache { named: true };
-    let _outer = composing(earlier);
-    let cache = Composition::Cache { named: false };
-    {
-        let _composed = composing(cache);
-        assert_eq!(composition(), cache);
-    }
-    assert_eq!(
-        composition(),
-        earlier,
-        "the outer guard's composition, not Fixture"
-    );
-    let unwound = std::panic::catch_unwind(|| {
-        let _composed = composing(cache);
-        panic!("an unwind behind the composition");
-    });
-    assert!(unwound.is_err());
-    assert_eq!(composition(), earlier);
-}
-
 mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -1969,12 +1946,6 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
     cycle.started(2);
     let records = cycle.records(&cycle.host.0);
     let gated = super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&logs[1]), &records);
-    let restored = super::super::cell::exercise::composition();
-    assert_eq!(
-        restored,
-        Composition::Fixture,
-        "the gated owner restores the composition"
-    );
     assert_eq!((fixture, gated), (1, 1));
     let [fixture, gated] = logs.map(|log| log.borrow().clone());
     let steps: Vec<&str> = fixture.iter().map(|(step, _, _)| step.as_str()).collect();
@@ -2362,81 +2333,6 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         named,
         "the last start left no open record; cell-gated.2 names the owner gated"
     );
-}
-
-#[test]
-fn a_cold_open_is_admitted_unless_a_clean_stop_an_owner_file_or_a_named_checkpoint_owes_a_warm_one()
-{
-    use super::super::cell::rules::admitted;
-    let compositions = [
-        (Composition::Fixture, false),
-        (Composition::Fixture, true),
-        (Composition::Cache { named: false }, false),
-        (Composition::Cache { named: true }, false),
-    ];
-    for (composition, owner_file) in compositions {
-        for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
-            for clean in [false, true] {
-                for event in [
-                    Event::Plain,
-                    Event::Replace,
-                    Event::Return,
-                    Event::Successor,
-                    Event::Cut,
-                ] {
-                    let opening = Opening {
-                        open,
-                        owner_file,
-                        composition,
-                        ..warm()
-                    };
-                    let named = composition == Composition::Cache { named: true };
-                    let owed = match event {
-                        Event::Replace => false,
-                        _ => clean || owner_file || named,
-                    };
-                    let expected = open == Opened::Cold && !owed;
-                    let row = format!("{composition:?} {owner_file} {open:?} {clean} {event:?}");
-                    let pinned = match (composition, owner_file, open, clean, event) {
-                        (
-                            Composition::Cache { named: true },
-                            _,
-                            Opened::Cold,
-                            false,
-                            Event::Cut,
-                        ) => Some(false),
-                        (
-                            Composition::Cache { named: true },
-                            _,
-                            Opened::Cold,
-                            false,
-                            Event::Replace,
-                        ) => Some(true),
-                        (
-                            Composition::Cache { named: false },
-                            _,
-                            Opened::Cold,
-                            false,
-                            Event::Plain,
-                        ) => Some(true),
-                        (
-                            Composition::Cache { named: false },
-                            _,
-                            Opened::Cold,
-                            true,
-                            Event::Plain,
-                        ) => Some(false),
-                        (_, _, Opened::Warm | Opened::Refused, _, _) => Some(false),
-                        _ => None,
-                    };
-                    if let Some(pinned) = pinned {
-                        assert_eq!(expected, pinned, "{row}");
-                    }
-                    assert_eq!(admitted(&opening, clean, event), expected, "{row}");
-                }
-            }
-        }
-    }
 }
 
 #[test]

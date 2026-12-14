@@ -31,7 +31,7 @@ instance and volume, or its open is refused with local or pair. Behind a warm or
 exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one
 where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling
 object beside a refused open, and that object with a turn_us of a non-negative integer beside a warm or cold one.
-Run each ignored case as root in the host's PID namespace:
+no shipped binary serves here. Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
@@ -673,10 +673,6 @@ impl Drop for Composed {
 
 pub(crate) fn composing(composition: Composition) -> Composed {
     Composed(COMPOSED.replace(composition), std::marker::PhantomData)
-}
-
-pub(crate) fn composition() -> Composition {
-    COMPOSED.get()
 }
 
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {

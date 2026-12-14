@@ -2513,10 +2513,7 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = match opening(dir, last, base)? {
-        Some(opened) => opened,
-        None => return Err(super::exercise::unopened(dir, last, base)),
-    };
+    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
             "start {last} holds an open record and no tenure record"
@@ -2968,7 +2965,6 @@ pub(crate) fn checked<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
-        let opening = super::exercise::composed(dir, last, opening, base)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;

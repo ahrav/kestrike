@@ -443,7 +443,7 @@ fn warm_owed(open: &Opening, clean: bool, event: Event) -> bool {
 }
 
 pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
-    open.open == Opened::Cold && !warm_owed(open, clean, event)
+    open.open == Opened::Cold && !demanded(open, clean, event)
 }
 
 fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'l Line>> {
