@@ -54,6 +54,37 @@ fn a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold() {
     });
 }
 
+/// The first install sets SPDK's log callback and DPDK's log stream. `EXCLUDED` covers logging and calls that access either value, including EAL initialization and cleanup.
+const EXCLUDED: [&str; 8] = [
+    "SPDK and DPDK logging",
+    "`spdk_log_open`",
+    "`spdk_log_open_ext`",
+    "`spdk_log_close`",
+    "`rte_openlog_stream`",
+    "`rte_log_get_stream`",
+    "`rte_eal_init`",
+    "`rte_eal_cleanup`",
+];
+
+/// A caller keeps away the calls that the Safety sections name, so each section must name every call that races the first install.
+#[test]
+fn the_install_s_safety_sections_name_each_call_on_the_two_log_values_it_sets() {
+    let source = include_str!("held_log.rs");
+    let sections: Vec<&str> = source
+        .split("    /// # Safety\n")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("    pub(crate) unsafe fn ").unwrap()])
+        .collect();
+    assert_eq!(sections.len(), 2, "the Safety sections of `begin` and `begin_at`");
+    for section in sections {
+        let missing: Vec<&str> = EXCLUDED
+            .into_iter()
+            .filter(|call| !section.contains(call))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new(), "{section}");
+    }
+}
+
 /// `HeldLog::begin` returns a hold while the latch is set when an earlier hold installed the callback, and that hold keeps SPDK's error lines in the shim's buffer.
 #[test]
 fn a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback() {

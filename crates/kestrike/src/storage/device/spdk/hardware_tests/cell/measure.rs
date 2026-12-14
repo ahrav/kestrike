@@ -1940,7 +1940,7 @@ pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
-    // SAFETY: `command` calls `HeldLog::begin` before `measured`. During installation, every thread that logs through SPDK or DPDK or calls `spdk_log_open` or `rte_openlog_stream` must be the installing thread.
+    // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { binding::HeldLog::begin() };
     let exit = queued(|| measured(var, kind));
     drop(held);

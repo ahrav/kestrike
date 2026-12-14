@@ -1564,7 +1564,7 @@ fn served(
 
 pub(crate) fn owner_held(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
     let (serving, banner) = super::binding::serving();
-    // SAFETY: During `HeldLog::begin`, only the installing thread may log through SPDK or DPDK or call `spdk_log_open` or `rte_openlog_stream`.
+    // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { super::binding::HeldLog::begin() };
     let said = super::said::Deferred::begin();
     if let Some(banner) = banner {

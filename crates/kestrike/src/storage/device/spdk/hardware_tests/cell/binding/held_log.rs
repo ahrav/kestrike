@@ -17,9 +17,9 @@ impl HeldLog {
     ///
     /// # Safety
     ///
-    /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
+    /// During callback installation, the caller must have exclusive access to SPDK's log callback and DPDK's log stream. This constraint covers SPDK and DPDK logging, `spdk_log_open`, `spdk_log_open_ext`, `spdk_log_close`, `rte_openlog_stream`, `rte_log_get_stream`, `rte_eal_init`, and `rte_eal_cleanup`.
     pub(crate) unsafe fn begin() -> Option<Self> {
-        // SAFETY: During callback installation, only the installing thread may log through SPDK or DPDK or call `spdk_log_open` or `rte_openlog_stream`.
+        // SAFETY: `begin`'s caller has the exclusive access that `begin_at` requires during callback installation.
         unsafe { Self::begin_at(Environment::latched()) }
     }
 
@@ -27,9 +27,9 @@ impl HeldLog {
     ///
     /// # Safety
     ///
-    /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
+    /// During callback installation, the caller must have exclusive access to SPDK's log callback and DPDK's log stream. This constraint covers SPDK and DPDK logging, `spdk_log_open`, `spdk_log_open_ext`, `spdk_log_close`, `rte_openlog_stream`, `rte_log_get_stream`, `rte_eal_init`, and `rte_eal_cleanup`.
     pub(crate) unsafe fn begin_at(latched: bool) -> Option<Self> {
-        // SAFETY: On the installing call, only the installing thread may log through SPDK or DPDK or call `spdk_log_open` or `rte_openlog_stream` until `begin_at` returns.
+        // SAFETY: The caller has exclusive access to SPDK's log callback and DPDK's log stream while `spdk_sys_log_hold` installs the callback.
         let hold = || unsafe { sys::spdk_sys_log_hold() };
         let ahead = |install: &mut dyn FnMut()| Environment::ahead(install);
         entered((&LIVE, &INSTALLED), latched, ahead, hold).then(|| Self(()))
