@@ -16,6 +16,8 @@ use crate::git::{REPOSITORY_VARIABLES, git_spawned};
 use crate::kani::{COMPILED, MANIFESTS};
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
+#[cfg(target_os = "linux")]
+use crate::red_green::evidence::tests::Lease;
 use crate::red_green::evidence::tests::mkfifo;
 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
@@ -838,6 +840,78 @@ fn a_built_file_the_check_cannot_read_is_a_refusal_that_names_it() {
             "{file}"
         );
     }
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.git(&["config", "core.fileMode", "false"]);
+    checkout.cached("Cargo.toml");
+    let full = checkout.top.join("Cargo.toml");
+    moded(&full, 0o100);
+    let status = checkout.status();
+    let checked = checkout.checked(&head);
+    moded(&full, 0o644);
+    assert_eq!(status, "");
+    assert_eq!(refusal(checked), blobs("Cargo.toml"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_single_built_file_under_a_write_lease_is_read_once_the_lease_breaks() {
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.cached("scripts/tool.sh");
+    let Some(lease) = Lease::take(&checkout.top.join("scripts/tool.sh")) else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return;
+    };
+    let checked = checkout.checked(&head);
+    assert!(lease.broken(), "the check opens the leased file");
+    checked.expect("the leased file reads at the commit's bytes");
+}
+
+fn linked(target: &str, link: &Path) {
+    match fs::remove_file(link) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{}: {error}", link.display()),
+    }
+    symlink(target, link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+}
+
+fn link_dated(link: &Path) {
+    let dated = std::process::Command::new("touch")
+        .args(["-h", "-d", "@1000000000"])
+        .arg(link)
+        .status()
+        .expect("touch starts");
+    assert!(dated.success(), "the link's time is set");
+}
+
+#[test]
+fn a_single_built_file_the_commit_holds_as_a_link_compares_by_the_link_s_target() {
+    let checkout = committed();
+    let tool = checkout.top.join("scripts/tool.sh");
+    linked("aaaa", &tool);
+    checkout.git(&["add", "--", "scripts/tool.sh"]);
+    checkout.git(&["commit", "--quiet", "-m", "link"]);
+    let head = checkout.head();
+    checkout
+        .checked(&head)
+        .expect("the link to the commit's target passes");
+    checkout.git(&["config", "core.trustctime", "false"]);
+    checkout.git(&["config", "core.checkStat", "minimal"]);
+    link_dated(&tool);
+    checkout.git(&["update-index", "--refresh"]);
+    linked("bbbb", &tool);
+    link_dated(&tool);
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked(&head)), blobs("scripts/tool.sh"));
+    linked("aaaa", &tool);
+    checkout
+        .checked(&head)
+        .expect("the link to the commit's target passes");
+    fs::remove_file(&tool).expect("the link is removed");
+    fs::write(&tool, "aaaa").expect("the file is written");
+    assert_ne!(checkout.status(), "");
 }
 
 #[test]
@@ -905,4 +979,35 @@ fn the_built_files_of_a_sha_256_repository_compare_by_their_sha_256_blobs() {
     checkout.write("Cargo.toml", "two\n");
     assert_eq!(checkout.status(), "");
     assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"));
+}
+
+#[test]
+fn a_built_path_of_another_kind_than_the_commit_s_is_refused_behind_an_empty_status() {
+    let rows = [
+        ("a FIFO at a single file", "Cargo.toml"),
+        ("a directory at a single file", "Cargo.toml"),
+        ("a missing single file", "Cargo.toml"),
+        ("a file at a built directory", MODELS),
+        ("a missing built directory", MODELS),
+    ];
+    for (row, refused) in rows {
+        let mut checkout = committed();
+        let head = checkout.head();
+        let full = checkout.top.join(refused);
+        if full.is_dir() {
+            fs::remove_dir_all(&full).expect("the directory is removed");
+        } else {
+            fs::remove_file(&full).expect("the file is removed");
+        }
+        match row {
+            "a FIFO at a single file" => mkfifo(&full),
+            "a directory at a single file" => fs::create_dir(&full).expect("the directory is made"),
+            "a file at a built directory" => {
+                fs::write(&full, "one\n").expect("the file is written")
+            }
+            _ => {}
+        }
+        checkout.stand_in("status", "exit 0");
+        assert_eq!(refusal(checkout.checked(&head)), blobs(refused), "{row}");
+    }
 }

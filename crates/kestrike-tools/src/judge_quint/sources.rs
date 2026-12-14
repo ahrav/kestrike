@@ -5,6 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -22,7 +23,7 @@ use crate::ownership::PathError;
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
 use crate::red_green::tree::{
-    EXECUTABLE, Entries, Entry, FILE, Malformed, blob_id, named_entries, tree_difference,
+    EXECUTABLE, Entries, Entry, FILE, LINK, Malformed, blob_id, named_entries, tree_difference,
 };
 use crate::text::{Text, strip_str, text};
 
@@ -164,10 +165,8 @@ fn looked_up(path: &Path) -> Result<Option<fs::Metadata>, Error> {
     }
 }
 
-/// `differing` returns the first path in [`BUILT`] whose worktree state differs from `named`, the
-/// commit's entries keyed relative to `top`. It uses `blob_differs` when `named` contains the path,
-/// expects a worktree directory when `named` contains descendants only, and expects no worktree
-/// entry when `named` contains neither.
+/// `differing` compares the worktree state at each path in [`BUILT`] with `named`, the commit's
+/// entries keyed relative to `top`, and returns the first path that differs.
 fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
     for built in BUILT {
         let full = top.join(built);
@@ -214,8 +213,29 @@ fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
 }
 
 fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
-    if entry.mode != FILE && entry.mode != EXECUTABLE {
+    let Some(data) = worktree_bytes(full, entry)? else {
         return Ok(true);
+    };
+    let id = if entry.id.len() == 40 {
+        blob_id::<Sha1>(&data)
+    } else {
+        blob_id::<Sha256>(&data)
+    };
+    Ok(entry.id != id.as_str())
+}
+
+/// `worktree_bytes` returns `None` where the worktree entry differs from `entry`'s mode in kind or in
+/// the owner execute bit, or when the worktree entry is missing.
+fn worktree_bytes(full: &Path, entry: &Entry) -> io::Result<Option<Vec<u8>>> {
+    if entry.mode == LINK {
+        return match fs::read_link(full) {
+            Ok(target) => Ok(Some(target.into_os_string().into_vec())),
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        };
+    }
+    if entry.mode != FILE && entry.mode != EXECUTABLE {
+        return Ok(None);
     }
     let executable = entry.mode == EXECUTABLE;
     let differs = |status: &fs::Metadata| {
@@ -230,23 +250,18 @@ fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
     let mut file = match open(libc::O_NONBLOCK) {
         Ok(file) => file,
         Err(error) => match fs::symlink_metadata(full) {
-            Ok(status) if differs(&status) => return Ok(true),
+            Ok(status) if differs(&status) => return Ok(None),
             Ok(_) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => open(0)?,
-            Err(lookup) if missing(&lookup) => return Ok(true),
+            Err(lookup) if missing(&lookup) => return Ok(None),
             _ => return Err(error),
         },
     };
     if differs(&file.metadata()?) {
-        return Ok(true);
+        return Ok(None);
     }
     let mut data = Vec::new();
     file.read_to_end(&mut data)?;
-    let id = if entry.id.len() == 40 {
-        blob_id::<Sha1>(&data)
-    } else {
-        blob_id::<Sha256>(&data)
-    };
-    Ok(entry.id != id.as_str())
+    Ok(Some(data))
 }
 
 /// A refusal that quotes an entry stays one line: the entry ends at its first line feed or
