@@ -35,8 +35,7 @@
 //!   owner listed when the shard reappears: a different owner reads as a takeover unless the gate's own transfer
 //!   explains it, and the baseline's owner reads unchanged across any tenure changes in between. Past the bound,
 //!   the tick that lists the shard again takes its owner as a first reading, and a takeover during the omission
-//!   precedes that first reading. While a halt stands, [`Gate::latch`] retains the halt and [`Gate::remember`]
-//!   records each listed owner, so a returning shard takes that owner as its baseline.
+//!   precedes that first reading.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -925,6 +924,7 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
+    carried: BTreeSet<Shard>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
@@ -958,6 +958,7 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
+            carried: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
         }
@@ -1277,15 +1278,28 @@ impl Gate {
     fn remember(&mut self, observation: &Observation<'_>) {
         let keeps = self.engaged();
         let mut omitted = 0_usize;
+        let carried = &mut self.carried;
         (self.owners).retain(|shard, _| {
-            if observation.shard(*shard).is_some() {
-                return true;
+            let kept = match observation.shard(*shard) {
+                Some(fact) => keeps || fact.record.is_some() || !carried.contains(shard),
+                None => {
+                    omitted += 1;
+                    keeps && omitted <= MAX_SLOTS
+                }
+            };
+            match (kept, observation.shard(*shard)) {
+                (true, None) => {
+                    carried.insert(*shard);
+                }
+                (true, Some(_)) if keeps => {}
+                _ => {
+                    carried.remove(shard);
+                }
             }
-            omitted = omitted.saturating_add(1);
-            keeps && omitted <= MAX_SLOTS
+            kept
         });
         for fact in &observation.shards {
-            if let Some(record) = fact.record {
+            if let Some(record) = fact.record.filter(|_| !self.carried.contains(&fact.shard)) {
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
             }
@@ -1345,9 +1359,31 @@ impl Gate {
         if !self.engaged() || !self.rebuilt || self.halt.is_some() {
             return;
         }
-        self.halt = self
-            .action_halt(observation)
-            .or_else(|| self.halt_input(observation));
+        let action = self.action_halt(observation);
+        let input = match action {
+            Some(_) => None,
+            None => self.halt_input(observation),
+        };
+        self.halt = action.or(input);
+        match (action, input) {
+            (None, None) => (self.carried).retain(|shard| {
+                (observation.shard(*shard)).is_none_or(|fact| fact.record.is_none())
+            }),
+            (None, Some(Reason::Takeover)) => {
+                let taken = observation.shards.iter().find(|fact| self.taken(fact));
+                if let Some(fact) = taken {
+                    self.carried.remove(&fact.shard);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn taken(&self, fact: &ShardFact<'_>) -> bool {
+        let read = (fact.record).zip(self.owners.get(&fact.shard));
+        read.is_some_and(|(record, &before)| {
+            before.0 != record.owner && !self.explains(fact.shard, before, record)
+        })
     }
 
     fn engaged(&self) -> bool {
@@ -1447,11 +1483,7 @@ impl Gate {
             if refused && acted(fact.shard) {
                 return Some(Reason::RestartRefused);
             }
-            let Some(record) = fact.record else { continue };
-            let Some(&before) = self.owners.get(&fact.shard) else {
-                continue;
-            };
-            if before.0 != record.owner && !self.explains(fact.shard, before, record) {
+            if self.taken(fact) {
                 return Some(Reason::Takeover);
             }
         }
@@ -1498,12 +1530,15 @@ impl Gate {
         (from, generation, attempts): (Host, ShardGeneration, u32),
         record: &ShardRecord,
     ) -> bool {
+        let written = record.attempts > attempts;
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             !admitted.progress.ended()
+                && admitted.resumed_us.is_none()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
                 && record.generation == generation
+                && written
                 && target(action) == Some(record.owner)
         })
     }
@@ -1791,7 +1826,9 @@ impl Gate {
             (started.release.id, started.authorization.wave) != (release.id, wave)
         });
         if replaced {
-            (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
+            let carried = std::mem::take(&mut self.carried);
+            (self.owners)
+                .retain(|shard, _| observation.shard(*shard).is_some() && !carried.contains(shard));
         }
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)

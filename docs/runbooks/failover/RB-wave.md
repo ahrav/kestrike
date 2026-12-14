@@ -41,9 +41,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   one and halts `takeover` on a change, as it does for a listed shard. Past that bound the gate takes the
   listed owner as a first reading and compares nothing, so a takeover during the omission halts nothing. The
   comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever
-  tenures passed between. A tick that reads `Halted` latches nothing further and records each listed owner, so
-  a shard listed again on such a tick is compared with nothing, as a listed shard whose owner changes under a
-  halt is.
+  tenures passed between. A shard listed again keeps the recorded owner until a tick compares it: under a
+  standing halt, behind a halt another reason latched first on that tick, and on a gate that has not rebuilt,
+  the comparison waits for the tick behind the `Resume` or the rebuild, which halts `takeover` on a change.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
@@ -659,10 +659,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   that tick ([step 5](#step-5-a-halted-wave)) and refuses the new `Start` `halted` until step 6's `Resume`. The
   gate keeps that owner for one wave at most. Where another release id or another color replaced the installed
   wave while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
-  color with no action unreleased, where the tick that lists the shard again reads `Halted`, or for an omitted
-  shard beyond the 4,096 lowest-numbered, the gate compares no owner for the shard and `gate.reason` shows no
-  takeover of the omission: name the shard in the escalation's record as one the gate did not compare. The
-  input of `roll` is
+  color with no action unreleased, or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares
+  no owner for the shard and `gate.reason` shows no takeover of the omission: name the shard in the
+  escalation's record as one the gate did not compare. Where the gate reads `Halted` for another reason on the
+  tick that lists the shard again, the comparison waits for the tick behind step 6's `Resume`, which can halt
+  `takeover` in its turn. The input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
