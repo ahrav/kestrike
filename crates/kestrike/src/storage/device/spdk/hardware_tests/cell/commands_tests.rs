@@ -14295,9 +14295,9 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
         let root = scratch.path();
         super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
         let (text, ended) = stalled(case, (ROOT, root), || {
-            match std::fs::read(root.join("state").join(MARK))? {
-                mark if mark == BOOT.as_bytes() => Ok(()),
-                mark => Err(std::io::Error::other(format!("the mark reads {mark:?}"))),
+            match marked(&root.join("state"), Some(BOOT.as_bytes()))? {
+                true => Ok(()),
+                false => Err(std::io::Error::other("the stop mark holds other bytes")),
             }
         });
         let tenure = format!(
