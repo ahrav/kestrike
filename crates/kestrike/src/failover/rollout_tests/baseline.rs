@@ -1,0 +1,188 @@
+//! Under `rollout::gate`'s BASELINE rule, the gate retains takeover baselines for the `MAX_SLOTS` lowest-numbered
+//! omitted shards.
+
+use super::gate::{admitted_pairs, solo, tick};
+use super::rules::handoff;
+use super::*;
+use crate::failover::standbys::MAX_SLOTS;
+
+const TAKEOVER: (State, Option<Reason>) = (State::Halted, Some(Reason::Takeover));
+
+fn read(outcome: &TickOutcome) -> (State, Option<Reason>) {
+    (outcome.state, outcome.reason)
+}
+
+/// `take` models a standby takeover of shard `at` by host 4.
+fn take(world: &mut World, at: u32) {
+    world.records.get_mut(&shard(at)).unwrap().owner = host(4);
+}
+
+/// Color B hosts own every shard, so release 1's color A wave reports `Done` on its first tick.
+fn unfinished() -> (Gate, World) {
+    let mut world = solo();
+    world.records.remove(&shard(1));
+    world.records.remove(&shard(5));
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (first.decisions, first.state),
+        (vec![Decision::Accepted], State::Done)
+    );
+    (gate, world)
+}
+
+#[test]
+fn a_shard_the_view_lists_again_under_another_owner_halts_as_a_takeover() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(1);
+    world.omitted.push(shard(2));
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.clear();
+    let unchanged = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(unchanged.state, State::Halted);
+    world.later(1);
+    world.omitted.push(shard(2));
+    let omitted = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(omitted.state, State::Halted);
+    world.later(1);
+    take(&mut world, 2);
+    let unseen = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(unseen.state, State::Halted);
+    world.later(1);
+    world.omitted.clear();
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&listed), TAKEOVER);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_ne!(resumed.state, State::Halted);
+}
+
+#[test]
+fn a_transfer_of_the_gate_explains_the_owner_its_shard_is_listed_again_under() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(20);
+    world.omitted.push(shard(1));
+    tick(&mut gate, &mut world, Vec::new());
+    world.complete(&first.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().standby = None;
+    world.states.insert(shard(1), (enrolling(2), None));
+    world.later(20);
+    world.omitted.clear();
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&listed), (State::Verifying, None));
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
+#[test]
+fn a_rebuilt_row_s_baseline_stands_while_the_view_omits_its_shard() {
+    let mut world = World::new();
+    let mut first = gate();
+    let command = handoff(&world, 1, 7);
+    let logged = tick(&mut first, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(2);
+    record.attempts += 1;
+    record.standby = None;
+    let mut restarted = Gate::new(bounds());
+    restarted.rebuild([logged], [], world.now_us).unwrap();
+    world.omitted.push(shard(1));
+    let omitted = tick(&mut restarted, &mut world, Vec::new());
+    assert_ne!(omitted.state, State::Halted);
+    world.later(1);
+    world.omitted.clear();
+    let listed = tick(&mut restarted, &mut world, Vec::new());
+    assert_eq!(read(&listed), TAKEOVER);
+}
+
+#[test]
+fn a_gate_with_no_wave_and_no_action_keeps_no_baseline_of_an_omitted_shard() {
+    let mut world = World::new();
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.push(shard(2));
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    take(&mut world, 2);
+    let command = handoff(&world, 1, 7);
+    let admitted = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+    world.later(1);
+    world.omitted.clear();
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(listed.state, State::Halted);
+    assert_eq!(gate.halt(), None);
+}
+
+#[test]
+fn the_install_of_another_wave_ends_the_baseline_of_an_omitted_shard() {
+    let Command::Start {
+        release: installed,
+        mut authorization,
+    } = start(A, release(1, NEW))
+    else {
+        unreachable!("start builds a Start");
+    };
+    authorization.until_us += 1;
+    let renewal = Command::Start {
+        release: installed,
+        authorization,
+    };
+    let rows = [
+        ("no command", None, true),
+        ("a renewed authorization", Some(renewal), true),
+        ("the next color", Some(start(B, release(1, NEW))), false),
+        ("another release id", Some(start(A, release(2, NEW))), false),
+    ];
+    for (name, command, halted) in rows {
+        let (mut gate, mut world) = unfinished();
+        world.later(1);
+        world.omitted.push(shard(2));
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        take(&mut world, 2);
+        let sent = tick(&mut gate, &mut world, command.into_iter().collect());
+        let accepted = |decision: &Decision| *decision == Decision::Accepted;
+        assert!(sent.decisions.iter().all(accepted), "{name}: {sent:?}");
+        world.later(1);
+        world.omitted.clear();
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
+    }
+}
+
+#[test]
+fn the_gate_keeps_the_baselines_of_the_max_slots_lowest_omitted_shards() {
+    let extra: Vec<Shard> = (0..=MAX_SLOTS as u32).map(|at| shard(6 + at)).collect();
+    let rows = [
+        ("the last shard inside the bound", MAX_SLOTS - 1, true),
+        ("the shard past the bound", MAX_SLOTS, false),
+    ];
+    for (name, moved, halted) in rows {
+        let mut world = solo();
+        for at in &extra {
+            world.put(shard_record(at.get(), 3, Some(4)));
+        }
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        world.later(1);
+        world.omitted.clone_from(&extra);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        take(&mut world, extra[moved].get());
+        world.omitted.clear();
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
+    }
+}

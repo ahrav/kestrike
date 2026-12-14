@@ -25,6 +25,18 @@
 //!   `HostMoved` of that identity ends it. Until then the host counts in the flight and the gate admits, retries
 //!   and delivers no action on it, whatever the ticks read of it meanwhile; a reading against the move lapses its
 //!   evidence alone ([`Moving::read_us`]).
+//! - BASELINE: [`Gate::remember`] records each listed shard's owner and tenure as its takeover baseline. On a later
+//!   tick, [`Gate::halt_input`] compares the listed owner with the baseline owner. An owner mismatch that no
+//!   transfer of the gate explains can supply `Reason::Takeover` to [`Gate::latch`]. A shard the view omits keeps
+//!   its baseline for one wave at most, so the tick that lists it again makes the same comparison. The baseline
+//!   stands while the gate holds an unfinished wave or an unreleased action. It ends at the install of another
+//!   release id or another color; a renewed authorization of the installed wave keeps it. The gate keeps the
+//!   baselines of the [`MAX_SLOTS`] lowest-numbered omitted shards. Inside the bound, the comparison uses the
+//!   owner listed when the shard reappears: a different owner reads as a takeover unless the gate's own transfer
+//!   explains it, and the baseline's owner reads unchanged across any tenure changes in between. Past the bound,
+//!   the tick that lists the shard again takes its owner as a first reading, and a takeover during the omission
+//!   precedes that first reading. While a halt stands, [`Gate::latch`] retains the halt and [`Gate::remember`]
+//!   records each listed owner, so a returning shard takes that owner as its baseline.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -39,7 +51,7 @@ use crate::failover::rollout::grade::{
     Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
 };
 use crate::failover::serving::State as Serving;
-use crate::failover::standbys::Zone;
+use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -1263,7 +1275,15 @@ impl Gate {
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
-        (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
+        let keeps = self.engaged();
+        let mut omitted = 0_usize;
+        (self.owners).retain(|shard, _| {
+            if observation.shard(*shard).is_some() {
+                return true;
+            }
+            omitted = omitted.saturating_add(1);
+            keeps && omitted <= MAX_SLOTS
+        });
         for fact in &observation.shards {
             if let Some(record) = fact.record {
                 let tenure = (record.owner, record.generation, record.attempts);
@@ -1322,14 +1342,17 @@ impl Gate {
 
     /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action.
     fn latch(&mut self, observation: &Observation<'_>) {
-        let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.finished());
-        let active = unfinished || self.unreleased().next().is_some();
-        if !active || !self.rebuilt || self.halt.is_some() {
+        if !self.engaged() || !self.rebuilt || self.halt.is_some() {
             return;
         }
         self.halt = self
             .action_halt(observation)
             .or_else(|| self.halt_input(observation));
+    }
+
+    fn engaged(&self) -> bool {
+        let unfinished = (self.wave.as_ref()).is_some_and(|started| !started.finished());
+        unfinished || self.unreleased().next().is_some()
     }
 
     /// The actions whose faults halt the gate: each unreleased action, and each restart of the installed release that
@@ -1763,6 +1786,11 @@ impl Gate {
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
+        }
+        let standing =
+            (self.wave.as_ref()).map(|started| (started.release.id, started.authorization.wave));
+        if standing != Some((release.id, wave)) {
+            (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
         }
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)

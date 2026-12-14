@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -30,6 +30,19 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   whose fresh report lists no volume of it shows the gate no counted volume of it, so the gate admits its restart,
   and a handoff onto it, beside the shard's owner in flight. A missing entry does not show that the host holds
   no live attach of the shard: where it still holds one, the owner can lose a ready standby by that restart.
+- BASELINE: each tick the gate records the owner that each listed shard's record names (`Gate::remember`), and
+  a tick whose record names another owner, with no transfer of the gate behind the change, halts `takeover`
+  while the gate holds an unfinished wave or an unreleased action (`Gate::halt_input`, `Gate::latch`). For a
+  shard the directory omits, the gate keeps the recorded owner for one wave at most: while it holds an
+  unfinished wave, one whose release's last color has not read done, or an unreleased action, up to the install
+  of another release id or another color (a renewed authorization of the installed wave keeps it), and for the
+  4,096 lowest-numbered omitted shards (`MAX_SLOTS`). The tick that lists the shard again inside that bound compares its owner with the recorded
+  one and halts `takeover` on a change, as it does for a listed shard. Past that bound the gate takes the
+  listed owner as a first reading and compares nothing, so a takeover during the omission halts nothing. The
+  comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever
+  tenures passed between. A tick that reads `Halted` latches nothing further and records each listed owner, so
+  a shard listed again on such a tick is compared with nothing, as a listed shard whose owner changes under a
+  halt is.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
@@ -639,7 +652,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the shard is listed again, the volume's record reads retired or deleted, or the end of its attachment is shown. The same check withholds the first copy, a resend or a rebuilt
   row's send of an admitted action not yet delivered whose host or target comes to list such a volume
   (`Gate::deliverable`): the gate reads no `inventory` for it, and past `{wave_progress_us}` the action can halt
-  `progress-unverified` (step 5). The input of `roll` is
+  `progress-unverified` (step 5). On the tick that lists an omitted shard again, the gate compares the shard's
+  owner of record with the owner it recorded at the shard's last listing (BASELINE, What the code does): where
+  the record names another owner and no transfer of the gate explains the change, the gate halts `takeover` on
+  that tick ([step 5](#step-5-a-halted-wave)) and refuses the new `Start` `halted` until step 6's `Resume`. The
+  gate keeps that owner for one wave at most. Where another release id or another color was installed while
+  the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
+  color with no action unreleased, where the tick that lists the shard again reads `Halted`, or for an omitted
+  shard beyond the 4,096 lowest-numbered, the gate compares no owner for the shard and `gate.reason` shows no
+  takeover of the omission: name the shard in the escalation's record as one the gate did not compare. The
+  input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
@@ -692,7 +714,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reason over time; for `inventory`, each entry the read found, with its host and the report's
-  `writer.boot` and sequence.
+  `writer.boot` and sequence. For a shard the directory lists again, the `gate` field of the first tick that
+  lists it and each `Start` or `Rollback` sent while the directory omitted it.
 
 ### Step 5: A halted wave
 
@@ -707,7 +730,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   watched action's shard to find it. Where that other blocker is `OwnerNotReady`, or is `SelfSuspect` or
   `QuorumUnreachable` in state `Protected`, the owner no longer reads live, and the hold is a recorded-holder
   hold or a device-failure hold of the last report the loop holds for that host),
-  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, a
+  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it,
+  also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
+  last listing (step 4), a
   handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation, or a watched
   restart's own host does: its entry at the record's tenure reads `entries.recovery.kind` `takeover` while the
   record names it owner at the restart's generation and above the attempt counter the restart was admitted at, so
