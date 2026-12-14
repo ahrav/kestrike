@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::io::{BufRead, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -1071,10 +1070,17 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
             // SAFETY: `setsid` takes no arguments; this child leads no process group, so it starts a session.
             let session = unsafe { libc::setsid() };
             assert_ne!(session, -1, "the child starts a session without a terminal");
-            let pinned = (fs::OpenOptions::new().read(true))
+            let pinned = match (fs::OpenOptions::new().read(true))
                 .custom_flags(libc::O_PATH)
                 .open("/dev/tty")
-                .unwrap();
+            {
+                Ok(pinned) => pinned,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let _written = writeln!(std::io::stderr(), "not run: the host has no /dev/tty");
+                    return;
+                }
+                Err(error) => panic!("the premise: /dev/tty opens with O_PATH: {error}"),
+            };
             let device = pinned.metadata().unwrap().file_type().is_char_device();
             assert!(device, "the premise: /dev/tty is a character device");
             // The link names the pinned device through its descriptor, so the receipt's opens reach that device
@@ -1123,7 +1129,13 @@ fn read_lease(file: &fs::File) -> std::io::Result<bool> {
             Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            Some(libc::EAGAIN) if on_a_network_file_system(file) => return Ok(false),
+            Some(libc::EAGAIN) => {
+                return if on_a_network_file_system(file)? {
+                    Ok(false)
+                } else {
+                    Err(error)
+                };
+            }
             _ => return Err(error),
         }
     }
@@ -1135,14 +1147,16 @@ fn read_lease(file: &fs::File) -> std::io::Result<bool> {
 }
 
 /// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
-fn on_a_network_file_system(file: &fs::File) -> bool {
+fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
     // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
-    let kind = unsafe {
+    let (read, kind) = unsafe {
         let mut status: libc::statfs = std::mem::zeroed();
-        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
-        status.f_type
+        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
     };
-    [0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind)
+    if read != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
 }
 
 /// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
@@ -1162,7 +1176,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             drop(seeded);
             let leased = fs::File::open(&receipt).unwrap();
             let granted = read_lease(&leased);
-            if granted.as_ref().ok() != Some(&true) {
+            if !matches!(granted, Ok(true)) {
                 drop(leased);
                 remove(&state);
                 assert!(
@@ -1266,4 +1280,17 @@ fn blocking_returns_a_failed_flag_clear_with_its_error() {
         .unwrap();
     let refused = std::io::Error::from_raw_os_error(libc::EBADF);
     assert_eq!(blocking(path).err(), Some(format!("receipt: {refused}")));
+}
+
+#[test]
+fn fifo_or_socket_answers_false_where_its_lookup_fails() {
+    let state = state("receipt-kind-lookup");
+    let (absent, dangling) = (state.join("absent"), state.join("dangling"));
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    let answers = [&absent, &dangling].map(|named| {
+        let entry = Entry::of(named);
+        entry.map(|entry| entry.fifo_or_socket()).ok()
+    });
+    remove(&state);
+    assert_eq!(answers, [Some(false), Some(false)]);
 }
