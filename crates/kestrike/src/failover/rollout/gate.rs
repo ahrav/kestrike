@@ -35,7 +35,14 @@
 //!   owner listed when the shard reappears: a different owner reads as a takeover unless the gate's own transfer
 //!   explains it, and the baseline's owner reads unchanged across any tenure changes in between. Past the bound,
 //!   the tick that lists the shard again takes its owner as a first reading, and a takeover during the omission
-//!   precedes that first reading.
+//!   precedes that first reading. While a shard remains in `carried`, [`Gate::remember`] preserves its
+//!   pre-omission tenure. [`Gate::latch`] removes from `carried` each shard whose record its scan compared,
+//!   including the shard that triggers `Reason::Takeover`. A standing halt, an action's halt, a halt input the
+//!   scan meets ahead of the shard and an unread record leave the shard in `carried`. A gate that holds no
+//!   unfinished wave and no unreleased action compares the shards in `carried` alone, so the tick whose grading
+//!   releases the last action compares a shard it lists again. The install of another wave ends the baselines of
+//!   the shards in `carried` that the view omits or lists unread, and a shard in `carried` that the view lists
+//!   with its record keeps its baseline for the comparison of that tick.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -44,10 +51,11 @@ use sha2::{Digest, Sha256};
 
 use crate::failover::records::{Host, ShardRecord, VolumeState};
 use crate::failover::report::status::positions;
-use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
+use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, VolumeEntry};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
+    Grade, active, admitted_entries, entry_of, exiting, grade, graded, owner_entry, standby_of,
+    target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -1276,34 +1284,38 @@ impl Gate {
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
-        let keeps = self.engaged();
-        let mut omitted = 0_usize;
-        let carried = &mut self.carried;
-        (self.owners).retain(|shard, _| {
-            let kept = match observation.shard(*shard) {
-                Some(fact) => keeps || fact.record.is_some() || !carried.contains(shard),
-                None => {
-                    omitted += 1;
-                    keeps && omitted <= MAX_SLOTS
-                }
-            };
-            match (kept, observation.shard(*shard)) {
-                (true, None) => {
-                    carried.insert(*shard);
-                }
-                (true, Some(_)) if keeps => {}
-                _ => {
-                    carried.remove(shard);
-                }
-            }
-            kept
-        });
+        self.expire(observation, self.engaged());
         for fact in &observation.shards {
             if let Some(record) = fact.record.filter(|_| !self.carried.contains(&fact.shard)) {
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
             }
         }
+    }
+
+    fn expire(&mut self, observation: &Observation<'_>, keeps: bool) {
+        let mut omitted = 0_usize;
+        let carried = &mut self.carried;
+        (self.owners).retain(|shard, _| {
+            let listed = observation.shard(*shard);
+            let kept = match listed {
+                Some(fact) => keeps || fact.record.is_some() || !carried.contains(shard),
+                None => {
+                    omitted += 1;
+                    keeps && omitted <= MAX_SLOTS
+                }
+            };
+            match (kept, listed) {
+                (true, None) => {
+                    carried.insert(*shard);
+                }
+                (true, Some(_)) => {}
+                (false, _) => {
+                    carried.remove(shard);
+                }
+            }
+            kept
+        });
     }
 
     fn find(&self, id: ExitOperation) -> Option<usize> {
@@ -1354,28 +1366,34 @@ impl Gate {
         }
     }
 
-    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action.
+    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action, and
+    /// removes from `carried` each shard whose record the scan compared. With every wave finished and every action
+    /// released, the scan compares only the shards in `carried` ([`Gate::returned`]).
     fn latch(&mut self, observation: &Observation<'_>) {
-        if !self.engaged() || !self.rebuilt || self.halt.is_some() {
+        if !self.rebuilt || self.halt.is_some() {
             return;
         }
-        let action = self.action_halt(observation);
-        let input = match action {
-            Some(_) => None,
-            None => self.halt_input(observation),
+        let (compared, reason) = match self.engaged() {
+            true => match self.action_halt(observation) {
+                Some(reason) => (0, Some(reason)),
+                None => self.halt_input(observation),
+            },
+            false => self.returned(observation),
         };
-        self.halt = action.or(input);
-        match (action, input) {
-            (None, None) => (self.carried).retain(|shard| {
-                (observation.shard(*shard)).is_none_or(|fact| fact.record.is_none())
-            }),
-            (None, Some(Reason::Takeover)) => {
-                let taken = observation.shards.iter().find(|fact| self.taken(fact));
-                if let Some(fact) = taken {
-                    self.carried.remove(&fact.shard);
-                }
+        self.halt = reason;
+        for fact in &observation.shards[..compared] {
+            if fact.record.is_some() {
+                self.carried.remove(&fact.shard);
             }
-            _ => {}
+        }
+    }
+
+    fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
+        let marked = |fact: &ShardFact<'_>| self.carried.contains(&fact.shard);
+        let taken = (observation.shards.iter()).position(|fact| marked(fact) && self.taken(fact));
+        match taken {
+            Some(at) => (at + 1, Some(Reason::Takeover)),
+            None => (observation.shards.len(), None),
         }
     }
 
@@ -1455,16 +1473,17 @@ impl Gate {
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
     /// the owner's hold there ahead of every label of the shard but the correlated hold, on each shard of
-    /// [`Gate::watchable`].
-    fn halt_input(&self, observation: &Observation<'_>) -> Option<Reason> {
+    /// [`Gate::watchable`]. The count gives the number of shard records the scan compared.
+    fn halt_input(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
         let acted = |shard: Shard| {
             (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
         };
+        let mut compared = 0;
         for fact in &observation.shards {
             let held = fact.state == ShardState::ReplacementHeld
                 || fact.blocker == Some(Blocker::CorrelatedHold);
             if held {
-                return Some(Reason::ReplacementHeld);
+                return (compared, Some(Reason::ReplacementHeld));
             }
             let refused = fact.state == ShardState::RetirementRequested
                 || matches!(
@@ -1481,12 +1500,17 @@ impl Gate {
                     acted(fact.shard)
                 });
             if refused && acted(fact.shard) {
-                return Some(Reason::RestartRefused);
+                return (compared, Some(Reason::RestartRefused));
             }
+            compared += 1;
             if self.taken(fact) {
-                return Some(Reason::Takeover);
+                return (compared, Some(Reason::Takeover));
             }
         }
+        (compared, self.host_halt(observation))
+    }
+
+    fn host_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         if observation.inputs.store_alarm {
             return Some(Reason::StoreRegression);
         }
@@ -1717,7 +1741,7 @@ impl Gate {
         }
         let standing = self
             .action_halt(observation)
-            .or_else(|| self.halt_input(observation));
+            .or_else(|| self.halt_input(observation).1);
         standing.map_or(Ok(()), Err)
     }
 
@@ -1826,9 +1850,7 @@ impl Gate {
             (started.release.id, started.authorization.wave) != (release.id, wave)
         });
         if replaced {
-            let carried = std::mem::take(&mut self.carried);
-            (self.owners)
-                .retain(|shard, _| observation.shard(*shard).is_some() && !carried.contains(shard));
+            self.expire(observation, false);
         }
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
@@ -2742,13 +2764,19 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
     let record = observation
         .shard(action.shard.0)
         .and_then(|fact| fact.record);
-    let report = observation.report(action.host);
-    let entry = record
-        .zip(report)
-        .and_then(|(record, report)| entry_of(report, record));
-    entry.and_then(|entry| entry.exit).is_some_and(|exit| {
-        exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
-    })
+    let Some(report) = observation.report(action.host) else {
+        return false;
+    };
+    let reads = |entry: &VolumeEntry| {
+        entry.exit.is_some_and(|exit| {
+            exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
+        })
+    };
+    match record {
+        Some(record) => entry_of(report, record).is_some_and(reads),
+        None if target(action).is_some() => admitted_entries(report, action).any(reads),
+        None => false,
+    }
 }
 
 /// The identity of a wave action: a digest of its release, host, shard and `(g, E)`, so a restarted gate derives the
