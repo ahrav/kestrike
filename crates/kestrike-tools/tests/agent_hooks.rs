@@ -555,33 +555,40 @@ fn the_staged_scan_reads_the_changed_files_of_the_index() {
     assert_eq!(done.stdout, format!("text.txt:3: {reference}\n"), "{done}");
 }
 
-/// A file renamed out of the chaos tree is read at its new path, with rename detection on.
+/// A file moved out of the run evidence is read at its new path among the campaign's other
+/// records, and a file moved from there into the run evidence is left unread. The repository's
+/// configuration asks Git for rename detection, and the scan judges each destination path.
 #[test]
 fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
     let repo = Repo::new("tracker-moved");
     let reference = reference(297);
-    fs::create_dir_all(repo.path.join("chaos/loop")).expect("the directory is made");
+    fs::create_dir_all(repo.path.join("chaos/runs")).expect("the directory is made");
     repo.stage(
-        "chaos/loop/log.md",
+        "chaos/runs/log.md",
         &format!("a long first line of the log\nset at {reference}\n"),
     );
     repo.commit();
     repo.git(&["config", "diff.renames", "true"]);
-    repo.git(&["mv", "chaos/loop/log.md", "log.md"]);
+    repo.git(&["mv", "chaos/runs/log.md", "chaos/interview.md"]);
     let done = run(repo.tracker_scan().arg("--staged"));
     assert_eq!(done.code, Some(1), "{done}");
-    assert_eq!(done.stdout, format!("log.md:2: {reference}\n"), "{done}");
-    repo.git(&["mv", "log.md", "chaos/loop/log.md"]);
+    assert_eq!(
+        done.stdout,
+        format!("chaos/interview.md:2: {reference}\n"),
+        "{done}"
+    );
+    repo.commit();
+    repo.git(&["mv", "chaos/interview.md", "chaos/runs/renamed.md"]);
     let done = run(repo.tracker_scan().arg("--staged"));
     assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
 }
 
-/// The scan leaves the chaos tree and each path the scanned tree's project file freezes unread,
-/// and reports the same line elsewhere. The frozen list is the index's in the staged scan and the
-/// commit's in the scan of a commit, whatever the work tree holds, and a blank line and a comment
-/// keep the list open.
+/// The scan leaves the held chaos paths and each path the scanned tree's project file freezes
+/// unread, and reports the same line in another file of the chaos tree. The frozen list is the
+/// index's in the staged scan and the commit's in the scan of a commit, whatever the work tree
+/// holds, and a blank line and a comment keep the list open.
 #[test]
-fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
+fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
     for staged in [false, true] {
         let repo = Repo::new(if staged {
             "frozen-staged"
@@ -599,15 +606,15 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
             run(&mut command)
         };
         let line = format!("set at {}\n", reference(297));
-        for name in ["chaos/loop", "tools/frozen"] {
+        for name in ["chaos/runs", "tools/frozen"] {
             fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
         }
         let project = format!(
-            "frozen_paths:\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
+            "frozen_paths:\n  - chaos/project.yaml\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
         );
         repo.stage("chaos/project.yaml", &project);
         for name in [
-            "chaos/loop/log.md",
+            "chaos/runs/log.md",
             "chaos/READINESS.md",
             "tools/frozen/run.rs",
             "tools/pinned.rs",
@@ -627,16 +634,32 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
             assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
             // `HEAD` freezes tools/pinned.rs, the index tools/held.rs and the work tree neither:
             // the index's list decides, so the first is read and the second is not.
-            let index = "frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\n";
-            repo.stage("chaos/project.yaml", index);
+            // The index's project file freezes neither itself nor its note, so its note is read.
+            let index =
+                format!("frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\nnote: {line}");
+            repo.stage("chaos/project.yaml", &index);
             repo.stage("tools/held.rs", &line);
             fs::write(repo.path.join("chaos/project.yaml"), "frozen_paths:\n")
                 .expect("the file is written");
             let done = scan(&repo);
             let found = format!(
-                "tools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
+                "chaos/project.yaml:4: {0}\ntools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
                 reference(297)
             );
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+            // With that project file committed and the index's copy unchanged, its note is not
+            // judged again and its list still decides: of the two files the index changes, it
+            // freezes the one under tools/frozen/.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &line);
+            }
+            let done = scan(&repo);
+            let found = format!("tools/pinned.rs:1: {}\n", reference(297));
             assert_eq!(
                 (done.code, done.stdout.as_str()),
                 (Some(1), found.as_str()),
@@ -645,16 +668,41 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
             repo.stage("chaos/project.yaml", &project);
             repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
         }
-        // The work tree's project file freezes one path more and one path less than the index's.
-        let worktree = "frozen_paths:\n  - tools/other.rs\n";
+        // The work tree's project file freezes the interview alone, and the index's list holds no
+        // entry for it.
+        let worktree = "frozen_paths:\n  - chaos/interview.md\n";
         fs::write(repo.path.join("chaos/project.yaml"), worktree).expect("the file is written");
         let done = scan(&repo);
         assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
-        repo.stage("tools/other.rs", &line);
+        repo.stage("chaos/interview.md", &line);
         let done = scan(&repo);
         assert_eq!(done.code, Some(1), "{done}");
-        let found = format!("tools/other.rs:1: {}\n", reference(297));
+        let found = format!("chaos/interview.md:1: {}\n", reference(297));
         assert_eq!(done.stdout, found, "{done}");
+        if !staged {
+            // `HEAD` and the index now freeze the interview and no longer the project file, so
+            // the scan of `HEAD` reports the project file's note alone. The parent commit does
+            // not freeze the interview: the scan of the parent takes the parent's list and
+            // reports the interview alone.
+            let later = format!(
+                "frozen_paths:\n  - chaos/interview.md\n  - tools/frozen/\n  - tools/pinned.rs\n\
+                 note: {line}"
+            );
+            repo.stage("chaos/project.yaml", &later);
+            let done = scan(&repo);
+            let noted = format!("chaos/project.yaml:5: {}\n", reference(297));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), noted.as_str()),
+                "{done}"
+            );
+            let done = run(repo.tracker_scan().args(["--commit", "HEAD^"]));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+        }
     }
 }
 
@@ -706,12 +754,12 @@ fn the_tracker_scan_judges_a_path_by_its_whole_name() {
     let line = format!("set at {}\n", reference(297));
     repo.stage("base.txt", "clean\n");
     repo.commit();
-    for name in ["notes\nchaos", "notes\\nchaos"] {
+    for name in ["notes\nchaos/runs", "notes\\nchaos/runs"] {
         fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
         repo.stage(&format!("{name}/log.md"), &line);
     }
     let found = format!(
-        "notes\\nchaos/log.md:1: {0}\nnotes\\\\nchaos/log.md:1: {0}\n",
+        "notes\\nchaos/runs/log.md:1: {0}\nnotes\\\\nchaos/runs/log.md:1: {0}\n",
         reference(297)
     );
     let done = run(repo.tracker_scan().arg("--staged"));
