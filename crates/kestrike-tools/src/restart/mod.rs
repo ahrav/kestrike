@@ -211,6 +211,41 @@ fn a_token_has_mode_0600_and_is_claimed_under_a_umask_that_clears_the_owner_s_re
     assert_eq!(claimed, Some(place.0.clone()));
 }
 
+/// A process keeps an open descriptor through a later mode change, so the open that creates the
+/// token requests mode 0600. With umask 0, the token's initial mode equals the requested mode.
+/// `unshare(CLONE_FS)` preserves the umask of other test threads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_is_created_with_mode_0600_under_a_umask_of_0() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = Scratch::new("token-created");
+    let created = std::thread::scope(|scope| {
+        let unmasked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0) };
+            let created = std::cell::Cell::new(None);
+            token::expect_child_behind(&place.0, &|| {
+                let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+                let mode = token.expect("the token stands").permissions().mode();
+                created.set(Some(mode & 0o7777));
+            });
+            created.get()
+        };
+        let ended = scope.spawn(unmasked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(
+        created.map(|mode| format!("{mode:o}")).as_deref(),
+        Some("600"),
+        "the token's mode at its creation"
+    );
+}
+
 #[cfg(target_os = "linux")]
 const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 

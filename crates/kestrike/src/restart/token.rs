@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub(crate) const DEEPEST: u32 = 8;
 
 /// Creates the token file in `place` and writes this process's id into it. A child of this process
 /// claims the start by removing the token. The token's mode is 0600 under every umask, so the
-/// child can read it.
+/// child can read it. Mode 0600 restricts the token's initial permissions to its owner.
 ///
 /// # Panics
 ///
@@ -34,6 +34,11 @@ pub(crate) const DEEPEST: u32 = 8;
 /// On Linux, `expect_child` also panics when [`DEEPEST`] or more ancestors run the test executable.
 /// `expect_child` panics if token creation fails, including when `place` already holds a token.
 pub(crate) fn expect_child(place: &Path) {
+    expect_child_behind(place, &|| {});
+}
+
+/// `expect_child_behind` calls `between` after creating the token and before setting its mode.
+pub(crate) fn expect_child_behind(place: &Path, between: &dyn Fn()) {
     assert!(
         place.is_absolute(),
         "{} names a directory from the working directory",
@@ -42,8 +47,13 @@ pub(crate) fn expect_child(place: &Path) {
     #[cfg(target_os = "linux")]
     bound_the_chain();
     let token = place.join(TOKEN);
-    File::create_new(&token)
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&token)
         .and_then(|mut file| {
+            between();
             file.set_permissions(Permissions::from_mode(0o600))?;
             write!(file, "{}", std::process::id())
         })
