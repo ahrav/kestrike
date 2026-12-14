@@ -1178,7 +1178,9 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     // The pending text stays at the name behind its refused publication, and reads as status 1.
     assert_eq!(end_status(dir, 2, &base), Ok(Some(1)));
     let warm = opened(Opened::Warm);
+    state::REFUSED.set(Some(libc::ENOSPC));
     assert!(!open_published(&base, 2, &warm, &mut always));
+    assert_eq!(state::REFUSED.take(), None, "the spare's link was reached");
     assert_eq!(super::exercise::opening(dir, 2, &base), Ok(None));
     let mut calls = 0;
     let mut once = |dir: &Path, name: &str, bytes: &[u8]| {
@@ -1615,42 +1617,35 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
     }
 }
 
-/// If the first publish reports the open record's name replaced, `published` returns that error at once and the
-/// planted entry keeps its inode and bytes. A spare refused for a replaced name keeps the planted entry too. Behind
-/// a spare that fails otherwise, the cleanup removes this writer's own line and keeps other bytes.
 #[test]
 fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     use std::os::unix::fs::MetadataExt;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Row {
         FirstReplaced,
-        SpareReplaced,
-        SpareForeignStagingOverOwnLine,
+        OtherBytesBehindPlainError,
+        OwnLineBehindPlainError,
+        ArrivalAtNameInsideRecovery,
+        ArrivalAtStagingInsideRecovery,
         StagedBehindFailedSync,
-        SpareFailedOverOwnLine,
-        SpareFailedOverOtherBytes,
     }
-    let identity = |path: &Path| {
+    fn identity(path: &Path) -> (u64, u64) {
         let meta = std::fs::symlink_metadata(path).unwrap();
         (meta.dev(), meta.ino())
-    };
+    }
     const OTHER: &[u8] = b"another writer's open record\n";
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let staging_rows = [
-        Row::SpareForeignStagingOverOwnLine,
-        Row::StagedBehindFailedSync,
-    ];
     let rows = [
         Row::FirstReplaced,
-        Row::SpareReplaced,
-        Row::SpareForeignStagingOverOwnLine,
+        Row::OtherBytesBehindPlainError,
+        Row::OwnLineBehindPlainError,
+        Row::ArrivalAtNameInsideRecovery,
+        Row::ArrivalAtStagingInsideRecovery,
         Row::StagedBehindFailedSync,
-        Row::SpareFailedOverOwnLine,
-        Row::SpareFailedOverOtherBytes,
     ];
     for row in rows
         .into_iter()
-        .filter(|row| head || !staging_rows.contains(row))
+        .filter(|row| head || *row != Row::StagedBehindFailedSync)
     {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -1658,28 +1653,48 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let staging = dir.join(format!("{name}.tmp"));
         let line = open_record(&base, 1, &opened(Opened::Warm));
         let spare = open_record(&base, 1, &super::commands::refusal("publication"));
-        let planted = std::cell::Cell::new(None);
-        let plant = |dir: &Path, name: &str| {
-            let side = dir.join("side");
-            super::owner_tests::put(&side, OTHER).unwrap();
-            std::fs::rename(&side, dir.join(name)).unwrap();
-            planted.set(Some(identity(&dir.join(name))));
+        let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let arrival = |at: std::path::PathBuf| {
+            let (seen, side) = (std::rc::Rc::clone(&planted), dir.join("side"));
+            Box::new(move || {
+                super::owner_tests::put(&side, OTHER).unwrap();
+                std::fs::rename(&side, &at).unwrap();
+                seen.set(Some(identity(&at)));
+            }) as Box<dyn FnOnce()>
         };
-        let staged = std::rc::Rc::new(std::cell::Cell::new(None));
         let mut calls = 0;
         let mut publish = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
-            match (row, calls) {
-                (Row::FirstReplaced, 1) | (Row::SpareReplaced, 2) => {
-                    plant(dir, name);
+            if calls > 1 {
+                if let Some(arrive) = state::PLACING.take() {
+                    arrive();
+                }
+                return state::publish(dir, name, bytes);
+            }
+            match row {
+                Row::FirstReplaced => {
+                    arrival(dir.join(name))();
                     Err(state::another(dir, name))
                 }
-                (Row::SpareForeignStagingOverOwnLine | Row::SpareFailedOverOwnLine, 1) => {
+                Row::OtherBytesBehindPlainError => {
+                    arrival(dir.join(name))();
+                    Err(std::io::Error::other("behind the rename"))
+                }
+                Row::OwnLineBehindPlainError => {
                     state::publish(dir, name, bytes)?;
                     Err(std::io::Error::other("behind the rename"))
                 }
-                (Row::SpareForeignStagingOverOwnLine, 2) | (Row::StagedBehindFailedSync, 1) => {
-                    let (seen, staging) = (std::rc::Rc::clone(&staged), staging.clone());
+                Row::ArrivalAtNameInsideRecovery | Row::ArrivalAtStagingInsideRecovery => {
+                    state::publish(dir, name, bytes)?;
+                    let at = match row {
+                        Row::ArrivalAtNameInsideRecovery => dir.join(name),
+                        _ => staging.clone(),
+                    };
+                    state::PLACING.set(Some(arrival(at)));
+                    Err(std::io::Error::other("behind the rename"))
+                }
+                Row::StagedBehindFailedSync => {
+                    let (seen, staging) = (std::rc::Rc::clone(&planted), staging.clone());
                     let observe = Box::new(move |step| {
                         if step == super::binding::RecordStep::FileSync && seen.get().is_none() {
                             std::fs::remove_file(&staging).unwrap();
@@ -1690,31 +1705,19 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     let act = || state::publish(dir, name, bytes);
                     let synced = super::binding::RecordStep::FileSync;
                     let failed = (synced, super::binding::Scripted::Errno(libc::EIO));
-                    let failing = [failed]
-                        .into_iter()
-                        .filter(|_| row == Row::StagedBehindFailedSync);
-                    super::owner_tests::scripted(failing.collect(), observe, act).0
+                    super::owner_tests::scripted(vec![failed], observe, act).0
                 }
-                (Row::SpareFailedOverOtherBytes, 1) => {
-                    plant(dir, name);
-                    Err(std::io::Error::other("behind the rename"))
-                }
-                _ => Err(std::io::Error::other("ahead of the rename")),
             }
         };
         let mut notes = Vec::new();
         let lines = (line.as_str(), spare.as_str());
         let published = super::commands::published(dir, &name, lines, &mut publish, &mut notes);
+        let unrun = state::PLACING.take().is_some();
         let error = published.expect_err("the first publish fails in every row");
         let first = matches!(row, Row::FirstReplaced);
         assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
         match row {
             Row::FirstReplaced => {}
-            Row::SpareReplaced => assert_eq!(
-                error.to_string(),
-                "ahead of the rename",
-                "{row:?}: the first error"
-            ),
             Row::StagedBehindFailedSync => {
                 let returned = (error.raw_os_error(), state::foreign_staging(&error));
                 assert_eq!(returned, (Some(libc::EIO), false), "{row:?}: {error}");
@@ -1725,60 +1728,39 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                 "{row:?}: the first error"
             ),
         }
-        let once = matches!(row, Row::FirstReplaced | Row::StagedBehindFailedSync);
-        let spared = if once { 1 } else { 2 };
-        assert_eq!(
-            calls, spared,
-            "{row:?}: no spare behind another writer's entry"
+        assert!(
+            !unrun,
+            "{row:?}: the arrival runs inside the spare's install"
         );
         let held = state::read_bounded(dir, &name, state::TEXT_LIMIT).unwrap();
         let note = |text: &str| vec![format!("{name}{text}")];
+        let unconfirmed = " holds an entry of no confirmed publication, which stays";
+        let stands = |path: &Path| {
+            let planted = planted.get().expect("the premise: the entry was planted");
+            assert_eq!(std::fs::read(path).unwrap(), OTHER, "{row:?}: its bytes");
+            assert_eq!(identity(path), planted, "{row:?}: the entry by its inode");
+        };
         match row {
-            Row::SpareForeignStagingOverOwnLine | Row::StagedBehindFailedSync => {
-                assert_eq!(held, None, "{row:?}: this writer's line is removed");
-                let stands = std::fs::read(&staging).unwrap();
-                assert_eq!(stands, OTHER, "{row:?}: the staging entry's bytes");
-                let planted = staged
-                    .get()
-                    .expect("the premise: the staging file was planted");
-                assert_eq!(
-                    identity(&staging),
-                    planted,
-                    "{row:?}: the staging entry by its inode"
-                );
-                let stays = match row {
-                    Row::StagedBehindFailedSync => {
-                        "'s staging name holds an entry or could not be read, so no spare follows"
-                    }
-                    _ => "'s staging name holds another writer's entry, which stays",
-                };
+            Row::FirstReplaced => {
+                stands(&dir.join(&name));
+                let stays = " holds another writer's entry, which stays";
                 assert_eq!(notes, note(stays), "{row:?}");
             }
-            Row::SpareFailedOverOwnLine => {
-                assert_eq!(held, None, "{row:?}: this writer's line is removed");
+            Row::OtherBytesBehindPlainError | Row::ArrivalAtNameInsideRecovery => {
+                stands(&dir.join(&name));
+                assert_eq!(notes, note(unconfirmed), "{row:?}");
+            }
+            Row::OwnLineBehindPlainError => {
+                assert_eq!(held.as_deref(), Some(spare.as_bytes()), "{row:?}");
                 assert_eq!(notes, [""; 0], "{row:?}");
             }
-            _ => {
-                assert_eq!(
-                    held.as_deref(),
-                    Some(OTHER),
-                    "{row:?}: the other entry's bytes"
-                );
-                let stands = Some(identity(&dir.join(&name)));
-                assert_eq!(
-                    stands,
-                    planted.get(),
-                    "{row:?}: the other entry by its inode"
-                );
-                let stays = match row {
-                    Row::SpareFailedOverOtherBytes => {
-                        " holds an entry of no confirmed publication, which stays"
-                    }
-                    _ => " holds another writer's entry, which stays",
-                };
-                assert_eq!(notes, note(stays), "{row:?}");
+            Row::ArrivalAtStagingInsideRecovery | Row::StagedBehindFailedSync => {
+                stands(&staging);
+                assert_eq!(held.as_deref(), Some(spare.as_bytes()), "{row:?}");
+                assert_eq!(notes, [""; 0], "{row:?}");
             }
         }
+        assert_eq!(calls, 1, "{row:?}: the recovery calls no publisher");
     }
 }
 

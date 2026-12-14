@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -259,13 +260,6 @@ pub(crate) struct Tenured {
 pub(crate) enum Recorded {
     /// The line that matches `Tenured::open` stands.
     Written,
-    /// The refused line's write failed and the entry's removal succeeded.
-    Removed,
-    /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`. If a publish reports another writer's entry at the record name or its staging name, an
-    /// entry stood at the record name when `state::lodged` tried to link the refused line, or the link returned an
-    /// error, which can leave the refused line linked but unconfirmed. If the refused line's own write reports
-    /// another writer's entry at the record name, that entry stays.
     Unresolved,
 }
 
@@ -395,11 +389,8 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
-    /// `foreign` holds whether a publish of the open record reported another writer's entry at its name or its
-    /// staging name, or whether, after a failed publication, `kept[0]` is set and an entry stands at the staging
-    /// name, or a read of the name returns bytes that differ from both the line and the spare; `refused` then
-    /// preserves the entry at the name.
     foreign: AtomicBool,
+    offered: OnceLock<(String, String)>,
 }
 
 impl Scope<'_> {
@@ -490,22 +481,12 @@ impl Scope<'_> {
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
         let line = self.line(open, code, Some(session), None);
         let spare = self.line(Opened::Refused, "record", None, None);
-        let mut publish = |_: &Path, name: &str, bytes: &[u8]| {
-            let written = self.written(name, bytes);
-            if (written.as_ref())
-                .is_err_and(|error| state::replaced(error) || state::foreign_staging(error))
-            {
-                self.foreign.store(true, Ordering::Release);
-            }
-            written
-        };
+        let (line, spare) = self.offered.get_or_init(|| (line, spare));
+        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
         commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
-            let other = |held: &Vec<u8>| held != line.as_bytes() && held != spare.as_bytes();
-            let held = state::read_bounded(self.dir, &name, state::TEXT_LIMIT);
-            let staged = self.kept[0].load(Ordering::Acquire) && state::staged(self.dir, &name);
-            if staged || held.map_or(true, |held| held.as_ref().is_some_and(other)) {
+            if state::replaced(&error) || state::foreign_staging(&error) {
                 self.foreign.store(true, Ordering::Release);
             }
             let why = self.failure(&name, &error);
@@ -516,32 +497,35 @@ impl Scope<'_> {
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
-        let stays = || format!("{name} holds another writer's entry, which stays");
-        let lodged = || match state::lodged(self.dir, &name, line.as_bytes()) {
-            Ok(true) => (Recorded::Written, None),
-            Ok(false) => (Recorded::Unresolved, Some(stays())),
-            Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays())),
-            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
-        };
-        if self.foreign.load(Ordering::Acquire) {
-            return lodged();
-        }
-        let Err(error) = self.written(&name, line.as_bytes()) else {
-            return (Recorded::Written, None);
-        };
-        if state::replaced(&error) {
-            return (Recorded::Unresolved, Some(stays()));
-        }
-        if state::foreign_staging(&error) || state::staged(self.dir, &name) {
-            return lodged();
-        }
-        let why = self.failure(&name, &error);
-        match state::remove(self.dir, &name) {
-            Ok(()) => (Recorded::Removed, Some(why)),
-            Err(kept) => {
-                let why = format!("{why}, its removal {:?}", kept.kind());
-                (Recorded::Unresolved, Some(why))
+        let stays = format!("{name} holds another writer's entry, which stays");
+        let (failed, stands) = match self.offered.get() {
+            None => match self.written(&name, line.as_bytes()) {
+                Ok(()) => return (Recorded::Written, None),
+                Err(error) if state::replaced(&error) => {
+                    return (Recorded::Unresolved, Some(stays));
+                }
+                Err(error) => {
+                    let why = record_error(&error);
+                    let stands = format!(
+                        "{why}, {name} holds an entry of no confirmed publication, which stays"
+                    );
+                    (Some(why), stands)
+                }
+            },
+            Some(_) if self.foreign.load(Ordering::Acquire) => (None, stays.clone()),
+            Some((accepted, spare)) => {
+                let own = |bytes: &[u8]| bytes == accepted.as_bytes() || bytes == spare.as_bytes();
+                match state::remove_read(self.dir, &name, state::TEXT_LIMIT, own) {
+                    Ok(_) => (None, stays.clone()),
+                    Err(kept) => (None, format!("{name}'s removal {:?}", kept.kind())),
+                }
             }
+        };
+        match state::lodged(self.dir, &name, line.as_bytes()) {
+            Ok(true) => (Recorded::Written, failed),
+            Ok(false) => (Recorded::Unresolved, Some(stands)),
+            Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays)),
+            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
 }
@@ -641,6 +625,7 @@ where
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
         foreign: AtomicBool::new(false),
+        offered: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
