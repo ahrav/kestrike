@@ -5364,38 +5364,59 @@ fn child_read(
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
 }
 
-/// `launched_behind_a_held_guard` panics if the calling thread observes zero readings and then finds that the launch's thread has finished or that its wait has reached `CHILD_LIMIT_S` seconds. It also panics if `launch` panics or returns after fewer than two readings of its clock.
-pub(crate) fn launched_behind_a_held_guard<T: Send>(
+/// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
+///
+/// # Panics
+///
+/// `launched_behind_a_held_guard` releases the guard before panicking if the first-reading signal times out after `CHILD_LIMIT_S` seconds or `launch` ends before its first reading. The helper also panics if `launch` panics or returns after fewer than two readings. The gap check requires both of the first two readings to be `Some` and the second value to exceed the first by more than `CHILD_LIMIT_S` seconds.
+pub(crate) fn launched_behind_a_held_guard<T: Send + std::fmt::Debug>(
     launch: impl FnOnce(&mut dyn FnMut() -> Option<u64>) -> T + Send,
 ) -> T {
     use std::sync::atomic::AtomicU64;
-    use std::time::{Duration, Instant};
-    let (readings, ahead) = (AtomicU64::new(0), AtomicU64::new(0));
+    use std::time::Duration;
+    let ahead = &AtomicU64::new(0);
+    let (announce, announced) = std::sync::mpsc::channel();
     let guard = super::binding::spawn_quiet();
-    let ended = std::thread::scope(|scope| {
-        let launched = scope.spawn(|| {
-            launch(&mut || {
+    let (ended, total, read) = std::thread::scope(|scope| {
+        let launched = scope.spawn(move || {
+            let (mut total, mut read) = (0_u64, Vec::new());
+            let ended = launch(&mut || {
                 let offset = |now: u64| now.checked_add(ahead.load(Ordering::SeqCst));
-                let read = super::measure::clock_us().and_then(offset);
-                readings.fetch_add(1, Ordering::SeqCst);
-                read
-            })
+                let value = super::measure::clock_us().and_then(offset);
+                if read.len() < 2 {
+                    read.push(value);
+                }
+                total += 1;
+                if total == 1 {
+                    let _ = announce.send(());
+                }
+                value
+            });
+            (ended, total, read)
         });
-        let began = Instant::now();
-        while readings.load(Ordering::SeqCst) == 0 {
-            let waiting =
-                !launched.is_finished() && began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
-            assert!(waiting, "the launch read no clock ahead of the guard");
-            std::thread::sleep(Duration::from_millis(1));
+        let announced = announced.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
+        if announced.is_ok() {
+            ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
         }
-        ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
         drop(guard);
+        assert!(
+            announced.is_ok(),
+            "the launch read no clock ahead of the guard: {announced:?}"
+        );
         launched.join().unwrap()
     });
-    let behind = readings.load(Ordering::SeqCst);
     assert!(
-        behind >= 2,
-        "the launch read its clock behind the guard: {behind}"
+        total >= 2,
+        "no reading followed the guard's release: {total} in total, and the launch returned {ended:?}"
+    );
+    let limit = CHILD_LIMIT_S * 1_000_000;
+    let gap = match read[..] {
+        [Some(first), Some(second)] => second.checked_sub(first),
+        _ => None,
+    };
+    assert!(
+        gap.is_some_and(|gap| gap > limit),
+        "the second reading stands more than {limit} microseconds past the first: {read:?}"
     );
     ended
 }
