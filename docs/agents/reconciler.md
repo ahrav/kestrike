@@ -84,7 +84,8 @@ one attach event. A tick whose volumes are all settled adds none, and a
 volume whose read fails, or whose shard's records are unread, is read
 again on the next such tick. While a volume's own record is unread in
 that time, the plan gives no new attachment slot: a replacement with no
-attach event and a standby that needs a new attach wait. While a volume's
+attach event and a standby start wait, also a standby whose attach the
+volume record already holds. While a volume's
 record reads and its shard's records are unread, the host named in that
 record's attach event owes one attachment slot. A tick that takes longer
 than `tick_us` is named on standard error with its duration, the same

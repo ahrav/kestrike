@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-comment-action-report-quint-gate-qnt-names",
+  "kind": "contract-change",
+  "changed": "The comment on the action report of quint/gate.qnt names the effects of the sole view's pass in the order Volume::pass_gate applies them: the machine crosses the boundary, then the driver admits medium commands once. The 26 committed traces under crates/kestrike/src/storage/volume/gate_replay_fixtures carry the digest of the changed file.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change to quint/gate.qnt is two comment lines. The model's state, actions and invariants are as they were: report(\"sole\") sets the crossing and the admission in one step, so no property of the model reads their order. quint/gate_fixtures.py writes the same 26 traces from the changed file, each equal to its committed text but for the model's digest."
+  }
+}

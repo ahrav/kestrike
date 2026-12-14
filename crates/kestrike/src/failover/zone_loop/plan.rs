@@ -191,6 +191,14 @@
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
+//!   `Zone::headroom` checks the attachment gauge for an `Attach::Live` candidate when a debt charges its host.
+//!   `Attach::Live` reflects the volume record. The gauge counts the volumes attached to the instance at the
+//!   producer's sample for the seal (`report::attached`). The plan credits the candidate's attach against the
+//!   gauge only when the report lists the shard as a standby on the active volume (`standbys::lists_standby`).
+//!   The check counts the census reservations, the debts and the plan's own charges against the host's free
+//!   slots. A credited candidate passes when the free slots cover that count. Any other candidate needs one
+//!   more slot for its own attach. With no debt on its host, the candidate passes on its recovery slot alone
+//!   (HEADROOM). Every candidate needs a free recovery slot.
 //!   End, by evidence: a debt ends when the host's report counts the attachment, on the second of two reports of
 //!   the host from one boot, the second of a later sequence, each with a known attachment gauge and an entry of
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
@@ -924,12 +932,19 @@ impl<'a> Zone<'a> {
         self.displaced.contains(&(shard, host))
     }
 
-    fn headroom(&self, view: &HostView, shard: Shard, attach: Attach, tally: &Tally) -> bool {
+    fn headroom(
+        &self,
+        view: &HostView,
+        record: &ShardRecord,
+        attach: Attach,
+        tally: &Tally,
+    ) -> bool {
         let Some(report) = view.report.as_ref() else {
             return false;
         };
         let headroom = report.host.headroom;
         let host = view.entry.host;
+        let shard = record.shard;
         let owed = || {
             (self
                 .census
@@ -938,7 +953,13 @@ impl<'a> Zone<'a> {
             .saturating_add(tally.owed(host))
         };
         let attaches = || room(headroom.attachments, 0) && room(headroom.attachments, owed());
-        room(headroom.recovery, 0) && (attach == Attach::Live || attaches())
+        let credited = || lists_standby(report, shard.get(), record.active);
+        room(headroom.recovery, 0)
+            && match attach {
+                Attach::Live if self.owing(host) == 0 => true,
+                Attach::Live if credited() => room(headroom.attachments, owed().saturating_sub(1)),
+                Attach::Live | Attach::Open | Attach::Closed => attaches(),
+            }
     }
 
     fn listed(&self, records: &ShardRecords, host: Host) -> Option<bool> {
@@ -1504,7 +1525,7 @@ impl<'a> Zone<'a> {
             (*attach != Attach::Live, named, Reverse(recovery), host)
         });
         let mut ranked = attachable.into_iter();
-        let best = ranked.find(|(view, attach)| self.headroom(view, shard, *attach, tally));
+        let best = ranked.find(|(view, attach)| self.headroom(view, record, *attach, tally));
         let best = best.map(|(view, attach)| (view.entry.host, attach));
         best.ok_or(none(Blocker::Headroom))
     }

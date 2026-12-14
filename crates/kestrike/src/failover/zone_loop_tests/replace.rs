@@ -18,8 +18,9 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 
-use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored};
+use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
+use super::survey::state_of;
 use super::world::{AttachFault, Provisioner, UNITS};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
@@ -3836,8 +3837,24 @@ fn a_recorded_replacement_owes_its_host_one_attachment_slot_on_the_next_tick() {
     );
 }
 
-#[test]
-fn a_recorded_replacement_s_attachment_slot_goes_to_no_standby_reservation() {
+struct Exposed {
+    cell: Cell,
+    attacher: Host,
+    replacement: VolumeId,
+}
+
+/// The shards `survey`'s plan reserves for `host`.
+fn reserved_on(survey: &Survey, host: Host) -> Vec<u32> {
+    let on_host = |step: &Step| match *step {
+        Step::Reserve {
+            shard, host: at, ..
+        } if at == host => Some(shard.get()),
+        _ => None,
+    };
+    survey.plan().steps.iter().filter_map(on_host).collect()
+}
+
+fn exposed_beside_a_debt() -> Exposed {
     let mut cell = Cell::new(4, 3);
     cell.run_until(200, Cell::designated);
     let (lost, exposed) = (cell.shard(3), cell.shard(2));
@@ -3858,34 +3875,113 @@ fn a_recorded_replacement_s_attachment_slot_goes_to_no_standby_reservation() {
     assert_eq!(attach_requests(&cell, replacement), 0);
     cell.lose(standby.get());
     cell.fixture.headroom.attachments = gauge(63);
-    let reserved = |survey: &Survey| -> Vec<u32> {
-        let on_attacher = |step: &Step| match *step {
-            Step::Reserve { shard, host, .. } if host == attacher => Some(shard.get()),
-            _ => None,
-        };
-        survey.plan().steps.iter().filter_map(on_attacher).collect()
-    };
-    let exposed_row = |survey: &Survey| {
-        let rows = survey.plan().shards.iter();
-        let row = rows.clone().find(|row| row.shard == shard(2)).unwrap();
-        (row.state, row.blocker)
-    };
     let mut full = cell.survey();
     for _ in 0..20 {
-        if exposed_row(&full).1 != Some(Blocker::LossUnconfirmed) {
+        if state_of(full.plan(), 2).1 != Some(Blocker::LossUnconfirmed) {
             break;
         }
         cell.now_us += 10 * S;
         full = cell.survey();
     }
     assert_eq!(
-        exposed_row(&full),
+        state_of(full.plan(), 2),
         (ShardState::NoCandidate, Some(Blocker::Headroom))
     );
-    assert_eq!(reserved(&full), [0; 0]);
+    assert_eq!(reserved_on(&full, attacher), [0; 0]);
+    Exposed {
+        cell,
+        attacher,
+        replacement,
+    }
+}
+
+#[test]
+fn a_recorded_replacement_s_attachment_slot_goes_to_no_standby_reservation() {
+    let Exposed {
+        mut cell, attacher, ..
+    } = exposed_beside_a_debt();
     cell.fixture.headroom.attachments = gauge(62);
     let roomier = cell.survey();
-    assert_eq!(reserved(&roomier), [2], "the debt takes one slot");
+    assert_eq!(
+        reserved_on(&roomier, attacher),
+        [2],
+        "the debt takes one slot"
+    );
+}
+
+/// ATTACH-DEBT beside HEADROOM's waiver: the host of a recorded replacement also holds a live attach of shard 2's
+/// active volume, so its standby admission needs no new attach. While the debt charges the host, the admission
+/// passes only where the gauge leaves a slot for the debt, and one more for the live attach unless the host's report
+/// lists shard 2 in the standby role on that volume, which shows the gauge counts it. Once two reports of the host
+/// have listed the replacement's volume the debt has ended, and the host passes with every slot used, with or
+/// without the standby entry (HEADROOM).
+#[test]
+fn a_standby_s_live_attach_is_admitted_beside_a_debt_only_where_the_gauge_holds_both() {
+    use crate::failover::report::RecordedRole;
+    let Exposed {
+        mut cell,
+        attacher,
+        replacement,
+    } = exposed_beside_a_debt();
+    let active = cell.shard(2).active;
+    plant_volume(&cell, 2, |held| {
+        let era = crate::failover::records::ERA;
+        held.push(EventKind::Attach, attacher, era).unwrap();
+    });
+    let standby = VolumeEntry {
+        shard: shard(2),
+        ..crate::failover::report::tests::bare(active.as_str(), RecordedRole::Standby)
+    };
+    let created = VolumeEntry {
+        shard: shard(3),
+        ..crate::failover::report::tests::bare(replacement.as_str(), RecordedRole::Unrecorded)
+    };
+    let mut survey_at = |used: u64, entries: &[VolumeEntry]| {
+        cell.fixture.headroom.attachments = gauge(used);
+        cell.survey_of(|at| match crate::failover::sim::host(at) == attacher {
+            true => entries.to_vec(),
+            false => Vec::new(),
+        })
+    };
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    let listed = core::slice::from_ref(&standby);
+    for (used, entries, admitted, row) in [
+        (64, &[][..], false, "no slot is free"),
+        (64, listed, false, "the gauge counts the attach alone"),
+        (63, listed, true, "the free slot is the debt's"),
+        (
+            63,
+            &[][..],
+            false,
+            "one slot short of the attach and the debt",
+        ),
+        (62, &[][..], true, "a slot each for the attach and the debt"),
+    ] {
+        let survey = survey_at(used, entries);
+        let reserved = reserved_on(&survey, attacher);
+        match admitted {
+            true => assert_eq!(reserved, [2], "{row}"),
+            false => {
+                assert_eq!(reserved, [0; 0], "{row}");
+                assert_eq!(state_of(survey.plan(), 2), refused, "{row}");
+            }
+        }
+    }
+    let both = [standby, created];
+    let first = survey_at(64, &both);
+    assert_eq!(reserved_on(&first, attacher), [0; 0], "the first report");
+    let counted = survey_at(64, &both);
+    assert_eq!(
+        reserved_on(&counted, attacher),
+        [2],
+        "the gauge counts both"
+    );
+    let unowed = survey_at(64, &[]);
+    assert_eq!(
+        reserved_on(&unowed, attacher),
+        [2],
+        "no debt charges the host"
+    );
 }
 
 fn detach_event(cell: &Cell, volume: VolumeId, host: Host) {

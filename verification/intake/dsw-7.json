@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1735,
     "regression": {
       "path": "crates/kestrike/src/storage/writable_tests.rs",
       "tests": [

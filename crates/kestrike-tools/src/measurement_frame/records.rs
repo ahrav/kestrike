@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::spelled::{components, resolved};
 use super::values::is_ref;
-use super::vocabulary::{F, H, KINDS, PARENTS, RETIRED};
+use super::vocabulary::{F, H, KINDS, RETIRED};
 use crate::hit_gate::{Form, Kind, Refusal, parse, read_file};
 use crate::json::{self, Object, Value};
 use crate::plants::files::strerror;
@@ -208,13 +208,6 @@ fn frame(d: &mut Object) -> Result<(), Refusal> {
         member(kind, d, "population", &Text::from("population"))?,
         &["manifest"],
     );
-    let parent = member(kind, d, "parent", &Text::from("parent"))?;
-    for (part, _) in PARENTS {
-        null(
-            member(kind, parent, part, &text!("parent.", part))?,
-            &["body_sha256"],
-        );
-    }
     let sections = ["fields", "stages", "calibration"];
     for section in sections {
         member(kind, d, section, &Text::from(section))?;

@@ -68,6 +68,24 @@ pub(crate) fn peak_binary(host: &str) -> PathBuf {
     top().join(format!("target/tools/{host}/debug/kestrike-tools"))
 }
 
+/// `supervising` returns `launcher`, the text of a stand-in for `scripts/tool.sh`, with one line
+/// ahead of its first command: a call of the tool `lane-supervise` starts that tool of the
+/// `kestrike-tools` binary Cargo built for this test executable, with `.` as the top level. The
+/// line stands behind a `#!` line where `launcher` opens with one.
+pub(crate) fn supervising(launcher: &str) -> String {
+    if launcher.contains("lane-supervise") {
+        return launcher.to_owned();
+    }
+    let line = format!(
+        "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
+        shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+    );
+    match launcher.split_once('\n') {
+        Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{line}{rest}"),
+        _ => format!("{line}{launcher}"),
+    }
+}
+
 pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)>) {
     made(root);
     let scripts = root.join("scripts");
@@ -84,7 +102,7 @@ pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)
     executable(
         &scripts.join("tool.sh"),
         &format!(
-            "#!/bin/bash\ncase \"${{1-}}\" in peak-rss | lane-read) ;; *) exit 97 ;; esac\n\
+            "#!/bin/bash\ncase \"${{1-}}\" in peak-rss | lane-read | lane-supervise) ;; *) exit 97 ;; esac\n\
              {holds}exec {} . \"$@\"\n",
             shell_word(&peak_binary(host))
         ),

@@ -15,7 +15,7 @@ use super::rows::{
     regression_target, repeats, site_gaps, tally_gaps,
 };
 use super::shapes::check_shape;
-use super::shared::{nonblank, positive};
+use super::shared::nonblank;
 use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::text;
@@ -33,7 +33,11 @@ const AGREED_PLACES: [&str; 6] = [
 ];
 const ACTION_PLACES: [&str; 3] = ["obligation", "rule", "model"];
 const CATCH_FIELDS: [&str; 3] = ["history", "rule", "tally"];
-const FIX_STATES: [&str; 2] = ["merged", "not-delivered"];
+pub(super) const FIX_STATES: [&str; 2] = ["merged", "not-delivered"];
+
+/// The member that held a fix's pull request number. A row that still holds it is refused, so a
+/// row written to the earlier form does not pass with the number in it.
+pub(super) const RETIRED_FIX_MEMBER: &str = "pull_request";
 
 /// `Lookups` answers the questions of [`intake_judgment`] that need the checkout's sources. Each
 /// method returns a [`Fault`] when a source it needs cannot be read, and `intake_judgment` returns
@@ -166,15 +170,19 @@ impl Judge<'_> {
             Value::Object(fix) => word_of(fix.get("state"), &FIX_STATES).map(|state| (fix, state)),
             _ => None,
         };
-        let Some((fix, state)) = stated else {
+        let Some((fix, _)) = stated else {
             return Ok(vec![text!(
                 "fix needs a state among ",
                 FIX_STATES.join(", ")
             )]);
         };
         let mut gaps: Vec<Text> = Vec::new();
-        if *state == "merged" && !fix.get("pull_request").is_some_and(positive) {
-            gaps.push("a merged fix names its pull request by number".into());
+        if fix.get(RETIRED_FIX_MEMBER).is_some() {
+            gaps.push(text!(
+                "fix holds ",
+                RETIRED_FIX_MEMBER,
+                ", a member no fix carries: the state alone says whether the fix merged"
+            ));
         }
         let Some(regression) = fix.get("regression") else {
             return Ok(gaps);

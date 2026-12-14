@@ -110,7 +110,9 @@ The campaign binary, SHA-256
 `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` at the same commit, the archive of
 `reach-live-1125b` and `reach-control-1125b`. Those two were the contract's reach runs until
 12 December 2026 and stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, where
-`reach-live-1212b` and `reach-control-1212b` replaced them. The sweep ran 28
+`reach-live-1212b` and `reach-control-1212b` replaced them; `reach-live-1213c` and
+`reach-control-1213c` replaced those in turn on 13 December 2026
+(`chaos/loop/stops/app-identity-1212.md`). The sweep ran 28
 workers, `--batch 30` and `--for 120` at default counts and took 123 s of wall clock: cluster-swarm
 14,111 runs and 10,903 covered passes, cluster-broad 84,395 and 70,955, cluster-pressure 33,889 and
 33,478. Both judges held it. Its receipts were removed and the directory moved here, as for the
@@ -165,8 +167,10 @@ root under `/data/tsw/campaigns/2082t/roots/`. They replaced `ordering-live-r7` 
 `d05a6694032da241f4e1bc9c7f2b60374734ea69`, where `ordering-live-1212b` and
 `ordering-premise-unmet-1212b` replaced them (`chaos/loop/stops/scenario-rows-1210.md`); the
 note of 2026-12-12T23:30Z in `chaos/loop/log.md` names the archives and the binary of the
-replacements. The archives, the counts and the times below are those of the runs of
-25 November:
+replacements. `ordering-live-1213c` and `ordering-premise-unmet-1213c` replaced those in
+turn on 13 December 2026 (`chaos/loop/stops/app-identity-1212.md`), and the note of
+2026-12-13T18:15Z names their archives and binary. The archives, the counts and the times
+below are those of the runs of 25 November:
 
 | Archive | Tree | Build digest | `Cargo.lock` SHA-256 |
 | --- | --- | --- | --- |

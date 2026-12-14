@@ -2,7 +2,6 @@
   "id": "r02-cancel-fresh",
   "row": 2,
   "fix": {
-    "pull_request": 1479,
     "commit": "9a5518b05e255fab11c9d1de6ffcc377f971e2fa"
   },
   "files": [

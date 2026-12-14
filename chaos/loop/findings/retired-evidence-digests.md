@@ -82,3 +82,89 @@ unexplained. The fifteen pairs have left the tree and stand at the commits above
 | `ordering-live-1125b` | `sweep-status.json` | `bd4bf757c0ba11a14be23546a8b649147464f8dd7f338546e016849e6e2fd60c` | `8edddfb6ad84ea0afaa6e74eb8b2bddae10f0110c213113683461794878b8ca8` |
 | `ordering-premise-unmet-1125b` | `run.json` | `7cf97d567aa99efc52334ef644357fef15fc6df7510473d030dda95898ca1858` | `398fd7b5c455ae79974a920efabfefb50e8b67c4b85e5fae62d75ae789aba37b` |
 | `ordering-premise-unmet-1125b` | `sweep-status.json` | `ecbc7b20a82f012520cafcaf9e67f4951b0893b63369b1e2615564931eaf4e3b` | `d40bc6be0d5fbf85a246dbf2daa23669e47b5c42f6eb7c492ed8e9dc8f70e210` |
+
+## The twelve pairs retired on 13 December 2026: their evidence digests
+
+The twelve runs whose ids end in `-1212b` were made on 12 December 2026 and left the tree
+on 13 December 2026, in the commit that adds their replacements, whose ids end in `-1213c`
+(`chaos/loop/stops/app-identity-1212.md`, "The third make of the twelve runs, on
+13 December 2026, behind the probe change"). They are no part of the finding above: each of their evidence files hashes to
+the digest its receipts record. The answer of the owner's delegate of 13 December 2026 at
+12:24 UTC, recorded outside the repository, asks that the retired runs' evidence digests
+stand in this file and that the record name the commit that keeps the retired pairs.
+
+`main` `922513786508d579d6cd3d1a837666e092fc028b` keeps the twelve pairs: `chaos/runs`
+there is the tree object `4e8ccc1d1d018194846a9f3c14952bc810be59d2`, with the 60 evidence
+files, and the twelve receipt directories under `chaos/receipts` hold the 28 receipts. The
+first parent of the commit that removes the pairs holds the same twelve run directories and
+the same twelve receipt directories.
+
+Read once on an aarch64 Linux worker on 13 December 2026, on the files of that commit: the
+28 receipts record 140 digests of the 60 evidence files under `key.evidence`, and each
+equals the SHA-256 of its file. The receipts of one run record the same digest for a file,
+so the table gives one digest for each file. The receipts read `stale-receipt` at that
+commit because the build digests of the judges' library and of the harness's library
+changed with the probe's source, and for no difference in the evidence.
+
+| Run | File | SHA-256 of the file, equal to the digest its receipts record |
+| --- | --- | --- |
+| `upload-live-1212b` | `run.json` | `1e127365afdb9522d6662d11d513dd9a0403b4f6a97f8ed06470002da8f83419` |
+| `upload-live-1212b` | `sweep-status.json` | `c72e70b863863dc03442ceb79b27a3e0565b9be9017c7843a9ba23f2c5e598ee` |
+| `upload-live-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `upload-live-1212b` | `history.jsonl` | `6fcf9a986cc98f830693fce484026733368533008931c79071766fa4674970a6` |
+| `upload-live-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `upload-corrupted-1212b` | `run.json` | `04dfcb9c7da19e09f665f09bdfecf915789ab09c9150299535ae286b7ff5da38` |
+| `upload-corrupted-1212b` | `sweep-status.json` | `d613106095e793b3a3705d8c6a32b1ec03df49891a4a9c3ae6bceb237e45eb05` |
+| `upload-corrupted-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `upload-corrupted-1212b` | `history.jsonl` | `0a0ab8d977ea51b3857362797823ef21198c300f25d58af076629f86e44169d7` |
+| `upload-corrupted-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `cluster-live-1212b` | `run.json` | `7da584846956aeece9e8c84811bcaa96196b22fb1d1dd0c6937c3383d1488196` |
+| `cluster-live-1212b` | `sweep-status.json` | `6ebdb8ee42fc65cb5e9e08d4683f215e63cb4bd15037e2d2992b95b165f22349` |
+| `cluster-live-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `cluster-live-1212b` | `history.jsonl` | `e655e182fdfc08815271cb8768985beaa531bc8801adafd189b570a066e488de` |
+| `cluster-live-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `cluster-stale-read-1212b` | `run.json` | `89dfba886aca9a61103344d7ccf14c8347d65b13dccea2afe270b76e2cefcfbc` |
+| `cluster-stale-read-1212b` | `sweep-status.json` | `a84c04034e4ea70c196cceb65046a5e40161ae5952cb88b31512bd343769372e` |
+| `cluster-stale-read-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `cluster-stale-read-1212b` | `history.jsonl` | `4e95deb13df2056c30028d36495708d300055671f470c386229808c24d7f65e8` |
+| `cluster-stale-read-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `record-upload-1-1212b` | `run.json` | `9876c5f945ba1a43ca57d16d8fca96f1608689dabf3a3202c62bbba6d1f58adb` |
+| `record-upload-1-1212b` | `sweep-status.json` | `8c9cc7ee8d8154238563f55fd25e13cbd3488b0fdd39cc95648e464aa54e9b70` |
+| `record-upload-1-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `record-upload-1-1212b` | `history.jsonl` | `2d2deefa37c0891a7ffc8e1ed206ad135fa508e808d91eabe62932cfa5067193` |
+| `record-upload-1-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `record-upload-2-1212b` | `run.json` | `0be9a89d702a34e37a6071d78b26ec7f4d26b0738826e591125430666b14c92e` |
+| `record-upload-2-1212b` | `sweep-status.json` | `7b734c1f2f6e0bd3ce928acba5c2a01fc9b0c692f53bb4a14a450e4595e07327` |
+| `record-upload-2-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `record-upload-2-1212b` | `history.jsonl` | `90155bc023a2804c9cacca79197bd8e060d7e2657f67d57e9d8d9ddbb1a44e77` |
+| `record-upload-2-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `record-cluster-1-1212b` | `run.json` | `bae0fdd492e3a34a04f7ccc6f8948e32b4415d733bcaddc1747080dfb4664b02` |
+| `record-cluster-1-1212b` | `sweep-status.json` | `fe5e8f355a5faa447b757fd2f8114e58ec651145317b93a6a3383594aa79bb50` |
+| `record-cluster-1-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `record-cluster-1-1212b` | `history.jsonl` | `082161f3e64a6c91607d1d98d078c6d6fb27fd4bd07bacd2fabf6c6789a38e31` |
+| `record-cluster-1-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `record-cluster-2-1212b` | `run.json` | `fd0c9c507952999466b26c29aeff16aa0639e38d5b5cd00dc8159517db9c9ea5` |
+| `record-cluster-2-1212b` | `sweep-status.json` | `c20007462611988408afe21fa721e26fa72310f2fcb596e75a9b4f7d868ab7cc` |
+| `record-cluster-2-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `record-cluster-2-1212b` | `history.jsonl` | `0afdba75f34bd439a26cc9106a37491952d6338d6e26a4ac711ed80233b24833` |
+| `record-cluster-2-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `reach-live-1212b` | `run.json` | `3fc4bf042e1f899f8af691f2093592f4b22ad0b2acd10b169975ec334a547f82` |
+| `reach-live-1212b` | `sweep-status.json` | `3b6dd7026b08fb3f541559a220f20b17865782e72a97d471a031ed0c035b2adb` |
+| `reach-live-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `reach-live-1212b` | `history.jsonl` | `06e69cb64919ddc526b9c8529686628556430cbad6e50041412de1c2fbfce005` |
+| `reach-live-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `reach-control-1212b` | `run.json` | `2b68d7661a2cd3ba5b844fdef234efac28e50d3328b9b03365a979eade9c9e97` |
+| `reach-control-1212b` | `sweep-status.json` | `97c4fe9b7be7220cebcb6ccbc6fe6d64500e59a618e4804978e97429a8a7f95d` |
+| `reach-control-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `reach-control-1212b` | `history.jsonl` | `c1770818a5e089dbc1eceb3fe75cd92f63c81f49d1f8e7aef48b823f47de6205` |
+| `reach-control-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `ordering-live-1212b` | `run.json` | `d47dea562aa8bc8691e3f6a1f0f0454d8e15f1de8ada682daee9995f76da77e1` |
+| `ordering-live-1212b` | `sweep-status.json` | `a98aca6c12b53a15ee77fcf7deb680529b7005397f74b94e0884d6cfcb73c089` |
+| `ordering-live-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `ordering-live-1212b` | `history.jsonl` | `0b37eb5d990a67db162ce8c0bce181a196e83524f5027c0a952daefb7264a267` |
+| `ordering-live-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `ordering-premise-unmet-1212b` | `run.json` | `619777251ac03f4afcb4a26217841ae6763aa72f6023d3ec7e800310391ab6a0` |
+| `ordering-premise-unmet-1212b` | `sweep-status.json` | `40da691b68a7679ce2bd2e1b2695b4a2f64f2c01f8402d84620e3c2c71e78271` |
+| `ordering-premise-unmet-1212b` | `findings.json` | `b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d` |
+| `ordering-premise-unmet-1212b` | `history.jsonl` | `af32a99b2746863575b5376db1a09bcaad1c51b785c8f1694f41a4b2703aade7` |
+| `ordering-premise-unmet-1212b` | `suspects.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
