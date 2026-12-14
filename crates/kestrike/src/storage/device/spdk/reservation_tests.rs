@@ -3037,8 +3037,8 @@ fn persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse() {
 }
 
 #[test]
-fn an_adverse_report_withdraws_after_a_renewed_window() {
-    use crate::failover::serving::{Event, Operation, State};
+fn an_adverse_report_in_flight_across_a_window_close_withdraws() {
+    use crate::failover::serving::{Denial, Event, Operation, State};
     for foreign in [false, true] {
         let arena = arena_with_len(16384);
         let mut storage =
@@ -3053,34 +3053,19 @@ fn an_adverse_report_withdraws_after_a_renewed_window() {
         } else {
             bytes[4] = 0;
         }
+        SCRIPT.with_borrow_mut(|s| s.report_bytes = bytes);
         let mut out = Vec::with_capacity(16);
         time.set(10);
+        assert_eq!(volume.poll_storage(0, &mut out).submitted, 1);
         volume.authority_event(Event::Expire { now: 10 });
-        assert!(
-            volume
-                .admit_authority(Operation::Read, volume.serving_token())
-                .is_err(),
-            "foreign {foreign}, premise: the window closed at 10"
+        let read = volume.admit_authority(Operation::Read, volume.serving_token());
+        assert_eq!(
+            (volume.authority_report().state, read.map(|_| ())),
+            (State::Serving, Err(Denial::WindowExpired)),
+            "foreign {foreign}, premise: the tenure serves behind a window that closed at 10 with the adverse \
+             Report in flight"
         );
         time.set(11);
-        assert_eq!(volume.poll_storage(0, &mut out).submitted, 1);
-        volume.poll_storage(0, &mut out);
-        let renewed = volume.authority_report();
-        assert_eq!(
-            (renewed.state, renewed.report_age_us),
-            (State::Serving, Some(0)),
-            "foreign {foreign}: the sole-holder Report submitted at 11 renews the window at its terminal"
-        );
-        assert!(
-            volume
-                .admit_authority(Operation::Read, volume.serving_token())
-                .is_ok(),
-            "foreign {foreign}: the renewed window admits a read"
-        );
-        SCRIPT.with_borrow_mut(|s| s.report_bytes = bytes);
-        time.set(21);
-        assert_eq!(volume.poll_storage(0, &mut out).submitted, 1);
-        assert_eq!(volume.authority_report().state, State::Serving);
         volume.poll_storage(0, &mut out);
         assert_eq!(volume.authority_report().state, State::Withdrawn);
         volume.close();
