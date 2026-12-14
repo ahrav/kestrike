@@ -1902,6 +1902,14 @@ fn a_state_path_with_no_entry_leaves_the_refusal_record_and_its_removal_in_the_l
     refusal_rows(true);
 }
 
+/// On success, `bound_at` leaves `owner.sock` in `dir` after dropping the listener. The bind address runs through
+/// a descriptor of `dir`, so it fits a socket address at any length of `dir`.
+fn bound_at(dir: &std::path::Path) -> io::Result<()> {
+    let held = crate::bind::HeldDirectory::open(dir)?;
+    let socket = held.anchored().join(super::super::cell::channel::SOCKET);
+    std::os::unix::net::UnixListener::bind(socket).map(drop)
+}
+
 #[test]
 fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_or_socket_and_loses_no_entry()
  {
@@ -1920,8 +1928,7 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
         if names_a_publish(name, bytes) {
             stand_in.get_or_init(|| {
                 let stand_in = StandIn::new(path);
-                drop(std::os::unix::net::UnixListener::bind(path.join(socket)));
-                own.get_or_init(|| socket_in(path));
+                own.get_or_init(|| bound_at(path).map(|()| socket_in(path)));
                 stand_in
             });
         }
@@ -1949,7 +1956,8 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
         (Opened::Cold, Recorded::Written, &None, &Stopped::Clean),
         "{tenured:?}"
     );
-    let own = own.get().copied().flatten();
+    let own = own.get().expect("the row's own bind");
+    let own = *own.as_ref().expect("the row's own bind at the state path");
     assert!(own.is_some(), "the row's own socket at the state path");
     assert_eq!(bound.get(), Some((true, own)), "{tenured:?}");
     let stand_in = stand_in.get().unwrap();
