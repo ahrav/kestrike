@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. |
@@ -276,15 +276,21 @@ and approvals.
   reads retired, and then refuses `ForeignVolume`, before any write, unless the volume record names that shard,
   for a volume already retired too. A record that names no shard is refused as one that names another shard is.
   `retire_spare` makes the same check for a volume that its shard record names in no role (its third case, and
-  its first case for such a volume). It removes a spare that its shard record names on that record's word where
-  the volume record names that shard or none, and refuses `ForeignVolume`, before any write, where the volume
-  record names another shard; a named spare that already reads retired it clears from the slot whatever the
-  volume record names. `retire_spare` makes its reads and every refusal in `judge_spare` and its writes in
-  `retire_judged`, which takes only the reads `judge_spare` returned; the zone loop's rejection calls the two
-  in turn and spends its write between them. So a call that carries a shard whose record does not name the volume writes
-  nothing unless the volume's own record names that shard: the tests
+  its first case for such a volume). It removes a spare that its shard record names only where the volume
+  record names that shard too, and refuses `ForeignVolume`, before any write, where the volume record names
+  another shard or none. A shard's first volume names no shard while its shard names it active, so a spare slot
+  that another shard's record holds over it is no proof of the pairing (ACTIVE-NOT-RETIRED in
+  `failover/reconcile.rs`). A named spare that already reads retired it clears from the slot whatever the
+  volume record names, by the settling shard write alone. `retire_spare` makes its reads and every refusal in
+  `judge_spare` and its writes in `retire_judged`, which takes only the reads `judge_spare` returned and the
+  writes it chose; the zone loop's rejection calls the two in turn and spends its write between them. So a
+  retirement writes a volume's retired state only where the volume's own record names the shard it is given,
+  and a call that carries a shard whose record does not name the volume writes nothing unless the volume's own
+  record names that shard: the tests
   `retire_refuses_a_volume_whose_record_names_another_shard` and
-  `retire_refuses_a_volume_whose_record_names_no_shard`, and their `retire_spare` siblings, hold the refusals. A
+  `retire_refuses_a_volume_whose_record_names_no_shard`, and their `retire_spare` siblings, hold the refusals,
+  and `retire_spare_refuses_a_first_volume_that_another_shard_names_spare` and
+  `retire_spare_refuses_a_spare_whose_record_names_no_shard` hold the refusal of a named spare. A
   retired record stays retired (RETIRED-IS-FINAL). `Reconciler::add_spare` writes the spare slot only for a
   volume whose record names the shard it is given: after its `Stale` and `Conflict` refusals it refuses
   `ForeignVolume`, before its receipt read and any write, for a record that names another shard or none, and it
