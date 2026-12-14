@@ -847,6 +847,12 @@ impl Launched {
         super::keep(self);
     }
 
+    /// `reaped_by` calls [`Self::try_wait`] until `until`, with a sleep of
+    /// at most [`PACE`] through [`paused`] between two calls. `reaped_by`
+    /// treats both an exit record and `ECHILD` as successful reaping and
+    /// returns `true`. It returns `false` at once for any other wait error
+    /// and for a failed sleep, and once `until` has passed with no exit
+    /// record.
     pub(super) fn reaped_by(&mut self, until: Instant) -> bool {
         loop {
             match self.try_wait() {

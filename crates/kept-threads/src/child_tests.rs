@@ -4275,11 +4275,7 @@ fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() 
             .first()
             .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
         assert_eq!((unreaped(), listed), (1, Some((pid, number))));
-        assert_eq!(
-            state_of(pid),
-            Some('Z'),
-            "premise: the accepted kill ended the child"
-        );
+        exits(pid);
         answering.store(false, Ordering::SeqCst);
         reap_unreaped(None);
         assert_eq!(attended.ended(), Ok(()));

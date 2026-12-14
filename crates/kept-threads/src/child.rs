@@ -105,9 +105,8 @@ pub const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
 /// pipe; or a muted pipe closed behind bytes its reader discarded.
 const CUT: &str = "the transcript was cut at the drain's bound";
 
-/// [`KEPT_BYTES`] bounds the bytes of lines, each counted with its line
-/// feed, that the outcome holds of each pipe of a child that remains
-/// running after a refused `SIGKILL`.
+/// After a `SIGKILL` attempt, [`Outcome::Unreaped`] retains at most
+/// [`KEPT_BYTES`] of lines per pipe, counting each line's line feed.
 const KEPT_BYTES: usize = 64 * 1024;
 
 /// [`PIECE`] bounds the bytes one read of a child's pipe returns, and so
@@ -120,8 +119,11 @@ const PIECE: usize = 8 * 1024;
 /// the readers of a child dropped before its end.
 static READERS: Kept<()> = Kept::new();
 
-/// [`GRACE`] bounds the wait for the child to exit after the supervisor's
-/// `SIGKILL`, whether the kernel accepted or refused it.
+/// [`ExactChild::finish`], the drop of an unsettled [`ExactChild`] and a
+/// launch's kill wait up to [`GRACE`] for the child to exit after a
+/// `SIGKILL` attempt, whether the kernel accepted or refused it.
+/// [`ExactChild::kill`] uses a blocking `waitid`, which returns once the
+/// child's exit record exists.
 pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
@@ -265,7 +267,8 @@ pub enum Outcome {
     },
     /// The child was still running at the deadline, and behind the
     /// supervisor's `SIGKILL`, accepted or refused, no wait reaped it
-    /// before [`GRACE`] ended, or a wait failed. The module keeps the
+    /// before [`GRACE`] ended, `try_wait` returned an error other than
+    /// `ECHILD`, or `paused` returned false. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
     /// and `stderr` hold the lines collected before `finish` returned, at
     /// most [`KEPT_BYTES`] of each pipe with each line counted with its
@@ -446,7 +449,9 @@ impl ExactChild {
     /// The supervisor attempts to kill and reap a child still running at the
     /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
     /// end at [`GRACE`] or fail with the child unreaped, `finish`
-    /// returns [`Outcome::Unreaped`] after draining both pipes.
+    /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
+    /// fails before `deadline`, the supervisor immediately attempts
+    /// `SIGKILL`.
     ///
     /// # Panics
     ///
@@ -490,13 +495,7 @@ impl ExactChild {
                     };
                     return (outcome, stderr);
                 }
-                Err(error) => {
-                    self.settled = true;
-                    if let Some(launched) = self.started.take() {
-                        keep(launched);
-                    }
-                    panic!("wait for child {}: {error}", self.pid)
-                }
+                Err(error) => self.wait_failed(&error),
             }
         }
     }
@@ -504,6 +503,8 @@ impl ExactChild {
     /// `kill` sends `SIGKILL` to the child and reaps it before returning. The
     /// outcome carries the collected stdout and stderr; it is
     /// [`Outcome::Crashed`] by `SIGKILL` unless the child had already ended.
+    /// `kill` uses a blocking `waitid`, which returns once the child's exit
+    /// record exists.
     ///
     /// # Panics
     ///
@@ -519,14 +520,17 @@ impl ExactChild {
         self.settled = true;
         let status = match waited {
             Ok(status) => status,
-            Err(error) => {
-                if let Some(launched) = self.started.take() {
-                    keep(launched);
-                }
-                panic!("wait for child {}: {error}", self.pid)
-            }
+            Err(error) => self.wait_failed(&error),
         };
         self.exited(status).0
+    }
+
+    fn wait_failed(&mut self, error: &io::Error) -> ! {
+        self.settled = true;
+        if let Some(launched) = self.started.take() {
+            keep(launched);
+        }
+        panic!("wait for child {}: {error}", self.pid)
     }
 
     fn exited(&mut self, status: ExitStatus) -> (Outcome, Vec<String>) {
