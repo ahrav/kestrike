@@ -296,3 +296,29 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         "library check: crates/kestrike/src/lib.rs\n"
     );
 }
+
+/// Exit 125 signals an unread Verus exit status or an incomplete stop. The lane fails before the
+/// library check and the judgment.
+#[test]
+fn a_verus_run_that_exits_125_fails_the_lane_ahead_of_its_judgment() {
+    let verus = Verus::new();
+    verus.cached();
+    let step = verus.run(&[
+        ("STUB_DECL_EXIT", "0"),
+        ("STUB_DECL_OUTPUT", "sh\n-c\nexit 125\n"),
+        ("STUB_DECL_ERROR", ""),
+        ("STUB_IDENTITY_EXIT", "0"),
+    ]);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        verus.failure(),
+        "the exit of the Verus run was not read, or its stop did not complete (125); the lane \
+         judges no run behind it; see verus.txt\n"
+    );
+    assert_eq!(verus.lane.read("evidence/verus.exit"), "125\n");
+    assert_eq!(verus.lane.read("evidence/exit.txt"), "125\n");
+    for behind in ["check.txt", "report.json", "receipt.json"] {
+        let path = verus.lane.path(&format!("evidence/{behind}"));
+        assert!(!path.exists(), "{behind} stands behind the refused run");
+    }
+}

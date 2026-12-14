@@ -25,6 +25,10 @@ const AUDITED: &str = "fuzz: audited and tore down planted: planted: complete vi
 /// The words of libFuzzer's report of the signal that ends the control.
 const CRASHED: &str = "deadly signal";
 
+/// `control` treats 124 (timeout), 125, and 129, 130 and 143 (SIGHUP, SIGINT and SIGTERM) as
+/// inconclusive.
+const STOPPED: [u64; 5] = [124, 125, 129, 130, 143];
+
 /// A key and its count on a counts line: a word, `=` and decimal digits.
 static COUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("({}+)=({}+)", *WORD, *DIGIT)).expect("the pattern compiles")
@@ -45,13 +49,14 @@ fn integer(text: &Text, what: &str) -> Result<Integer, Stop> {
     int_text(digits).map_err(|reason| Stop::refused(format!("{what}: {reason}")))
 }
 
-/// The control's verdict: `Ok` where `code` is nonzero and the log at `log` holds the audit's
-/// line ahead of the report of the signal.
+/// `control` returns `Ok` when `code` is nonzero and outside [`STOPPED`], and the first `AUDITED`
+/// match precedes the first `CRASHED` match in the log at `path`.
 ///
 /// # Errors
 ///
-/// `control` ends with exit 1 and nothing on either stream where the control exited 0, the
-/// audit's line is absent or the report of the signal is absent or stands ahead of it. It
+/// The `fuzz-credit control` command exits with status 1 and leaves stdout and stderr empty if
+/// the run exits with status 0 or a status in [`STOPPED`], either marker is missing, or the first
+/// `CRASHED` match precedes the first `AUDITED` match. It
 /// refuses a log that cannot be read and a `code` that is no integer.
 pub fn control(path: &OsStr, code: &Text) -> Result<String, Stop> {
     let text = log(path)?;
@@ -60,7 +65,9 @@ pub fn control(path: &OsStr, code: &Text) -> Result<String, Stop> {
         (Some(audit), Some(crash)) => audit < crash,
         _ => false,
     };
-    if code != Integer::from(0u64) && audited {
+    let own =
+        code != Integer::from(0u64) && STOPPED.iter().all(|stop| code != Integer::from(*stop));
+    if own && audited {
         Ok(String::new())
     } else {
         Err(Stop::exit(1, ""))

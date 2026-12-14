@@ -59,6 +59,12 @@ fn exit_code(field: &str) -> Option<u64> {
     digits.then(|| field.parse().ok()).flatten()
 }
 
+/// `stopped` identifies inconclusive control runs, including those SIGHUP ends (exit code 129).
+fn stopped(exit: &Value) -> bool {
+    let equals = |code: u64| python::equal(exit, &Value::Integer(Integer::from(code)));
+    interrupted(exit) || equals(125) || equals(129)
+}
+
 /// `log_text` reads the log of line `index` as text, with U+FFFD for each byte sequence outside
 /// UTF-8 and `\r\n` and `\r` read as `\n`. `log_text` returns an empty string for missing paths
 /// and nonregular files.
@@ -188,7 +194,7 @@ pub fn control_runs(evidence: &Path, controls: &Value) -> Result<Vec<Value>, Fau
 /// without credit. If the recorded tests do not form a prefix of the declared tests, that is the
 /// one gap, since line N selects `control-<N>.txt` by position. Otherwise, each declared control
 /// gives the first of: no recorded run; a `named` that is false by Python's truth; an exit equal
-/// to 0 or interrupted, or a `diagnostic` that is false by Python's truth; a `failed` that is
+/// to 0 or satisfying `stopped`, or a `diagnostic` that is false by Python's truth; a `failed` that is
 /// false by Python's truth; and a `recorded` other than `true`. A test recorded twice counts by
 /// its last run. `control_gaps` treats a missing or Python-falsy `receipt.controls` as an empty
 /// run list.
@@ -251,7 +257,7 @@ pub fn control_gaps(receipt: &Value, controls: &Value) -> Result<Vec<Text>, Faul
         let exit = member(run, "exit")?;
         let diagnostic = python::truthy(member(run, "diagnostic")?);
         let zero = python::equal(exit, &Value::Integer(Integer::from(0u64)));
-        if zero || interrupted(exit) || !diagnostic {
+        if zero || stopped(exit) || !diagnostic {
             gaps.push(text!(
                 "control ",
                 name,

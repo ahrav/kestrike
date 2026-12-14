@@ -1131,6 +1131,15 @@ tsan() {
     printf '125\n' > "$EVIDENCE/exit.txt"
     fail "the exit of the ThreadSanitizer control $TSAN_CONTROL was not read (125) with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
   fi
+  # Exit codes 129, 130 and 143 indicate SIGHUP, SIGINT and SIGTERM, respectively, whether the tool stops the
+  # command or the signal terminates the command directly. Any of these codes fails the control even when
+  # ThreadSanitizer reports a race.
+  case $code in
+    129 | 130 | 143)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the ThreadSanitizer control $TSAN_CONTROL ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143), with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
+      ;;
+  esac
   if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
     [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
     fail "the ThreadSanitizer control $TSAN_CONTROL exited $code with its report $found; it must exit nonzero inside its deadline with '$TSAN_RACE' in $TSAN_FRAME at storage/gate.rs in a report file; see control.txt and tsan-control/"
@@ -1392,7 +1401,9 @@ miri() {
 # Each negative control of the inventory's `miri` entry runs on its own and
 # must produce a nonzero exit and its declared diagnostic. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
-# leaves 124 in exit.txt, as a stopped step does. controls.txt records each run's id, exit and whether the diagnostic
+# leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130 and 143 indicate SIGHUP, SIGINT and SIGTERM.
+# A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
+# code in exit.txt. controls.txt records each run's id, exit and whether the diagnostic
 # appeared, and control-N.txt holds the log of line N's run; the receipt binds both, and credit reads each control's
 # diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
 miri_controls() {
@@ -1415,6 +1426,12 @@ miri_controls() {
       printf '125\n' > "$EVIDENCE/exit.txt"
       fail "the exit of the Miri control $id was not read (125); a control passes on its own nonzero exit alone; see control-$n.txt"
     fi
+    case $code in
+      129 | 130 | 143)
+        printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+        fail "the Miri control $id ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143); a control passes on its own nonzero exit alone; see control-$n.txt"
+        ;;
+    esac
     if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
       [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
       fail "the Miri control $id exited $code without the diagnostic '$diagnostic'; see control-$n.txt"
@@ -1850,6 +1867,11 @@ verus() {
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/verus.exit"
+  # Exit 125 signals an unread exit status or an incomplete stop. The lane fails before evaluating the Verus result.
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the Verus run was not read, or its stop did not complete (125); the lane judges no run behind it; see verus.txt"
+  fi
   cat verification/verus/target/verus/kestrike_verus.d > "$EVIDENCE/verus.d" 2>/dev/null || true
   target_dir
   step check deadline 15m "${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics
@@ -1930,6 +1952,11 @@ tlc() {
   deadline "$limit" "${argv[@]}" > "$EVIDENCE/tlc.txt" 2>&1 || code=$?
   echo "tlc took $((SECONDS - began)) s of its $limit deadline"
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
+  # Exit 125 signals an unread exit status or an incomplete stop. The lane fails before evaluating the TLC result.
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt"
+  fi
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
@@ -2192,6 +2219,11 @@ campaign_fuzz() {
   if [ "$code" -eq 124 ] || [ "$code" -eq 125 ]; then
     fail "the wrong-byte control ended with $code, the deadline's stop (124) or an exit that was not read (125); a control passes on its own nonzero exit alone; see campaign-control.txt"
   fi
+  case $code in
+    129 | 130 | 143)
+      fail "the wrong-byte control ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143); a control passes on its own nonzero exit alone; see campaign-control.txt"
+      ;;
+  esac
   bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
     || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536

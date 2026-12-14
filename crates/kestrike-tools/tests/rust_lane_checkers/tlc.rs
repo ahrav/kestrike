@@ -38,6 +38,12 @@ fn tool(name: &str) -> String {
 /// alive until the timer appends to `STUB_LIMITS`. The lane's shell takes its first clock reading
 /// after this function writes `timer`.
 fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
+    let tlc = tlc_run(identity, run, judgment);
+    assert_eq!(tlc.step.code, Some(0), "{}", tlc.step.stderr);
+    tlc
+}
+
+fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
     let lane = Lane::new();
     let declared = parsed(&checkout("verification/tlc/expected.json"));
     let short = |tool: &str| {
@@ -75,7 +81,6 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
     let started = Instant::now();
     let step = lane_run(&lane, top(), &["tlc", "pr"], &env, Duration::from_secs(60));
     let elapsed = started.elapsed();
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
     let limits = read_file(&limits)
         .split_whitespace()
         .map(str::to_owned)
@@ -300,4 +305,29 @@ fn the_tlc_allowance_holds_twice_the_longest_scheduled_run_of_the_class_its_job_
         "the allowance holds twice the measure"
     );
     assert_names_the_class_of("tlc", &said);
+}
+
+/// Exit 125 signals an unread model-check exit status or an incomplete stop. The lane fails
+/// before the judgment emits its `tlc-lane` line.
+#[test]
+fn a_model_check_that_exits_125_fails_the_lane_ahead_of_its_judgment() {
+    let tlc = tlc_run(0, "exit 125", 0);
+    assert_eq!(tlc.step.code, Some(1), "{}", tlc.step.stderr);
+    assert_eq!(tlc.lane.read("evidence/tlc.exit"), "125\n");
+    assert_eq!(tlc.lane.read("evidence/exit.txt"), "125\n");
+    assert_eq!(
+        tlc.lane.read("evidence/failure.txt"),
+        "the exit of the model check was not read, or its stop did not complete (125); the lane \
+         judges no run behind it; see tlc.txt\n"
+    );
+    let names: Vec<&str> = took_lines(&tlc.step)
+        .iter()
+        .map(|line| line.split(' ').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        ["tlctools", "identity", "tlc"],
+        "{}",
+        tlc.step.stdout
+    );
 }
