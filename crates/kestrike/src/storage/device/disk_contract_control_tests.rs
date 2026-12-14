@@ -27,7 +27,7 @@
 //!
 //! The loss plants change the answers of [`Broken`]'s `lost`, `loss_word` or `quiesce`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use super::loss_pairing::{gone, reports, reset};
@@ -35,7 +35,7 @@ use super::sim::{Mode, QuiesceMode, SimControl, SimDisk, sim};
 use super::sim_tests::{arena, config, pick};
 use super::{
     CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk,
-    DmaRange, IO_UNIT, QuiesceStatus, RefusalReason, SubmitRefusal,
+    DmaRange, IO_UNIT, LossLatch, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
 
 /// What a [`Broken`] device changes.
@@ -63,10 +63,18 @@ enum Plant {
     DropsLossWord,
     /// Returns the word of a fresh latch from `loss_word`.
     OwnWord,
-    /// `quiesce` returns `Pending` on every call.
-    Unstopped,
+    PendingFor(usize),
+    Fails,
     /// Once a quiesce returned `Stopped`, `loss_word` returns the word of a fresh latch.
     FreshAfterStop,
+    /// Once a quiesce returned `Stopped`, `loss_word` returns `None`.
+    WithdrawnAfterStop,
+    /// `lost` returns `true` on every call.
+    LostAhead,
+    /// `loss_word` returns an already-latched word.
+    LatchedWord,
+    /// `lost` latches the word that `loss_word` returns when the simulated device reports a loss.
+    WordByQuery,
 }
 
 /// The simulated device behind one [`Plant`].
@@ -80,6 +88,8 @@ struct Broken {
     planted: bool,
     stopped: bool,
     geometry_reads: Cell<usize>,
+    quiesces: usize,
+    own: RefCell<LossLatch>,
 }
 
 /// A token from phase 7, past every phase the contract submits.
@@ -114,7 +124,7 @@ impl Broken {
     }
 }
 
-// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). `Whole` forwards `lost` and `loss_word`; `DropsLost` and `DropsLossWord` return the trait's defaults, `OwnWord` and `FreshAfterStop` return the word of a fresh latch, and no guarantee covers those answers. `Unstopped` answers every quiesce `Pending`, which proves nothing (I6). The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
+// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). `Whole` forwards `lost` and `loss_word`; `DropsLost`, `DropsLossWord`, `OwnWord`, `FreshAfterStop`, `WithdrawnAfterStop`, `LostAhead`, `LatchedWord` and `WordByQuery` change those answers, which no guarantee covers. `PendingFor` answers its first quiesce calls `Pending` and `Fails` answers `Failed(None)`, which I6 permits and which prove nothing. The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
 unsafe impl Disk for Broken {
     fn geometry(&self) -> DeviceGeometry {
         let geometry = self.disk.geometry();
@@ -189,8 +199,11 @@ unsafe impl Disk for Broken {
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
-        if matches!(self.plant, Plant::Unstopped) {
-            return QuiesceStatus::Pending;
+        self.quiesces += 1;
+        match self.plant {
+            Plant::PendingFor(calls) if self.quiesces <= calls => return QuiesceStatus::Pending,
+            Plant::Fails => return QuiesceStatus::Failed(None),
+            _ => {}
         }
         if matches!(self.plant, Plant::AfterStop) && !self.planted {
             self.planted = true;
@@ -202,14 +215,28 @@ unsafe impl Disk for Broken {
     }
 
     fn lost(&self) -> bool {
-        !matches!(self.plant, Plant::DropsLost) && self.disk.lost()
+        let lost = match self.plant {
+            Plant::DropsLost => false,
+            Plant::LostAhead => true,
+            _ => self.disk.lost(),
+        };
+        if lost && matches!(self.plant, Plant::WordByQuery) {
+            self.own.borrow_mut().latch();
+        }
+        lost
     }
 
     fn loss_word(&self) -> Option<super::LossWord> {
         match self.plant {
             Plant::DropsLossWord => None,
-            Plant::OwnWord => Some(super::LossLatch::default().word()),
-            Plant::FreshAfterStop if self.stopped => Some(super::LossLatch::default().word()),
+            Plant::OwnWord | Plant::WordByQuery => Some(self.own.borrow().word()),
+            Plant::FreshAfterStop if self.stopped => Some(LossLatch::default().word()),
+            Plant::WithdrawnAfterStop if self.stopped => None,
+            Plant::LatchedWord => {
+                let mut latch = LossLatch::default();
+                latch.latch();
+                Some(latch.word())
+            }
             _ => self.disk.loss_word(),
         }
     }
@@ -226,6 +253,8 @@ fn broken(plant: Plant) -> (Broken, SimControl) {
         planted: false,
         stopped: false,
         geometry_reads: Cell::new(0),
+        quiesces: 0,
+        own: RefCell::default(),
     };
     (disk, control)
 }
@@ -261,13 +290,48 @@ fn a_wrapper_whose_word_no_loss_sets_fails_the_loss_pairing() {
 #[test]
 #[should_panic(expected = "no proven stop")]
 fn a_wrapper_that_never_proves_its_stop_fails_the_loss_pairing() {
-    pairing(Plant::Unstopped);
+    pairing(Plant::PendingFor(4));
+}
+
+#[test]
+fn a_wrapper_that_proves_its_stop_at_the_fourth_quiesce_passes_the_loss_pairing() {
+    pairing(Plant::PendingFor(3));
+}
+
+#[test]
+#[should_panic(expected = "no proven stop")]
+fn a_wrapper_whose_stop_fails_fails_the_loss_pairing() {
+    pairing(Plant::Fails);
 }
 
 #[test]
 #[should_panic(expected = "a word taken behind the stop misses the loss")]
 fn a_wrapper_whose_word_behind_the_stop_no_loss_sets_fails_the_loss_pairing() {
     pairing(Plant::FreshAfterStop);
+}
+
+#[test]
+#[should_panic(expected = "the stop withdraws the word")]
+fn a_wrapper_that_withdraws_its_word_behind_the_stop_fails_the_loss_pairing() {
+    pairing(Plant::WithdrawnAfterStop);
+}
+
+#[test]
+#[should_panic(expected = "`lost` reads a loss ahead of the fault")]
+fn a_wrapper_that_reports_a_loss_ahead_of_the_fault_fails_the_loss_pairing() {
+    pairing(Plant::LostAhead);
+}
+
+#[test]
+#[should_panic(expected = "the word reads a loss ahead of the fault")]
+fn a_wrapper_whose_word_reads_a_loss_ahead_of_the_fault_fails_the_loss_pairing() {
+    pairing(Plant::LatchedWord);
+}
+
+#[test]
+#[should_panic(expected = "the word misses the loss")]
+fn a_wrapper_whose_word_only_its_loss_query_sets_fails_the_loss_pairing() {
+    pairing(Plant::WordByQuery);
 }
 
 /// Runs the unchanged contract over the simulated device behind `plant`,

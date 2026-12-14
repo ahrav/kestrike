@@ -58,6 +58,7 @@ pub(crate) fn reports<D: Disk>(
         "no proven stop: {status:?}"
     );
     let behind = disk.loss_word().expect("the stop withdraws the word");
+    assert!(word.is_lost(), "the first word clears behind the stop");
     assert!(
         behind.is_lost(),
         "a word taken behind the stop misses the loss"
@@ -241,7 +242,7 @@ fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
         let (key, check) = (tokens(ty).concat(), kind.check());
         if rows
             .iter()
-            .filter(|other| other.file == file && other.ty == ty)
+            .filter(|other| other.file == file && tokens(other.ty).concat() == key)
             .count()
             > 1
         {
@@ -304,11 +305,14 @@ const CALL: &str = "fn case() { unlatched::<Quiet>(); }";
 
 #[test]
 fn an_implementor_with_no_row_fails_the_collecting_check() {
-    let sources = planted("unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D {}");
+    let sources = planted(
+        "unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D where D: Disk {} unsafe impl Disk for m::Quiet {}",
+    );
     let found = findings(&sources, &[]);
     let want = [
         "a.rs: `&mutD` implements `Disk` and holds no row",
         "a.rs: `Stray` implements `Disk` and holds no row",
+        "a.rs: `m::Quiet` implements `Disk` and holds no row",
     ];
     assert_eq!(found, want);
     let text = format!("unsafe impl Disk for Quiet {{}} {CALL}");
@@ -321,9 +325,31 @@ fn an_implementor_with_no_row_fails_the_collecting_check() {
 fn a_row_that_names_no_implementor_fails_the_collecting_check() {
     let found = findings(&planted(CALL), &[quiet("Quiet")]);
     assert_eq!(found, ["a.rs: the row of `Quiet` names no implementor"]);
+    let other = (
+        "b.rs".to_owned(),
+        "unsafe impl Disk for Quiet {}".to_owned(),
+    );
+    let found = findings(&[planted(CALL), vec![other]].concat(), &[quiet("Quiet")]);
+    let want = [
+        "a.rs: the row of `Quiet` names no implementor",
+        "b.rs: `Quiet` implements `Disk` and holds no row",
+    ];
+    assert_eq!(found, want);
     let sources = planted(&format!("unsafe impl Disk for Quiet {{}} {CALL}"));
     let found = findings(&sources, &[quiet("Quiet"), quiet("Quiet")]);
     assert_eq!(found, ["a.rs: the row of `Quiet` stands twice"]);
+    let sources = planted(
+        "unsafe impl Disk for Pair<A, B> {} unsafe impl Disk for Pair<A, C> {} fn case() { unlatched::<Pair<A, B>>(); unlatched::<Pair<A, C>>(); }",
+    );
+    let rows = [quiet("Pair<A, B>"), quiet("Pair<A,B>"), quiet("Pair<A, C>")];
+    let found = findings(&sources, &rows);
+    assert_eq!(
+        found,
+        [
+            "a.rs: the row of `Pair<A, B>` stands twice",
+            "a.rs: the row of `Pair<A,B>` stands twice"
+        ]
+    );
 }
 
 #[test]

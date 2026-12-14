@@ -77,13 +77,6 @@ fn the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it() {
         disk.lost(),
         "a later sample that reads no loss keeps the loss the relay recorded"
     );
-    let word = disk
-        .loss_word()
-        .expect("the relay hands out the inner driver's word");
-    assert!(
-        !word.is_lost(),
-        "the word carries the inner driver's latch, which an unwound query leaves clear"
-    );
 }
 
 #[test]
