@@ -4321,7 +4321,9 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
 #[test]
 fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() {
     use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
-    use super::super::super::portable::{ClockBound, ClockContract, ClockInput, Reading, Trust};
+    use super::super::super::portable::{
+        ClockContract, ClockContractFailure, ClockInput, Reading, Trust,
+    };
     type Reads = fn(&ClockContract) -> Reading;
     fn trusted(earliest: u64, latest: u64) -> Reading {
         Reading {
@@ -4370,7 +4372,7 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
                 )
             },
             Some(1),
-            ClockReason::Contract(ClockBound::WidthExceeded),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
         ),
         (
             "a reading wider than the contract with no sample",
@@ -4387,7 +4389,7 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
             "a reading with reversed bounds",
             |_| trusted(TEST_EARLIEST + 1, TEST_EARLIEST),
             Some(1),
-            ClockReason::Contract(ClockBound::WidthExceeded),
+            ClockReason::Contract(ClockContractFailure::WidthExceeded),
         ),
         (
             "another cause",
@@ -4417,7 +4419,9 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
             script.queue(&[reads(&storage.clock), later]);
             volume.clock = super::super::clock::Clock::new(clock);
             storage.platform.ticks(&[sample]);
+            script.observe(|| 0);
             settle(volume, control);
+            assert_eq!(script.observed().len(), 1, "{name}: one provider read");
             assert!(
                 volume.metadata.helpers.is_none(),
                 "{name}: no helper started"
@@ -4630,26 +4634,39 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
 #[test]
 fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_saved() {
     let (store, entries, _) = written(3);
-    relaunch(&store, whole(&entries), |storage, volume, control| {
-        let assumed = volume.metadata.assumed.as_mut().unwrap();
-        let payload_units = storage.pool().descriptor().geometry.payload_units();
-        let bytes = super::warm_bytes(
-            &assumed.load,
-            payload_units,
-            split(storage),
-            &assumed.coverage,
-        )
-        .unwrap();
-        volume.budget = EngineBudget::new(bytes - 1);
-        settle(volume, control);
-        let refusal = LoadRefusal::Memory;
-        assert_eq!(
-            volume.metadata_outcome(),
-            MetadataOutcome::Unloadable(refusal)
-        );
-        assert_eq!(volume.recovery_record().warm.cause, None);
-        assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
-    });
+    for untrusted in [false, true] {
+        relaunch(&store, whole(&entries), |storage, volume, control| {
+            let assumed = volume.metadata.assumed.as_mut().unwrap();
+            let payload_units = storage.pool().descriptor().geometry.payload_units();
+            let bytes = super::warm_bytes(
+                &assumed.load,
+                payload_units,
+                split(storage),
+                &assumed.coverage,
+            )
+            .unwrap();
+            volume.budget = EngineBudget::new(bytes - 1);
+            if untrusted {
+                volume.clock = super::super::clock::Clock::new(
+                    super::super::super::portable::scripted::ScriptedClock::untrusted(),
+                );
+            }
+            settle(volume, control);
+            let refusal = LoadRefusal::Memory;
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unloadable(refusal),
+                "clock untrusted: {untrusted}"
+            );
+            let warm = volume.recovery_record().warm;
+            assert_eq!(
+                (warm.cause, warm.reason),
+                (None, None),
+                "clock untrusted: {untrusted}"
+            );
+            assert_eq!(volume.open_reason().to_string(), reason(refusal, None));
+        });
+    }
     let mut planted = entries.clone();
     planted.push(named(&entries[0], 9, 7));
     relaunch(

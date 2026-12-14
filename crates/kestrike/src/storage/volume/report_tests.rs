@@ -404,17 +404,19 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
     let clocked = crate::storage::portable::ClockReason::WriterOrder;
-    for (cause, cold_root, reason) in [
-        (None, true, None),
-        (Some(LoadCause::Saved), false, None),
-        (Some(LoadCause::Limit), true, None),
-        (Some(LoadCause::Clock), false, Some(clocked)),
-        (Some(LoadCause::Saved), true, None),
+    let seeded = (Some(LoadCause::Clock), Some(clocked), false, Some(clocked));
+    for (cause, supplied, cold_root, reason) in [
+        seeded,
+        (None, Some(clocked), true, None),
+        seeded,
+        (Some(LoadCause::Saved), Some(clocked), false, None),
+        seeded,
+        (Some(LoadCause::Limit), None, true, None),
+        seeded,
+        (Some(LoadCause::Clock), None, false, None),
+        (Some(LoadCause::Saved), None, true, None),
     ] {
-        recorder.warm_caused(cause);
-        if let Some(reason) = reason {
-            recorder.warm_clocked(reason);
-        }
+        recorder.warm_caused(cause, supplied);
         recorder.warm_rooted(cold_root);
         let expected = RecoveryReport {
             peak_jobs: 13,
@@ -441,6 +443,10 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
             },
             ..RecoveryReport::default()
         };
-        assert_eq!(recorder.report(), expected, "{cause:?} {cold_root}");
+        assert_eq!(
+            recorder.report(),
+            expected,
+            "{cause:?} {supplied:?} {cold_root}"
+        );
     }
 }

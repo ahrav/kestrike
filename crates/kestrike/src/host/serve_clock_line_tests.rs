@@ -1,5 +1,7 @@
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::tests::{
     Wire, attachment, endpoint, inline, release, restarted_at, turns, warm_volume_with,
@@ -284,10 +286,12 @@ struct Watching<'c> {
     cell: &'c StatusCell,
     written: Vec<u8>,
     seen: Option<Option<Status>>,
+    calls: usize,
 }
 
 impl Write for Watching<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.calls += 1;
         self.seen.get_or_insert(*self.cell.hold());
         self.written.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -308,6 +312,7 @@ fn the_line_is_written_ahead_of_the_hand_over_and_a_failed_hand_over_returns_the
         cell: &link.status,
         written: Vec::new(),
         seen: None,
+        calls: 0,
     };
     let parts = (&store, &registry, &media);
     let physical = untrusted(Untrusted::Missing);
@@ -318,6 +323,7 @@ fn the_line_is_written_ahead_of_the_hand_over_and_a_failed_hand_over_returns_the
         Some(None),
         "the cell holds no status at the write"
     );
+    assert_eq!(watching.calls, 1, "one write call");
     assert_eq!((handed.last.is_some(), handed.unpublished), (true, None));
     let written = String::from_utf8(watching.written).expect("text");
     assert_eq!(written, line(handed.renewed, run, reason));
@@ -431,11 +437,43 @@ impl Write for Short {
     }
 }
 
-struct Unwinding;
+struct Unwinding(usize);
 
 impl Write for Unwinding {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
         std::panic::resume_unwind(Box::new("the sink unwinds"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct Dropping(Arc<AtomicUsize>);
+
+impl std::fmt::Display for Dropping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the sink's error")
+    }
+}
+
+impl std::error::Error for Dropping {}
+
+impl Drop for Dropping {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        std::panic::resume_unwind(Box::new("the sink's error unwinds as it drops"));
+    }
+}
+
+struct Erring(usize, Arc<AtomicUsize>);
+
+impl Write for Erring {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
+        Err(io::Error::other(Dropping(Arc::clone(&self.1))))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -477,7 +515,20 @@ fn a_failing_sink_leaves_the_same_held_status_and_hand_over() {
         (&whole.as_bytes()[..7], 1),
         "the part it took, and no write for the rest"
     );
-    assert_eq!(held(&mut Unwinding), expected, "a sink that unwinds");
+    let mut unwinding = Unwinding(0);
+    assert_eq!(held(&mut unwinding), expected, "a sink that unwinds");
+    assert_eq!(unwinding.0, 1, "an unwound write is not tried again");
+    let mut erring = Erring(0, Arc::default());
+    assert_eq!(
+        held(&mut erring),
+        expected,
+        "a sink whose error unwinds as it drops"
+    );
+    assert_eq!(
+        (erring.0, erring.1.load(Ordering::SeqCst)),
+        (1, 1),
+        "one write, and its error dropped inside the bring-up"
+    );
 }
 
 #[test]
@@ -581,4 +632,12 @@ fn both_rows_fire_once_on_a_clock_refusal_s_held_entry_and_the_clock_row_stays_s
     );
     assert_eq!(fired_on_entries("load-refused", &[clean]), 1);
     assert_eq!(fired_on_entries("load-refused-clock", &[clean]), 0);
+    assert_eq!(
+        (
+            fired_on_entries("load-refused", &[clean, fault]),
+            fired_on_entries("load-refused-clock", &[clean, fault]),
+        ),
+        (1, 1),
+        "behind a standing load-refused, the clock refusal fires load-refused-clock alone"
+    );
 }

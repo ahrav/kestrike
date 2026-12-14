@@ -9,8 +9,9 @@ use super::recovery::Withheld;
 
 /// `ClockReason` classifies warm-load refusals reported as [`LoadCause::Clock`](crate::storage::LoadCause::Clock).
 ///
-/// `Display` writes `reason=<class> sub_reason=<sub-reason>`. `MissingInput` uses `Missing`, `MarkerUnavailable` or
-/// `MissingSample`; `WriterOrder` uses `UnorderedWriter`; `ClockOther::Provider` uses the provider's cause.
+/// `ClockReason` formats as `reason=<class> sub_reason=<sub-reason>`. `MissingInput` prints `Missing`,
+/// `MarkerUnavailable` or `MissingSample`; `WriterOrder` prints `UnorderedWriter`; `Contract` prints `WidthExceeded`
+/// or `ContractMismatch`; `Other` prints the provider's cause, `BackwardStep` or `Overflow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockReason {
     /// Recovery lacks a usable segment, a readable disruption marker, or a monotonic sample preceding a trusted
@@ -19,11 +20,13 @@ pub enum ClockReason {
     /// The provider cannot vouch for its writer's store order ([`Untrusted::UnorderedWriter`]).
     WriterOrder,
     /// The reading or the root's clock contract fails the local contract.
-    Contract(ClockBound),
+    Contract(ClockContractFailure),
     /// `Other` preserves a provider cause or identifies `BackwardStep` or `Overflow` from a refused pair conversion.
     Other(ClockOther),
 }
 
+/// The provider reports `Missing` or `MarkerUnavailable`. Recovery reports `Sample` when a trusted reading lacks a
+/// preceding monotonic sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockInput {
     /// [`Untrusted::Missing`]: the provider finds its source absent or short.
@@ -34,14 +37,17 @@ pub enum ClockInput {
     Sample,
 }
 
+/// `ClockReason::Contract` prints the `ClockContractFailure` variant name as `sub_reason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ClockBound {
+pub enum ClockContractFailure {
     /// The reading is wider than the local maximum uncertainty, or its bounds are reversed.
     WidthExceeded,
     /// The root's contract fails to decode or names another scale.
     ContractMismatch,
 }
 
+/// `ClockOther` preserves the provider's cause or identifies `BackwardStep` or `Overflow` as the reason pair
+/// conversion failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockOther {
     /// `Provider` preserves the original `Untrusted` cause as the sub-reason.
@@ -53,6 +59,8 @@ pub enum ClockOther {
 }
 
 /// `ProviderCause` carries an `Untrusted` cause that `ClockReason::of` classifies as [`ClockOther::Provider`].
+/// `Missing` and `MarkerUnavailable` map to `MissingInput` and `UnorderedWriter` maps to `WriterOrder`; each other
+/// `Untrusted` cause keeps its identity here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProviderCause(Untrusted);
 
@@ -71,12 +79,13 @@ impl ProviderCause {
 }
 
 impl ClockReason {
-    /// The warm stage supplies the verdict's `Withheld` value; a refused conversion supplies the pair's `Withheld`
-    /// value. `Malformed` and `Expired` map to `None`.
+    /// Callers must supply `withheld` and `reading` from the same recovery check. The warm stage supplies its
+    /// verdict's `Withheld` value, and a refused conversion supplies the pair's. `Withheld::Untrusted` beside a trusted
+    /// reading names the missing monotonic sample. `Malformed` and `Expired` map to `None`.
     pub(crate) fn of(withheld: Withheld, reading: &Reading) -> Option<Self> {
         Some(match withheld {
-            Withheld::ContractMismatch => Self::Contract(ClockBound::ContractMismatch),
-            Withheld::WidthExceeded => Self::Contract(ClockBound::WidthExceeded),
+            Withheld::ContractMismatch => Self::Contract(ClockContractFailure::ContractMismatch),
+            Withheld::WidthExceeded => Self::Contract(ClockContractFailure::WidthExceeded),
             Withheld::Untrusted => match reading.trust {
                 Trust::Untrusted(cause) => Self::provided(cause),
                 Trust::Trusted => Self::MissingInput(ClockInput::Sample),

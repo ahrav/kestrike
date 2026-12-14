@@ -74,8 +74,8 @@ use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, LoadCause, LoadRefusal,
-    MetadataOutcome, PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage,
-    TickConfig, Volume, contain,
+    MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
+    RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -185,9 +185,15 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
-    /// The caller's sink for the one line of a bring-up held on a warm load refused for the clock. The write runs on
-    /// the bring-up's thread ahead of the hand-over, so the caller passes a sink that never blocks; a sink that
-    /// blocks delays the hand-over and the teardown by that write.
+    /// When a clock refusal holds bring-up during a warm load, [`bring_up`] offers `sink` the following
+    /// line-feed-terminated record:
+    ///
+    /// ```text
+    /// line=held-load shard=<s> volume=<id> generation=<g> owner=<host> attempts=<E> pid=<pid> incarnation=<n> refusal=<LoadRefusal> cause=Clock reason=<class> sub_reason=<sub-reason>
+    /// ```
+    ///
+    /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
+    /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -343,13 +349,13 @@ where
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
-    if let (Exit::Held { recovery: target }, Some(refused)) = (&unbrought.exit, load)
-        && refused.cause == Some(LoadCause::Clock)
-        && let Custody::Owner(owner) = &unbrought.custody
-        && let Some(reason) = owner.recovery_report().warm.reason
+    if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
+        (&unbrought.exit, &unbrought.custody)
+        && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
     {
-        let line = clock_line(&held, *target, refused.refusal, reason);
-        let _ = contain(|| held.sink.write(line.as_bytes()));
+        let line = clock_line(&held, *target, refusal, reason);
+        // A single `write` call limits the sink to one attempt even if it reports `Interrupted`.
+        let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
     let last = held_load_status(
         (&held.holder, held.shard, held.run),
@@ -1079,11 +1085,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     line
 }
 
-/// `clock_line` returns one LF-terminated record for a clock-related warm-load refusal during held bring-up:
-///
-/// ```text
-/// line=held-load shard=<s> volume=<id> generation=<g> owner=<host> attempts=<E> pid=<pid> incarnation=<n> refusal=<LoadRefusal> cause=Clock reason=<class> sub_reason=<sub-reason>
-/// ```
+/// `clock_line` formats a held bring-up's clock refusal according to the [`Handover::sink`] record format.
 #[cold]
 fn clock_line(
     held: &Handover<'_>,

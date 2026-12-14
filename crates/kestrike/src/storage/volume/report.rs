@@ -108,8 +108,7 @@ pub struct WarmReport {
     /// The class of the refusal that ended the load. `None` when the load has no refusal or the refusing check has
     /// no class.
     pub cause: Option<LoadCause>,
-    /// For a [`LoadCause::Clock`] refusal, `reason` records any `ClockReason` that `ClockReason::of` derives from the
-    /// deadline error and the clock reading.
+    /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
     pub reason: Option<ClockReason>,
     pub cold_root: bool,
 }
@@ -281,16 +280,10 @@ impl Recorder {
         self.warm_decided = true;
     }
 
-    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>) {
+    pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>, reason: Option<ClockReason>) {
         if self.warm_loaded {
             self.report.cause = cause;
-            self.report.reason = (self.report.reason).filter(|_| cause == Some(LoadCause::Clock));
-        }
-    }
-
-    pub(super) fn warm_clocked(&mut self, reason: ClockReason) {
-        if self.warm_loaded {
-            self.report.reason = Some(reason);
+            self.report.reason = reason.filter(|_| cause == Some(LoadCause::Clock));
         }
     }
 
