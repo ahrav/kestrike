@@ -3434,9 +3434,10 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
     enum Left {
         Directory,
         File,
+        Link,
         Nothing,
     }
-    let lefts = [Left::Directory, Left::File, Left::Nothing];
+    let lefts = [Left::Directory, Left::File, Left::Link, Left::Nothing];
     let rows = [false, true].into_iter();
     let rows = rows.flat_map(|cleared| lefts.map(|left| (cleared, left, false)));
     for (cleared, left, unsynced) in rows.chain([(false, Left::Directory, true)]) {
@@ -3466,6 +3467,7 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
                     *noted.borrow_mut() = Some(identity_of(&from));
                 }
                 Left::File => put(&from, b"left\n").unwrap(),
+                Left::Link => std::os::unix::fs::symlink(&aside, &from).unwrap(),
                 Left::Nothing => {}
             }
         });
@@ -3492,7 +3494,7 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
                 "soak-store.removed is another directory than the admitted store",
                 &["soak-store.removed", RETIRING],
             ),
-            Left::File => (
+            Left::File | Left::Link => (
                 "soak-store.removed is no directory",
                 &["soak-store.removed", RETIRING],
             ),
@@ -3514,6 +3516,11 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
                 assert_eq!(under(&staged), held, "the substitute's entries: {case}");
             }
             Left::File => assert_eq!(std::fs::read(&staged).unwrap(), b"left\n", "{case}"),
+            Left::Link => {
+                let link = std::fs::symlink_metadata(&staged).unwrap();
+                assert!(link.file_type().is_symlink(), "{case}");
+                assert_eq!(std::fs::read_link(&staged).unwrap(), moved, "{case}");
+            }
             Left::Nothing => {}
         }
         assert_eq!(identity_of(&moved), marked, "{case}");
