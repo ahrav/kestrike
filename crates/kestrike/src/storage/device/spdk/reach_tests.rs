@@ -1396,6 +1396,13 @@ fn relock(bdf: &str, released: bool) {
     now.set(30);
     assert!(!volume.is_lost(), "step b: the volume is not lost");
     let read = volume.read_raw(&request, u64::MAX).map(drop);
+    if !released {
+        assert_eq!(
+            read,
+            Ok(()),
+            "control: the volume that skipped its release admits the read at 30"
+        );
+    }
     assert_eq!(
         read,
         Err(ReadRefusal::Closed),
