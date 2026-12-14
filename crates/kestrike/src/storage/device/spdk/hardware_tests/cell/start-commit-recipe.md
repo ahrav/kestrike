@@ -476,8 +476,12 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+fresh() {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
 undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+  if test -z "$staged" && test -n "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
@@ -534,13 +538,15 @@ else
   trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
   seeded="$(mktemp "$kind/start-form.XXXXXX")"
   closure="$(mktemp "$kind/closure.XXXXXX")"
-  cp Cargo.lock "$seeded"
-  whole="$(sha256sum < Cargo.lock)"
+  exec 7< "$seeded"
+  fresh "$seeded" 7
   exec 8< "$closure"
-  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
+  fresh "$closure" 8
+  cp Cargo.lock /dev/fd/7
+  whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
-  exec 8<&-
-  chmod 0644 "$seeded" "$closure"
+  chmod 0644 /dev/fd/7 /dev/fd/8
+  exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
@@ -575,16 +581,22 @@ copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pai
 staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
+exec 7< "$staged"
+fresh "$staged" 7
+cp "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
+exec 7< "$paired"
+fresh "$paired" 7
+cp "$binder" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 second="$(sha256sum < "$paired")"
 clean "$root"
 regular "$kind/start-form.lock" "$kind/closure.txt"
@@ -599,15 +611,21 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
+exec 7< "$summed"
+fresh "$summed" 7
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+exec 7< "$counted"
+fresh "$counted" 7
+printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$counted" "$copy.units"
 mv -f -T "$summed" "$pair"
@@ -757,8 +775,12 @@ regular() {
   local name
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
+fresh() {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
+    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
+}
 undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+  if test -z "$staged" && test -n "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
@@ -845,16 +867,22 @@ copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-
 staged= paired= earlier= summed= counted=
 trap undo EXIT
 staged="$(mktemp "$kind/measure.XXXXXX")"
-cp "$measured" "$staged"
-chmod 0755 "$staged"
+exec 7< "$staged"
+fresh "$staged" 7
+cp "$measured" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 unarmed "$staged"
 reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'
 digest="$(sha256sum < "$staged")"
 binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp "$kind/bind.XXXXXX")"
-cp "$binder" "$paired"
-chmod 0755 "$paired"
+exec 7< "$paired"
+fresh "$paired" 7
+cp "$binder" /dev/fd/7
+chmod 0755 /dev/fd/7
+exec 7<&-
 second="$(sha256sum < "$paired")"
 clean "$root"
 locked
@@ -868,15 +896,21 @@ if regular "$copy" "$kept" "$pair"; then
 fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp "$kind/pair.XXXXXX")"
-printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| "$summed"
-chmod 0644 "$summed"
+exec 7< "$summed"
+fresh "$summed" 7
+printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 counted="$(mktemp "$kind/units.XXXXXX")"
-printf '%s  codegen-units=1\n' "${digest%% *}" >| "$counted"
-chmod 0644 "$counted"
+exec 7< "$counted"
+fresh "$counted" 7
+printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
+chmod 0644 /dev/fd/7
+exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$counted" "$copy.units"
 mv -f -T "$summed" "$pair"
@@ -900,13 +934,20 @@ full id of the commit whose recipe seeded the kind; the SHA-256 of `start-form.l
 name; and the SHA-256 of `closure.txt`, two spaces and that name. The first block ends, ahead of its working
 copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
-the start tree, and the listing's output, hashed from the one stream that it stages. It stages that stream
-through a descriptor: it opens the listing's staging file once, for reading, since an open for reading
-neither creates nor truncates the entry at that name; it ends with a message where the staging name is
-then a symbolic link or names another file than the open one; and it has `tee` write to `/dev/fd/8`,
-which on Linux opens the file of descriptor 8 again, for writing, whatever entry the staging name then
-holds. The listing's bytes therefore go to the file the check passed, and the target of a link put at
-the staging name behind the check keeps its bytes. Behind both renames of
+the start tree, and the listing's output, hashed from the one stream that it stages. It stages both files
+through descriptors: it opens the lock's staging file on descriptor 7 and the listing's on descriptor 8,
+each once and for reading, since an open for reading neither creates nor truncates the entry at that name,
+and a link whose target that open cannot read ends the block at the open with the shell's own message;
+it ends with a message where either staging name, read once without following a link, then names another
+entry than the regular file open on its descriptor, which a symbolic link at the name does, or where that
+file has a second name or holds a byte, as a hard link planted at the name ahead of the open gives it,
+since `mktemp` made it empty with one name; the check holds the name to the descriptor at the moment of
+that read; behind both checks it has `cp` write
+the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
+the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
+both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
+The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
+link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
 `bash scripts/tool.sh kind-receipt seed <kind> <commit> <lock's SHA-256> <listing's SHA-256>` of the
 checkout whose recipe runs. The tool writes the three lines into a file with no name in the directory
@@ -1303,8 +1344,10 @@ as no pair.
   lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
   waiting, and holds it to its end, so one run stages into a kind at a time and a second run ends with a
   message. It stages
-  the adapted file and the listing of the executable's packages under fresh names in `$kind`, then renames
-  the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
+  the adapted file and the listing of the executable's packages under fresh names in `$kind`, holds each
+  on a descriptor that it checks against the file's name, writes each and sets its mode through the
+  descriptor's name under `/dev/fd`, then renames the entry at the listing's staging name to
+  `$kind/closure.txt` and the one at the lock file's last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
   holds the whole listing. A block that ends between its staging and the lock file's rename removes what it
@@ -1426,6 +1469,27 @@ as no pair.
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
+- Each block writes the files it stages in `$kind` (the measure copy, the binder's copy, the count file and
+  the pair file, and in a first build the lock file and the listing) through a descriptor, and both blocks
+  need `/dev/fd/<N>` to resolve, for the shell and for the commands it starts, as Linux's link to
+  `/proc/self/fd` gives it. Behind a file's
+  `mktemp` it opens the file once for reading on a descriptor; a link whose target that open cannot read
+  ends the block at the open with the shell's own message. That open needs the owner's read permission on
+  the file `mktemp` made, so a default ACL on `$kind` whose owner entry lacks read ends the block at the
+  open, ahead of any write. The open waits where the staging name holds a FIFO with no writer, ahead of
+  `fresh` and with the kind's lock held, until a writer opens it or the operator ends the block. The
+  function `fresh` then ends the block with
+  the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
+  where the staging name, read once without following a link, names another entry than the descriptor's
+  file, which a symbolic link at the name does, or where that file has a second name or a byte, since
+  `mktemp` made the file empty with one name. The check holds the name to the descriptor at the moment of
+  that read. The block then writes the file and sets its mode through
+  `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds. Each
+  of the four publishing files closes its descriptor ahead of the next file; a first build checks the lock
+  file and the listing ahead of either write and closes both descriptors together behind both modes, as
+  the section "The kind's receipt" states. A link planted at a staging name therefore leaves its target
+  as it stood, and the probes, the digests and the renames read and move the entries at the names, as the
+  bullets around this one state.
 - Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
   path its `--no-run` build named, and the measure copy in `$kind` behind its mode change and ahead of its
   probe. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the
