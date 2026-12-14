@@ -217,7 +217,7 @@ fn a_settling_read_follows_the_hold_and_the_admitted_generation() {
         .unwrap();
     let admitted = (passed.request, passed.attempt);
     let mut provider = narrow(vec![(passed.token(), volume)]);
-    let refused = reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
+    let (refused, _) = reconciler(&store).create_attempt(&gate, admitted, 0, &mut provider);
     assert_eq!(refused.err(), Some(ReconcileError::Stale));
     assert_eq!(provider.reads, 0);
     assert_eq!(stored_receipt(&store), passed);

@@ -356,7 +356,7 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
 }
 
 /// Names a provisioned volume shard 1's spare, attached by host 3, as a spare its receipt did not create.
-fn own_spare_of(cell: &Cell) -> VolumeId {
+pub(super) fn own_spare_of(cell: &Cell) -> VolumeId {
     own_spare_on(cell, crate::failover::sim::host(3))
 }
 

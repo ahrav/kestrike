@@ -218,7 +218,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    next_generation, pending, retired, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -426,13 +426,14 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
 /// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
 /// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
 fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
-    let Some(held) = records(view, shard) else {
-        return false;
-    };
-    let receipt = pending(held).filter(|receipt| !receipt.held);
-    let made = receipt.and_then(|receipt| receipt.phase.volume());
-    let checked = made.and_then(|made| row_check(view, held, made));
-    checked.is_some_and(|checked| checked.is_err_and(|mismatch| mismatch.retires()))
+    records(view, shard).is_some_and(|held| retiring(view, held).is_some())
+}
+
+pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId, Mismatch)> {
+    let receipt = pending(held).filter(|receipt| !receipt.held)?;
+    let made = receipt.phase.volume()?;
+    let mismatch = row_check(view, held, made)?.err()?;
+    (mismatch.retires() && !retired(held)).then_some((made, mismatch))
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
@@ -744,6 +745,10 @@ impl Budget {
     pub(super) fn return_call(&mut self) {
         self.calls = self.calls.saturating_add(1);
     }
+
+    pub(super) fn return_write(&mut self) {
+        self.writes = self.writes.saturating_add(1);
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
@@ -820,6 +825,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
+        self.keep_rejections(view);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.

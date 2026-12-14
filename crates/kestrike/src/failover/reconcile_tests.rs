@@ -1490,6 +1490,36 @@ fn of_two_shards_that_name_one_spare_the_first_flip_names_it_and_the_second_refu
     assert_eq!(stored_shard(&store, other), second, "shard 8's record");
 }
 
+#[test]
+fn retire_spare_refuses_a_named_spare_that_another_shard_s_flip_activated() {
+    let store = world();
+    let other = extra_shard(&store, 1);
+    let spare = vol("vol-0b");
+    attach_unnamed(&mut reconciler(&store), spare, SPARE);
+    name_spare(&store, sid(), spare, SPARE);
+    name_spare(&store, other, spare, SPARE);
+    assert_eq!(stored_volume(&store, spare).shard, None);
+    let flipped = FLIP(counting(&store).0, sid(), Target::of(&empty()));
+    assert_eq!(flipped, Ok(true), "shard 7's flip");
+    let served = stored_volume(&store, spare);
+    assert_eq!(
+        (stored(&store).1.active, served.shard),
+        (spare, Some(sid())),
+        "shard 7 names the spare active and the spare's record names shard 7"
+    );
+    let second = stored_shard(&store, other);
+    assert_eq!(second.spare, Some((spare, host(SPARE))));
+    let keys = [Key::Shard(other), Key::Volume(spare)];
+    let before = keys.map(|key| commits(&store, key));
+    let (counted, requests) = counting(&store);
+    let refused = RETIRE_SPARE(counted, other, spare, Target::of(&second));
+    assert_eq!(refused, Err(ReconcileError::ForeignVolume));
+    assert_eq!(requests.seen(), (2, 0));
+    assert_eq!(keys.map(|key| commits(&store, key)), before);
+    assert_eq!(stored_volume(&store, spare), served);
+    assert_eq!(stored_shard(&store, other), second);
+}
+
 /// A flip refuses a spare whose volume record is retired, modified, holds another event, has a compacted history,
 /// holds a recorded pair or a raised fence, before any write.
 #[test]

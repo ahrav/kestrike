@@ -31,8 +31,11 @@
 //!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses. Its refusals include
 //!   the one `Provider::admits` gives an open receipt's layout, which the loop keeps in `Unissued` ahead of the
 //!   actuation's first step (`ZoneLoop::keep_refusals`) and asks again on each actuation. A refusal the provider
-//!   no longer gives stands through that actuation's steps, and the next survey's plan counts the receipt's unit.
+//!   withdraws remains in effect through that actuation's steps. On the next survey, `zone_loop::plan` applies
+//!   its ordinary unit rule to the receipt (REPLACE).
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
+//!   When `create_attempt` returns before calling the provider and before attempting a store write, the step
+//!   leaves a unit of write budget available to later steps.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
 //! - SETTLE-AFTER-REFUSAL (`failover::loss`): for an issued receipt whose layout `Provider::admits` refuses,
@@ -63,13 +66,6 @@
 //!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
 //!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
 //!   budgets are spent.
-//!   Each step of a created replacement that reads the volume's health reads it from the loop's volume memory at
-//!   the actuation: these four effects and the first rejection (VERIFY-BEFORE-NAMING), which need it available,
-//!   and the abandon, which needs it lost. `ZoneLoop::observe` is the one writer of the loop's volume memory and
-//!   revokes the survey on entry (TICK-ORDER in `zone_loop::actuate`), so at every actuation the loop admits
-//!   that health is the one the survey's own `observe` derived, from the volume's listed condition and the error
-//!   run the memory keeps across listings. The four effects and the first rejection pair it with the row that
-//!   `observe` listed, and the abandon with the survey's run of complete views.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -165,7 +161,9 @@ use crate::failover::records::{
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff_us, records};
+use crate::failover::zone_loop::actuate::{
+    Budget, Reason, Tick, Verdict, backoff_us, records, retiring,
+};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
@@ -196,6 +194,11 @@ impl Create {
     /// The first survey after the call sets `returned_us` to the later of its survey time and `last_us`.
     pub(super) fn stamp(&mut self, now_us: u64) {
         self.returned_us.get_or_insert(now_us.max(self.last_us));
+    }
+
+    #[cfg(test)]
+    pub(super) fn failures(&self) -> u32 {
+        self.failures
     }
 }
 
@@ -567,10 +570,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             evidenced,
         };
         let admitted = (receipt.request, receipt.attempt);
-        let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
+        let (created, wrote) = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
         if reply.is_none() && settled.is_none() {
             budget.return_call();
+            if !wrote {
+                budget.return_write();
+            }
         }
         match created {
             Err(ReconcileError::Layout(refusal))
@@ -650,6 +656,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         admitted
+    }
+
+    /// The loop retains the rejection in memory until retirement settles.
+    pub(super) fn keep_rejections(&mut self, view: &ZoneView) {
+        for held in &view.shards {
+            let records = held.records.as_ref().ok().and_then(Option::as_ref);
+            if let Some((volume, mismatch)) = records.and_then(|held| retiring(view, held)) {
+                let trigger = Trigger::Attachment(mismatch);
+                self.rejected.entry(volume).or_insert(trigger);
+            }
+        }
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
@@ -806,10 +823,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
         };
+        let judged = match self.reconciler.judge_spare(shard, &request) {
+            Ok(judged) => judged,
+            Err(error) => return (self.failed(error), None),
+        };
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        match self.reconciler.retire_spare(shard, &request) {
+        match self.reconciler.retire_judged(judged) {
             Ok(_) => {
                 self.rejected.remove(&volume);
                 (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected))
@@ -913,6 +934,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let retired = self.reconciler.retire_spare(shard, &request);
+        if retired.is_ok() {
+            self.rejected.remove(&volume);
+        }
         let abandoned = retired
             .and_then(|retired| (self.reconciler).abandon(gate, shard, observed, &retired, others));
         match abandoned {
