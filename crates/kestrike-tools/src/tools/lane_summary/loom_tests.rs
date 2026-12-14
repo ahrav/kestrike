@@ -209,15 +209,19 @@ fn a_directory_989_directories_below_the_tree_ends_the_summary_behind_its_headin
     );
 }
 
+#[cfg(target_os = "linux")]
 const FEW: &str = "KESTRIKE_TOOLS_FEW_DESCRIPTORS";
 
+#[cfg(target_os = "linux")]
 const LIMIT: u64 = 128;
 
+#[cfg(target_os = "linux")]
 const DEEP: usize = 300;
 
 /// A file system chooses the order of a directory's listing, and a level counts toward the
 /// descriptors a walk holds only where a later entry follows it. Each level therefore continues
 /// in the directory that its own listing gives first.
+#[cfg(target_os = "linux")]
 fn chain(src: &Path) -> Vec<[PathBuf; 2]> {
     let mut levels = Vec::with_capacity(DEEP);
     let mut at = src.to_path_buf();
@@ -240,10 +244,12 @@ fn chain(src: &Path) -> Vec<[PathBuf; 2]> {
     levels
 }
 
+#[cfg(target_os = "linux")]
 fn followed(level: &Path) -> bool {
     let parent = level.parent().expect("a level stands in a directory");
     let last = fs::read_dir(parent).expect("the directory lists").last();
-    last.and_then(Result::ok).map(|entry| entry.path()) != Some(level.to_path_buf())
+    let last = last.expect("the listing holds the level");
+    last.expect("the directory lists").path() != level
 }
 
 #[cfg(target_os = "linux")]
@@ -256,7 +262,7 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
     // SAFETY: `limit` is a valid `rlimit` that the call fills.
     let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(read, 0, "the descriptor limit is read");
-    if std::env::var_os(FEW).is_some() {
+    if crate::restart::started_again(FEW).is_some() {
         assert_eq!(limit.rlim_cur, LIMIT, "the marked run's descriptor limit");
     }
     let ended = with_row(
@@ -264,10 +270,12 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
         "loom: no source",
         |row| {
             let src = row.dir.join("crates/kestrike/src");
-            fs::write(src.join("word_model.rs"), MODEL).expect("the model is written");
             let levels = chain(&src);
+            let model = levels.last().expect("a level")[0].join("word_model.rs");
+            fs::write(&model, MODEL).expect("the model is written");
             let held = levels.iter().filter(|[level, _]| followed(level)).count();
             let ended = ended(row);
+            fs::remove_file(&model).expect("the model is removed");
             for pair in levels.iter().rev() {
                 for directory in pair {
                     fs::remove_dir(directory).expect("the directory is removed");
@@ -286,23 +294,14 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_summary_walks_a_tree_deeper_than_the_descriptor_limit() {
-    let id = crate::restart::case_id(
-        module_path!(),
-        "a_chain_of_directories_with_later_siblings_is_summarized",
-    );
     let mut limited = std::process::Command::new("/bin/sh");
     limited
         .args(["-c", &format!("ulimit -n {LIMIT} && exec \"$@\""), "sh"])
-        .arg(std::env::current_exe().expect("the test executable's path"))
-        .args(crate::restart::words(&id))
-        .env(FEW, "1")
-        .stdin(std::process::Stdio::null());
-    let output = crate::restart::bounded(limited, Duration::from_secs(300));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("test result: ok. 1 passed"),
-        "the case ended with {} under {LIMIT} descriptors\n{}",
-        output.status,
-        crate::restart::reported(&id, &stdout, &String::from_utf8_lossy(&output.stderr))
+        .arg(std::env::current_exe().expect("the test executable's path"));
+    crate::restart::rerun(
+        limited,
+        module_path!(),
+        "a_chain_of_directories_with_later_siblings_is_summarized",
+        FEW,
     );
 }
