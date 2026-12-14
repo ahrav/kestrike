@@ -155,7 +155,9 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
         ])
         .starts_with(&volume)
     );
-    let unset = format!("{volume}: the cache's name under nvme or the volume ID under hdd");
+    let unset = format!(
+        "{volume}: the cache's name beside KESTRIKE_CELL_SERIAL or the volume ID of an st1 volume without it"
+    );
     assert_eq!(refused(&[(SERIAL, LOCAL_SERIAL)]), unset);
     assert_eq!(refused(&[]), unset);
     let cache =
@@ -4620,6 +4622,12 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
     let unset = Err("kind nvme: KESTRIKE_CELL_SERIAL is unset".to_owned());
     assert_eq!(row(&[st1[0], (KIND, "nvme")]), unset);
     assert_eq!(row(&[local[0], (KIND, "nvme")]), unset);
+    let volume = Reader::name(VOLUME);
+    let unnamed = format!(
+        "{volume}: the cache's name beside KESTRIKE_CELL_SERIAL or the volume ID of an st1 volume without it"
+    );
+    assert_eq!(row(&DIRECT_PAIRS[1..]), Err(unnamed.clone()));
+    assert_eq!(row(&[(KIND, "hdd")]), Err(unnamed));
     let kind_words = "KESTRIKE_CELL_KIND: nvme or hdd";
     for word in ["ebs", "", "HDD", "hdd ", "nvme,hdd", "made"] {
         let stated = row(&[local[0], local[1], (KIND, word)]);
@@ -4633,7 +4641,6 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
         name => var(&local)(name),
     });
     assert_eq!(broken.unwrap_err(), kind_words);
-    let volume = Reader::name(VOLUME);
     let cache =
         format!("{volume}: the cache's name, vol- and 1 to 17 lowercase hexadecimal digits");
     for given in ["vol-0A1B2C3D4E5F60718", "vol-0a1b2c3d4e5f607180"] {

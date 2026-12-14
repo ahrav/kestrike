@@ -60,7 +60,10 @@ pub(crate) struct Stated {
 impl Stated {
     pub(crate) fn read(var: Var<'_>, host: &Host) -> Result<Self, String> {
         let reader = Reader(var);
-        let holds = "the cache's name under nvme or the volume ID under hdd";
+        let holds = format!(
+            "the cache's name beside {} or the volume ID of an st1 volume without it",
+            Reader::name(SERIAL)
+        );
         let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
         let named = |rule: &str| format!("{}: {rule}", Reader::name(VOLUME));
         let serial_rule = "1 to 20 printable ASCII characters with no space and no =";
@@ -955,14 +958,14 @@ fn start_command(var: Var<'_>) -> i32 {
 
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
-    local.recorded()?;
+    let recorded = local.recorded()?;
     let base = Reader(var).stop_base()?;
     if identity_serial(&base.state, &base).is_ok_and(|held| held != local.stated.serial) {
         return Err(
             "the state directory's device has another serial than the stated one".to_owned(),
         );
     }
-    if local.recorded()?.is_none()
+    if recorded.is_none()
         && let Err(Unlocated::Stated(why)) = local.located(&local.stated.serial)
     {
         return Err(format!("the stated serial: {why}"));
