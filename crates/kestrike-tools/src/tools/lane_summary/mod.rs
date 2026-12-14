@@ -18,4 +18,6 @@ mod values;
 pub use command::{USAGE, answer, run};
 
 #[cfg(test)]
+mod loom_tests;
+#[cfg(test)]
 mod tests;
