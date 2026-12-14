@@ -690,6 +690,7 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
         let interrupt = Interrupt::new();
         let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (group, armed, ended) = (Cell::new(0), Cell::new(false), Cell::new(false));
+        let passed_behind_the_kill = Cell::new(false);
         let held = behind_the_probe(|pid, given| {
             let fails = match guard {
                 Guard::Limit => given == 2,
@@ -713,11 +714,17 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             sends.borrow_mut().push(signal);
             (Kernel::REAL.signal)(to, signal)
         };
+        let live = |leader: u32| {
+            if sends.borrow().contains(&libc::SIGKILL) {
+                passed_behind_the_kill.set(true);
+            }
+            (Kernel::REAL.live)(leader)
+        };
         let kernel = Kernel {
             held: &held,
             signal: &signal,
+            live: &live,
             say: &|line| lines.borrow_mut().push(line),
-            ..Kernel::REAL
         };
         let command = words(command);
         let (drain, limit) = match guard {
@@ -737,7 +744,8 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             .iter()
             .map(|line| line.replace(&named, "(ID)"))
             .collect();
-        (code, sends.into_inner(), lines, left == Held::Gone)
+        let passed = passed_behind_the_kill.get();
+        (code, sends.into_inner(), lines, passed, left == Held::Gone)
     });
     let unread = |name: &str| {
         format!(
@@ -753,6 +761,6 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
     ];
     assert_eq!(
         ends,
-        said.map(|lines| (UNREAD, vec![libc::SIGKILL], lines, true))
+        said.map(|lines| (UNREAD, vec![libc::SIGKILL], lines, true, true))
     );
 }

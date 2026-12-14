@@ -164,7 +164,8 @@ pub(super) enum Cleared {
 
 /// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits up to [`GRACE`] until the
 /// child has ended and a pass finds no other running member, and sends SIGKILL. `early` ends the
-/// wait. A refused SIGTERM skips the wait and the SIGKILL still goes out.
+/// wait. When the kernel refuses the SIGTERM, or the state reading ahead of it fails and `sent`
+/// stops before signalling, `cleared` skips the wait and attempts the SIGKILL.
 ///
 /// # Errors
 ///
