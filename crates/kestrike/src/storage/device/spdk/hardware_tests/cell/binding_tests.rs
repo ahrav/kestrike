@@ -1616,8 +1616,8 @@ const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
-    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted digest binder \\",
-    "  second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
+    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated \\",
+    "  digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
     "  CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT",
@@ -1632,7 +1632,7 @@ const EXCEPTED: &str = "    CARGO_PROFILE_DEV_OPT_LEVEL | CARGO_PROFILE_DEV_DEBU
 const PATTERNS: &str = "    CARGO_PROFILE_* | CARGO_TARGET_*_RUSTFLAGS | CARGO_TARGET_*_LINKER | CARGO_TARGET_*_RUNNER | CARGO_INCREMENTAL | CARGO_BUILD_INCREMENTAL | CARGO_BUILD_TARGET)";
 const REFUSED: &str = r#"      printf 'the environment sets %s\n' "$name" >&2; false ;;"#;
 const SCANNED: &str = r#"done <<<"$exported""#;
-const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7"#;
+const COUNTED: &str = r#"printf '%s  codegen-units=1\n' "${digest%% *}" >&6"#;
 const PRINTED: &str = concat!(
     "printf 'trees %s\\n%s  %s\\n%s  %s\\n%s  codegen-units=1\\n' \"${copy##*/measure-}\" \"${digest%% *}\" \"${copy##*/}\" \\",
     "\n",
@@ -1644,6 +1644,15 @@ const COUNTS: &str = concat!(
     r#"  || { printf '%s does not hold the digest of %s and the count 1\n' "$copy.units" "$copy" >&2; false; }"#,
 );
 const PROBED: &str = r#"test "$counts" = "$digest" || { printf '%s does not hold the bytes of the probed file\n' "$copy" >&2; false; }"#;
+const INSTALLED: [&str; 2] = [
+    r#"regular "$copy" "$kept" "$pair" "$copy.units" \"#,
+    r#"  || { printf '%s, %s, %s or %s is no regular file\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
+];
+const BOUND: &str = r#"test "$(sha256sum < "$kept")" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
+const PAIRED: [&str; 2] = [
+    r#"cmp -s -- "$pair" - <<<"${digest%% *}  ${copy##*/}"$'\n'"${second%% *}  ${kept##*/}" \"#,
+    r#"  || { printf '%s does not hold the digests of %s and %s\n' "$pair" "$copy" "$kept" >&2; false; }"#,
+];
 const STANDING: &str = r#"  test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }"#;
 macro_rules! hold {
     () => {
@@ -1907,10 +1916,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let binder = format!(
         "binder=\"$({units}cargo build --locked --release -p kestrike --bin kestrike-bind \\"
     );
-    let staged = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
-    let digest = r#"digest="$(sha256sum < "$staged")""#;
+    let staged = r#"reads 0 /dev/fd/7 'test result: ok\. 1 passed; 0 failed; .*'"#;
+    let digest = r#"digest="$(sha256sum < /dev/fd/7)""#;
     let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
     let mode = "chmod 0755 /dev/fd/7";
+    let bound = "chmod 0755 /dev/fd/8";
     let held_kind = [
         r#"plain "$kind/.publish.lock""#,
         r#"exec 9>> "$kind/.publish.lock""#,
@@ -1971,11 +1981,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "  adapted",
             "  seeded= closure=",
             r#"  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#,
-            r#"  seeded="$(mktemp "$kind/start-form.XXXXXX")""#,
-            r#"  closure="$(mktemp "$kind/closure.XXXXXX")""#,
-            r#"  exec 7< "$seeded""#,
+            r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
+            r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
+            r#"  set -C; exec 7> "$seeded"; set +C"#,
             r#"  fresh "$seeded" 7"#,
-            r#"  exec 8< "$closure""#,
+            r#"  set -C; exec 8> "$closure"; set +C"#,
             r#"  fresh "$closure" 8"#,
             "  cp Cargo.lock /dev/fd/7",
             r#"  whole="$(sha256sum < Cargo.lock)""#,
@@ -2023,25 +2033,28 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &measured,
         MEASURED_TAIL,
         &named,
-        "staged= paired= earlier= summed= counted=",
+        "staged= paired= earlier= summed= counted= made= mated=",
         "trap undo EXIT",
-        r#"staged="$(mktemp "$kind/measure.XXXXXX")""#,
-        r#"exec 7< "$staged""#,
+        r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+        r#"set -C; exec 7> "$staged"; set +C"#,
         r#"fresh "$staged" 7"#,
+        r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"cp "$measured" /dev/fd/7"#,
         mode,
-        "exec 7<&-",
+        "exec 7< /dev/fd/7",
+        "unarmed /dev/fd/7",
         staged,
         digest,
         &binder,
         "  --message-format=json-render-diagnostics | bound)\"",
-        r#"paired="$(mktemp "$kind/bind.XXXXXX")""#,
-        r#"exec 7< "$paired""#,
-        r#"fresh "$paired" 7"#,
-        r#"cp "$binder" /dev/fd/7"#,
-        mode,
-        "exec 7<&-",
-        r#"second="$(sha256sum < "$paired")""#,
+        r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
+        r#"set -C; exec 8> "$paired"; set +C"#,
+        r#"fresh "$paired" 8"#,
+        r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
+        r#"cp "$binder" /dev/fd/8"#,
+        bound,
+        "exec 8< /dev/fd/8",
+        r#"second="$(sha256sum < /dev/fd/8)""#,
         read,
     ]);
     if first {
@@ -2068,18 +2081,18 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let printed = PRINTED.split_once('\n').expect("the receipt's two lines");
     let tail = [
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
-        r#"summed="$(mktemp "$kind/pair.XXXXXX")""#,
-        r#"exec 7< "$summed""#,
-        r#"fresh "$summed" 7"#,
-        r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >| /dev/fd/7"#,
-        "chmod 0644 /dev/fd/7",
-        "exec 7<&-",
-        r#"counted="$(mktemp "$kind/units.XXXXXX")""#,
-        r#"exec 7< "$counted""#,
-        r#"fresh "$counted" 7"#,
+        r#"summed="$(mktemp -u "$kind/pair.XXXXXX")""#,
+        r#"set -C; exec 6> "$summed"; set +C"#,
+        r#"fresh "$summed" 6"#,
+        r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6"#,
+        "chmod 0644 /dev/fd/6",
+        "exec 6<&-",
+        r#"counted="$(mktemp -u "$kind/units.XXXXXX")""#,
+        r#"set -C; exec 6> "$counted"; set +C"#,
+        r#"fresh "$counted" 6"#,
         COUNTED,
-        "chmod 0644 /dev/fd/7",
-        "exec 7<&-",
+        "chmod 0644 /dev/fd/6",
+        "exec 6<&-",
         IGNORED,
         r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }"#,
         r#"mv -f -T "$staged" "$copy"; staged="#,
@@ -2089,9 +2102,14 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
         UNIGNORED,
+        INSTALLED[0],
+        INSTALLED[1],
         counts.0,
         counts.1,
         PROBED,
+        BOUND,
+        PAIRED[0],
+        PAIRED[1],
         r#"printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept""#,
         r#"printf '%s\n' "$sums""#,
         printed.0,
@@ -2110,8 +2128,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         at.and_then(|at| at.checked_sub(1)).map(|at| lines[at])
     };
     let follows = [
-        (r#"cp "$binder" /dev/fd/7"#, r#"fresh "$paired" 7"#),
-        (r#"second="$(sha256sum < "$paired")""#, "exec 7<&-"),
+        (
+            r#"cp "$binder" /dev/fd/8"#,
+            r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
+        ),
+        (r#"second="$(sha256sum < /dev/fd/8)""#, "exec 8< /dev/fd/8"),
         (held, BUILT),
         (lane.as_str(), check),
         (kept, built_tail),
@@ -2130,29 +2151,50 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
-    let copies = [
-        [
-            r#"staged="$(mktemp "$kind/measure.XXXXXX")""#,
-            r#"exec 7< "$staged""#,
+    let copies: [&[&str]; 2] = [
+        &[
+            r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+            r#"set -C; exec 7> "$staged"; set +C"#,
             r#"fresh "$staged" 7"#,
+            r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
             r#"cp "$measured" /dev/fd/7"#,
             mode,
-            "exec 7<&-",
-            r#"unarmed "$staged""#,
+            "exec 7< /dev/fd/7",
+            "unarmed /dev/fd/7",
+            staged,
+            digest,
+            &binder,
         ],
-        [
-            r#"paired="$(mktemp "$kind/bind.XXXXXX")""#,
-            r#"exec 7< "$paired""#,
-            r#"fresh "$paired" 7"#,
-            r#"cp "$binder" /dev/fd/7"#,
-            mode,
-            "exec 7<&-",
-            r#"second="$(sha256sum < "$paired")""#,
+        &[
+            r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
+            r#"set -C; exec 8> "$paired"; set +C"#,
+            r#"fresh "$paired" 8"#,
+            r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
+            r#"cp "$binder" /dev/fd/8"#,
+            bound,
+            "exec 8< /dev/fd/8",
+            r#"second="$(sha256sum < /dev/fd/8)""#,
+            read,
         ],
     ];
-    for window in copies {
+    let seeding: &[&str] = &[
+        r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
+        r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
+        r#"  set -C; exec 7> "$seeded"; set +C"#,
+        r#"  fresh "$seeded" 7"#,
+        r#"  set -C; exec 8> "$closure"; set +C"#,
+        r#"  fresh "$closure" 8"#,
+        "  cp Cargo.lock /dev/fd/7",
+        r#"  whole="$(sha256sum < Cargo.lock)""#,
+        r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
+        "  chmod 0644 /dev/fd/7 /dev/fd/8",
+        "  exec 7<&- 8<&-",
+        r#"  mv -T "$closure" "$kind/closure.txt""#,
+    ];
+    let windows = copies.into_iter().chain(first.then_some(seeding));
+    for window in windows {
         let from = lines.iter().position(|line| *line == window[0]);
-        if from.and_then(|from| lines.get(from..from + window.len())) != Some(&window[..]) {
+        if from.and_then(|from| lines.get(from..from + window.len())) != Some(window) {
             return Err("a command stands between a copy, its mode and its close".to_owned());
         }
     }
@@ -2209,7 +2251,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let release = "release=\"$(";
     let set = format!("release=\"$({VARIABLE}=shipped ");
     let measured = format!("measured=\"$({VARIABLE}=shipped ");
-    let probe = r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#;
+    let probe = r#"reads 0 /dev/fd/7 'test result: ok\. 1 passed; 0 failed; .*'"#;
     let held = "sha256sum --quiet -c <<<\"$held\"\nreads 101 \"$release\"";
     let toplevel = "test \"$(git rev-parse --show-toplevel)\" = \"$(pwd -P)\"\n";
     let profiled = "  cargo test --locked -p kestrike --lib --release --no-run 2>&1 | built)\"";
@@ -2218,7 +2260,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let rebuilt = format!("sha256sum --quiet -c <<<\"$held\"\n{build}reads 101 \"$lane\"");
     let hold = "held=\"$(sha256sum \"$lane\")\"\n";
     let late = format!("{build}{hold}");
-    let probed = "reads 0 \"$staged\" 'test result: ok\\. 1 passed; 0 failed; .*'\n";
+    let probed = "reads 0 /dev/fd/7 'test result: ok\\. 1 passed; 0 failed; .*'\n";
     let copied = format!("{probed}cp \"$release\" \"$staged\"\n");
     let both = "regular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
     let sums = "printf '%s\\n' \"$sums\"";
@@ -2272,8 +2314,51 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (hold, late.as_str(), between),
         (probed, copied.as_str(), between),
         (
-            "cp \"$binder\" /dev/fd/7\n",
+            "cp \"$binder\" /dev/fd/8\n",
             "cp \"$binder\" \"$paired\"\n",
+            key,
+        ),
+        ("unarmed /dev/fd/7\n", "unarmed \"$staged\"\n", key),
+        ("reads 0 /dev/fd/7 ", "reads 0 \"$staged\" ", key),
+        (
+            "digest=\"$(sha256sum < /dev/fd/7)\"",
+            "digest=\"$(sha256sum < \"$staged\")\"",
+            key,
+        ),
+        (
+            "second=\"$(sha256sum < /dev/fd/8)\"",
+            "second=\"$(sha256sum < \"$paired\")\"",
+            key,
+        ),
+        ("exec 7< /dev/fd/7\n", "", key),
+        ("exec 8< /dev/fd/8\n", "", key),
+        (
+            "set -C; exec 7> \"$staged\"; set +C\n",
+            "exec 7< \"$staged\"\n",
+            key,
+        ),
+        (
+            "staged=\"$(mktemp -u \"$kind/measure.XXXXXX\")\"",
+            "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"",
+            key,
+        ),
+        ("made=\"$(stat -L -c %d:%i /dev/fd/7)\"\n", "", key),
+        ("mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\n", "", key),
+        (
+            "digest=\"$(sha256sum < /dev/fd/7)\"\n",
+            "digest=\"$(sha256sum < /dev/fd/7)\"\nchmod 0755 \"$staged\"\n",
+            between,
+        ),
+        (
+            "second=\"$(sha256sum < /dev/fd/8)\"\n",
+            "second=\"$(sha256sum < /dev/fd/8)\"\nchmod 0755 \"$paired\"\n",
+            between,
+        ),
+        (format!("{BOUND}\n").as_str(), "", key),
+        (format!("{}\n{}\n", PAIRED[0], PAIRED[1]).as_str(), "", key),
+        (
+            format!("{}\n{}\n", INSTALLED[0], INSTALLED[1]).as_str(),
+            "",
             key,
         ),
         (
@@ -2282,19 +2367,19 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         ("fresh \"$staged\" 7\n", "", key),
-        ("fresh \"$paired\" 7\n", "", key),
-        ("fresh \"$summed\" 7\n", "", key),
-        ("fresh \"$counted\" 7\n", "", key),
-        ("exec 7< \"$summed\"\n", "", key),
+        ("fresh \"$paired\" 8\n", "", key),
+        ("fresh \"$summed\" 6\n", "", key),
+        ("fresh \"$counted\" 6\n", "", key),
+        ("set -C; exec 6> \"$summed\"; set +C\n", "", key),
         (
-            ">| /dev/fd/7\nchmod 0644 /dev/fd/7\nexec 7<&-\ncounted=",
-            ">| \"$summed\"\nchmod 0644 \"$summed\"\nexec 7<&-\ncounted=",
+            ">&6\nchmod 0644 /dev/fd/6\nexec 6<&-\ncounted=",
+            ">| \"$summed\"\nchmod 0644 \"$summed\"\nexec 6<&-\ncounted=",
             key,
         ),
         (
-            "exec 7<&-\nsecond=",
-            "second=\"$(sha256sum < \"$paired\")\"\nexec 7<&-\nsecond=",
-            key,
+            "exec 8< /dev/fd/8\nsecond=",
+            "second=\"$(sha256sum < \"$paired\")\"\nexec 8< /dev/fd/8\nsecond=",
+            between,
         ),
         ("(\nset -e -o pipefail", "set -e -o pipefail", key),
         ("\"${counts%% *}\"\n)", "\"${counts%% *}\"", key),
@@ -2334,17 +2419,17 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             between,
         ),
         (
-            "cp \"$binder\" /dev/fd/7\n",
-            "cp \"$binder\" /dev/fd/7\nsync\n",
+            "cp \"$binder\" /dev/fd/8\n",
+            "cp \"$binder\" /dev/fd/8\nsync\n",
             between,
         ),
         (
-            "cp \"$binder\" /dev/fd/7\nchmod 0755 /dev/fd/7\n",
-            "cp \"$binder\" /dev/fd/7\nchmod 0755 /dev/fd/7\nsync\n",
+            "cp \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\n",
+            "cp \"$binder\" /dev/fd/8\nchmod 0755 /dev/fd/8\nsync\n",
             between,
         ),
         (
-            "paired=\"$(mktemp \"$kind/bind.XXXXXX\")\"\n",
+            "paired=\"$(mktemp -u \"$kind/bind.XXXXXX\")\"\n",
             "paired=\"$binder\"\n",
             key,
         ),
@@ -2504,9 +2589,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (COUNTED, "", key),
         (format!("{COUNTS}\n").as_str(), "", key),
         (
-            "\nsecond=\"$(sha256sum < \"$paired\")\"\nclean \"$root\"\n",
-            "\nsecond=\"$(sha256sum < \"$paired\")\"\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nclean \"$root\"\n",
-            "a count line stands ahead",
+            "\nsecond=\"$(sha256sum < /dev/fd/8)\"\nclean \"$root\"\n",
+            "\nsecond=\"$(sha256sum < /dev/fd/8)\"\nprintf '%s  codegen-units=1\\n' \"${digest%% *}\"\nclean \"$root\"\n",
+            "a command stands between",
         ),
         (
             "\nsums=\"$(sha256sum",
@@ -2766,8 +2851,34 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "  listed=\"$(listing | tee \"$closure\" | sha256sum)\"\n",
             key,
         ),
-        (first, true, "  exec 8< \"$closure\"\n", "", key),
-        (first, true, "  exec 7< \"$seeded\"\n", "", key),
+        (
+            first,
+            true,
+            "  set -C; exec 8> \"$closure\"; set +C\n",
+            "",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  set -C; exec 7> \"$seeded\"; set +C\n",
+            "",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  set -C; exec 7> \"$seeded\"; set +C\n",
+            "  exec 7< \"$seeded\"\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  exec 7<&- 8<&-\n",
+            "  exec 7<&- 8<&-\n  chmod 0644 \"$seeded\"\n",
+            "a command stands between",
+        ),
         (first, true, "  fresh \"$seeded\" 7\n", "", key),
         (
             first,
@@ -3249,8 +3360,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "undo",
         &[
             "undo() {",
-            r#"  if test -z "$staged" && test -n "$paired"; then"#,
-            r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi"#,
+            r#"  if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \"#,
+            r#"    && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then"#,
+            r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy" || :; fi"#,
             "  fi",
             r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}"#,
             "}",
@@ -3266,7 +3378,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "}",
         ],
     );
-    for (name, count) in [("plain", 6), ("regular", 4), ("fresh", 4), ("undo", 6)] {
+    for (name, count) in [("plain", 6), ("regular", 4), ("fresh", 4), ("undo", 7)] {
         assert_eq!(function(first, name).lines().count(), count, "{name}");
     }
     let recipe = include_str!("start-commit-recipe.md");
@@ -3367,9 +3479,19 @@ fn ran(
     script: &str,
     set: &[(&str, &std::ffi::OsStr)],
 ) -> (Option<i32>, String) {
+    ran_under(dir, script, set, &[])
+}
+
+fn ran_under(
+    dir: &std::path::Path,
+    script: &str,
+    set: &[(&str, &std::ffi::OsStr)],
+    prefix: &[&str],
+) -> (Option<i32>, String) {
     let mut bash = std::process::Command::new("env");
     let defaults = IGNORED.replacen("trap '' ", "--default-signal=", 1);
     bash.arg(defaults.replace(' ', ","));
+    bash.args(prefix);
     bash.args(["bash", "-c", script]).current_dir(dir);
     for (name, _) in std::env::vars_os() {
         let inherited = name.to_string_lossy();
@@ -5322,11 +5444,13 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         "\" pair=\"$kind/pair-",
         trees!(),
         ".sha256\"\n",
-        "staged= paired= earlier= summed= counted=\ntrap undo EXIT\n",
-        "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"\necho \"$BUILD-measure\" > \"$staged\"\n",
-        "digest=\"$(sha256sum < \"$staged\")\"\n",
-        "paired=\"$(mktemp \"$kind/bind.XXXXXX\")\"\necho \"$BUILD-binder\" > \"$paired\"\n",
-        "second=\"$(sha256sum < \"$paired\")\"\n",
+        "staged= paired= earlier= summed= counted= made= mated=\ntrap undo EXIT\n",
+        "staged=\"$(mktemp -u \"$kind/measure.XXXXXX\")\"\nset -C; exec 7> \"$staged\"; set +C\n",
+        "made=\"$(stat -L -c %d:%i /dev/fd/7)\"\necho \"$BUILD-measure\" >&7\nexec 7< /dev/fd/7\n",
+        "digest=\"$(sha256sum < /dev/fd/7)\"\n",
+        "paired=\"$(mktemp -u \"$kind/bind.XXXXXX\")\"\nset -C; exec 8> \"$paired\"; set +C\n",
+        "mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\necho \"$BUILD-binder\" >&8\nexec 8< /dev/fd/8\n",
+        "second=\"$(sha256sum < /dev/fd/8)\"\n",
     );
     let helpers = [
         function(later, "plain"),
@@ -7324,9 +7448,9 @@ fn each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_fo
         assert_eq!(
             around(*copy),
             (
-                "exec 7<&-",
-                r#"unarmed "$staged""#,
-                r#"reads 0 "$staged" 'test result: ok\. 1 passed; 0 failed; .*'"#
+                "exec 7< /dev/fd/7",
+                "unarmed /dev/fd/7",
+                r#"reads 0 /dev/fd/7 'test result: ok\. 1 passed; 0 failed; .*'"#
             )
         );
     }
@@ -9492,7 +9616,12 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
                            checked \"$@\" || return 1\n  rm -f -- \"$1\" && ln -s \"$VICTIM\" \"$1\"\n}\n"
                 .to_owned();
             for (row, how, stub, code) in [
-                ("planted", "a link after `mktemp`", planted, 1),
+                (
+                    "planted",
+                    "a link put at the name ahead of the open",
+                    planted,
+                    1,
+                ),
                 (
                     "checked",
                     "a link put behind the check, ahead of the write",
@@ -9523,10 +9652,7 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
                      {output}"
                 );
                 let staged = format!("{}/{pattern}.", kind.display());
-                let refused = |line: &str| {
-                    line.starts_with(&staged)
-                        && line.ends_with(" is not the file this block staged")
-                };
+                let refused = |line: &str| line.contains(&staged) && line.ends_with(REFUSED_OPEN);
                 let linked = std::fs::read_dir(&kind).unwrap().any(|entry| {
                     std::fs::read_link(entry.unwrap().path()).ok().as_ref() == Some(&victim)
                 });
@@ -9540,11 +9666,16 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
     }
 }
 
-const EXCHANGED: &str = concat!(
-    "stat() {\n  local name=\"${!#}\"\n",
-    "  if [ -L \"$name\" ] && [ \"${name#/dev/}\" = \"$name\" ]; then\n",
-    "    rm -f -- \"$name\" && : > \"$name\" || return 1\n  fi\n  command stat \"$@\"\n}\n",
-);
+fn at_the_read(action: &str) -> String {
+    format!(
+        "stat() {{\n  local name=\"${{!#}}\"\n  if [ \"${{name#/dev/}}\" = \"$name\" ]; then\n    \
+         {action} || return 1\n  fi\n  command stat \"$@\"\n}}\n"
+    )
+}
+
+const EXCHANGED: &str = "rm -f -- \"$name\" && ln -s \"$VICTIM\" \"$name\"";
+const REFUSED_OPEN: &str = ": cannot overwrite existing file";
+const REFUSED_CHECK: &str = " is not the file this block staged";
 
 #[test]
 fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_publishing_name() {
@@ -9565,8 +9696,6 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
     std::fs::write(&measured, "measure\n").unwrap();
     std::fs::write(&binder, "binder\n").unwrap();
     let named = "kind=\"$KIND\" measured=\"$MEASURED\" binder=\"$BINDER\" digest=d copy=c second=s kept=k\n";
-    let looked = "test() {\n  if [ \"$#\" = 3 ] && [ \"$1\" = '!' ] && [ \"$2\" = -L ]; then return 0; fi\n  \
-                  builtin test \"$@\"\n}\n";
     for (at, block) in blocks.into_iter().enumerate() {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let fresh = function(block, "fresh");
@@ -9590,65 +9719,202 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                      esac\n  printf '%s\\n' \"$made\"\n}}\n"
                 )
             };
-            let linked = [made("ln -s \"$VICTIM\" \"$made\"").as_str(), looked].concat();
             let piped = made(
-                "mkfifo -m 0600 \"$made\" && { timeout 20 bash -c 'exec 3>\"$0\"; sleep 1' \"$made\" \
-                 </dev/null >/dev/null 2>&1 & }",
+                "mkfifo -m 0600 \"$made\" && { timeout 20 bash -c 'exec 3<\"$0\"; cat <&3 > \"$1\"; : > \"$1.done\"' \
+                 \"$made\" \"$READ\" </dev/null >/dev/null 2>&1 & }",
             );
-            let exchanged = [made("ln -s \"$VICTIM\" \"$made\"").as_str(), EXCHANGED].concat();
-            let hard = made("ln \"$VICTIM\" \"$made\"");
-            let written = made("echo held > \"$made\"");
-            for (row, how, stub) in [
+            let renamed = format!("mv -f -T \"${name}\" \"$KIND/final\"\n");
+            for (row, how, stub, said) in [
                 (
                     "linked",
-                    "a link to an empty file of one name that one look of the check reads as no link",
-                    linked,
+                    "a link to an empty file of one name, put at the name ahead of the open",
+                    made("ln -s \"$VICTIM\" \"$made\""),
+                    REFUSED_OPEN,
                 ),
-                ("piped", "a FIFO with a writer", piped),
+                ("piped", "a FIFO with a reader", piped, REFUSED_CHECK),
                 (
                     "exchanged",
-                    "a link to an empty file, exchanged for an empty file at the check's read of the name",
-                    exchanged,
+                    "the staged file exchanged for a link to an empty file at the check's read of the name",
+                    at_the_read(EXCHANGED),
+                    REFUSED_CHECK,
                 ),
-                ("hard", "a second name of an empty file", hard),
-                ("written", "a file of one name that holds a byte", written),
+                (
+                    "hard",
+                    "a second name given to the staged file at the check's read of the name",
+                    at_the_read("ln -- \"$name\" \"$name.second\""),
+                    REFUSED_CHECK,
+                ),
+                (
+                    "written",
+                    "a byte written to the staged file at the check's read of the name",
+                    at_the_read("printf x >> \"$name\""),
+                    REFUSED_CHECK,
+                ),
             ] {
                 let kind = dir.join(format!("kind-{at}-{name}-{row}"));
                 std::fs::create_dir(&kind).unwrap();
+                let read = dir.join(format!("read-{at}-{name}-{row}"));
                 let set = [
                     ("KIND", kind.as_os_str()),
                     ("MEASURED", measured.as_os_str()),
                     ("BINDER", binder.as_os_str()),
                     ("VICTIM", victim.as_os_str()),
+                    ("READ", read.as_os_str()),
                 ];
-                let script = [options, fresh, &stub, named, staging].concat();
-                let (ended, output) = ran(dir, &script, &set);
+                let script = [options, fresh, &stub, named, staging, &renamed].concat();
+                let bound = ["timeout", "-k", "5", "60"];
+                let (ended, output) = ran_under(dir, &script, &set, &bound);
                 assert_eq!(
                     stands(),
                     untouched,
                     "block {at}, {how} at `${name}`: the empty victim keeps its size and mode: {output}"
                 );
                 let staged = format!("{}/{pattern}.", kind.display());
-                let refused = |line: &str| {
-                    line.starts_with(&staged)
-                        && line.ends_with(" is not the file this block staged")
-                };
+                let refused = |line: &str| line.contains(&staged) && line.ends_with(said);
                 let fifos: Vec<_> = std::fs::read_dir(&kind)
                     .unwrap()
                     .map(|entry| std::fs::symlink_metadata(entry.unwrap().path()).unwrap())
                     .filter(|meta| std::os::unix::fs::FileTypeExt::is_fifo(&meta.file_type()))
                     .map(|meta| meta.permissions().mode() & 0o7777)
                     .collect();
-                let piped = if row == "piped" { vec![0o600] } else { vec![] };
+                let piped = row == "piped";
+                let final_name = std::fs::symlink_metadata(kind.join("final")).is_ok();
                 assert_eq!(
-                    (ended, output.lines().any(refused), fifos),
-                    (Some(1), true, piped),
-                    "block {at}, {how} at `${name}`: the FIFO keeps its mode 0600: {output}"
+                    (ended, output.lines().any(refused), fifos, final_name),
+                    (
+                        Some(1),
+                        true,
+                        if piped { vec![0o600] } else { vec![] },
+                        false
+                    ),
+                    "block {at}, {how} at `${name}`: the block ends at its refusal, renames \
+                     nothing and leaves the FIFO at mode 0600: {output}"
                 );
-                if row == "hard" {
-                    std::fs::remove_dir_all(&kind).unwrap();
+                if piped {
+                    let done = read.with_extension("done");
+                    let waited = (0..2000).find(|_| {
+                        let found = std::fs::symlink_metadata(&done).is_ok();
+                        if !found {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        found
+                    });
+                    assert!(
+                        waited.is_some(),
+                        "block {at}, the FIFO at `${name}`: its reader ends within 20 seconds"
+                    );
+                    assert_eq!(
+                        std::fs::read(&read).ok(),
+                        Some(Vec::new()),
+                        "block {at}, the FIFO at `${name}`: its reader takes no byte from the block"
+                    );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and_ends_the_block() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let stand_in = |ran: &str| {
+        format!(
+            "#!/bin/bash\n: > \"${ran}\"\ncase \"$1\" in\n  \
+             --list) echo 'storage::device::spdk::hardware_tests::cell::measure::measure: test' ;;\n  \
+             --ignored) echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' ;;\n\
+             esac\n"
+        )
+    };
+    let (measured, swapped, binder) = (
+        dir.join("measured"),
+        dir.join("swapped"),
+        dir.join("binder"),
+    );
+    executable(&measured, &stand_in("HELD_RAN"));
+    executable(&swapped, &stand_in("SWAPPED_RAN"));
+    executable(&binder, "binder\n");
+    let foreign = sha256_of(&std::fs::read(&swapped).unwrap());
+    let swap = "chmod() {\n  command chmod \"$@\" || return\n  test \"$1\" = 0755 || return 0\n  \
+                turns=$((turns + 1))\n  test \"$turns\" = \"$SWAP_AT\" || return 0\n  \
+                local name=\"$staged\"\n  test \"$turns\" = 1 || name=\"$paired\"\n  \
+                command rm -f -- \"$name\" && command cp -- \"$SWAPPED\" \"$name\" \
+                && command chmod 0755 -- \"$name\"\n}\nturns=0\n";
+    let named = "kind=\"$KIND\" probe=p measured=\"$MEASURED\" sums=sums\n\
+                 copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" pair=\"$KIND/pair-t-h.sha256\"\n";
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let helpers: String = ["reads", "unarmed", "plain", "regular", "fresh", "undo"]
+            .map(|name| function(block, name))
+            .concat();
+        let through = |from: &str, last: &str| {
+            let start = block
+                .find(from)
+                .unwrap_or_else(|| panic!("block {at}: {from}"))
+                + 1;
+            let line = start + block[start..].find(last).expect("the last line") + 1;
+            &block[start..line + block[line..].find('\n').expect("its end") + 1]
+        };
+        let measure = through("\nstaged= paired= earlier=", "\ndigest=\"$(sha256sum < ");
+        let bound = through("\npaired=\"$(mktemp ", "\nsecond=\"$(sha256sum < ");
+        let from = block
+            .find("\nplain \"$copy\" \"$kept\" \"$pair\" \"$copy.units\"\n")
+            .expect("the tail");
+        let tail = block[from + 1..]
+            .strip_suffix("\n)")
+            .expect("the block's end");
+        for (row, how, said) in [
+            ("1", "the measure copy", "does not hold the digest of "),
+            (
+                "2",
+                "the binder's copy",
+                "does not hold the bytes of the copied binder",
+            ),
+        ] {
+            let kind = dir.join(format!("kind-{at}-{row}"));
+            std::fs::create_dir(&kind).unwrap();
+            let (held_ran, swapped_ran) = (
+                dir.join(format!("held-{at}-{row}")),
+                dir.join(format!("swapped-{at}-{row}")),
+            );
+            let set = [
+                ("KIND", kind.as_os_str()),
+                ("MEASURED", measured.as_os_str()),
+                ("SWAPPED", swapped.as_os_str()),
+                ("HELD_RAN", held_ran.as_os_str()),
+                ("SWAPPED_RAN", swapped_ran.as_os_str()),
+                ("SWAP_AT", os(row)),
+                ("BINDER", binder.as_os_str()),
+            ];
+            let script = [
+                options,
+                &helpers,
+                swap,
+                named,
+                measure,
+                "binder=\"$BINDER\"\n",
+                bound,
+                tail,
+                "\n",
+            ]
+            .concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let ran_at = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
+            assert_eq!(
+                (
+                    ended,
+                    row == "1" && ran_at(&held_ran),
+                    ran_at(&swapped_ran),
+                    output.contains(&foreign),
+                    output.lines().any(|line| line.starts_with("trees ")),
+                    output.contains(said),
+                ),
+                (Some(1), row == "1", false, false, false, true),
+                "block {at}, {how} swapped for another executable behind its write: the probes run \
+                 the held copy, the swapped file never runs, its digest is not printed and the block \
+                 ends with no receipt: {output}"
+            );
         }
     }
 }
@@ -9718,100 +9984,162 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
     let blocks = blocks();
     let scratch = Scratch::new();
     let dir = scratch.path();
+    let refused = |name: &str| {
+        format!(
+            "mv() {{\n  case \"${{!#}}\" in */{name}) return 1 ;; esac\n  command mv \"$@\"\n}}\n"
+        )
+    };
+    let reported = |name: &str| {
+        format!(
+            "mv() {{\n  command mv \"$@\" || return\n  case \"${{!#}}\" in */{name}) return 1 ;; esac\n}}\n"
+        )
+    };
+    let removal =
+        "rm() {\n  case \"${!#}\" in */measure-t-h) return 1 ;; esac\n  command rm \"$@\"\n}\n";
+    let entries = |listed: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = listed
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()));
+        owned.collect()
+    };
+    let (standing, staged, binder) = (
+        ("measure-t-h", "standing"),
+        ("measure-t-h", "staged"),
+        ("bind-t-h", "binder"),
+    );
     for (at, block) in blocks.into_iter().enumerate() {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let undo = function(block, "undo");
-        for (row, how, named, kept) in [
+        let line = |start: &str| {
+            let found = block.lines().find(|line| line.starts_with(start));
+            found.unwrap_or_else(|| panic!("block {at}: {start}"))
+        };
+        let (keep, made, mated) = (
+            line("test ! -e \"$copy\" || { earlier="),
+            line("made=\"$(stat "),
+            line("mated=\"$(stat "),
+        );
+        let renames = [line("mv -f -T \"$staged\" "), line("mv -f -T \"$paired\" ")];
+        let held = [made, "\n", mated, "\n", keep, "\n"].concat();
+        let both = [renames[0], "\n", renames[1], "\nfalse\n"].concat();
+        for (row, how, earlier, stub, ahead, tail, left) in [
+            (
+                "refused",
+                "the binder's rename refused",
+                true,
+                refused("bind-t-h"),
+                "",
+                both.as_str(),
+                entries(&[standing]),
+            ),
+            (
+                "refused-none",
+                "the binder's rename refused, with no earlier copy",
+                false,
+                refused("bind-t-h"),
+                "",
+                &both,
+                entries(&[]),
+            ),
+            (
+                "reported",
+                "the measure rename made and then reported as failed",
+                true,
+                reported("measure-t-h"),
+                "",
+                &both,
+                entries(&[standing]),
+            ),
+            (
+                "reported-none",
+                "the measure rename made and then reported as failed, with no earlier copy",
+                false,
+                reported("measure-t-h"),
+                "",
+                &both,
+                entries(&[]),
+            ),
+            (
+                "bound",
+                "the binder's rename made and then reported as failed",
+                true,
+                reported("bind-t-h"),
+                "",
+                &both,
+                entries(&[binder, staged]),
+            ),
+            (
+                "behind",
+                "a cut behind both renames",
+                true,
+                String::new(),
+                "",
+                &both,
+                entries(&[binder, staged]),
+            ),
             (
                 "gone",
                 "a measure staging name gone ahead of the renames",
-                "staged=\"$KIND/measure.gone\" paired=\"$KIND/bind.held\" earlier=\n",
-                Some("standing\n"),
+                true,
+                String::new(),
+                "command rm -f -- \"$staged\"\n",
+                &both,
+                entries(&[standing]),
             ),
             (
-                "none",
-                "the measure rename done with no earlier copy",
-                "staged= paired=\"$KIND/bind.held\" earlier=\n",
-                None,
+                "unbound",
+                "a binder staging name gone ahead of the renames",
+                true,
+                String::new(),
+                "command rm -f -- \"$paired\"\n",
+                &both,
+                entries(&[standing]),
             ),
             (
-                "earlier",
-                "the measure rename done over an earlier copy",
-                "staged= paired=\"$KIND/bind.held\" earlier=\"$KIND/measure.kept\"\n",
-                Some("earlier\n"),
+                "unremoved",
+                "the binder's rename refused and the new copy's removal failing",
+                false,
+                [refused("bind-t-h"), removal.to_owned()].concat(),
+                "",
+                &both,
+                entries(&[staged]),
             ),
             (
                 "unset",
                 "no staging name set",
-                "staged= paired= earlier=\n",
-                Some("standing\n"),
-            ),
-        ] {
-            let kind = dir.join(format!("kind-{at}-{row}"));
-            std::fs::create_dir(&kind).unwrap();
-            std::fs::write(kind.join("measure-t-h"), "standing\n").unwrap();
-            std::fs::write(kind.join("bind.held"), "binder\n").unwrap();
-            if row == "earlier" {
-                std::fs::write(kind.join("measure.kept"), "earlier\n").unwrap();
-            }
-            let set = [("KIND", kind.as_os_str())];
-            let tail = "copy=\"$KIND/measure-t-h\" summed= counted=\nundo\n";
-            let script = [options, undo, named, tail].concat();
-            let (ended, output) = ran(dir, &script, &set);
-            let copy = std::fs::read_to_string(kind.join("measure-t-h")).ok();
-            let left: Vec<_> = std::fs::read_dir(&kind)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .filter(|entry| entry != "measure-t-h")
-                .collect();
-            assert_eq!(
-                (ended, copy.as_deref(), left.len()),
-                (Some(0), kept, usize::from(row == "unset")),
-                "block {at}, {how}: {output}"
-            );
-        }
-        let renames: Vec<&str> = (block.lines())
-            .filter(|line| {
-                line.starts_with("mv -f -T \"$staged\" ")
-                    || line.starts_with("mv -f -T \"$paired\" ")
-            })
-            .collect();
-        assert_eq!(renames.len(), 2, "block {at}: the two renames");
-        let refused =
-            "mv() {\n  case \"${!#}\" in */bind-t-h) return 1 ;; esac\n  command mv \"$@\"\n}\n";
-        for (row, how, cut, held) in [
-            (
-                "between",
-                "the block's own renames, cut at the second",
-                refused,
-                [None, None],
-            ),
-            (
-                "behind",
-                "the block's own renames, cut behind both",
-                "",
-                [Some("staged\n"), Some("binder\n")],
+                true,
+                String::new(),
+                "staged= paired= made= mated=\n",
+                "false\n",
+                entries(&[
+                    ("bind.held", "binder"),
+                    standing,
+                    ("measure.held", "staged"),
+                ]),
             ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
             std::fs::create_dir(&kind).unwrap();
             std::fs::write(kind.join("measure.held"), "staged\n").unwrap();
             std::fs::write(kind.join("bind.held"), "binder\n").unwrap();
+            if earlier {
+                std::fs::write(kind.join("measure-t-h"), "standing\n").unwrap();
+            }
             let set = [("KIND", kind.as_os_str())];
-            let named = "copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" earlier= summed= counted=\n\
-                         staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\"\ntrap undo EXIT\n";
-            let lines = [renames[0], "\n", renames[1], "\nfalse\n"].concat();
-            let script = [options, undo, cut, named, &lines].concat();
+            let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" \
+                         earlier= summed= counted= made= mated=\n\
+                         staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\"\ntrap undo EXIT\n\
+                         exec 7< \"$staged\" 8< \"$paired\"\n";
+            let held = if row == "unset" { "" } else { held.as_str() };
+            let script = [options, undo, &stub, named, held, ahead, tail].concat();
             let (ended, output) = ran(dir, &script, &set);
-            let read = |name: &str| std::fs::read_to_string(kind.join(name)).ok();
-            let entries = std::fs::read_dir(&kind).unwrap().count();
+            let copy = std::fs::symlink_metadata(kind.join("measure-t-h"));
+            let removed = copy.as_ref().err().map(std::io::Error::kind);
+            let wanted = (!left.iter().any(|(name, _)| name == "measure-t-h"))
+                .then_some(std::io::ErrorKind::NotFound);
             assert_eq!(
-                (ended, [read("measure-t-h"), read("bind-t-h")], entries),
-                (
-                    Some(1),
-                    held.map(|text| text.map(str::to_owned)),
-                    held.iter().flatten().count()
-                ),
+                (ended, held_by(&kind), removed),
+                (Some(1), left, wanted),
                 "block {at}, {how}: {output}"
             );
         }
@@ -9981,16 +10309,6 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     let untouched = (Some("victim\n".to_owned()), Some(0o600));
     assert_eq!(stands(), untouched, "the victim of mode 0600");
     let fenced = ("VICTIM", victim.as_os_str());
-    let shapes = [
-        ("a link", "", "ln -s", "linked"),
-        (
-            "a link exchanged for an empty file at the check's read of the name",
-            EXCHANGED,
-            "ln -s",
-            "swapped",
-        ),
-        ("a hard link", "", "ln", "hard"),
-    ];
     let absent = dir.join("absent");
     for (staged, pattern) in [("the listing's", "closure"), ("the lock's", "start-form")] {
         let relinked = |ln: &str| {
@@ -10000,10 +10318,24 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
                  || return 1 ;; esac\n  printf '%s\\n' \"$made\"\n}}\n"
             )
         };
-        for (how, swap, ln, name) in shapes {
+        let exchanged = at_the_read(&format!(
+            "case \"$name\" in */{pattern}.*) {EXCHANGED} ;; esac"
+        ));
+        let shapes = [
+            ("a link", String::new(), "ln -s", "linked", REFUSED_OPEN),
+            (
+                "the staged file exchanged for a link at the check's read of the name",
+                exchanged,
+                ":",
+                "swapped",
+                REFUSED_CHECK,
+            ),
+            ("a hard link", String::new(), "ln", "hard", REFUSED_OPEN),
+        ];
+        for (how, swap, ln, name, refusal) in shapes {
             let planted = beside(&format!("{name}-{pattern}"));
             let given = [("KIND", planted.as_os_str()), set[1], rooted, fenced];
-            let script = [swap, relinked(ln).as_str(), seeding("").as_str()].concat();
+            let script = [swap.as_str(), relinked(ln).as_str(), seeding("").as_str()].concat();
             let (code, output) = ran(&tree, &script, &given);
             assert_eq!(
                 stands(),
@@ -10011,9 +10343,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
                 "{how} at {staged} staging name leaves its target's bytes and mode: {output}"
             );
             let at = format!("{}/{pattern}.", planted.display());
-            let refused = |line: &str| {
-                line.starts_with(&at) && line.ends_with(" is not the file this block staged")
-            };
+            let refused = |line: &str| line.contains(&at) && line.ends_with(refusal);
             assert!(
                 code == Some(1) && output.lines().any(refused) && !output.contains(&said),
                 "{how} at {staged} staging name: {output}"
