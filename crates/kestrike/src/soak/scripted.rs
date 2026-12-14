@@ -6,13 +6,17 @@ use std::io;
 
 use crate::failover::records::Namespace;
 use crate::storage::store::{
-    Item, Key, Outcome, Refusal, Store, Unavailable, Watermark, WatermarkLog, Write,
+    Item, Key, Outcome, Refusal, Store, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
     /// The store answers the write as not committed, with its condition failed, and commits nothing.
     WriteRefused,
+    /// The store commits the write and answers that its outcome is unknown.
+    WriteUnanswered,
+    /// The store commits the write and answers with the first version, which the client's watermark is past.
+    WriteRegresses,
     WriteUnwinds,
     RaiseUnwinds,
     RaiseFails,
@@ -39,6 +43,14 @@ impl<S: Store> Store for Scripted<S> {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         if taken(Fault::WriteRefused) {
             return Outcome::NotCommitted(Refusal::Condition);
+        }
+        if taken(Fault::WriteUnanswered) {
+            let _ = self.0.write(key, write);
+            return Outcome::Unknown;
+        }
+        if taken(Fault::WriteRegresses) {
+            let _ = self.0.write(key, write);
+            return Outcome::Committed(Version::FIRST);
         }
         if taken(Fault::WriteUnwinds) {
             std::panic::resume_unwind(Box::new("the scripted store write unwinds"));

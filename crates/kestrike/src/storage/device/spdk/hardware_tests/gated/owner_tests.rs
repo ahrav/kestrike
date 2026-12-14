@@ -3644,6 +3644,57 @@ fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_fina
     );
 }
 
+/// A clear the store committed and answered as unknown, or at a version the client reads as a regression, comes back
+/// from the fallback as a store error. The open record names it `unknown`, no final status is released, and the
+/// next tenure opens cold over the committed clear.
+#[test]
+fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_recorded_as_unknown() {
+    for fault in [
+        crate::soak::Fault::WriteUnanswered,
+        crate::soak::Fault::WriteRegresses,
+    ] {
+        let (refusing, [named, behind], successor) =
+            a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
+        assert_eq!(
+            (
+                refusing.open,
+                refusing.code.as_str(),
+                &refusing.stopped,
+                &refusing.ended
+            ),
+            (
+                Opened::Refused,
+                "LoadRefusal::StaleWrite cause=Saved",
+                &Stopped::Clean,
+                &None
+            ),
+            "{fault:?}: the open result stays refused under its own code: {refusing:?}"
+        );
+        let cleared = ShardRecord {
+            attempts: named.value().attempts + 1,
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..*named.value()
+        };
+        assert_eq!(
+            (*behind.value(), behind.version().get()),
+            (cleared, named.version().get() + 2),
+            "{fault:?}: the store committed the tenure's bump and its one clear"
+        );
+        assert_eq!(
+            super::owner::HANDED.take(),
+            None,
+            "{fault:?}: a clear whose commit the fallback cannot rule out releases no final status"
+        );
+        assert_eq!(
+            successor.open,
+            Opened::Cold,
+            "{fault:?}: the next tenure opens cold over the committed clear: {successor:?}"
+        );
+    }
+}
+
 #[test]
 fn a_gated_tenure_over_certified_suffix_blocks_the_medium_does_not_hold_drops_its_checkpoint_and_the_next_opens_cold()
  {
@@ -3707,6 +3758,79 @@ fn control_a_gated_tenure_over_the_recorded_suffix_or_an_unread_device_keeps_its
         successor.open,
         Opened::Warm,
         "the next tenure loads the checkpoint the held one kept: {successor:?}"
+    );
+}
+
+/// A loss the inner driver latches between its calls, behind the bring-up's verdict of drop and ahead of the
+/// fallback, holds the clear: the relay asks the inner driver at the fallback's loss check. The store keeps the
+/// tenure's bump alone, and the control with no latch clears the checkpoint by its one write.
+#[test]
+fn a_loss_the_inner_driver_latches_between_its_calls_ahead_of_the_fallback_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::sim::SimControl;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let driver = Rc::new(std::cell::RefCell::new(None::<SimControl>));
+    let handed = Rc::clone(&driver);
+    rig.watch = Some(Box::new(move |control| {
+        if let Some(control) = control {
+            *handed.borrow_mut() = Some(control.clone());
+        }
+    }));
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
+    let named = *certified_to_its_end(&setup).value();
+    assert!(named.checkpoint.is_some(), "premise: {named:?}");
+    let latched = Rc::clone(&driver);
+    super::owner::UNBROUGHT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let control = latched.borrow();
+            control.as_ref().expect("the tenure's driver").set_gone();
+        }));
+    });
+    let held = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+    assert!(
+        driver.borrow().as_ref().is_some_and(SimControl::gone),
+        "premise: the hook latched the loss in the refusing tenure's driver"
+    );
+    let bumped = ShardRecord {
+        attempts: named.attempts + 1,
+        ..named
+    };
+    assert_eq!(
+        (
+            held.open,
+            held.code.as_str(),
+            &record(&setup, "cell-open.2")["fallback"],
+            shard_record(&setup)
+        ),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &serde_json::json!("held"),
+            bumped
+        ),
+        "the fallback holds behind the latched loss, and the store keeps the tenure's bump alone: {held:?}"
+    );
+    let dropping = tenure_of(&mut rig, &mut doubled, &setup, 3);
+    let cleared = ShardRecord {
+        attempts: bumped.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..bumped
+    };
+    assert_eq!(
+        (
+            dropping.open,
+            &record(&setup, "cell-open.3")["fallback"],
+            shard_record(&setup)
+        ),
+        (Opened::Refused, &serde_json::json!("dropped"), cleared),
+        "control: with no latch the next tenure refuses the same load and clears it by its one write: {dropping:?}"
     );
 }
 

@@ -79,3 +79,31 @@ fn a_sample_behind_a_driver_call_keeps_a_loss_an_earlier_sample_recorded() {
         "the loss the first sample recorded stands behind a sample that reads none"
     );
 }
+
+#[test]
+fn a_table_over_the_relay_records_a_sample_s_unwound_query_behind_a_later_sample_that_reads_none() {
+    use crate::storage::{CommandTable, EngineBudget};
+    for unwinds in [true, false] {
+        let (disk, control) = relayed();
+        let arena = crate::storage::gate_fixture::arena();
+        let mut table = CommandTable::new(disk, &arena, 3, &mut EngineBudget::new(1 << 20))
+            .map_err(|(error, _)| error)
+            .unwrap();
+        if unwinds {
+            control.unwind_next(Some(Unwind::LossQuery));
+        }
+        let queries = control.loss_queries();
+        let mut out = Vec::with_capacity(4);
+        table.poll(&mut out);
+        assert_eq!(
+            (control.loss_queries() - queries, control.gone()),
+            (2, false),
+            "premise: unwinds {unwinds}: the pick's sample and the table's own query each asked a live device"
+        );
+        assert_eq!(
+            table.recorded_loss(),
+            unwinds,
+            "unwinds {unwinds}: the table records the loss the pick's sample read from its unwound query"
+        );
+    }
+}
