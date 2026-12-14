@@ -871,6 +871,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
+    let stated = "RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no \
+                  targets file, and a copy that cannot be made or sealed refuses KESTRIKE_CELL_TARGETS \
+                  as an unreadable targets file does.";
+    assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
@@ -3121,6 +3125,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admit(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
+        "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
         "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",
         "let tape = taped(",

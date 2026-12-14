@@ -2925,7 +2925,7 @@ fn a_record_of_exit_0_that_counts_a_hit_reported_from_the_draining_state_is_refu
 }
 
 #[test]
-fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_digest_or_null() {
+fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_manifest_and_targets_or_null() {
     let other = "cell-record is not of the form the measure command writes";
     let digests = [
         Value::Null,
@@ -2944,14 +2944,24 @@ fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_dig
             let refusal = form_refused(key, value.clone().into());
             assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
         }
-        let pair = recorded(0, |record| record[key] = Value::Null);
-        let (exit, record) = pair.merged(None);
+        let (exit, record) = recorded(0, |record| record[key] = Value::Null).merged(None);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{key}: {record}"
+        );
+        let differing = recorded(0, |record| record[key] = "d".repeat(64).into());
+        let (exit, record) = differing.merged(None);
+        drop(differing);
         assert_eq!(
             (exit, &record["refusal"]),
             (0, &Value::Null),
             "{key}: {record}"
         );
     }
+    let usage = super::merge::USAGE.replace('\n', " ");
+    let stated = "or a wc_manifest_sha256 or targets_sha256 that is neither that nor null";
+    assert!(usage.contains(stated));
 }
 
 #[test]

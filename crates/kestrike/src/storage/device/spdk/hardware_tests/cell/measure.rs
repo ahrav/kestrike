@@ -1714,13 +1714,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     super::shape::dry_checked(&plan.shape)?;
     let tools = tools_of(&inputs)?;
-    let targets = match inputs.targets.as_deref() {
-        Some(targets) => {
-            let bytes = regular(targets).map_err(|_| "KESTRIKE_CELL_TARGETS")?;
-            Some(Pinned::of(&bytes).map_err(|_| "KESTRIKE_CELL_TARGETS")?)
-        }
-        None => None,
-    };
+    let targets = (inputs.targets.as_deref())
+        .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
+        .transpose()
+        .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),

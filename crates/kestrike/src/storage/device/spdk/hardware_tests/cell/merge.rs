@@ -744,8 +744,9 @@ impl Record {
             ]
             .into_iter()
             .all(digest)
-            && (self.wc_manifest_sha256.as_deref()).is_none_or(|text| hex(text, 64))
-            && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
+            && [&self.wc_manifest_sha256, &self.targets_sha256]
+                .into_iter()
+                .all(|text| text.as_deref().is_none_or(|text| hex(text, 64)))
             && self.shape.as_ref().is_none_or(shaped);
         held.then(|| header_line(&header, &self.run))
     }

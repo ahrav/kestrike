@@ -1,4 +1,4 @@
-//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default.
+//! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit. Both run from one sealed image of the binary, and the image's digest is the run's `tools_sha256`. A separate thread reads each run's output, so the command's thread reads its clock and kills the tool while a read of the pipe stays blocked. The module also sets the two signal dispositions that the runs' error paths rest on: `SIGXFSZ` ignored and `SIGCHLD` at its default. [`Pinned`] holds the judge's copy of the targets file, a second sealed memory file whose digest, read back through the sealed descriptor, is the run's `targets_sha256`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -217,11 +217,22 @@ pub(crate) struct Pinned {
 }
 
 impl Pinned {
-    /// On success, `sha256` is the SHA-256 digest of both `bytes` and the sealed contents of `copy`. `of` returns `InvalidData` if their digests differ.
     pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
-        let mut copy = memory_file(anonymous)?;
+        Self::written(memory_file(anonymous)?, bytes)
+    }
+
+    /// `copy` must admit seals. `written` writes `bytes` at its current offset, and the check of [`Pinned::sealed_as`] covers the whole file.
+    pub(crate) fn written(mut copy: File, bytes: &[u8]) -> io::Result<Self> {
         copy.write_all(bytes)?;
+        Self::sealed_as(copy, bytes)
+    }
+
+    /// `sealed_as` seals `copy` and returns `InvalidData` on a length mismatch with `bytes` before it reads the copy's contents. For equal lengths, it hashes the whole copy through the sealed descriptor and returns `InvalidData` on a SHA-256 mismatch. On success, `Pinned` keeps the sealed copy and its checked digest.
+    pub(crate) fn sealed_as(mut copy: File, bytes: &[u8]) -> io::Result<Self> {
         sealed(&copy)?;
+        if u64::try_from(bytes.len()).ok() != Some(copy.metadata()?.len()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let sha256 = copy
             .seek(SeekFrom::Start(0))
             .and_then(|_| sha256_through(&copy))?;

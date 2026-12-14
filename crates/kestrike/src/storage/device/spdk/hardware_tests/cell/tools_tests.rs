@@ -19,7 +19,7 @@ use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
 use super::tape::Tape;
 use super::tools::{
-    Clock, Hashed, IMAGE_BYTES, Output, POLL, Reading, Tools, Unpinned, Watched, anonymous,
+    Clock, Hashed, IMAGE_BYTES, Output, POLL, Pinned, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
     read_apart, readable, relayed, sha256_of, sha256_through, sha256_within, taped, threaded, tool,
     turn, until, watched,
@@ -2785,4 +2785,46 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
             .ok(),
         Some(0)
     );
+}
+
+/// `offset` shares the file offset of `longer`, so `left == 1` shows that `Pinned::sealed_as` keeps the offset on a length mismatch.
+#[test]
+fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
+    let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
+    let held = Pinned::of(bytes).unwrap();
+    assert_eq!(held.sha256(), sha256_of(bytes));
+    assert_eq!(std::fs::read(held.path()).unwrap(), bytes);
+
+    let sealing = || memory_file(anonymous).unwrap();
+    let reopened = |options: &mut OpenOptions| {
+        let made = sealing();
+        options
+            .open(format!("/proc/self/fd/{}", made.as_raw_fd()))
+            .unwrap()
+    };
+    let raw = |made: io::Result<Pinned>| made.err().and_then(|error| error.raw_os_error());
+    let unwritable = reopened(OpenOptions::new().read(true));
+    assert_eq!(raw(Pinned::written(unwritable, bytes)), Some(libc::EBADF));
+    let unsealable = anonymous(libc::MFD_CLOEXEC).unwrap();
+    assert_eq!(raw(Pinned::written(unsealable, bytes)), Some(libc::EPERM));
+    let unreadable = reopened(OpenOptions::new().write(true));
+    assert_eq!(raw(Pinned::written(unreadable, bytes)), Some(libc::EBADF));
+
+    let filled = |content: &[u8]| {
+        let mut file = sealing();
+        file.write_all(content).unwrap();
+        file
+    };
+    let kind = |made: io::Result<Pinned>| made.err().map(|error| error.kind());
+    let longer = filled(&[bytes, b" "].concat());
+    let mut offset = longer.try_clone().unwrap();
+    offset.seek(SeekFrom::Start(1)).unwrap();
+    let refused = kind(Pinned::sealed_as(longer, bytes));
+    let left = offset.stream_position().unwrap();
+    assert_eq!((refused, left), (Some(io::ErrorKind::InvalidData), 1));
+    let other: Vec<u8> = bytes.iter().map(|byte| byte ^ 1).collect();
+    let refused = kind(Pinned::sealed_as(filled(&other), bytes));
+    assert_eq!(refused, Some(io::ErrorKind::InvalidData));
+    let kept = Pinned::sealed_as(filled(bytes), bytes).map(|kept| kept.sha256().to_owned());
+    assert_eq!(kept.ok(), Some(sha256_of(bytes)));
 }
