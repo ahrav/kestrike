@@ -462,7 +462,7 @@ pub(crate) fn settle_held(
 /// `Taken` pairs an owner lock with the directory [`held_dir`] admitted under that lock.
 pub(crate) type Taken = (OwnerLock, std::path::PathBuf);
 
-/// `settle_under` reads the mappings record and admits the directory under the same owner lock, which it returns,
+/// `settle_under` admits the directory and reads the mappings record under the same owner lock, which it returns,
 /// so `release_under` frees the record the step read.
 pub(crate) fn settle_under(
     dir: &Path,
@@ -472,9 +472,9 @@ pub(crate) fn settle_under(
 ) -> (Settle, Option<Recorded>, Option<Taken>) {
     let taken = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
-        .and_then(|lock| match held_dir(&lock, dir) {
-            Ok(held) => Ok((lock, held)),
-            Err(cut) => Err(cut.what),
+        .and_then(|lock| {
+            let held = held_dir(&lock, dir);
+            held.map(|held| (lock, held)).map_err(|cut| cut.what)
         });
     let (lock, held_at) = match taken {
         Ok(taken) => taken,
@@ -633,7 +633,7 @@ pub(crate) fn settled_on(
             || std::thread::sleep(NODE_POLL),
         )
     };
-    let settled = settled_by(
+    let outcome = settled_by(
         step,
         release,
         || match caller {
@@ -642,7 +642,7 @@ pub(crate) fn settled_on(
         },
         (&mut settled, limit_us),
     );
-    (settled, held)
+    (outcome, held)
 }
 
 /// `settled_by` returns an accepted label alongside the error from `release` or `Settle::Refuse`. For
@@ -1355,13 +1355,15 @@ fn open_noted(
 
 pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
     let _said = super::said::Deferred::begin();
+    let another = |code: &str| format!("start {ordinal} is another owner's or none's: {code}");
     let claimed = OwnerLock::acquire(&base.state)
-        .map_err(|_| "lock".to_owned())
-        .and_then(|lock| match held_dir(&lock, &base.state) {
-            Ok(_) => Ok(lock),
-            Err(cut) => Err(cut.what),
+        .map_err(|_| another("lock"))
+        .and_then(|lock| {
+            let held = held_dir(&lock, &base.state);
+            held.map(|_| lock)
+                .map_err(|cut| format!("start {ordinal}: {}", cut.what))
         })
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
+        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
     match claimed {
         Ok(lock) => {
             let ended = match tenure(lock) {
@@ -1370,9 +1372,7 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
             };
             end_published(base, ordinal, ended)
         }
-        Err(code) => failed(&format!(
-            "start {ordinal} is another owner's or none's: {code}"
-        )),
+        Err(why) => failed(&why),
     }
 }
 
@@ -2299,17 +2299,17 @@ pub(crate) fn stop_run(
     };
     let (exit, held) = match identity_serial(&base.state, base) {
         Ok(serial) => {
-            let mut held = None;
-            let stopped = stopped(base, units, (clock, before), |limit| {
-                let (freed, dir) = release(&serial, limit);
-                held.clone_from(&dir);
-                (freed, dir)
+            let (stopped, held) = stopped(base, units, (clock, before), |limit| {
+                release(&serial, limit)
             });
             (stopped.unwrap_or_else(|error| failed(&error)), held)
         }
-        Err(reason) => (unidentified(base, units, (clock, before), &reason), None),
+        Err(reason) => {
+            let exit = unidentified(base, units, (clock, before), &reason);
+            (exit, base.state.clone())
+        }
     };
-    custody_exit(exit, held.as_deref().unwrap_or(&base.state), boot, no_iommu)
+    custody_exit(exit, &held, boot, no_iommu)
 }
 
 fn unidentified(
@@ -2366,14 +2366,14 @@ pub(crate) fn stopped(
     units: &mut dyn Units,
     (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
     release: impl FnOnce(u64) -> Freed,
-) -> Result<i32, String> {
+) -> (Result<i32, String>, std::path::PathBuf) {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
         .and_then(|limit| ended(base, units, (&mut *clock, limit)));
     let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
-    let dir = held.as_deref().unwrap_or(&base.state);
-    let exit = ended.and_then(|ended_now| stop_exit(dir, base, before || ended_now))?;
-    Ok(if freed { exit } else { 1 })
+    let dir = held.unwrap_or_else(|| base.state.clone());
+    let exit = ended.and_then(|ended_now| stop_exit(&dir, base, before || ended_now));
+    (exit.map(|exit| if freed { exit } else { 1 }), dir)
 }
 
 fn unended(base: &Base, last: u64) -> Result<(), String> {
