@@ -5,10 +5,13 @@
 //!   host in flight and counts as a transfer, since a report does not name an exit's kind.
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
-//!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target reports a volume of
-//!   that shard that may hold a role ([`Reason::Inventory`]). The check reads the action host's fresh report and,
-//!   for a transfer, the target's too. A named standby whose fresh report lists no such volume passes this check
-//!   even while the owner is in flight. The standby's attachment to the shard remains uncertain.
+//!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
+//!   that shard that may hold a role ([`Reason::Inventory`]), on either of two sources. The first is the host's own
+//!   fresh report, which lists such a volume. The second is the survey's volume listing
+//!   ([`Observation::volumes`]), read for each volume that the held report of any zone host lists under such a
+//!   shard ([`omitted_volumes`]). [`attached`] counts the volume as attached if the listing names the host's
+//!   instance or the listing rows are unreadable. The gate skips the listing for a volume that the host's own
+//!   fresh report lists with each entry retired or deleted.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
@@ -31,7 +34,8 @@ use std::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
 
-use crate::failover::records::{Host, ShardRecord, VolumeState};
+use crate::failover::attachments::InstanceId;
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::status::positions;
 use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
 use crate::failover::rollout::formats::{FormatSet, compatible};
@@ -41,6 +45,7 @@ use crate::failover::rollout::grade::{
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
+use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -363,7 +368,8 @@ pub enum Reason {
     /// A `HostMove` requires the view to hold a verified inventory of the zone's shard records
     /// ([`Inputs::inventory`]). For a restart or transfer, the view must include `entry.shard` for each entry in the
     /// host's report whose `volume_state` is `None`, `Provisioning`, `Fresh`, or `Active`, and for a transfer in the
-    /// target's report too ([`Gate::check`]).
+    /// target's report too. The volume listing must also show each of those hosts detached from every volume that
+    /// a report of a zone host lists under a shard outside the view in such a state ([`Gate::check`]).
     Inventory,
 }
 
@@ -595,11 +601,12 @@ impl Bounds {
     }
 }
 
-/// One zone host as the tick's survey read it: its placement and its last accepted report, `fresh` when the report
-/// advanced within the loop's fresh window.
+/// One zone host as the tick's survey read it: its placement, the instance the directory names for it, and its
+/// last accepted report, `fresh` when the report advanced within the loop's fresh window.
 #[derive(Debug, Clone, Copy)]
 pub struct HostFact<'a> {
     pub host: Host,
+    pub instance: InstanceId,
     pub placement: Placement,
     pub report: Option<&'a HostReport>,
     pub fresh: bool,
@@ -650,6 +657,8 @@ pub struct Observation<'a> {
     pub zone: Zone,
     pub hosts: Vec<HostFact<'a>>,
     pub shards: Vec<ShardFact<'a>>,
+    /// `volumes` holds the zone listing from the tick's survey. `None` indicates a failed listing.
+    pub volumes: Option<&'a [ListedVolume]>,
     pub inputs: Inputs,
 }
 
@@ -2549,11 +2558,28 @@ impl Gate {
             (report.entries.iter())
                 .any(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
         };
-        let target_report = match target(action) {
-            Some(to) => Some(observation.report(to).ok_or(Reason::Stale)?),
+        let target_side = match target(action) {
+            Some(to) => {
+                let fact = observation.host(to).filter(|fact| fact.fresh);
+                let fact = fact.ok_or(Reason::Stale)?;
+                Some((fact.instance, fact.report.ok_or(Reason::Stale)?))
+            }
             None => None,
         };
-        let omitted = reports_omitted(report) || target_report.is_some_and(reports_omitted);
+        let sides = [Some((fact.instance, report)), target_side];
+        let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
+        let listed = || {
+            let volumes = omitted_volumes(observation);
+            (sides.iter().flatten()).any(|&(instance, report)| {
+                attached(observation.volumes, &volumes, instance, report)
+            })
+        };
+        // With `Plant::ListingUnread`, the gate uses only reports to detect omitted shards on either side of the
+        // action.
+        #[cfg(test)]
+        let listed =
+            || !super::tests::replaces(super::tests::Plant::ListingUnread, listed) && listed();
+        let omitted = reported || listed();
         #[cfg(test)]
         if super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) {
             return Ok(());
@@ -2618,6 +2644,39 @@ fn may_hold_role(entry: &crate::failover::report::VolumeEntry) -> bool {
         entry.volume_state,
         Some(VolumeState::Retired | VolumeState::Deleted)
     )
+}
+
+/// A stale report still counts as evidence of possible volume ownership.
+fn omitted_volumes(observation: &Observation<'_>) -> Vec<VolumeId> {
+    let held = (observation.hosts.iter()).filter_map(|fact| fact.report);
+    let mut volumes: Vec<VolumeId> = held
+        .flat_map(|report| &report.entries)
+        .filter(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
+        .map(|entry| entry.volume)
+        .collect();
+    volumes.sort_unstable();
+    volumes.dedup();
+    volumes
+}
+
+/// For each volume in `open`, `attached` treats unavailable attachment rows as evidence of attachment to
+/// `instance`.
+fn attached(
+    listed: Option<&[ListedVolume]>,
+    volumes: &[VolumeId],
+    instance: InstanceId,
+    report: &HostReport,
+) -> bool {
+    let settled = |volume: VolumeId| {
+        let mut own = (report.entries.iter()).filter(|entry| entry.volume == volume);
+        own.next().is_some_and(|first| !may_hold_role(first))
+            && own.all(|entry| !may_hold_role(entry))
+    };
+    let open = volumes.iter().filter(|&&volume| !settled(volume));
+    open.into_iter().any(|&volume| {
+        let rows = listed.and_then(|listed| ListedVolume::attachments_of(listed, volume));
+        rows.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
+    })
 }
 
 /// Whether the build of `digest` and the release's target each read every format version the other writes.

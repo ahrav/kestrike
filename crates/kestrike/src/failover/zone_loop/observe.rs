@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::{InstanceId, Unlisted};
+use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
@@ -198,18 +198,7 @@ impl ZoneView {
     /// `listing` returns the attachments of `volume` when at least one row matches, every matching row lists the same
     /// attachments, and each identifier parses as an instance identifier.
     pub(crate) fn listing(&self, volume: VolumeId) -> Option<&[String]> {
-        let listed = self.volumes.as_ref().ok()?;
-        let mut rows = listed.iter().filter(|row| row.volume == volume);
-        let first = rows.next()?;
-        let sorted = |ids: &[String]| {
-            let mut ids = ids.to_vec();
-            ids.sort();
-            ids
-        };
-        let ids = sorted(&first.attachments);
-        let agree = rows.all(|row| sorted(&row.attachments) == ids);
-        let readable = ids.iter().all(|id| InstanceId::new(id).is_some());
-        (agree && readable).then_some(first.attachments.as_slice())
+        ListedVolume::attachments_of(self.volumes.as_ref().ok()?, volume)
     }
 }
 

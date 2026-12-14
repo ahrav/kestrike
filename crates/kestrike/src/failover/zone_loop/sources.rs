@@ -55,6 +55,24 @@ pub struct ListedVolume {
     pub layout: Option<Layout>,
 }
 
+impl ListedVolume {
+    /// The attachments `listed` states for `volume`: `Some` when at least one row matches, every matching row lists
+    /// the same attachments, and each identifier parses as an instance identifier.
+    pub(crate) fn attachments_of(listed: &[Self], volume: VolumeId) -> Option<&[String]> {
+        let mut rows = listed.iter().filter(|row| row.volume == volume);
+        let first = rows.next()?;
+        let sorted = |ids: &[String]| {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids
+        };
+        let ids = sorted(&first.attachments);
+        let agree = rows.all(|row| sorted(&row.attachments) == ids);
+        let readable = ids.iter().all(|id| InstanceId::new(id).is_some());
+        (agree && readable).then_some(first.attachments.as_slice())
+    }
+}
+
 pub trait VolumeSource {
     /// Every cache volume of `zone`, in one whole listing, which may also hold the zone's other volumes.
     ///

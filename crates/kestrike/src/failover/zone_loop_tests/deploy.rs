@@ -66,7 +66,7 @@ use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
 use super::actuate::Cell as Actuated;
 use super::directory::{host_key, instance};
-use super::observe::{Fixture, S, START, ZONE, entry, error, volume};
+use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
 use super::survey::{designate_all, roomy_fixture, state_of, warm};
 
@@ -1218,8 +1218,9 @@ fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
     assert_eq!(zone.unreleased(), 1);
 }
 
-/// After the first handoff request, the owner reports `Exited` for the same operation on shard 2.
-fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>) {
+/// The delivery of the first handoff request is unknown. `spoil` then edits the zone and three ticks pass. The
+/// answer holds the count of the requests sent and the delivery verdict of the unreleased handoff.
+fn requests_beside(spoil: impl FnOnce(&mut Zone)) -> (usize, Vec<Result<(), Reason>>) {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
@@ -1228,20 +1229,7 @@ fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>)
     zone.step();
     zone.step();
     assert_eq!(zone.requests().len(), 1);
-    let record = zone.record();
-    zone.sibling = Some(VolumeEntry {
-        exit: Some(Exit {
-            operation: ExitOperation::new([7; 16]).unwrap(),
-            status: ExitStatus::Exited,
-        }),
-        volume_state: state,
-        ..entry(
-            volume(2).as_str(),
-            2,
-            record.generation.get(),
-            record.attempts,
-        )
-    });
+    spoil(&mut zone);
     for _ in 0..3 {
         zone.step();
     }
@@ -1256,6 +1244,60 @@ fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>)
     let survey = zone.survey();
     let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
     (requests.len(), every.1)
+}
+
+/// After the first handoff request, the owner reports `Exited` for the same operation on shard 2.
+fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>) {
+    requests_beside(|zone| {
+        let record = zone.record();
+        zone.sibling = Some(VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            }),
+            volume_state: state,
+            ..entry(
+                volume(2).as_str(),
+                2,
+                record.generation.get(),
+                record.attempts,
+            )
+        });
+    })
+}
+
+/// After the first handoff request, host `BYSTANDER` reports a volume of shard 2, which the directory omits. The
+/// zone listing shows that volume attached to `holders`, and holds no row of it for `None`.
+fn requests_beside_a_bystander_s_volume(
+    holders: Option<&[u64]>,
+) -> (usize, Vec<Result<(), Reason>>) {
+    requests_beside(|zone| {
+        let record = zone.record();
+        let (generation, attempts) = (record.generation.get(), record.attempts);
+        zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
+        let Some(holders) = holders else { return };
+        let world = &mut zone.fixture.world;
+        world.volume(volume(2), in_use());
+        for &number in holders {
+            world.attach(volume(2), instance(number));
+        }
+    })
+}
+
+#[test]
+fn a_listed_attachment_to_a_volume_of_a_shard_the_directory_omits_withholds_the_resend() {
+    let withheld = (1, vec![Err(Reason::Inventory)]);
+    let unreadable = None;
+    for holders in [
+        Some(&[BYSTANDER, OWNER][..]),
+        Some(&[BYSTANDER, TARGET][..]),
+        unreadable,
+    ] {
+        let answer = requests_beside_a_bystander_s_volume(holders);
+        assert_eq!(answer, withheld, "{holders:?}");
+    }
+    let detached = requests_beside_a_bystander_s_volume(Some(&[BYSTANDER]));
+    assert_eq!(detached, (2, vec![Ok(())]));
 }
 
 #[test]

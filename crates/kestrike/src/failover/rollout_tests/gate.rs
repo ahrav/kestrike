@@ -1327,7 +1327,7 @@ fn a_reported_exit_the_gate_never_admitted_counts_its_host_in_flight() {
 /// shard 6 exactly when `listed` is true.
 fn owner_in_flight(listed: bool) -> (Gate, World) {
     let mut world = solo();
-    world.put(shard_record(6, 2, Some(1)));
+    world.put(sixth(2, 1));
     world.entry(6).exit = exit(operation(9), ExitStatus::Draining);
     world.inputs.inventory = false;
     if !listed {
@@ -1477,7 +1477,16 @@ type Reported = Option<(
     Option<RecordedRole>,
 )>;
 
-fn standby_outcomes(reported: Reported, fresh: bool) -> (TickOutcome, TickOutcome) {
+type Spoil = fn(&mut World);
+
+/// Host 1's restart, then the transfer of shard 3 onto host 1, each beside shard 6's owner in flight. The view
+/// omits shard 6, host 1 reports `reported` for the shard's volume, the listing reads `relist`, and `spoil` edits
+/// the world last.
+fn standby_outcomes(
+    reported: Reported,
+    relist: Relist,
+    spoil: Spoil,
+) -> (TickOutcome, TickOutcome) {
     let setup = || {
         let (gate, mut world) = owner_in_flight(false);
         world.unlisted.push(shard(6));
@@ -1487,7 +1496,8 @@ fn standby_outcomes(reported: Reported, fresh: bool) -> (TickOutcome, TickOutcom
             entry.role = role;
             world.departed.push((host(1), entry));
         }
-        world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
+        world.relist = relist;
+        spoil(&mut world);
         (gate, world)
     };
     let (mut gate, mut world) = setup();
@@ -1497,44 +1507,158 @@ fn standby_outcomes(reported: Reported, fresh: bool) -> (TickOutcome, TickOutcom
     (restart, tick(&mut gate, &mut world, vec![command]))
 }
 
+fn assert_refused_inventory((restart, transfer): &(TickOutcome, TickOutcome), case: &str) {
+    assert_eq!(
+        (restart.state, restart.reason, &restart.admitted),
+        (State::Held, Some(Reason::Inventory), &Vec::new()),
+        "{case}"
+    );
+    assert_eq!(
+        transfer.decisions,
+        [Decision::Refused(Reason::Inventory)],
+        "{case}"
+    );
+}
+
+fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str) {
+    assert_eq!(admitted_pairs(restart), [(1, 1)], "{case}");
+    assert_eq!(admitted_pairs(transfer), [(3, 3)], "{case}");
+}
+
+/// Host 1's report holds no entry of shard 6's volume, and the listing shows that volume attached to host 1.
+#[test]
+fn the_standby_of_an_omitted_shard_that_the_listing_shows_attached_is_refused_inventory() {
+    let outcomes = standby_outcomes(None, Some, |_| {});
+    assert_refused_inventory(&outcomes, "attached by the listing");
+}
+
+#[test]
+fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted() {
+    let outcomes = standby_outcomes(None, owner_alone, |_| {});
+    assert_admitted(&outcomes, "detached by the listing");
+}
+
+/// Each listing shows host 1 detached from shard 6's volume in the rows it holds, and reads unknown for that
+/// volume.
+#[test]
+fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
+    let cases: [(&str, Relist); 4] = [
+        ("the listing failed", |_| None),
+        ("the listing holds no row of the volume", |rows| {
+            let mut rows = owner_alone(rows)?;
+            rows.retain(|row| row.volume != volume(SIXTH));
+            Some(rows)
+        }),
+        ("two rows of the volume differ", |rows| {
+            let mut rows = owner_alone(rows)?;
+            let mut again = rows.iter().find(|row| row.volume == volume(SIXTH))?.clone();
+            again.attachments.clear();
+            rows.push(again);
+            Some(rows)
+        }),
+        ("a row names an attachment that is no instance", |rows| {
+            let mut rows = owner_alone(rows)?;
+            let row = rows.iter_mut().find(|row| row.volume == volume(SIXTH))?;
+            row.attachments.push(String::new());
+            Some(rows)
+        }),
+    ];
+    for (case, relist) in cases {
+        assert_refused_inventory(&standby_outcomes(None, relist, |_| {}), case);
+    }
+}
+
+/// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
+/// and the transfer, which reads no build, reaches the listing.
+#[test]
+fn a_stale_report_still_names_an_omitted_shard_s_volume() {
+    let stale: Spoil = |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let (restart, transfer) = standby_outcomes(None, Some, stale);
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(Reason::Stale), Vec::new())
+    );
+    assert_eq!(transfer.decisions, [Decision::Refused(Reason::Inventory)]);
+    let (_, detached) = standby_outcomes(None, owner_alone, stale);
+    assert_eq!(admitted_pairs(&detached), [(3, 3)]);
+}
+
+#[test]
+fn a_retired_volume_of_an_omitted_shard_is_read_in_no_listing() {
+    use crate::failover::records::VolumeState::{Deleted, Retired};
+    let cases: [Spoil; 2] = [
+        |world| world.entry(6).volume_state = Some(Retired),
+        |world| world.entry(6).volume_state = Some(Deleted),
+    ];
+    for (at, spoil) in cases.into_iter().enumerate() {
+        let outcomes = standby_outcomes(None, |_| None, spoil);
+        assert_admitted(&outcomes, &format!("case {at}"));
+    }
+}
+
+/// Under `ListingUnread`, host 1's restart beside shard 6's owner in flight is admitted where the listing alone
+/// shows host 1's attachment, and [`judged`] reports the owner and the standby in flight together.
+#[test]
+fn control_listing_unread_fails_the_omitted_exclusion_scenario() {
+    let (mut gate, mut world) = owner_in_flight(false);
+    world.unlisted.push(shard(6));
+    let restart = with_plant(Plant::ListingUnread, || {
+        tick(&mut gate, &mut world, vec![start(A, release(1, NEW))])
+    });
+    assert_eq!(admitted_pairs(&restart), [(1, 1)]);
+    let mut failures = Vec::new();
+    judged(&gate, &mut world, 2, &mut failures);
+    assert_eq!(failures, [EXCLUSION]);
+}
+
+/// Host 1's own entry of shard 6's volume decides the first seven rows, under a listing that shows host 1
+/// detached. In the last two the listing shows host 1 attached, and its entry reads the volume retired or deleted.
 #[test]
 fn the_standby_of_an_omitted_shard_is_refused_by_an_entry_that_may_hold_a_role() {
     use crate::failover::records::VolumeState::{Active, Deleted, Fresh, Provisioning, Retired};
     let standby = Some(RecordedRole::Standby);
-    let cases: [(Reported, bool); 8] = [
-        (None, false),
-        (Some((Some(Retired), standby)), false),
-        (Some((Some(Deleted), standby)), false),
-        (Some((None, standby)), true),
-        (Some((None, None)), true),
-        (Some((Some(Provisioning), standby)), true),
-        (Some((Some(Fresh), standby)), true),
-        (Some((Some(Active), standby)), true),
+    let cases: [(Reported, Relist, bool); 9] = [
+        (Some((Some(Retired), standby)), owner_alone, false),
+        (Some((Some(Deleted), standby)), owner_alone, false),
+        (Some((None, standby)), owner_alone, true),
+        (Some((None, None)), owner_alone, true),
+        (Some((Some(Provisioning), standby)), owner_alone, true),
+        (Some((Some(Fresh), standby)), owner_alone, true),
+        (Some((Some(Active), standby)), owner_alone, true),
+        (Some((Some(Retired), standby)), Some, false),
+        (Some((Some(Deleted), standby)), Some, false),
     ];
-    for (at, (reported, refused)) in cases.into_iter().enumerate() {
-        let (restart, transfer) = standby_outcomes(reported, true);
-        if refused {
-            assert_eq!(
-                (restart.state, restart.reason, restart.admitted),
-                (State::Held, Some(Reason::Inventory), Vec::new()),
-                "case {at}"
-            );
-            assert_eq!(
-                transfer.decisions,
-                [Decision::Refused(Reason::Inventory)],
-                "case {at}"
-            );
-        } else {
-            assert_eq!(admitted_pairs(&restart), [(1, 1)], "case {at}");
-            assert_eq!(admitted_pairs(&transfer), [(3, 3)], "case {at}");
+    for (at, (reported, relist, refused)) in cases.into_iter().enumerate() {
+        let outcomes = standby_outcomes(reported, relist, |_| {});
+        match refused {
+            true => assert_refused_inventory(&outcomes, &format!("case {at}")),
+            false => assert_admitted(&outcomes, &format!("case {at}")),
         }
     }
+}
+
+/// Host 1 reports shard 6's volume twice: retired under shard 6, and under shard 2, which the view lists, in a state
+/// that may hold a role.
+#[test]
+fn a_volume_the_standby_reports_retired_and_unread_is_read_in_the_listing() {
+    let both: Spoil = |world| {
+        let mut entry = standby_entry(&world.records[&shard(6)]);
+        (entry.shard, entry.role) = (shard(2), None);
+        world.departed.push((host(1), entry));
+    };
+    let retired = Some((
+        Some(crate::failover::records::VolumeState::Retired),
+        Some(RecordedRole::Standby),
+    ));
+    assert_refused_inventory(&standby_outcomes(retired, Some, both), "attached");
+    assert_admitted(&standby_outcomes(retired, owner_alone, both), "detached");
 }
 
 #[test]
 fn a_stale_standby_of_an_omitted_shard_keeps_its_stale_refusal() {
     let standby = Some(RecordedRole::Standby);
-    let (restart, transfer) = standby_outcomes(Some((None, standby)), false);
+    let stale: Spoil = |world| world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    let (restart, transfer) = standby_outcomes(Some((None, standby)), owner_alone, stale);
     assert_eq!(
         (restart.state, restart.reason, restart.admitted),
         (State::Held, Some(Reason::Stale), Vec::new())

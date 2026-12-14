@@ -477,6 +477,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let silence = self.reports.silence(host.entry.host, now_us);
                 HostFact {
                     host: host.entry.host,
+                    instance: host.entry.instance,
                     placement: host.entry.placement,
                     report: host.report.as_deref(),
                     fresh: silence.advanced
@@ -537,6 +538,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone: self.bounds.config().zone,
             hosts,
             shards,
+            volumes: view.volumes.as_deref().ok(),
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
