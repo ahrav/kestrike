@@ -33,8 +33,11 @@ limit for the unit's end. The owner's release of the device behind its stop has 
 starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
 end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of
 the stop request while it serves. Behind its release the owner reads the returned block node until that end
-and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails; a stop
-requested before the owner serves leaves that read no time. An owner that fails ahead of its serve
+and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails. A stop
+requested before or behind the owner's serve, and a clock that cannot be read where that end is counted,
+leave that read no time. A read with no answer by that end stays in the kernel on a thread of its own: the
+owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read,
+which can be past the unit's stop timeout. An owner that fails ahead of its serve
 hands the device back by the same release. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:

@@ -1823,7 +1823,7 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     assert_eq!(read(&handed.attribute), "\n");
 }
 
-/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval and then runs `settled` with the number of settles so far.
+/// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far.
 struct Moved<'m> {
     devices: PathBuf,
     binds: bool,
@@ -1832,6 +1832,7 @@ struct Moved<'m> {
     settles: std::cell::Cell<u32>,
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
+    overshoot: std::time::Duration,
 }
 
 impl crate::bind::Kernel for Moved<'_> {
@@ -1882,7 +1883,8 @@ impl crate::bind::Kernel for Moved<'_> {
     }
 
     fn settle(&self, interval: std::time::Duration) {
-        self.waited.set(self.waited.get() + interval);
+        self.waited
+            .set(self.waited.get() + interval + self.overshoot);
         self.settles.set(self.settles.get() + 1);
         (self.settled)(self.settles.get());
     }
@@ -1942,6 +1944,7 @@ impl Handed {
             settles: std::cell::Cell::new(0),
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::default(),
+            overshoot: std::time::Duration::ZERO,
         }
     }
 
@@ -2256,13 +2259,16 @@ fn a_release_refuses_at_its_caller_s_deadline_behind_its_own_bind() {
         asked.set(asked.get() + 1);
         Duration::from_millis(200)
     };
-    let kernel = handed.settling(true, &listed);
+    let kernel = Moved {
+        overshoot: Duration::from_millis(10),
+        ..handed.settling(true, &listed)
+    };
     let lock = handed.cell.lock();
     let whole = Some(&handed.recorded);
     let refused = (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &left));
     let refused = refused.unwrap_err();
     assert_eq!((settles.get(), asked.get()), (4, 1), "{refused}");
-    let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the last read answered NotFound; device now";
+    let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 210 ms of waiting: the last read answered NotFound; device now";
     assert!(refused.starts_with(named), "{refused}");
     assert!(before.0.is_some());
     assert_eq!((handed.cell.record(), listing(state)), before);
@@ -2757,17 +2763,19 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     assert!(shared.contains(own), "{shared}");
     let parting = [
         "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
-        "Behind its release the owner reads the returned block node until that end and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails; a stop requested before the owner serves leaves that read no time.",
+        "Behind its release the owner reads the returned block node until that end and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails.",
+        "A stop requested before or behind the owner's serve, and a clock that cannot be read where that end is counted, leave that read no time.",
+        "A read with no answer by that end stays in the kernel on a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past the unit's stop timeout.",
     ];
     for sentence in parting {
         assert!(shared.contains(sentence), "{sentence}: {shared}");
+        assert!(!note.contains(sentence), "{sentence}: {note}");
     }
+    assert!(!note.contains("one sixteenth"), "{note}");
     let stated = [
-        "Under these two kinds the owner's release behind its stop also waits for the device until the parting's end that the shared text states.",
+        "Under these two kinds the owner's release behind its stop also waits for the device, until 100 ms ahead of the parting's end that the shared text states.",
         "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
         "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
-        "Behind its release the owner also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096 bytes or fails.",
-        "A read with no answer by that end stays in the kernel on a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past the unit's stop timeout.",
     ];
     for sentence in stated {
         assert!(note.contains(sentence), "{sentence}: {note}");

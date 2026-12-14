@@ -766,10 +766,18 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
 
 #[test]
 fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
-    use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ};
+    use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ, kernel_node};
     const END: u64 = 10_000_000;
     let _quiet = super::binding::spawn_quiet();
-    for answers in [true, false] {
+    let rows = [
+        ("an answer", Some(END), Some(WHOLE_READ), (true, 1, 5)),
+        ("no answer", Some(END), None, (false, 4, 10)),
+        ("a short read", Some(END), Some("Short 512"), (false, 1, 4)),
+        ("an unread end", None, Some(WHOLE_READ), (false, 0, 1)),
+        ("a passed end", Some(0), Some(WHOLE_READ), (false, 0, 1)),
+        ("the owner's read", Some(END), None, (false, 0, 0)),
+    ];
+    for (row, until, answer, (clean, reads, seconds)) in rows {
         let bound = Bound::on("nvme");
         let (base, binding) = admitted_on(&bound);
         let state = bound.state.as_path();
@@ -782,15 +790,16 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
         );
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
         let now = std::cell::Cell::new(0);
-        let read = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
+        let planted = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
             binder.2.borrow_mut().push("read");
+            let read = (serial, whole);
             assert_eq!(
-                (serial, whole),
+                read,
                 (SERIAL, &binding),
-                "the read's serial and record"
+                "{row}: the read's serial and record"
             );
-            let whole: NodeRead = Box::new(|| Some(WHOLE_READ.to_owned()));
-            answers.then_some(whole)
+            let node: NodeRead = Box::new(move || answer.map(str::to_owned));
+            answer.is_some().then_some(node)
         };
         let hand = Hand {
             base: &base,
@@ -799,25 +808,49 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &read,
+            read: match row {
+                "the owner's read" => &kernel_node,
+                _ => &planted,
+            },
             stop_asked: &|| false,
             pause: &|_| {},
         };
         taken(state, 1, boot, false).unwrap();
-        let parted = hand.parted(boot.to_owned(), &binding, Clean, (locked(state), Some(END)));
-        assert_eq!(parted, answers, "a clean parting behind an answer alone");
-        assert_eq!(bound.record(), None, "the release removed the record");
+        let parted = hand.parted(boot.to_owned(), &binding, Clean, (locked(state), until));
+        assert_eq!(
+            parted, clean,
+            "{row}: a clean parting behind a whole answer alone"
+        );
+        assert_eq!(
+            bound.record(),
+            None,
+            "{row}: the release removed the record"
+        );
         let steps = binder.2.take();
-        let (release, reads) = steps.split_first().expect("the parting's steps");
-        assert_eq!(*release, "release_under", "{steps:?}");
-        assert!(reads.iter().all(|step| *step == "read"), "{steps:?}");
-        match answers {
-            true => assert_eq!(reads.len(), 1, "one read behind the release"),
-            false => {
-                assert!(reads.len() > 1, "the read is polled: {steps:?}");
-                assert!(now.get() >= END, "the polls ran to the parting's end");
-            }
+        let (release, behind) = steps.split_first().expect("the parting's steps");
+        assert_eq!(*release, "release_under", "{row}: {steps:?}");
+        if row == "the owner's read" {
+            assert!(!behind.is_empty(), "{row}: {steps:?}");
+            assert!(
+                behind.iter().all(|step| *step == "resolved"),
+                "{row}: {steps:?}"
+            );
+            assert!(
+                now.get() >= END,
+                "{row}: the polls ran to the parting's end"
+            );
+            continue;
         }
+        assert_eq!(behind.len(), reads, "{row}: {steps:?}");
+        assert!(
+            behind.iter().all(|step| *step == "read"),
+            "{row}: {steps:?}"
+        );
+        assert_eq!(
+            now.get(),
+            seconds * 1_000_000,
+            "{row}: the clock's readings"
+        );
     }
 }
 

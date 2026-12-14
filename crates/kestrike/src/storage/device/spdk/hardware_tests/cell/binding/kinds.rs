@@ -881,17 +881,13 @@ with that text's variables and two of its own:
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
 fill and check have one case for every kind, the case that text names, and read neither of these two
 variables.
-Under these two kinds the owner's release behind its stop also waits for the device until the parting's end
-that the shared text states. The owner
+Under these two kinds the owner's release behind its stop also waits for the device, until 100 ms ahead of the
+parting's end that the shared text states. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
 comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
 end. Where that end has passed or is unread, or the stop was
 requested before the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
-storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Behind its release the owner
-also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096
-bytes or fails. A read with no answer by that end stays in the kernel on a thread of its own: the owner writes
-its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past
-the unit's stop timeout.
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.
 An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
 one whole limit.";
