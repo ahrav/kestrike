@@ -4998,6 +4998,14 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
         "a directory three or more directories below the root: (its place read over two directories, its \
          place read to the root)"
     );
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 && searched == Err(io::ErrorKind::NotFound) {
+        let _written = writeln!(
+            io::stderr(),
+            "not run: root searches a directory of mode 0o000, so no lookup from the held directory fails"
+        );
+        return;
+    }
     assert_eq!(
         (searched, sealed),
         (
