@@ -241,6 +241,7 @@ abandoned action is accounted for.
   and escalate to `{escalation_owner}`.
 - **Retry or reconcile:** read again; each proof is a read.
 - **Rollback or roll-forward:** as chosen.
-- **Evidence:** each abandoned operation id with its proof and the time of its read, for a transfer under proof 3
+- **Evidence:** each abandoned operation id with its proof and the time of its read, for each report read the
+  entry's `entries.shard` and `entries.tenure` with the report's boot and sequence, for a transfer under proof 3
   the read that shows its former owner's transfer write committed, refused or fenced, the person who holds the
   controller's stop, and the choice.
