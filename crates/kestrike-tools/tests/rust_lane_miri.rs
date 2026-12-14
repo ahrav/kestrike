@@ -270,10 +270,13 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
 /// The lane reads 125, the code `deadline` returns for a command whose exit it could not read, as
 /// an unread exit.
 fn refusal(id: &str, exit: &str) -> String {
-    if exit == "125" {
-        format!("the exit of the Miri control {id} was not read (125)")
-    } else {
-        format!("the Miri control {id} exited {exit}")
+    match exit {
+        "125" => format!("the exit of the Miri control {id} was not read (125)"),
+        "129" | "130" | "137" | "143" => format!(
+            "the Miri control {id} ended with {exit}, a stop by SIGHUP (129), SIGINT (130), \
+             SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero exit alone"
+        ),
+        _ => format!("the Miri control {id} exited {exit}"),
     }
 }
 
@@ -335,6 +338,10 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         (last, "1", Some(count - 1)),
         (vec![timed_out.as_str(); count], "124", Some(0)),
         (vec![all.as_str(); count], "125", Some(0)),
+        (vec![all.as_str(); count], "129", Some(0)),
+        (vec![all.as_str(); count], "130", Some(0)),
+        (vec![all.as_str(); count], "137", Some(0)),
+        (vec![all.as_str(); count], "143", Some(0)),
     ] {
         let mut command = scoped(&lane, "miri");
         configure_corpus(&lane, &mut command, &corpus, true, &run);
@@ -376,7 +383,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         }
         assert_eq!(
             lane.read("evidence/exit.txt").trim(),
-            if exit == "124" || exit == "125" {
+            if ["124", "125", "129", "130", "137", "143"].contains(&exit) {
                 exit
             } else {
                 "0"

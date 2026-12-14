@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence-second",
+  "kind": "contract-change",
+  "changed": "The invariant of aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence names the work that tracks the upload of shards/ as other-credits-still-copy, the open work on credits that copy a saved verdict. The earlier name there, replay-quint-loss-checker, belongs to other work: the removal of tracker references read the number that stood in the invariant against the wrong tracker. Every other clause keeps its wording.",
+  "property_action": {
+    "action": "none",
+    "reason": "One name in the invariant's text changes. The property, the tests, the controls and the existing intake records stay the same."
+  }
+}

@@ -235,7 +235,13 @@ fn script(
     match loss {
         Loss::Gone => {
             if fault {
-                script.dev.control.set_gone();
+                script
+                    .dev
+                    .control
+                    .refuse_next(crate::storage::SubmitRefusal {
+                        reason: crate::storage::RefusalReason::DeviceGone,
+                        code: None,
+                    });
             }
             // The call that takes the last payload byte keeps a refused segment staged and still counts the bytes.
             let _ = script
@@ -342,16 +348,14 @@ fn a_device_gone_refusal_loses_the_volume_for_good() {
     assert_lost_for_good(&observed, Loss::Gone);
 }
 
-/// A driver call that unwinds while a tick picks terminals loses the volume for good, although the table's
-/// admission stays `Open`.
 #[test]
 fn a_driver_unwind_in_a_tick_loses_the_volume_for_good() {
     let observed = run(Loss::Tick, true);
     assert!(observed.unwound, "the tick unwound: {observed:?}");
     assert_eq!(
         observed.admission_after_loss,
-        Admission::Open,
-        "premise: the unwound tick left the table's admission Open, so the volume's own flag alone records the loss: {observed:?}"
+        Admission::Lost,
+        "premise: the pick that unwound lost the table's admission: {observed:?}"
     );
     assert_lost_for_good(&observed, Loss::Tick);
 }
