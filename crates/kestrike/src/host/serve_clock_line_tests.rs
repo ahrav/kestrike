@@ -13,7 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::takeover::tests::holder_of;
 use crate::host::fallback::Verdict;
 use crate::host::link::tests::run;
-use crate::host::link::{Incarnation, Link, Run, Status};
+use crate::host::link::{Incarnation, Link, Run, Status, StatusCell};
 use crate::host::recover_tests::own_holds;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::Media;
@@ -88,14 +88,21 @@ fn incarnation(
     run: Run,
     sink: &mut dyn Write,
 ) -> Ended {
-    incarnation_taken((store, registry, media), physical, run, sink, false)
+    let link = Link::default();
+    incarnation_on(
+        (store, registry, media),
+        physical,
+        run,
+        (sink, &link),
+        false,
+    )
 }
 
-fn incarnation_taken(
+fn incarnation_on(
     (store, registry, media): (&Shared, &Control, &Media),
     physical: Box<dyn PhysicalClock>,
     run: Run,
-    sink: &mut dyn Write,
+    (sink, link): (&mut dyn Write, &Link),
     taken: bool,
 ) -> Ended {
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
@@ -107,7 +114,6 @@ fn incarnation_taken(
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
-    let link = Link::default();
     let held = Handover {
         holder: holder_of(a_host()),
         shard: shard(),
@@ -274,27 +280,60 @@ fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_s
     }
 }
 
+struct Watching<'c> {
+    cell: &'c StatusCell,
+    written: Vec<u8>,
+    seen: Option<Option<Status>>,
+}
+
+impl Write for Watching<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.seen.get_or_insert(*self.cell.hold());
+        self.written.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
-fn a_bring_up_whose_hand_over_fails_writes_its_one_line_ahead_of_the_tries() {
+fn the_line_is_written_ahead_of_the_hand_over_and_a_failed_hand_over_returns_the_same_status() {
     let reason = ClockReason::MissingInput(ClockInput::Segment);
-    let (store, registry, media) = world(false);
     let run = run(2);
+    let (store, registry, media) = world(false);
+    let link = Link::default();
+    let mut watching = Watching {
+        cell: &link.status,
+        written: Vec::new(),
+        seen: None,
+    };
+    let parts = (&store, &registry, &media);
+    let physical = untrusted(Untrusted::Missing);
+    let handed = incarnation_on(parts, physical, run, (&mut watching, &link), false);
+    held_for_the_clock(&handed, reason);
+    assert_eq!(
+        watching.seen,
+        Some(None),
+        "the cell holds no status at the write"
+    );
+    assert_eq!((handed.last.is_some(), handed.unpublished), (true, None));
+    let written = String::from_utf8(watching.written).expect("text");
+    assert_eq!(written, line(handed.renewed, run, reason));
+    let (store, registry, media) = world(false);
+    let link = Link::default();
     let mut sink = Vec::new();
-    let ended = incarnation_taken(
-        (&store, &registry, &media),
-        untrusted(Untrusted::Missing),
-        run,
-        &mut sink,
-        true,
+    let parts = (&store, &registry, &media);
+    let physical = untrusted(Untrusted::Missing);
+    let kept = incarnation_on(parts, physical, run, (&mut sink, &link), true);
+    held_for_the_clock(&kept, reason);
+    assert_eq!(kept.last, None, "every try of the hand-over was refused");
+    assert_eq!(
+        kept.unpublished, handed.last,
+        "the same final status comes back unpublished"
     );
-    held_for_the_clock(&ended, reason);
-    assert_eq!(ended.last, None, "every try of the hand-over was refused");
-    assert!(
-        ended.unpublished.is_some(),
-        "the status comes back unpublished"
-    );
-    let written = String::from_utf8(sink).expect("text");
-    assert_eq!(written, line(ended.renewed, run, reason));
+    assert_eq!(String::from_utf8(sink).expect("text"), written);
 }
 
 #[test]
@@ -415,6 +454,10 @@ fn a_failing_sink_leaves_the_same_held_status_and_hand_over() {
     let mut kept = Vec::new();
     let expected = held(&mut kept);
     held_for_the_clock(&expected, reason);
+    assert_eq!(
+        expected.unpublished, None,
+        "the baseline's hand-over took the status"
+    );
     let whole = line(expected.renewed, run, reason);
     assert_eq!(String::from_utf8(kept).expect("text"), whole);
     let mut refusing = Refusing(0);
@@ -460,6 +503,10 @@ fn each_fresh_attach_records_its_own_reason_alone_and_a_clean_attach_writes_no_l
         match reason {
             Some(reason) => {
                 held_for_the_clock(&ended, reason);
+                assert_eq!(
+                    ended.unpublished, None,
+                    "{cause:?}: the hand-over took the status"
+                );
                 assert_eq!(written, line(ended.renewed, run, reason), "{cause:?}");
             }
             None => {

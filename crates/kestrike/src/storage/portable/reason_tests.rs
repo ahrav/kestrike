@@ -28,20 +28,20 @@ const CAUSES: [Untrusted; 14] = [
 #[test]
 fn an_untrusted_reading_s_cause_decides_the_reason() {
     for cause in CAUSES {
-        let expected = match cause {
-            Untrusted::Missing => ClockReason::MissingInput(ClockInput::Segment),
-            Untrusted::MarkerUnavailable => ClockReason::MissingInput(ClockInput::Marker),
-            Untrusted::UnorderedWriter => ClockReason::WriterOrder,
-            cause => ClockReason::Other(ClockOther::Provider(
-                ProviderCause::new(cause).expect("a cause of no class of its own"),
-            )),
-        };
-        let reading = Reading::untrusted(cause);
-        assert_eq!(
-            ClockReason::of(Withheld::Untrusted, &reading),
-            Some(expected),
-            "{cause:?}"
-        );
+        let reason = ClockReason::of(Withheld::Untrusted, &Reading::untrusted(cause));
+        match (cause, reason) {
+            (Untrusted::Missing, Some(ClockReason::MissingInput(ClockInput::Segment)))
+            | (Untrusted::MarkerUnavailable, Some(ClockReason::MissingInput(ClockInput::Marker)))
+            | (Untrusted::UnorderedWriter, Some(ClockReason::WriterOrder)) => {}
+            (
+                Untrusted::Missing | Untrusted::MarkerUnavailable | Untrusted::UnorderedWriter,
+                reason,
+            ) => panic!("{cause:?} reads {reason:?}"),
+            (cause, Some(ClockReason::Other(ClockOther::Provider(provider)))) => {
+                assert_eq!(provider.cause(), cause);
+            }
+            (cause, reason) => panic!("{cause:?} reads {reason:?}"),
+        }
     }
 }
 
@@ -149,7 +149,7 @@ fn position(cause: Untrusted) -> usize {
 }
 
 #[test]
-fn the_table_lists_every_provider_cause_once_in_its_declared_order() {
+fn the_table_lists_each_declared_cause_at_its_declared_position() {
     for (at, cause) in CAUSES.iter().enumerate() {
         assert_eq!(position(*cause), at, "{cause:?}");
     }

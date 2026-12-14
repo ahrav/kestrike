@@ -9,8 +9,8 @@ use super::recovery::Withheld;
 
 /// `ClockReason` classifies warm-load refusals reported as [`LoadCause::Clock`](crate::storage::LoadCause::Clock).
 ///
-/// `Display` writes `reason=<class> sub_reason=<sub-reason>`. `WriterOrder` uses `UnorderedWriter` as its
-/// sub-reason; `ClockOther::Provider` uses the provider's cause.
+/// `Display` writes `reason=<class> sub_reason=<sub-reason>`. `MissingInput` uses `Missing`, `MarkerUnavailable` or
+/// `MissingSample`; `WriterOrder` uses `UnorderedWriter`; `ClockOther::Provider` uses the provider's cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockReason {
     /// Recovery lacks a usable segment, a readable disruption marker, or a monotonic sample preceding a trusted
@@ -52,7 +52,7 @@ pub enum ClockOther {
     Overflow,
 }
 
-/// `ProviderCause` carries an `Untrusted` cause that [`ClockReason::of`] classifies as [`ClockOther::Provider`].
+/// `ProviderCause` carries an `Untrusted` cause that `ClockReason::of` classifies as [`ClockOther::Provider`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProviderCause(Untrusted);
 
