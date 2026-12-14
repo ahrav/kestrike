@@ -21,7 +21,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -214,7 +214,10 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// Like `state::publish`, a `Publisher` writes a named record in the supplied directory.
+/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
+/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
+/// its own thread or its scoped writer thread, whose descriptor table holds that descriptor, so the path names the
+/// held directory for the length of the call.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -385,7 +388,10 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 }
 
 struct Scope<'d> {
-    dir: &'d Path,
+    /// `dir` is the `/proc/thread-self/fd/<fd>` path of the directory descriptor `gated.local.lock` holds for the
+    /// whole tenure, so a name under it resolves in the held directory, whatever the state path names. The tenure's
+    /// thread and the scoped `open-record-writer` thread share the descriptor table that the lookup reads.
+    dir: PathBuf,
     run: String,
     cycle: u64,
     ordinal: u64,
@@ -398,13 +404,13 @@ impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let start = name == self.start_name();
         let kept = &self.kept[usize::from(start)];
-        if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
+        if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let publish = || (self.publish)(self.dir, name, bytes);
+        let publish = || (self.publish)(&self.dir, name, bytes);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-        if written.is_err() && state::staged(self.dir, name) {
+        if written.is_err() && state::staged(&self.dir, name) {
             kept.store(true, Ordering::Release);
         }
         if start {
@@ -419,7 +425,8 @@ impl Scope<'_> {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
         };
-        match self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name)
+        match self.kept[usize::from(start)].load(Ordering::Acquire)
+            && state::staged(&self.dir, name)
         {
             true => {
                 format!("{why}; {name} left unwritten: another entry stands at its staging name")
@@ -485,10 +492,12 @@ impl Scope<'_> {
         let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
-        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
-            let why = self.failure(&name, &error);
-            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
-        })
+        commands::published(&self.dir, &name, published, &mut publish, &mut notes).map_err(
+            |error| {
+                let why = self.failure(&name, &error);
+                (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+            },
+        )
     }
 
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
@@ -498,7 +507,7 @@ impl Scope<'_> {
             return (Recorded::Written, None);
         };
         let why = self.failure(&name, &error);
-        match state::remove(self.dir, &name) {
+        match state::remove(&self.dir, &name) {
             Ok(()) => (Recorded::Removed, Some(why)),
             Err(kept) => {
                 let why = format!("{why}, its removal {:?}", kept.kind());
@@ -595,7 +604,7 @@ where
 {
     let (run, cycle) = rig.scope();
     let scope = Scope {
-        dir: gated.local.lock.state_dir(),
+        dir: gated.local.lock.directory().anchored(),
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
@@ -714,7 +723,7 @@ fn prepared(
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
     // The marker is read, and a leftover removed, in the directory the lock holds, whatever its state path names.
-    match super::super::cell::owner::condemned_at_draw(&lock.directory().anchored()) {
+    match super::super::cell::owner::condemned_at_draw(&scope.dir) {
         Ok(false) => {}
         Ok(true) => {
             let why = "the retirement marker names the soak store".to_owned();
@@ -1515,6 +1524,8 @@ enum Write {
 /// inside its window, and raises the serving loop's stop.
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
+    /// `Server` stores the socket's path under `Scope::dir` and on drop calls `remove_file` on that path, ignoring
+    /// the result. The serving loop drops it on the tenure's thread while the owner lock holds the directory.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
@@ -1528,7 +1539,7 @@ impl Serving<'_, '_> {
             return Ok(());
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
-        let bound = Server::bind(scope.dir, desk);
+        let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
         Ok(())
     }
