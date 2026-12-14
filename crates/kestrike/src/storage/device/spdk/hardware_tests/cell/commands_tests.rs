@@ -5364,8 +5364,6 @@ fn child_read(
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
 }
 
-const GUARD_HELD: &str = "KESTRIKE_CELL_CASE_GUARD_HELD";
-
 /// `launched_behind_a_held_guard` panics if the calling thread observes zero readings and then finds that the launch's thread has finished or that its wait has reached `CHILD_LIMIT_S` seconds. It also panics if `launch` panics or returns after fewer than two readings of its clock.
 pub(crate) fn launched_behind_a_held_guard<T: Send>(
     launch: impl FnOnce(&mut dyn FnMut() -> Option<u64>) -> T + Send,
@@ -5404,22 +5402,12 @@ pub(crate) fn launched_behind_a_held_guard<T: Send>(
 
 #[test]
 fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
-    if std::env::var_os(GUARD_HELD).is_some() {
-        return;
-    }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it",
-    );
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", case, "--test-threads=1"]);
-    child
-        .env(GUARD_HELD, "1")
-        .stderr(std::process::Stdio::null());
-    let ended = launched_behind_a_held_guard(|base| ran_as_a_child(case, child, false, base));
-    let (status, _) = ended.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
-    assert!(status.success(), "{case}: {status}");
+    let mut child = std::process::Command::new("/bin/sh");
+    child.args(["-c", "exit 0"]);
+    let ended = launched_behind_a_held_guard(|base| ran_as_a_child("sh", child, false, base));
+    let (status, _) = ended.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    assert!(status.success(), "{status}");
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
