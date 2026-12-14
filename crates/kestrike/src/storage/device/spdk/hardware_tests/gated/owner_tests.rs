@@ -164,6 +164,15 @@ impl Drop for Flag {
     }
 }
 
+/// `Done` signals the thread that polls its flag when the block that holds the guard returns or unwinds.
+struct Done<'f>(&'f AtomicBool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub(super) fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     let mut rig = Sim::new(arena, shape().bytes);
     let drivers = Rc::new(Cell::new(0));
@@ -256,7 +265,8 @@ where
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let tenured = tenure(
+        let _done = Done(&done);
+        tenure(
             rig,
             doubled,
             Gated {
@@ -276,9 +286,7 @@ where
                 timed: &|| run.timed,
                 publish: run.publish,
             },
-        );
-        done.store(true, Ordering::Release);
-        tenured
+        )
     });
     assert!(
         !fired.load(Ordering::Acquire),
@@ -1745,9 +1753,8 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
                 }
             }
         });
-        let held = (0..256).all(|_| StandIn::new(path).holds(&setup.lock));
-        done.store(true, Ordering::Release);
-        held
+        let _done = Done(&done);
+        (0..256).all(|_| StandIn::new(path).holds(&setup.lock))
     });
     assert!(
         held,
