@@ -679,7 +679,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let judge =
         || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
-    let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
+    let made = generator_of(9, 7, 1_000);
     let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
     let run = Provenance {
         samples_sha256: stored,
@@ -834,7 +834,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object passes even with `share_ppm` 0 or with `hit_bytes` and `compared_bytes` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
+/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0 or with `hit_bytes` and `compared_bytes` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
 #[test]
 fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
     let scratch = Scratch::new();
@@ -892,11 +892,25 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let freed = shed(whole(&scratch));
     assert!(freed.samples.whole() && freed.samples.spanned("saturation").is_none());
     assert_eq!(ends(unmeasured.clone(), Ok(&freed), released()), end);
+    let member = |name: &str, value: Option<serde_json::Value>| {
+        let mut generator = stated_generator();
+        let members = generator.as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(members.insert(name.to_owned(), value)),
+            None => drop(members.remove(name).unwrap()),
+        }
+        generator
+    };
     let shapes = [
         serde_json::json!(false),
         serde_json::json!(0),
         serde_json::json!("generator"),
         serde_json::json!([stated_generator()]),
+        serde_json::json!({}),
+        member("share_ppm", None),
+        member("share_ppm", Some(serde_json::json!(-1))),
+        member("pattern_us", Some(serde_json::json!("100000"))),
+        member("cost_ppm", Some(serde_json::json!(0))),
     ];
     for generator in &shapes {
         let unshaped = Provenance {

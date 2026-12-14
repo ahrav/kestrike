@@ -19,6 +19,23 @@ pub(crate) const JUDGE_LATE: &str = "the judge ended past the limit";
 
 const TEXT_LIMIT: usize = 256;
 
+/// `probe_form` requires exactly these generator members, each with a `u64` value.
+const GENERATOR: [&str; 6] = [
+    "pattern_bytes",
+    "pattern_us",
+    "hit_bytes",
+    "compared_bytes",
+    "span_us",
+    "share_ppm",
+];
+
+fn probe_form(generator: &Value) -> bool {
+    generator.as_object().is_some_and(|members| {
+        members.len() == GENERATOR.len()
+            && (GENERATOR.iter()).all(|name| members.get(*name).is_some_and(Value::is_u64))
+    })
+}
+
 /// `width` counts the bytes `serde_json` writes for `one` inside a string.
 fn width(one: char) -> usize {
     match one {
@@ -112,7 +129,7 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
-    let ungenerated = |ran: &Ran| ran.samples.whole() && !provenance.generator.is_object();
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
