@@ -507,7 +507,7 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 }
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
-/// name `cell-<kind>.<ordinal>.tmp` and each removal name `cell-<kind>.<ordinal>.<pid>.aside`. On success it has
+/// name `cell-<kind>.<ordinal>.tmp` and each regular file at a `ready` removal name `cell-ready.<ordinal>.<pid>.aside`. On success it has
 /// visited every entry of `dir`.
 ///
 /// # Errors
@@ -550,7 +550,10 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
         return Ok(None);
     };
-    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() || taken_aside(rest) {
+    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
+        return Ok(None);
+    }
+    if kind == "ready" && taken_aside(rest) && entry.file_type()?.is_file() {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -568,15 +571,16 @@ fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io:
     ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
 }
 
-/// `taken_aside` returns `true` for `<ordinal>.<pid>.aside` where both numbers are canonical. `state::unlinked`
-/// renames a record to that name before it unlinks it.
 fn taken_aside(rest: &[u8]) -> bool {
     let Some(taken) = rest.strip_suffix(b".aside") else {
         return false;
     };
     let mut numbers = taken.rsplitn(2, |byte| *byte == b'.');
     let (pid, ordinal) = (numbers.next(), numbers.next());
-    ordinal.and_then(canonical).is_some() && pid.and_then(canonical).is_some()
+    let pid = pid
+        .and_then(canonical)
+        .and_then(|pid| u32::try_from(pid).ok());
+    ordinal.and_then(canonical).is_some() && pid.is_some()
 }
 
 /// `budgeted` forwards errors unchanged and counts only successful entries toward `budget`. In place of the

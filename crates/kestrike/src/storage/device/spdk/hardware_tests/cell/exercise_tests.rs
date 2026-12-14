@@ -1662,12 +1662,11 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
     std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
-    std::fs::write(dir.join("cell-start.9.4242.aside"), "").unwrap();
     std::fs::write(dir.join("cell-open"), "").unwrap();
     assert_eq!(
         last_start(dir).unwrap(),
         3,
-        "a staged name, a name a removal took a record aside to and another name"
+        "a staged name and another name"
     );
     cycle.publish(
         "start",
@@ -1681,17 +1680,44 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         "cell-start.0",
         "cell-start.18446744073709551616",
         "cell-start.7.tmp.tmp",
-        "cell-start.7.aside",
-        "cell-start.7.0.aside",
-        "cell-start.7.042.aside",
-        "cell-start.07.42.aside",
-        "cell-start.7.42.aside.aside",
-        "cell-start.7.42.tmp.aside",
+        "cell-start.9.4242.aside",
     ] {
         std::fs::write(dir.join(name), "").unwrap();
         assert!(last_start(dir).is_err(), "{name}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
+    let ready = || super::exercise::ordinals(dir, "ready").map_err(|error| error.kind());
+    let standing = ready();
+    assert!(standing.is_ok(), "{standing:?}");
+    let aside = dir.join("cell-ready.2.4242.aside");
+    std::fs::write(&aside, "").unwrap();
+    assert_eq!(
+        ready(),
+        standing,
+        "a regular file at a ready record's removal name"
+    );
+    std::fs::remove_file(&aside).unwrap();
+    std::fs::create_dir(&aside).unwrap();
+    assert_eq!(
+        ready(),
+        Err(std::io::ErrorKind::InvalidData),
+        "a directory at a ready record's removal name"
+    );
+    std::fs::remove_dir(&aside).unwrap();
+    for name in [
+        "cell-ready.2.4294967296.aside",
+        "cell-ready.2.aside",
+        "cell-ready.2.0.aside",
+        "cell-ready.2.042.aside",
+        "cell-ready.02.42.aside",
+        "cell-ready.2.42.aside.aside",
+        "cell-ready.2.42.tmp.aside",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+        assert_eq!(ready(), Err(std::io::ErrorKind::InvalidData), "{name}");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    assert_eq!(ready(), standing);
     std::fs::write(dir.join("cell-open.01"), "").unwrap();
     assert!(
         clean(dir, 3, &third, base).is_err(),
