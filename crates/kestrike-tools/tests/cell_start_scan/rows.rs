@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 68] = [
+pub const KINDS: [(&str, &str); 69] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -585,6 +585,14 @@ pub const KINDS: [(&str, &str); 68] = [
     (
         "fn gated_attr() {\n    let kept = {\n        let g = spawn_quiet();\n        #[cfg_attr(all(), cfg(any()))]\n        let g = 1;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         "8|run",
+    ),
+    (
+        concat!(
+            "fn regated() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g);\n        #[cfg(all())] let g = spawn_quiet();\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn regated_drop() {\n    let g = spawn_quiet();\n    #[cfg(any())] let g = spawn_quiet();\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn regated_both() {\n    let g = spawn_quiet();\n    drop(g);\n    #[cfg(all())] let g = spawn_quiet();\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "8|run, 14|run, 21|run|crate::exact_child",
     ),
 ];
 
