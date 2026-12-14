@@ -138,6 +138,8 @@ struct Rebound {
     globbed: bool,
 }
 
+/// `forwarded` returns `None` for a first argument spelled `r#quiet` because it compares path
+/// segments by raw spelling.
 fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
     let syn::Expr::Path(first) = call.args.first()? else {
         return None;
@@ -311,6 +313,8 @@ fn read(text: &str) -> Vec<String> {
         .iter()
         .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit));
     let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{error}"));
+    // Only a top-level function spelled `quiet` sets `Through::module` to `true`; `fn r#quiet` has
+    // a distinct spelling.
     let quiet = |item: &syn::Item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "quiet");
     let mut through = Through {
         module: file.items.iter().any(quiet),
