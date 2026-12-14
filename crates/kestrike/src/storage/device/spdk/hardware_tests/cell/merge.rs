@@ -777,7 +777,7 @@ impl Merged {
             && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
             0 => exit == 1,
-            _ => listed && self.phased(),
+            _ => listed && self.phased() && self.joined(),
         };
         let bounded = (1..=1_000_000).contains(&self.bound_ppm);
         let compared = self.compared();
@@ -841,6 +841,25 @@ impl Merged {
         admitted_header(run, &header, class, commit) && digests && shaped
     }
 
+    fn devices(&self) -> Vec<Device<'_>> {
+        let volume = volume_kind(self.kind.as_deref());
+        (self.units.iter())
+            .map(|Keyed(unit)| Device {
+                volume,
+                serial: &unit.serial,
+                namespace: &unit.namespace,
+                owner: unit.cpus.0.owner,
+            })
+            .collect()
+    }
+
+    fn joined(&self) -> bool {
+        let units = || self.units.iter().map(|Keyed(unit)| unit);
+        let shaped = units().all(|unit| unit.shape_sha256.is_some() == self.shape.is_some());
+        let pages: Vec<_> = units().map(MergedUnit::pages).collect();
+        distinct(&self.devices()).is_ok() && shaped && paged(&pages).is_ok()
+    }
+
     fn phased(&self) -> bool {
         let mut ended = 0;
         let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &str)| {
@@ -875,6 +894,10 @@ impl MergedUnit {
             && device
             && generated
             && pages
+    }
+
+    fn pages(&self) -> Option<(u64, u64)> {
+        (self.hugepages.as_ref()).map(|Keyed(pages)| (pages.share, pages.free))
     }
 }
 
@@ -1243,7 +1266,7 @@ pub(crate) fn read_units(
     built: &str,
 ) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
     let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
-    if let Err(why) = distinct(&heads) {
+    if let Err(why) = distinct(&devices(&heads)) {
         let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
@@ -1301,31 +1324,77 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
     Ok((locks, heads))
 }
 
-fn distinct(heads: &[Head]) -> Result<(), String> {
-    let volume = |listed: &Listed| {
-        VOLUME_KINDS
-            .iter()
-            .any(|kind| listed.record["kind"] == *kind)
-    };
-    let one_serial = |unit: &Listed, other: &Listed| {
-        let normal = || serial_normal(&unit.serial) == serial_normal(&other.serial);
-        unit.serial == other.serial || ((volume(unit) || volume(other)) && normal())
-    };
-    for (k, unit) in heads.iter().enumerate() {
-        for (j, other) in heads.iter().enumerate().take(k) {
-            let (listed, other_listed) = (&unit.listed, &other.listed);
-            let one =
-                one_serial(listed, other_listed) || listed.namespace == other_listed.namespace;
+fn distinct(units: &[Device<'_>]) -> Result<(), String> {
+    let normal: Vec<String> = units
+        .iter()
+        .map(|unit| serial_normal(unit.serial))
+        .collect();
+    for (k, unit) in units.iter().enumerate() {
+        for (j, other) in units.iter().enumerate().take(k) {
+            let volume = unit.volume || other.volume;
+            let serial = unit.serial == other.serial || (volume && normal[j] == normal[k]);
             let (j, k) = (j + 1, k + 1);
-            if one {
+            if serial || unit.namespace == other.namespace {
                 return Err(format!("units {j} and {k} hold one device"));
             }
-            if unit.figures.owner == other.figures.owner {
+            if unit.owner == other.owner {
                 return Err(format!(
                     "units {j} and {k} hold one owner CPU, {}",
-                    unit.figures.owner
+                    unit.owner
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+struct Device<'d> {
+    volume: bool,
+    serial: &'d str,
+    namespace: &'d str,
+    owner: u64,
+}
+
+fn volume_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| VOLUME_KINDS.contains(&kind))
+}
+
+fn devices(heads: &[Head]) -> Vec<Device<'_>> {
+    (heads.iter())
+        .map(|head| Device {
+            volume: volume_kind(head.listed.record["kind"].as_str()),
+            serial: &head.listed.serial,
+            namespace: &head.listed.namespace,
+            owner: head.figures.owner,
+        })
+        .collect()
+}
+
+const PAGES_DIFFER: &str = "hugepages set in one unit and not another, or shares that differ";
+
+/// `paged` admits the units' hugepages, each as `(share, free)`, where every unit or none sets them, all
+/// share one count, and the shares sum to at most the most free pages a unit read. Its error carries the index
+/// of the first unit whose setting differs from unit 1's, or `None` for the sum.
+fn paged(pages: &[Option<(u64, u64)>]) -> Result<(), (Option<usize>, String)> {
+    let share = |pages: &Option<(u64, u64)>| pages.map(|(share, _)| share);
+    let set = pages.first().and_then(share);
+    if let Some(k) = pages.iter().position(|pages| share(pages) != set) {
+        return Err((Some(k), PAGES_DIFFER.to_owned()));
+    }
+    let most = pages
+        .iter()
+        .filter_map(|pages| pages.map(|(_, free)| free))
+        .max();
+    if let (Some(share), Some(most)) = (set, most) {
+        let summed = share.checked_mul(pages.len() as u64);
+        if summed.is_none_or(|summed| summed > most) {
+            let count = pages.len();
+            return Err((
+                None,
+                format!(
+                    "the {count} shares of {share} pages pass the most free pages a unit read, {most}"
+                ),
+            ));
         }
     }
     Ok(())
@@ -1366,28 +1435,11 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
             )));
         }
     }
-    let set = first.hugepages.map(|(share, _)| share);
-    if let Some(k) = units
-        .iter()
-        .position(|unit| unit.hugepages.map(|(share, _)| share) != set)
-    {
-        let why = "hugepages set in one unit and not another, or shares that differ";
-        return Err(named(k, &units[k].listed.dir)(why.to_owned()));
-    }
-    let most = units
-        .iter()
-        .filter_map(|unit| unit.hugepages.map(|(_, free)| free))
-        .max();
-    if let (Some(share), Some(most)) = (set, most) {
-        let summed = share.checked_mul(units.len() as u64);
-        if summed.is_none_or(|summed| summed > most) {
-            return Err(format!(
-                "the {} shares of {share} pages pass the most free pages a unit read, {most}",
-                units.len()
-            ));
-        }
-    }
-    Ok(())
+    let pages: Vec<_> = units.iter().map(|unit| unit.hugepages).collect();
+    paged(&pages).map_err(|(k, why)| match k {
+        Some(k) => named(k, &units[k].listed.dir)(why),
+        None => why,
+    })
 }
 
 pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {

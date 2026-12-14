@@ -4387,9 +4387,16 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
         ),
         ("unit 2's state of /a/./b", 1, "state", "/a/./b".into()),
     ];
+    let mut paged = merged.clone();
+    for unit in 0..2 {
+        paged["units"][unit]["hugepages"] = pages(4, 1, 8);
+    }
     let rows = |rows: &[(&str, usize, &str, Value)]| {
         let each = rows.iter().map(|(name, at, key, value)| {
-            let mut record = merged.clone();
+            let mut record = match *key {
+                "hugepages" => paged.clone(),
+                _ => merged.clone(),
+            };
             record["units"][*at][*key] = value.clone();
             ((*name).to_owned(), record)
         });
@@ -4552,6 +4559,99 @@ fn a_run_s_record_of_exit_1_beside_an_empty_refusal_removes_nothing() {
         record["refusal"] = "x".into();
         cleared_over(&record, name);
     }
+}
+
+type Changes<'c> = &'c [(usize, &'c str, Value)];
+
+#[test]
+fn a_run_s_record_of_phases_whose_units_the_merge_refuses_together_removes_nothing() {
+    let merged = golden_merged();
+    let pages = |share: u64, free: u64| json!({"share": share, "arena": 1, "free": free});
+    let unit_1 = |key: &str| merged["units"][0][key].clone();
+    let rows: [(&str, Changes<'_>); 9] = [
+        (
+            "unit 2 of unit 1's owner CPU",
+            &[(1, "cpus", unit_1("cpus"))],
+        ),
+        (
+            "unit 2 of unit 1's namespace",
+            &[(1, "namespace", unit_1("namespace"))],
+        ),
+        (
+            "unit 2 of unit 1's serial",
+            &[(1, "serial", unit_1("serial"))],
+        ),
+        (
+            "a shape digest in unit 2 alone",
+            &[(1, "shape_sha256", "b".repeat(64).into())],
+        ),
+        (
+            "hugepages in unit 2 alone",
+            &[(1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "shares of 4 and 5",
+            &[
+                (0, "hugepages", pages(4, 10)),
+                (1, "hugepages", pages(5, 10)),
+            ],
+        ),
+        (
+            "shares of 4 and 4 past a free count of 7",
+            &[(0, "hugepages", pages(4, 7)), (1, "hugepages", pages(4, 7))],
+        ),
+        (
+            "shares of 1 and 1 past a free count of 1",
+            &[(0, "hugepages", pages(1, 1)), (1, "hugepages", pages(1, 1))],
+        ),
+        (
+            "unit 1's owner CPU in unit 2 under another recovery count",
+            &[(
+                1,
+                "cpus",
+                json!({"owner": unit_1("cpus")["owner"], "recovery": 3}),
+            )],
+        ),
+    ];
+    let changed = |changes: Changes<'_>| {
+        let mut record = merged.clone();
+        for (at, key, value) in changes {
+            record["units"][*at][*key] = value.clone();
+        }
+        record
+    };
+    let mut shaped = shaped_merged();
+    shaped["units"][1]["shape_sha256"] = Value::Null;
+    let pair = Pair::rows();
+    let refused = rows.iter().map(|(name, changes)| (*name, changed(changes)));
+    for (name, record) in refused.chain([("a shape digest in unit 1 alone", shaped)]) {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let admitted: [(&str, Changes<'_>); 3] = [
+        (
+            "shares of 4 and 4 within a free count of 8",
+            &[(0, "hugepages", pages(4, 8)), (1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "shares of 4 and 4 within unit 2's free count of 8",
+            &[(0, "hugepages", pages(4, 7)), (1, "hugepages", pages(4, 8))],
+        ),
+        (
+            "unit 2 of another owner CPU, namespace and serial",
+            &[
+                (1, "cpus", json!({"owner": 5, "recovery": 1})),
+                (1, "namespace", "nvme5n1".into()),
+                (1, "serial", "vol0c".into()),
+            ],
+        ),
+    ];
+    for (name, changes) in admitted {
+        cleared_over(&changed(changes), name);
+    }
+    cleared_over(&shaped_merged(), "a shape digest in each unit");
 }
 
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
