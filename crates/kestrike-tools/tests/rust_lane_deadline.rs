@@ -873,92 +873,145 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
     }
 }
 
+/// Bash runs a pending trap before the script's next command. The stand-in can finish writing a
+/// beat after a `TERM` arrives, so the case calls `beaten` twice. A fresh beat after the second
+/// removal shows that the stand-in reached its next command.
+fn beaten(beat: &Path, reason: &str) {
+    let begun = Instant::now();
+    match fs::remove_file(beat) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{}: {error}", beat.display()),
+    }
+    loop {
+        let written = beat
+            .try_exists()
+            .unwrap_or_else(|error| panic!("{}: {error}", beat.display()));
+        if settled(written.then_some(()), begun.elapsed(), PAUSED, reason).is_some() {
+            return;
+        }
+        thread::sleep(LOOK);
+    }
+}
+
 #[test]
 fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_alone() {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     assert_eq!(bodies.matches("/proc/").count(), 2, "{bodies}");
     let one = r#"printf "Name:\tbash\nNStgid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let two =
+        r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let other = r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let planted = |plant: &str| format!(r#"mkdir -m 700 "$FIX/$$" && {plant} || exit 3"#);
     let record = |parent: &str| {
-        format!(
-            r#"mkdir -m 700 "$FIX/$$" && printf '%s (bash) S %s 1\n' "$$" {parent} > "$FIX/$$/stat""#
-        )
+        planted(&format!(
+            r#"printf '%s (bash) S %s 1\n' "$$" {parent} > "$FIX/$$/stat""#
+        ))
     };
     let rows = [
         (
             "one entry, the shell's, no record of the tool",
             one,
             String::new(),
-            false,
+            None,
         ),
         (
             "one entry, the shell's, a record that names the shell",
             one,
             record("\"$PPID\""),
-            true,
+            Some(143),
         ),
         (
             "one entry, the shell's, a record of another parent",
             one,
             record("1"),
-            false,
+            None,
         ),
         (
             "two entries, both the shell's",
-            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            two,
             String::new(),
-            true,
+            Some(143),
+        ),
+        (
+            "two entries, both the shell's, a record of another parent",
+            two,
+            record("1"),
+            Some(143),
+        ),
+        (
+            "two entries, both the shell's, a tool that exits 125",
+            two,
+            String::new(),
+            Some(125),
         ),
         (
             "one entry of another number",
-            r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            other,
             String::new(),
-            true,
+            Some(143),
+        ),
+        (
+            "one entry of another number, a record whose open blocks",
+            other,
+            planted(r#"mkfifo -m 600 "$FIX/$$/stat""#),
+            Some(143),
         ),
         (
             "no NStgid line",
             r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             String::new(),
-            true,
+            Some(143),
         ),
         (
             "a status record whose read fails",
             r#"mkdir -m 700 "$FIX/self/status""#,
             String::new(),
-            true,
+            Some(143),
         ),
-        ("an absent status record", ":", String::new(), true),
+        ("an absent status record", ":", String::new(), Some(143)),
     ];
     for (name, status, own, termed) in rows {
         let lane = Lane::new();
-        let fix = directory(&lane, "proc");
+        directory(&lane, "proc");
         directory(&lane, "proc/self");
-        let root = fix.to_str().expect("the fixture's path is UTF-8");
-        assert_eq!(quoted(root), root, "the fixture's path is one word");
-        let (tool, stopped) = (lane.path("tool"), lane.path("stopped"));
+        let (tool, stopped, beat) = (lane.path("tool"), lane.path("stopped"), lane.path("beat"));
         let launcher = lane.path("launcher.sh");
         let standing = format!(
-            "exec > /dev/null 2>&1\nFIX={root}\necho $$ > {}\n{own}\nstop() {{ : > {}; exit 143; }}\n\
-             trap stop TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n",
+            "exec > /dev/null 2>&1\nFIX=proc\necho $$ > {}\n{own}\nstop() {{ : > {}; exit {}; }}\n\
+             trap stop TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; : > {}; done\n",
             quoted_path(&tool),
-            quoted_path(&stopped)
+            quoted_path(&stopped),
+            termed.unwrap_or(143),
+            quoted_path(&beat)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
+        // A `/proc` of another PID namespace can show the shell's number in `self/stat`. Each row
+        // plants that match to isolate the `NStgid` check of `self/status`.
         let text = format!(
-            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\nFIX={root}\n\
+            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\nFIX=proc\n\
              printf '%s (bash) S 1\\n' \"$BASHPID\" > \"$FIX/self/stat\"\n{status}\n\
              deadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher),
-            bodies.replace("/proc/", &format!("{root}/"))
+            bodies.replace("/proc/", "proc/")
         );
-        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
-        assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
+        // Planted records model the `/proc` of another PID namespace for an unprivileged case.
+        let mut shell = bash(&lane, &text);
+        shell.current_dir(lane.dir());
+        let ran = waited(shell, Streams::Piped, PAUSED, name);
+        let ended = termed.unwrap_or(143);
+        assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        assert_eq!(stopped.exists(), termed, "{name}: the tool got TERM");
-        if termed {
+        let marked = || stopped.try_exists().expect("the marker's path reads");
+        if termed.is_some() {
+            assert!(marked(), "{name}: the tool got no TERM");
             await_untracked(&lane, 0);
             assert_eq!(tracked(&lane), Vec::new(), "{name}");
         } else {
+            beaten(&beat, name);
+            beaten(&beat, name);
+            assert!(!marked(), "{name}: the tool got TERM");
             let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
             assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
         }
