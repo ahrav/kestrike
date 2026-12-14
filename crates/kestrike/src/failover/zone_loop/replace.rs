@@ -283,6 +283,22 @@ impl<P: Provider> Provider for Sent<'_, P> {
     }
 }
 
+/// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
+/// may have committed. A failed read, a conflict and a refused write leave the attach state unchanged.
+fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
+    let open = |error: &StoreError| {
+        matches!(
+            error,
+            StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
+        )
+    };
+    match written {
+        Ok(_) => true,
+        Err(ReconcileError::Store(error)) => open(error),
+        Err(_) => false,
+    }
+}
+
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn replace(
         &mut self,
@@ -673,7 +689,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
     /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
-    /// A write that returns an error starts it too.
+    /// A write error also starts the host's debt if `may_hold` indicates the attach may have committed.
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -701,15 +717,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
-        let owed = (observed.shard, host);
-        self.survey.debts.owe(volume, owed, tick.now_us);
+        let held = may_hold(&written);
+        if held {
+            let (owed, max_us) = ((observed.shard, host), self.bounds.config().debt_max_us);
+            let times = (tick.surveyed_us, tick.now_us);
+            self.survey.debts.wrote(volume, owed, times, max_us);
+        }
         match written {
             Ok(_) => {
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
             Err(error) => {
-                self.survey.unread.insert(volume);
+                if held {
+                    self.survey.unread.insert(volume);
+                }
                 (self.failed(error), None)
             }
         }
