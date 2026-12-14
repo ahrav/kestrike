@@ -605,24 +605,30 @@ fn differ<T: PartialEq + std::fmt::Debug>(
     }
 }
 
-/// A block of 20,000 `cfg`-gated shadows of one guard reads within a bound of 60 seconds, and the
-/// scan reports the spawner's call behind them, since each shadow may leave the guard held. The
-/// scan keeps one record for the shadowed name, so its walk grows with the block's length.
 #[test]
-fn a_block_of_gated_guard_shadows_reads_within_its_bound() {
-    const SHADOWS: usize = 20_000;
-    let mut text = String::from("fn gated() {\n");
-    text.push_str(&"    #[cfg(any())] let g = spawn_quiet();\n".repeat(SHADOWS));
-    text.push_str("    crate::exact_child::run(id, deadline, body);\n}\n");
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+fn blocks_of_many_guard_records_read_within_their_bound() {
+    const LINES: usize = 20_000;
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let run = "    crate::exact_child::run(id, deadline, body);\n}\n";
+    let repeated = |line: &str| format!("fn f() {{\n{}{run}", line.repeat(LINES));
+    let texts = [(
+        "gated shadows",
+        repeated("    #[cfg(any())] let g = spawn_quiet();\n"),
+        LINES + 2,
+        false,
+    )];
+    let mut failed = Vec::new();
+    for (shape, text, line, credited) in texts {
+        let begun = std::time::Instant::now();
         let read = starts(&text).map(|read| {
             let read = read.into_iter();
             read.map(|start| (start.line, start.token, start.credit.is_some()))
                 .collect::<Vec<_>>()
         });
-        drop(sender.send(read));
-    });
-    let read = receiver.recv_timeout(std::time::Duration::from_secs(60));
-    assert_eq!(read, Ok(Ok(vec![(SHADOWS + 2, "run".to_owned(), false)])));
+        let took = begun.elapsed();
+        if took > BOUND || read != Ok(vec![(line, "run".to_owned(), credited)]) {
+            failed.push(format!("{shape}: read {read:?} in {took:?}"));
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
 }
