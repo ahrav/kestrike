@@ -369,8 +369,6 @@ impl<'ast> Visit<'ast> for Bindings {
     fn visit_type(&mut self, _: &'ast syn::Type) {}
 }
 
-/// `Dropping` holds whether a function item, a foreign function, an imported leaf or a pattern of
-/// the file binds the name `drop`.
 #[derive(Default)]
 struct Dropping(bool);
 
@@ -397,6 +395,12 @@ impl<'ast> Visit<'ast> for Dropping {
         self.0 |= name(&pat.ident) == "drop";
         visit::visit_pat_ident(self, pat);
     }
+
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        let mut named = Names::default();
+        named.visit_token_stream(tokens);
+        self.0 |= named.holds("drop");
+    }
 }
 
 #[derive(Default)]
@@ -421,7 +425,6 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
-    /// `dropping` holds where [`Dropping`] finds a binding of the name `drop` in the file.
     dropping: bool,
 }
 
