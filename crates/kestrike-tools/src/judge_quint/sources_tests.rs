@@ -33,7 +33,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 10] = [
+const FILES: [&str; 11] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -41,6 +41,7 @@ const FILES: [&str; 10] = [
     "crates/kept-threads/src/lib.rs",
     "crates/unit-test-attribute/src/lib.rs",
     "scripts/tool.sh",
+    "Cargo.lock",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
     "quint/session.qnt",
@@ -194,7 +195,6 @@ fn a_clean_checkout_at_the_commit_read_passes_with_files_outside_the_built_paths
         "crates/campaign-supervisor/src/extra.rs",
         ".cargo/mutants.toml",
         ".github/workflows/extra.yml",
-        "Cargo.lock",
     ] {
         checkout.write(outside, "\n");
     }
@@ -221,7 +221,7 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 
 #[test]
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
-    for file in FILES[1..6].iter().chain(&FILES[9..]) {
+    for file in FILES[1..6].iter().chain(&FILES[10..]) {
         let checkout = committed();
         let extra = file
             .replace("lib.rs", "extra.rs")
@@ -590,16 +590,8 @@ fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
 
 #[test]
 fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writer_s_sources() {
-    let listed: Vec<&str> = [
-        &MANIFESTS[..1],
-        &COMPILED[..],
-        &WRITER[..4],
-        &WRITER[5..],
-        &[MODELS],
-    ]
-    .concat();
+    let listed: Vec<&str> = [&MANIFESTS[..1], &COMPILED[..], &WRITER[..], &[MODELS]].concat();
     assert_eq!(BUILT.to_vec(), listed);
-    assert_eq!(WRITER[4], "Cargo.lock");
     for (built, file) in BUILT.iter().zip(FILES) {
         assert!(
             file == *built || file.starts_with(&format!("{built}/")),
@@ -704,6 +696,10 @@ fn past() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
 }
 
+type Hidden<'a> = &'a dyn Fn(&Checkout, &str);
+
+type Put<'a> = &'a dyn Fn(&Checkout, &Path) -> PathBuf;
+
 fn moded(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -715,19 +711,24 @@ fn moded(path: &Path, mode: u32) {
 /// file.
 #[test]
 fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_bytes() {
+    let filtered = |checkout: &Checkout, file: &str| {
+        checkout.write(file, "two\n");
+        checkout.dated(file, past());
+        assert_ne!(checkout.status(), "", "{file}");
+        checkout.write(".gitattributes", &format!("{file} filter=same\n"));
+        checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+    };
+    let cached = |checkout: &Checkout, file: &str| {
+        checkout.cached(file);
+        checkout.write(file, "two\n");
+        checkout.dated(file, past());
+    };
+    let rows: [(&str, Hidden); 2] = [("clean filter", &filtered), ("stat cache", &cached)];
     for file in FILES {
-        for row in ["clean filter", "stat cache"] {
+        for (row, hidden) in rows {
             let checkout = committed();
             let head = checkout.head();
-            if row == "clean filter" {
-                checkout.write(".gitattributes", &format!("{file} filter=same\n"));
-                checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
-                checkout.write(file, "two\n");
-            } else {
-                checkout.cached(file);
-                checkout.write(file, "two\n");
-                checkout.dated(file, past());
-            }
+            hidden(&checkout, file);
             assert_eq!(checkout.status(), "", "{row}: {file}");
             assert_eq!(
                 refusal(checkout.checked(&head)),
@@ -742,11 +743,36 @@ fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_byte
     }
 }
 
+/// A clean filter turns the changed lock file's bytes into the committed ones, so Git's status of
+/// `Cargo.lock` lists nothing.
+#[test]
+fn a_changed_cargo_lock_that_a_clean_filter_hides_from_git_s_status_is_refused_by_its_bytes() {
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.write(".gitattributes", "Cargo.lock filter=same\n");
+    checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+    checkout.write("Cargo.lock", "two\n");
+    assert_eq!(
+        checkout.git(&["status", "--porcelain", "--", "Cargo.lock"]),
+        ""
+    );
+    assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.lock"));
+    checkout.write("Cargo.lock", "one\n");
+    checkout
+        .checked(&head)
+        .expect("the commit's lock file passes");
+    checkout.git(&["rm", "--quiet", "--", "Cargo.lock"]);
+    checkout.git(&["commit", "--quiet", "-m", "no lock"]);
+    checkout
+        .checked(&checkout.head())
+        .expect("a commit and a worktree that both lack the lock file pass");
+}
+
 /// With `core.ignoreCase=true`, Git reports a clean status when an untracked path differs from a
 /// tracked path only in case.
 #[test]
 fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase() {
-    for file in FILES[1..6].iter().chain(&FILES[9..]) {
+    for file in FILES[1..6].iter().chain(&FILES[10..]) {
         let checkout = committed();
         let head = checkout.head();
         checkout.git(&["config", "core.ignoreCase", "true"]);
@@ -772,30 +798,38 @@ fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase
 /// in one, with an empty directory and with a FIFO, all of which the commit lacks.
 #[test]
 fn an_entry_the_commit_lacks_that_git_s_status_leaves_out_is_refused_by_its_path() {
-    let rows = [
-        ("crates/kestrike/src", "crates/kestrike/src/.git/HEAD"),
-        ("quint", "quint/.git"),
-        ("quint/.git", "quint/.git"),
-        ("quint/empty", "quint/empty"),
-        ("quint/pipe", "quint/pipe"),
+    let nested = |checkout: &Checkout, full: &Path| {
+        let made = full.to_str().expect("the scratch path is UTF-8");
+        checkout.git(&["init", "--quiet", "--template=", made]);
+        full.join(".git")
+    };
+    let linked = |_: &Checkout, full: &Path| {
+        fs::write(full, "gitdir: ../elsewhere\n").expect("the link file is written");
+        full.to_owned()
+    };
+    let empty = |_: &Checkout, full: &Path| {
+        fs::create_dir(full).expect("the directory is made");
+        full.to_owned()
+    };
+    let pipe = |_: &Checkout, full: &Path| {
+        mkfifo(full);
+        full.to_owned()
+    };
+    let rows: [(&str, &str, Put); 5] = [
+        (
+            "crates/kestrike/src",
+            "crates/kestrike/src/.git/HEAD",
+            &nested,
+        ),
+        ("quint", "quint/.git", &nested),
+        ("quint/.git", "quint/.git", &linked),
+        ("quint/empty", "quint/empty", &empty),
+        ("quint/pipe", "quint/pipe", &pipe),
     ];
-    for (made, refused) in rows {
+    for (made, refused, put) in rows {
         let checkout = committed();
         let head = checkout.head();
-        let full = checkout.top.join(made);
-        let made = if made == "quint/empty" {
-            fs::create_dir(&full).expect("the directory is made");
-            full
-        } else if made == "quint/pipe" {
-            mkfifo(&full);
-            full
-        } else if made == "quint/.git" {
-            fs::write(&full, "gitdir: ../elsewhere\n").expect("the link file is written");
-            full
-        } else {
-            checkout.git(&["init", "--quiet", "--template=", made]);
-            full.join(".git")
-        };
+        let made = put(&checkout, &checkout.top.join(made));
         assert_eq!(checkout.status(), "", "{refused}");
         assert_eq!(refusal(checkout.checked(&head)), blobs(refused));
         if made.is_dir() {
@@ -866,6 +900,14 @@ fn a_single_built_file_under_a_write_lease_is_read_once_the_lease_breaks() {
     let checked = checkout.checked(&head);
     assert!(lease.broken(), "the check opens the leased file");
     checked.expect("the leased file reads at the commit's bytes");
+    checkout.write("scripts/tool.sh", "two\n");
+    checkout.dated("scripts/tool.sh", past());
+    assert_eq!(checkout.status(), "");
+    let lease =
+        Lease::take(&checkout.top.join("scripts/tool.sh")).expect("the lease is taken again");
+    let checked = checkout.checked(&head);
+    assert!(lease.broken(), "the check opens the leased file");
+    assert_eq!(refusal(checked), blobs("scripts/tool.sh"));
 }
 
 fn linked(target: &str, link: &Path) {
@@ -954,8 +996,20 @@ fn built_names_outside_ascii_compare_under_their_own_paths() {
     checkout
         .checked(&head)
         .expect("the names at the commit's bytes pass");
+    for name in [names[0], names[2]] {
+        fs::write(at(name), "two\n").expect("the file is written");
+        File::options()
+            .write(true)
+            .open(at(name))
+            .and_then(|file| file.set_modified(past()))
+            .expect("the time is set");
+    }
+    assert_ne!(checkout.status(), "");
     checkout.write(".gitattributes", "*.qnt filter=same\n");
     checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+    for name in [names[0], names[2]] {
+        fs::write(at(name), "one\n").expect("the file is written");
+    }
     for (name, shown) in [
         (names[0], "quint/\u{e9}.qnt"),
         (names[2], "quint/\\udcff.qnt"),
@@ -976,9 +1030,11 @@ fn the_built_files_of_a_sha_256_repository_compare_by_their_sha_256_blobs() {
     let head = checkout.head();
     assert_eq!(head.len(), 64);
     checkout.checked(&head).expect("the commit's files pass");
+    checkout.write("Cargo.toml", "two\n");
+    checkout.dated("Cargo.toml", past());
+    assert_ne!(checkout.status(), "");
     checkout.write(".gitattributes", "Cargo.toml filter=same\n");
     checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
-    checkout.write("Cargo.toml", "two\n");
     assert_eq!(checkout.status(), "");
     assert_eq!(refusal(checkout.checked(&head)), blobs("Cargo.toml"));
 }

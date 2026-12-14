@@ -28,9 +28,8 @@ use crate::red_green::tree::{
 };
 use crate::text::{Text, strip_str, text};
 
-/// [`sources`] uses these checkout-relative pathspecs to check the tools' build inputs, the replay's
-/// library-test inputs, and the models under [`MODELS`] against the expected commit.
-pub const BUILT: [&str; 10] = [
+/// [`sources`] checks each of these checkout-relative pathspecs against the expected commit.
+pub const BUILT: [&str; 11] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -38,6 +37,7 @@ pub const BUILT: [&str; 10] = [
     "crates/kept-threads",
     "crates/unit-test-attribute",
     "scripts/tool.sh",
+    "Cargo.lock",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
     MODELS,
@@ -274,7 +274,10 @@ fn worktree_bytes(full: &Path, entry: &Entry, limit: Duration) -> io::Result<Opt
 
 /// `leased` repeats the nonblocking open while it fails with `EWOULDBLOCK`, as it does while
 /// another process holds a write lease on the file, and returns that error once `limit` has passed.
-fn leased(open: &impl Fn(libc::c_int) -> io::Result<fs::File>, limit: Duration) -> io::Result<fs::File> {
+fn leased(
+    open: &impl Fn(libc::c_int) -> io::Result<fs::File>,
+    limit: Duration,
+) -> io::Result<fs::File> {
     let began = Instant::now();
     loop {
         match open(libc::O_NONBLOCK) {
