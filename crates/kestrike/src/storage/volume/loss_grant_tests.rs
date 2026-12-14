@@ -190,6 +190,20 @@ fn naming_of<P: super::super::Platform, D: super::super::device::Disk>(
         .expect("premise: the record names the tenure")
 }
 
+struct UnwindsOnce {
+    inner: Box<OwnerClock>,
+    unwind: Rc<Cell<bool>>,
+}
+
+impl super::super::ServingClock for UnwindsOnce {
+    fn now_us(&self) -> Option<u64> {
+        if self.unwind.replace(false) {
+            std::panic::resume_unwind(Box::new("the serving clock unwound"));
+        }
+        self.inner.now_us()
+    }
+}
+
 fn naming_renewal(latch: NamingLatch) -> NamingSeen {
     let _gated = gated();
     let (arena, storage) = (plain_arena(), plain_storage(2));
@@ -197,8 +211,12 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
     control.state_single_reach(own(), crate::failover::records::Reach::Instance);
     let now = Rc::new(Cell::new(0));
     let (armed, readings) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let unwind = Rc::new(Cell::new(false));
     let clock = Box::new(Latching {
-        inner: exact(&now),
+        inner: Box::new(UnwindsOnce {
+            inner: exact(&now),
+            unwind: Rc::clone(&unwind),
+        }),
         control: control.clone(),
         armed: Rc::clone(&armed),
         readings: Rc::clone(&readings),
@@ -221,10 +239,12 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
         NamingLatch::Gone => control.set_gone(),
         NamingLatch::Adoption => armed.set(Some((0, NAMING_READING))),
         NamingLatch::Unwound => {
-            control.unwind_next(Some(Unwind::Pick));
+            unwind.set(true);
             let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1)));
-            control.unwind_next(None);
-            assert!(unwound.is_err(), "premise: the tick unwound at its pick");
+            assert!(
+                unwound.is_err() && !unwind.get() && !volume.table.recorded_loss(),
+                "premise: the tick unwound at its serving-clock sample and the table recorded no loss"
+            );
         }
     }
     let outcome = volume.authority_renewal(naming);
@@ -352,7 +372,6 @@ struct UnwoundReplay {
     latched: bool,
 }
 
-/// `begin_replay` on a loaded cold volume whose driver unwinds in the loss query of the call, then `begin_replay` again.
 fn unwound_replay() -> UnwoundReplay {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (disk, control) = device_with(7, BUFFER);
@@ -442,7 +461,7 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                         NamingLatch::Adoption,
                     ),
                     (
-                        "2 naming renewal behind an unwound tick",
+                        "2 naming renewal behind a tick that unwound",
                         NamingLatch::Unwound,
                     ),
                 ] {
