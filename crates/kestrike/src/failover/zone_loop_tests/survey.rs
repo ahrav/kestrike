@@ -672,6 +672,383 @@ fn a_reservation_of_a_host_s_own_census_entry_at_a_new_target_needs_one_attachme
     );
 }
 
+/// The plan of `scene` at `START` on a loop whose memory holds `debts` (ATTACH-DEBT).
+fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
+    let exposure = Exposure::default();
+    let observation = scene.observation();
+    let context = Context {
+        bounds,
+        now_us: START,
+        tick: 1,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure: &exposure,
+        stuck: &BTreeSet::new(),
+        overdue: &BTreeSet::new(),
+        units: &counted(&observation),
+        withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
+        debts,
+        moving: &Moves::NONE,
+    };
+    plan(&observation, &context)
+}
+
+/// `count` debts that started at `START` and charge host `number`, each for a replacement volume of its own.
+fn debts_on(number: u64, count: u32) -> Debts {
+    let mut debts = Debts::default();
+    for n in 0..count {
+        debts.owe(volume(40 + n), (shard(40 + n), host(number)), START);
+    }
+    debts
+}
+
+/// A report entry of `shard` on `volume` in `role`.
+fn role_entry(
+    shard: u32,
+    volume: VolumeId,
+    role: crate::failover::report::RecordedRole,
+) -> VolumeEntry {
+    let mut listed = super::observe::entry(volume.as_str(), shard, record().generation.get(), 1);
+    listed.role = Some(role);
+    listed
+}
+
+/// Shards 1 to `shards` under `OWNER` name no standby and have no census entry. Host 12, the one candidate, holds
+/// an enrolled live attach of each active volume and reports `attachments` with the entries `listed`.
+fn live_on_12(shards: u32, attachments: Gauge, listed: Vec<VolumeEntry>) -> Scene {
+    let mut scene = Scene::standby_needs(shards);
+    scene
+        .listing
+        .hosts
+        .retain(|entry| [OWNER, 12].contains(&entry.host.get()));
+    for records in &mut scene.shards {
+        let active = &mut records.active;
+        active.push(EventKind::Attach, host(12), ERA).unwrap();
+        enrolled(active, host(12));
+    }
+    let mut report = report_of(host(12), attachments, Gauge::known(0, 2));
+    report.entries = listed;
+    scene.reports.insert(12, report);
+    scene
+}
+
+/// Whether `plan` reserves shard 1 for host 12; where it does not, the shard reads `NoCandidate` with `Headroom`.
+fn admits_12(plan: &Plan) -> bool {
+    let reserved = reserves(plan).contains(&(1, 12));
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert!(reserved || state_of(plan, 1) == refused, "{plan:?}");
+    reserved
+}
+
+/// HEADROOM's waiver: while no debt charges its host, a candidate whose attach reads `Attach::Live` passes on its
+/// recovery slot alone, with every attachment slot used or the gauge unavailable, whether or not its report lists
+/// the shard in the standby role. A used recovery slot refuses it.
+#[test]
+fn a_live_attach_passes_on_its_recovery_slot_alone_while_no_debt_charges_its_host() {
+    use crate::failover::report::RecordedRole::Standby;
+    let bounds = bounds_with(|_| {});
+    let none = Debts::default();
+    for attachments in [Gauge::known(4, 4), Gauge::Unavailable] {
+        for listed in [vec![], vec![role_entry(1, volume(1), Standby)]] {
+            let scene = live_on_12(1, attachments, listed);
+            assert!(
+                admits_12(&plan_owing(&scene, &bounds, &none)),
+                "{attachments:?}"
+            );
+        }
+    }
+    let mut busy = live_on_12(1, Gauge::known(0, 4), vec![]);
+    busy.reports.get_mut(&12).unwrap().host.headroom.recovery = Gauge::known(2, 2);
+    assert!(!admits_12(&plan_owing(&busy, &bounds, &none)));
+    let wide = bounds_with(|config| config.enroll_inflight_max = 64);
+    let mut reserved = live_on_12(1, Gauge::known(4, 4), vec![]);
+    reserved
+        .shards
+        .push(records(2, OWNER, None, volume_record()));
+    reserved.listing.shards.push(shard_entry(2));
+    reserved.volumes.push(listed(volume(2), &[]));
+    reserved.census = census_of(&[(reserved.shards[1].record, 12)]);
+    assert!(
+        admits_12(&plan_owing(&reserved, &wide, &none)),
+        "beside another shard's reservation"
+    );
+    let two = live_on_12(2, Gauge::known(4, 4), vec![]);
+    assert_eq!(
+        reserves(&plan_owing(&two, &wide, &none)),
+        [(1, 12), (2, 12)],
+        "beside the tick's earlier reservation"
+    );
+}
+
+/// ATTACH-DEBT: a debt on the host of a candidate whose attach reads `Attach::Live` holds the candidate to the
+/// attachment gauge. The report lists the shard in the standby role on the active volume, so the gauge counts that
+/// attach, and the candidate passes exactly where the free slots cover the debts.
+#[test]
+fn a_live_attach_its_report_counts_needs_room_for_its_host_s_debts_alone() {
+    use crate::failover::report::RecordedRole::Standby;
+    let bounds = bounds_with(|_| {});
+    let admitted = |attachments: Gauge, debts: u32| {
+        let scene = live_on_12(1, attachments, vec![role_entry(1, volume(1), Standby)]);
+        admits_12(&plan_owing(&scene, &bounds, &debts_on(12, debts)))
+    };
+    for (used, debts, passes) in [(4, 1, false), (3, 1, true), (3, 2, false), (2, 2, true)] {
+        let known = Gauge::known(used, 4);
+        assert_eq!(admitted(known, debts), passes, "{used} of 4, {debts} debts");
+    }
+    assert!(
+        !admitted(Gauge::Unavailable, 1),
+        "an unavailable gauge holds no slot"
+    );
+    for listed in [vec![], vec![role_entry(1, volume(1), Standby)]] {
+        let scene = live_on_12(1, Gauge::known(4, 4), listed);
+        let elsewhere = plan_owing(&scene, &bounds, &debts_on(13, 2));
+        assert!(admits_12(&elsewhere), "debts of another host");
+    }
+    let mut busy = live_on_12(
+        1,
+        Gauge::known(3, 4),
+        vec![role_entry(1, volume(1), Standby)],
+    );
+    assert!(admits_12(&plan_owing(&busy, &bounds, &debts_on(12, 1))));
+    busy.reports.get_mut(&12).unwrap().host.headroom.recovery = Gauge::known(2, 2);
+    assert!(
+        !admits_12(&plan_owing(&busy, &bounds, &debts_on(12, 1))),
+        "no recovery slot"
+    );
+}
+
+/// ATTACH-DEBT: a candidate whose attach reads `Attach::Live` and whose report does not list the shard in the
+/// standby role on the active volume needs one slot for that attach beside the debts: the gauge does not show
+/// that it counts the attach. The plan credits one entry: the shard, on the active volume, in the standby role. An
+/// entry in another role, on another volume or of another shard earns the same check as an empty report.
+#[test]
+fn a_live_attach_its_report_does_not_count_needs_one_slot_beside_its_host_s_debts() {
+    use crate::failover::report::RecordedRole::{Standby, Unrecorded};
+    let bounds = bounds_with(|_| {});
+    let admitted = |used: u64, listed: Vec<VolumeEntry>, debts: u32| {
+        let scene = live_on_12(1, Gauge::known(used, 4), listed);
+        admits_12(&plan_owing(&scene, &bounds, &debts_on(12, debts)))
+    };
+    for (used, debts, passes) in [(3, 1, false), (2, 1, true), (2, 2, false), (1, 2, true)] {
+        assert_eq!(
+            admitted(used, vec![], debts),
+            passes,
+            "{used} of 4, {debts} debts"
+        );
+    }
+    let other_role = vec![role_entry(1, volume(1), Unrecorded)];
+    assert!(!admitted(3, other_role, 1), "an entry in another role");
+    let waiting = VolumeEntry {
+        role: Some(Unrecorded),
+        volume_state: Some(VolumeState::Active),
+        named: Some(false),
+        phase: Some(OwnerPhase::Standby),
+        ..VolumeEntry::unobserved(volume(1), shard(1))
+    };
+    assert!(
+        !admitted(3, vec![waiting], 1),
+        "a waiting process's entry in the role `Unrecorded`"
+    );
+    let other_volume = vec![role_entry(1, volume(2), Standby)];
+    assert!(
+        !admitted(3, other_volume, 1),
+        "a standby entry on another volume"
+    );
+    let other_shard = vec![role_entry(2, volume(1), Standby)];
+    assert!(
+        !admitted(3, other_shard, 1),
+        "a standby entry of another shard"
+    );
+    let mut busy = live_on_12(1, Gauge::known(2, 4), vec![]);
+    assert!(admits_12(&plan_owing(&busy, &bounds, &debts_on(12, 1))));
+    busy.reports.get_mut(&12).unwrap().host.headroom.recovery = Gauge::known(2, 2);
+    assert!(
+        !admits_12(&plan_owing(&busy, &bounds, &debts_on(12, 1))),
+        "no recovery slot"
+    );
+}
+
+/// ATTACH-DEBT: beside a debt, a candidate whose attach reads `Attach::Live` is held to what a new attach is held
+/// to: the census reservation of another shard that its report credits no standby entry, and the attachment the
+/// tick's earlier reservation on the host owes, each take a slot of their own.
+/// The plan charges zero slots for a reservation of the tick whose shard the host's report lists in the standby
+/// role on its active volume.
+#[test]
+fn a_live_attach_beside_a_debt_counts_the_reservations_and_charges_a_new_attach_counts() {
+    use crate::failover::report::RecordedRole::Standby;
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 64);
+    let debt = debts_on(12, 1);
+    let reserved_beside = |used: u64, entries: Vec<VolumeEntry>| {
+        let mut scene = live_on_12(1, Gauge::known(used, 4), entries);
+        scene.shards.push(records(2, OWNER, None, volume_record()));
+        scene.listing.shards.push(shard_entry(2));
+        scene.volumes.push(listed(volume(2), &[]));
+        scene.census = census_of(&[(scene.shards[1].record, 12)]);
+        admits_12(&plan_owing(&scene, &bounds, &debt))
+    };
+    let standby = || vec![role_entry(1, volume(1), Standby)];
+    assert!(
+        reserved_beside(2, standby()),
+        "a slot each for the reservation and the debt"
+    );
+    assert!(
+        !reserved_beside(3, standby()),
+        "one slot for the reservation and the debt"
+    );
+    assert!(
+        reserved_beside(1, vec![]),
+        "a slot each for the attach, the reservation and the debt"
+    );
+    assert!(
+        !reserved_beside(2, vec![]),
+        "two slots for the attach, the reservation and the debt"
+    );
+    let both = |used: u64| {
+        let scene = live_on_12(2, Gauge::known(used, 4), vec![]);
+        reserves(&plan_owing(&scene, &bounds, &debt))
+    };
+    assert_eq!(
+        both(1),
+        [(1, 12), (2, 12)],
+        "a slot each for two attaches and the debt"
+    );
+    assert_eq!(
+        both(2),
+        [(1, 12)],
+        "the second attach finds the slots the first and the debt take"
+    );
+    let mut mixed = live_on_12(2, Gauge::known(1, 4), vec![]);
+    mixed.shards.push(records(3, OWNER, None, volume_record()));
+    mixed.listing.shards.push(shard_entry(3));
+    mixed.volumes.push(listed(volume(3), &[]));
+    mixed.census = census_of(&[(mixed.shards[2].record, 12)]);
+    let summed = plan_owing(&mixed, &bounds, &debt);
+    assert_eq!(
+        reserves(&summed),
+        [(1, 12)],
+        "the reservation and the tick's charge each take a slot beside the debt"
+    );
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&summed, 2), refused);
+    mixed.reports.get_mut(&12).unwrap().entries = standby();
+    assert_eq!(
+        reserves(&plan_owing(&mixed, &bounds, &debt)),
+        [(1, 12), (2, 12)],
+        "the tick's reservation of the shard the report lists owes no slot"
+    );
+}
+
+/// SLOT-HOST beside ATTACH-DEBT: an entry host that displaces a live named standby takes each enrollment step only
+/// while `choose` accepts it. Host 12 holds shard 1's census entry and a live attach of the active volume, and a
+/// debt charges it. With a slot each for the attach and the debt its `Attach` request goes out. With one slot for
+/// both, the plan withholds the request and the shard carries `Headroom`. With no debt the request goes out with
+/// every slot used. Once host 12's pair is enrolled and its report lists the standby entry, its `Designate` goes
+/// out where the free slot covers the debt and is withheld with `Headroom` where every slot is used.
+#[test]
+fn an_entry_host_s_attach_request_waits_for_the_slot_its_host_s_debt_owes() {
+    let bounds = bounds_with(|_| {});
+    let displacing = |used: u64| {
+        let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+        let active = &mut scene.shards[0].active;
+        active.push(EventKind::Attach, host(12), ERA).unwrap();
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        let report = report_of(host(12), Gauge::known(used, 4), Gauge::known(0, 2));
+        scene.reports.insert(12, report);
+        scene
+    };
+    let request = Step::Attach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&shard_record(1, OWNER, Some(13))),
+    };
+    let debt = debts_on(12, 1);
+    let roomy = plan_owing(&displacing(2), &bounds, &debt);
+    assert_eq!(roomy.steps, [request]);
+    assert_eq!(state_of(&roomy, 1).1, None);
+    let short = plan_owing(&displacing(3), &bounds, &debt);
+    assert_eq!(short.steps, []);
+    assert_eq!(state_of(&short, 1).1, Some(Blocker::Headroom));
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Recorded,
+        host: host(12),
+    };
+    assert_eq!(state_of(&short, 1).0, enrolling);
+    assert_eq!((short.inflight, short.shards[0].unit), (1, Unit::Held));
+    let unowed = plan_owing(&displacing(4), &bounds, &Debts::default());
+    assert_eq!(unowed.steps, [request]);
+    let enrolled_and_listed = |used: u64| {
+        let mut scene = displacing(used);
+        enrolled(&mut scene.shards[0].active, host(12));
+        let standby = crate::failover::report::RecordedRole::Standby;
+        let report = scene.reports.get_mut(&12).unwrap();
+        report.entries = vec![role_entry(1, volume(1), standby)];
+        scene
+    };
+    let designation = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&shard_record(1, OWNER, Some(13))),
+    };
+    let covered = plan_owing(&enrolled_and_listed(3), &bounds, &debt);
+    assert_eq!(covered.steps, [designation]);
+    let full = plan_owing(&enrolled_and_listed(4), &bounds, &debt);
+    assert_eq!(full.steps, []);
+    assert_eq!(state_of(&full, 1).1, Some(Blocker::Headroom));
+    let earlier = |used: u64| {
+        let mut scene = displacing(used);
+        scene.shards[0].record.attempts += 1;
+        scene
+    };
+    let again = plan_owing(&earlier(2), &bounds, &debt);
+    assert_eq!(reserves(&again), [(1, 12)]);
+    let waits = plan_owing(&earlier(3), &bounds, &debt);
+    assert_eq!(waits.steps, []);
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&waits, 1), refused);
+    assert_eq!((waits.inflight, waits.shards[0].unit), (0, Unit::Absent));
+}
+
+/// ATTACH-DEBT: a debt refuses its own host alone. Hosts 12 and 16 each hold an enrolled live attach of shard 1's
+/// active volume and report every attachment slot used. With no debt the plan reserves host 12, the first in rank.
+/// A debt on host 12 moves the reservation to host 16, which no debt charges, with or without a standby entry in
+/// host 16's report.
+/// The plan reads a candidate's attach credit from that candidate's own report: the credit stands for a slot of
+/// that host's gauge.
+#[test]
+fn a_debt_on_the_first_live_candidate_moves_the_reservation_to_the_next_host() {
+    use crate::failover::report::RecordedRole::Standby;
+    let bounds = bounds_with(|_| {});
+    let two_live = |listed: Vec<VolumeEntry>| {
+        let mut scene = Scene::standby_needs(1);
+        for number in [12, 16] {
+            let active = &mut scene.shards[0].active;
+            active.push(EventKind::Attach, host(number), ERA).unwrap();
+            enrolled(active, host(number));
+            let report = report_of(host(number), Gauge::known(4, 4), Gauge::known(0, 2));
+            scene.reports.insert(number, report);
+        }
+        scene.reports.get_mut(&16).unwrap().entries = listed;
+        scene
+    };
+    let unowed = plan_owing(&two_live(vec![]), &bounds, &Debts::default());
+    assert_eq!(reserves(&unowed), [(1, 12)]);
+    for listed in [vec![], vec![role_entry(1, volume(1), Standby)]] {
+        let moved = plan_owing(&two_live(listed), &bounds, &debts_on(12, 1));
+        assert_eq!(reserves(&moved), [(1, 16)]);
+    }
+    let mut one_free = two_live(vec![role_entry(1, volume(1), Standby)]);
+    let headroom = &mut one_free.reports.get_mut(&12).unwrap().host.headroom;
+    headroom.attachments = Gauge::known(3, 4);
+    let own = plan_owing(&one_free, &bounds, &debts_on(12, 1));
+    assert_eq!(
+        reserves(&own),
+        [(1, 16)],
+        "host 16's standby entry credits host 12 nothing"
+    );
+}
+
 #[test]
 fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
     let blocker = |scene: &Scene| state_of(&scene.plan(), 1);

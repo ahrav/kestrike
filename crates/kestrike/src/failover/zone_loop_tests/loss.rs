@@ -89,7 +89,7 @@ fn retire_record(store: &Shared, volume: VolumeId) {
     client.replace(&read, next).unwrap();
 }
 
-fn reads(world: &World) -> Vec<Key> {
+pub(super) fn reads(world: &World) -> Vec<Key> {
     let events = world.events();
     let read = |seen: &Event| match seen {
         Event::Read(key) => Some(*key),
@@ -599,10 +599,14 @@ fn warm_up_waits_for_a_tick_whose_lookups_read() {
 }
 
 /// Commits bytes under `key` that decode as no record, as the key's first version or its next.
-fn garble(store: &Shared, key: Key) {
+pub(super) fn garble(store: &Shared, key: Key) {
+    overwrite(store, key, vec![0xff; 8]);
+}
+
+/// Commits `value` under `key`, as the key's first version or its next.
+pub(super) fn overwrite(store: &Shared, key: Key, value: Vec<u8>) {
     let mut store = store.clone();
     let held = store.0.borrow().current(&key).map(|item| item.version);
-    let value = vec![0xff; 8];
     let write = match held {
         Some(expect) => Write::Exact { expect, value },
         None => Write::Create(value),

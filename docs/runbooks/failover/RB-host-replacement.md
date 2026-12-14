@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -240,7 +240,8 @@ document whose `holds.warm_up` reads false: the hold is the zone's, and while it
 step at all, a reservation and a designation included (`plan` in `failover/zone_loop/plan.rs`), so no role is
 proven under it for any candidate, with a live attach or without one. Wait for it to clear by the
 `warm-up-unended` row of the control-plane guide ([RB-route-control-plane](RB-route-control-plane.md)). Read the
-list again right before the edit, on the latest document and under the directory lock: the loop keeps enrolling
+list again right before the edit, on the latest document of the running reconciler, which item 9 of the list
+tells from an earlier run's, and under the directory lock: the loop keeps enrolling
 while the proof is read, and a reservation it gives a named host since then is charged like the others. Between
 that last read and the edit, nothing on this tree holds that capacity for the retiring host's shards; a
 reservation that lands in that gap leaves the shard `NoCandidate` after the retirement, and
@@ -376,7 +377,9 @@ For the shard of each role, the named host:
    unknown, and read the list again;
 9. has headroom in a fresh report (`room` in `failover/standbys.rs`; a host with no fresh report has none):
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
-   beyond what the host owes. It owes one attach for each role this list has given it: each role this list gives
+   beyond what the host owes. A host with a live attach there passes on `headroom.recovery` alone while this item
+   counts no attachment debt against it, and is held to `headroom.attachments` while it counts one, as the end
+   of this item states. A host owes one attach for each role this list has given it: each role this list gives
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
@@ -385,7 +388,9 @@ For the shard of each role, the named host:
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
    generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
-   debt against the host where that record's first event is an attach that names the host. The loop starts the
+   debt against the host where that record's first event is an attach that names the host. Where that record
+   holds no event, count one debt against each host this proof covers: a write of that event by the loop that
+   returned an error starts the debt on the host the loop chose, and no record names that host. The loop starts the
    debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
@@ -396,11 +401,26 @@ For the shard of each role, the named host:
    volume's attachments, starts that pair again, and so does an attach request of that step that the control
    plane does not refuse, whether it accepts it, answers it as already listed or leaves its outcome unknown; a
    failed listing counts as no listing. The loop keeps its
-   debts in memory and no record or status field shows one. For a shard that every survey of the last
+   debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
+   also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
+   attachment slot, which no status field shows: read this item on a document whose
+   `observed_us - started_us` reads at least `debt_max_us` and whose `started_us` is the running
+   reconciler's own start. A document from before a restart keeps the earlier run's `started_us` and stays
+   in place until the new loop's first tick, so take a document only where a later one repeats its
+   `started_us` with a higher `tick`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
    not bound what it charges. For each such shard, count one debt against the host of each attach record of the
    shard's replacement volumes seen within the last `debt_max_us`, whatever its receipt reads now, or stop and
-   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list.
+   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list. A host
+   with a live attach there that this item counts a debt against takes the role in two cases
+   (`Zone::headroom` in `failover/zone_loop/plan.rs`). In the first, `headroom.attachments` reads room beyond
+   what the host owes, as for a host with no live attach: the loop gives the live attach a slot of its own,
+   since the volume record holds an attach ahead of its attach request and the gauge counts attached volumes
+   alone. In the second, the host's report lists the shard in the standby role on the shard's active volume
+   and the gauge's free slots are at least what the host owes: the loop reads that entry as the gauge's count
+   of the live attach. The listing is an entry of that shard and that volume whose `entries.role` reads
+   `standby`, in the same report as the gauge; an entry whose `entries.phase` alone reads `standby` is no such
+   listing. A host that passes neither case can pass in the loop once its debts have ended.

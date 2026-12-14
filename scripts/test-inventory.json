@@ -3932,6 +3932,7 @@
             "storage::os::fault_tests::thp_normal_other_missing_has_ordered_advice",
             "storage::os::fault_tests::thp_normal_present_has_ordered_advice",
             "storage::os::fault_tests::thp_normal_success_has_ordered_advice",
+            "storage::os::raw_words_tests::each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
             "storage::owner_tests::a_locator_of_no_unit_panics",
             "storage::owner_tests::a_record_length_naming_no_payload_poisons_the_gate_it_is_decoded_under",
             "storage::owner_tests::a_tail_in_the_gap_between_two_record_lengths_panics",

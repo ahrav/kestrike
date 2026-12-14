@@ -110,6 +110,39 @@ pub(super) struct Fixture {
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
+/// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
+/// `body` makes to its working directory affect only its thread. After `body` returns normally, the
+/// function checks that the caller's working directory matches its value before `body` ran. A panic
+/// of `body` resumes on the caller.
+///
+/// # Panics
+///
+/// The function panics before running `body` if `unshare(CLONE_FS)` fails.
+pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
+    let shared = || std::env::current_dir().ok();
+    let before = shared();
+    let ran = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: `unshare` takes no memory arguments; `CLONE_FS` gives this thread its own
+                // root and working directory.
+                let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+                assert_eq!(
+                    unshared,
+                    0,
+                    "unshare(CLONE_FS): {}",
+                    io::Error::last_os_error()
+                );
+                body();
+            })
+            .join()
+    });
+    if let Err(panic) = ran {
+        std::panic::resume_unwind(panic);
+    }
+    assert_eq!(shared(), before, "the caller's working directory");
+}
+
 /// A fixture's or a lock-holding test's membership in [`LIVE`].
 pub(super) struct Live;
 
