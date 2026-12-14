@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
-    Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence, unlisted,
+    Facts, Fault, Kind, Place, Seen, Stand, Tag, allowed, directory, entry, screened, sentence,
+    unlisted,
 };
-use crate::ownership::{SHARED, real_uid};
+use crate::ownership::{PathError, SHARED, real_uid};
 use crate::paths::tests::Scratch;
 
 const USER: u32 = 1000;
@@ -376,8 +377,11 @@ impl Layout {
     }
 
     fn faults_as(&self, reading: Reading) -> Vec<(String, Fault)> {
-        self.place()
-            .faults(real_uid(), reading)
+        self.inside(self.place().faults(real_uid(), reading))
+    }
+
+    fn inside(&self, faults: Result<Vec<(PathBuf, Fault)>, PathError>) -> Vec<(String, Fault)> {
+        faults
             .expect("the layout reads")
             .into_iter()
             .filter_map(|(path, fault)| {
@@ -851,4 +855,166 @@ fn a_directory_that_reads_as_owned_by_0_is_root_s_only_where_the_initial_root_re
              file whose owner reads as 0: {root:?}"
         );
     }
+}
+
+thread_local! {
+    /// The entry tags that [`scripted`] answers on this thread, by path.
+    static LISTS: std::cell::RefCell<Vec<(PathBuf, Option<Vec<Tag>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `scripted` answers the tags that `LISTS` holds for `path`, and a list with zero entries for
+/// every other path.
+fn scripted(path: &Path) -> Option<Vec<Tag>> {
+    LISTS.with_borrow(|lists| {
+        let scripted = lists.iter().find(|(listed, _)| listed == path);
+        scripted.map_or_else(|| Some(Vec::new()), |(_, tags)| tags.clone())
+    })
+}
+
+impl Layout {
+    /// The faults of the layout where the read of entry tags answers `lists`, each a name
+    /// below the scratch directory with its tags, `None` for a failed read.
+    fn faults_with(&self, lists: &[(&str, Option<Vec<Tag>>)]) -> Vec<(String, Fault)> {
+        let lists = lists
+            .iter()
+            .map(|(name, tags)| (self.at(name), tags.clone()));
+        LISTS.set(lists.collect());
+        let mut place = self.place();
+        place.tags = scripted;
+        self.inside(place.faults(real_uid(), read_as(Mapping::Whole)))
+    }
+}
+
+#[test]
+fn a_list_passes_only_where_its_read_succeeded_and_each_entry_is_a_deny_entry() {
+    let passing: [&[Tag]; 3] = [&[], &[Tag::Deny], &[Tag::Deny, Tag::Deny]];
+    for tags in passing {
+        assert_eq!(screened(Some(tags)), None, "{tags:?}");
+    }
+    let refused: [&[Tag]; 5] = [
+        &[Tag::Allow],
+        &[Tag::Deny, Tag::Allow],
+        &[Tag::Allow, Tag::Deny],
+        &[Tag::Other],
+        &[Tag::Deny, Tag::Other],
+    ];
+    for tags in refused {
+        assert_eq!(screened(Some(tags)), Some(Fault::Listed), "{tags:?}");
+    }
+    assert_eq!(screened(None), Some(Fault::Unread), "a failed read");
+}
+
+/// A deny entry on every judged directory and entry, as a stock macOS home directory carries
+/// one, leaves the layout without a fault. An allow entry, an entry of another tag or a failed
+/// read on one judged path names that path, and a fault of the path's mode is named in its place.
+#[test]
+fn a_judged_path_is_named_for_a_list_that_holds_more_than_deny_entries() {
+    let layout = Layout::new("place-listed");
+    layout.directory("top/.cargo", 0o755);
+    layout.file("top/.cargo/config.toml", 0o644);
+    let judged = [
+        "",
+        "top",
+        "top/target",
+        "top/target/tools",
+        "top/target/pre-push.d",
+        "top/.cargo",
+        "top/.cargo/config.toml",
+    ];
+    let deny = Some(vec![Tag::Deny]);
+    assert_eq!(
+        layout.faults_with(&judged.map(|name| (name, deny.clone()))),
+        []
+    );
+    let refused = [
+        (Some(vec![Tag::Deny, Tag::Allow]), Fault::Listed),
+        (Some(vec![Tag::Other]), Fault::Listed),
+        (None, Fault::Unread),
+    ];
+    for name in judged {
+        for (tags, fault) in &refused {
+            assert_eq!(
+                layout.faults_with(&[(name, tags.clone())]),
+                named(name, *fault),
+                "{name}: {tags:?}"
+            );
+        }
+    }
+    layout.mode("top/target", 0o775);
+    assert_eq!(
+        layout.faults_with(&[("top/target", refused[0].0.clone())]),
+        named("top/target", Fault::Wider)
+    );
+}
+
+/// A linked entry is named for a list on a directory of its route and for a list read through
+/// the entry's own name, which on macOS covers the link and its target. A deny entry on the
+/// route passes, and a route directory that its group can write keeps the entry's fault for a
+/// link.
+#[test]
+fn a_linked_entry_is_named_for_a_list_on_its_route_or_under_its_own_name() {
+    let layout = Layout::new("place-listed-link");
+    layout.directory("elsewhere", 0o755);
+    layout.file("elsewhere/toolchain", 0o644);
+    symlink(
+        layout.at("elsewhere/toolchain"),
+        layout.at("top/rust-toolchain"),
+    )
+    .expect("the link is made");
+    let allow = Some(vec![Tag::Allow]);
+    assert_eq!(layout.faults_with(&[]), []);
+    assert_eq!(
+        layout.faults_with(&[("elsewhere", Some(vec![Tag::Deny]))]),
+        []
+    );
+    for name in ["elsewhere", "top/rust-toolchain"] {
+        assert_eq!(
+            layout.faults_with(&[(name, allow.clone())]),
+            named("top/rust-toolchain", Fault::Listed),
+            "{name}"
+        );
+        assert_eq!(
+            layout.faults_with(&[(name, None)]),
+            named("top/rust-toolchain", Fault::Unread),
+            "{name}"
+        );
+    }
+    layout.mode("elsewhere", 0o775);
+    assert_eq!(
+        layout.faults_with(&[("elsewhere", allow)]),
+        named("top/rust-toolchain", Fault::Linked)
+    );
+}
+
+#[test]
+fn the_sentences_of_a_list_and_of_a_failed_read_name_their_paths_and_their_remedies() {
+    let listed = sentence(
+        Path::new("/work"),
+        &[(PathBuf::from("/work/.cargo/config.toml"), Fault::Listed)],
+    );
+    assert_eq!(
+        listed.as_deref(),
+        Some(
+            "an access control list on /work/.cargo/config.toml, or on a directory on the way \
+             to the target of a link among them, holds an entry that is no deny entry, and \
+             such an entry can give another user access beyond the owner, group and mode; \
+             remove each such entry with chmod -a, or the whole list with chmod -N, or push \
+             from a checkout below directories that carry no such entry"
+        )
+    );
+    let unread = sentence(
+        Path::new("/work"),
+        &[(PathBuf::from("/work/target"), Fault::Unread)],
+    );
+    assert_eq!(
+        unread.as_deref(),
+        Some(
+            "the access control list of /work/target, or of a directory on the way to the \
+             target of a link among them, cannot be read, so the row cannot tell whether an \
+             entry of it gives another user access beyond the owner, group and mode; push \
+             from a checkout whose directories and whose Cargo and rustup entries let you \
+             read their lists"
+        )
+    );
 }

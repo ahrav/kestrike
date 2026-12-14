@@ -3752,7 +3752,25 @@ require:
   where STATE is `is a link`, `is no directory`, `is owned by another user`
   or `is writable by its group or by other users`. Before `cargo`
   starts, and with the lock held, the row judges the directories it trusts
-  by owner, group and mode; it reads no access list of a directory, so a
+  by owner, group and mode. On macOS it also reads the access control list
+  of each directory and each Cargo or rustup entry that passes that
+  judgment, and of each directory on the way to a linked entry's target,
+  by the path's own name and by the file that name resolves to. A list
+  whose entries are all deny entries passes, as does the list
+  `group:everyone deny delete` that a stock home directory carries, since
+  a deny entry only takes access away. An allow entry or an entry of any
+  other tag fails the row with
+  `an access control list on PATHS, or on a directory on the way to the target of a link among them, holds an entry that is no deny entry, and such an entry can give another user access beyond the owner, group and mode; remove each such entry with chmod -a, or the whole list with chmod -N, or push from a checkout below directories that carry no such entry`;
+  an allow entry that names the pushing user fails it too. A list that
+  cannot be read fails the row with
+  `the access control list of PATHS, or of a directory on the way to the target of a link among them, cannot be read, so the row cannot tell whether an entry of it gives another user access beyond the owner, group and mode; push from a checkout whose directories and whose Cargo and rustup entries let you read their lists`.
+  The read's
+  answer for a file without a list is also its answer for a name that
+  resolves to no file, and both read as no entry; the read follows the
+  status of its path, as a second snapshot. The macOS read ran on no
+  host: it is built for `aarch64-apple-darwin`, and cases hold the
+  decision over scripted entry tags on Linux. On every other system the
+  row reads no access list of a directory, so a
   directory that an ACL opens to another user passes. The row reads each
   status once, as a snapshot: it protects against no later change and no
   descriptor that is already open. The directories are the worktree's
