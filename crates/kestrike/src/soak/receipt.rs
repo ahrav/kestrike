@@ -8,10 +8,18 @@
 //!   the path is compared with the records it can reach.
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
+//! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
+//!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
+//!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
+//!   `EWOULDBLOCK`, and the break that the open starts continues after the refusal. `open_receipt` returns the
+//!   refusal immediately, so the lock holder waits for neither the lease break nor a reader on a replacement FIFO.
+//!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
+//!   device's driver receives `O_NONBLOCK` at open.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
@@ -22,15 +30,18 @@ use crate::bind::{
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
 };
 
-/// `open_receipt` resolves every state-record lookup through the directory `state` holds. Behind those lookups,
-/// and ahead of the create of an absent receipt and of the truncation of an existing one, it requires the state
-/// directory's path to name the held directory at that read.
+/// `open_receipt` resolves every state-record lookup through the directory `state` holds. After those lookups and
+/// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
+/// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
 ///
 /// # Errors
 ///
-/// Returns an error if the receipt names a block device, cannot be opened or created, aliases a state record, or
-/// fails metadata inspection or truncation, and if the state directory's path names another directory than the
-/// held one. State-directory read errors also propagate. Cleanup failures are appended to the original error.
+/// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
+/// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, and if the state directory's path names
+/// a different directory. A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
+/// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
+/// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
+/// state-directory read errors and appends cleanup failures to the original error.
 pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
@@ -42,8 +53,8 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
     }
-    let (file, created) = match entry.open(libc::O_WRONLY) {
-        Ok(file) => (file, false),
+    let (file, created) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
+        Ok(file) => (blocking(file)?, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
@@ -58,6 +69,12 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
                 pause();
             }
             (file, true)
+        }
+        Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
+            return Err(NO_READER.to_owned());
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            return Err(format!("receipt: {}: {error}", path.display()));
         }
         Err(_) => return Err(cannot()),
     };
@@ -142,6 +159,18 @@ impl<'p> Entry<'p> {
         self.directory.entry(self.name, flags, 0o666)
     }
 
+    /// `fifo_or_socket` follows a final symbolic link and answers `true` for a FIFO or a socket. The lookup follows
+    /// the failed open, so replacing the entry between open and lookup can change the refusal text; the caller
+    /// refuses the open either way. A failed lookup answers `false`.
+    fn fifo_or_socket(&self) -> bool {
+        self.directory
+            .target_metadata(self.name)
+            .is_ok_and(|named| {
+                let kind = named.file_type();
+                kind.is_fifo() || kind.is_socket()
+            })
+    }
+
     fn still_parent(&self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()
@@ -171,6 +200,27 @@ impl<'p> Entry<'p> {
 }
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
+const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
+
+/// `blocking` clears `O_NONBLOCK` from the open file description of `file`, which every duplicate of its
+/// descriptor shares.
+///
+/// # Errors
+///
+/// `blocking` returns `receipt: <error>` with the `fcntl` error.
+fn blocking(file: File) -> Result<File, String> {
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` owns `fd` for the call's duration. `F_GETFL` reads no third argument, and `F_SETFL` reads one
+    // `int`, which `flags & !libc::O_NONBLOCK` is.
+    let cleared = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
+    };
+    if !cleared {
+        return Err(format!("receipt: {}", io::Error::last_os_error()));
+    }
+    Ok(file)
+}
 
 fn still_target(path: &Path, own: &Metadata) -> Result<(), String> {
     let named = std::fs::metadata(path).map_err(|error| format!("receipt: {error}"))?;
