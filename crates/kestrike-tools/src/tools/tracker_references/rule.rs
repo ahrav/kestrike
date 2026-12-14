@@ -29,10 +29,17 @@ pub const SNIFFED: usize = 8000;
 /// The bytes of a line that [`passes`] reads on either side of a token.
 const NEAR: usize = 120;
 
-/// The directories the rule leaves unread beside the tree's own frozen list: the chaos tree and
-/// the chaos tools' recorded cases, which a chaos receipt binds by digest.
-const HELD: [&str; 3] = [
-    "chaos/",
+/// The paths the rule leaves unread beside the tree's own frozen list: the chaos contract's
+/// readiness claim, ledger, receipts, run evidence and judges' cases, and the chaos tools' two
+/// directories of recorded cases. `docs/agents/comments.md`, "Tracker references", gives the
+/// reason for each. An entry that ends in a slash covers every path below it; any other entry
+/// covers that one path.
+const HELD: [&str; 7] = [
+    "chaos/READINESS.md",
+    "chaos/ledger.json",
+    "chaos/receipts/",
+    "chaos/runs/",
+    "chaos/tests/",
     "crates/kestrike-tools/tests/chaos_recorded/",
     "crates/kestrike-tools/tests/chaos_contract_streams/",
 ];
@@ -190,12 +197,14 @@ static LISTING: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"^crates/kestrike-tools/(?:src|tests)/scan_tag_compare/[A-Za-z0-9_]+_recorded\.json$")
 });
 
-/// `exempt` holds for a path under one of [`HELD`] and for a path that an entry of `frozen`
-/// covers as [`under`] reads it: the entry without its trailing slashes names the path or a
-/// directory above it.
+/// `exempt` holds for a path that an entry of [`HELD`] covers, the entry itself or a path below
+/// an entry that ends in a slash, and for a path that an entry of `frozen` covers as [`under`]
+/// reads it: the entry without its trailing slashes names the path or a directory above it.
 pub fn exempt(path: &[u8], frozen: &[Text]) -> bool {
-    HELD.iter().any(|held| path.starts_with(held.as_bytes()))
-        || under(&Text::from_os(OsStr::from_bytes(path)), frozen)
+    HELD.iter().any(|held| match held.as_bytes() {
+        [.., b'/'] => path.starts_with(held.as_bytes()),
+        file => path == file,
+    }) || under(&Text::from_os(OsStr::from_bytes(path)), frozen)
 }
 
 /// `known` holds for a path whose `issue` member passes.
