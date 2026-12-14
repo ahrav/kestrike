@@ -512,7 +512,7 @@ impl Owner for Local {
         self.released_within(lock, serial, whole, (SysfsKernel, left, ahead))
     }
 
-    fn parts_by_read(&self) -> bool {
+    fn waits_behind_its_bind(&self) -> bool {
         true
     }
 }
@@ -680,9 +680,9 @@ impl<K: Kernel> Restoring<'_, K> {
             let waited = self.kernel.now().saturating_duration_since(opened);
             let left = within.saturating_sub(waited);
             if left.is_zero() {
-                let ms = within.as_millis();
+                let (ms, spent) = (within.as_millis(), waited.as_millis());
                 return Err(format!(
-                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind: the last read answered {answer}"
+                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: the last read answered {answer}"
                 ));
             }
             self.kernel.settle(left.min(NODE_POLL));
@@ -881,8 +881,8 @@ with that text's variables and two of its own:
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
 fill and check have one case for every kind, the case that text names, and read neither of these two
 variables.
-Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
-unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
+Under these two kinds the owner's release behind its stop also waits for the device until the parting's end
+that the shared text states. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
 comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
 end. Where that end has passed or is unread, or the stop was

@@ -470,6 +470,17 @@ fn stepped(now: &std::cell::Cell<u64>) -> Option<u64> {
     Some(now.get())
 }
 
+const PARTING_END: Option<u64> = Some(3_600_000_000);
+
+/// `whole_node` stands in for a read of a released record's block node that answers `WHOLE_READ` at once.
+fn whole_node(
+    _: &dyn super::measure::Reads,
+    _: &str,
+    _: &Recorded,
+) -> Option<super::measure::NodeRead> {
+    Some(Box::new(|| Some(super::measure::WHOLE_READ.to_owned())))
+}
+
 pub(crate) const REPLACED_AT: &str = "0000:00:1d.0";
 
 /// `replaced` changes the mapping for `SERIAL` to [`REPLACED_AT`], binds the replacement to `nvme`, and gives the
@@ -513,7 +524,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_node,
+            read: &whole_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -550,7 +561,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
                 let changed = change();
                 taken(state, 1, boot, false).unwrap();
                 let lock = locked(state);
-                assert!(!hand.parted(boot.to_owned(), &binding, Clean, (lock, None)));
+                assert!(!hand.parted(boot.to_owned(), &binding, Clean, (lock, PARTING_END)));
                 (changed, None)
             }
         };
@@ -583,12 +594,17 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
-        read: &super::measure::kernel_node,
+        read: &whole_node,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
     };
     taken(state, 1, boot, false).unwrap();
-    assert!(hand.parted(boot.to_owned(), &binding, Clean, (locked(state), None)));
+    assert!(hand.parted(
+        boot.to_owned(),
+        &binding,
+        Clean,
+        (locked(state), PARTING_END)
+    ));
     assert_eq!(bound.record(), None, "the admitted record as it stood");
     let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), restored);
@@ -746,6 +762,63 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     assert_eq!(tenure.matches("        read: &kernel_node,\n").count(), 1);
+}
+
+#[test]
+fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_block_node() {
+    use super::measure::{NodeRead, Reads, Stopped::Clean, WHOLE_READ};
+    const END: u64 = 10_000_000;
+    let _quiet = super::binding::spawn_quiet();
+    for answers in [true, false] {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let state = bound.state.as_path();
+        let (_, boot) = bound.mappings.pair();
+        let binder = Told(
+            bound.binder(),
+            Ok(None),
+            Default::default(),
+            Seams::default(),
+        );
+        assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
+        let now = std::cell::Cell::new(0);
+        let read = |_: &dyn Reads, serial: &str, whole: &Recorded| -> Option<NodeRead> {
+            binder.2.borrow_mut().push("read");
+            assert_eq!(
+                (serial, whole),
+                (SERIAL, &binding),
+                "the read's serial and record"
+            );
+            let whole: NodeRead = Box::new(|| Some(WHOLE_READ.to_owned()));
+            answers.then_some(whole)
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &read,
+            stop_asked: &|| false,
+            pause: &|_| {},
+        };
+        taken(state, 1, boot, false).unwrap();
+        let parted = hand.parted(boot.to_owned(), &binding, Clean, (locked(state), Some(END)));
+        assert_eq!(parted, answers, "a clean parting behind an answer alone");
+        assert_eq!(bound.record(), None, "the release removed the record");
+        let steps = binder.2.take();
+        let (release, reads) = steps.split_first().expect("the parting's steps");
+        assert_eq!(*release, "release_under", "{steps:?}");
+        assert!(reads.iter().all(|step| *step == "read"), "{steps:?}");
+        match answers {
+            true => assert_eq!(reads.len(), 1, "one read behind the release"),
+            false => {
+                assert!(reads.len() > 1, "the read is polled: {steps:?}");
+                assert!(now.get() >= END, "the polls ran to the parting's end");
+            }
+        }
+    }
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -4963,7 +5036,10 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
     let release = "released(&*binder,serial,None,(&mutread,limit))";
     assert_eq!(stop.matches(release).count(), 1, "{stop}");
     let owner = body("pub(crate) trait Owner: Steps {");
-    assert!(owner.ends_with("fnparts_by_read(&self)->bool;"), "{owner}");
+    assert!(
+        owner.ends_with("fnwaits_behind_its_bind(&self)->bool;"),
+        "{owner}"
+    );
     assert!(!source.contains("releases_whole"));
 }
 
@@ -8954,7 +9030,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_node,
+            read: &whole_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -8979,7 +9055,12 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         let served = tended(&mut rig, Some(tenure), noted.is_ok(), |_, _| true);
         let stopped = format!("{attached} {served} {}", rig.attached());
         super::owner_tests::put(&root.join("stopped"), stopped.as_bytes()).unwrap();
-        let parted = hand.parted(boot.to_owned(), &binding, Clean, (locked(state), None));
+        let parted = hand.parted(
+            boot.to_owned(),
+            &binding,
+            Clean,
+            (locked(state), PARTING_END),
+        );
         let parted = format!("{parted} {}", bound.record().is_none());
         super::owner_tests::put(&root.join("parted"), parted.as_bytes()).unwrap();
         noted.expect_err("the announcement is refused").tell();
@@ -9048,7 +9129,7 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_node,
+            read: &whole_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -9070,7 +9151,7 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
                 .all(|refused| refused);
             let logged = (once && logged).to_string();
             super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
-            hand.parted(boot.to_owned(), &binding, Clean, (lock, None))
+            hand.parted(boot.to_owned(), &binding, Clean, (lock, PARTING_END))
         });
         let ended = end_status(state, 1, &base);
         let owned = format!("{exit} {ended:?} {}", bound.record().is_none());
@@ -12701,8 +12782,8 @@ impl super::commands::Owner for Told<'_> {
         super::commands::Owner::release_within(&self.0, lock, serial, whole, left, ahead)
     }
 
-    fn parts_by_read(&self) -> bool {
-        super::commands::Owner::parts_by_read(&self.0)
+    fn waits_behind_its_bind(&self) -> bool {
+        super::commands::Owner::waits_behind_its_bind(&self.0)
     }
 }
 
@@ -13700,7 +13781,10 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_node,
+            read: match row.as_str() {
+                "untaken" => &super::measure::kernel_node,
+                _ => &whole_node,
+            },
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -13798,7 +13882,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
                 "unmarked" => vec![(sync, Scripted::Errno(libc::EIO)); 2],
                 _ => Vec::new(),
             };
-            let part = || hand.parted(boot.to_owned(), &binding, stop, (lock, None));
+            let part = || hand.parted(boot.to_owned(), &binding, stop, (lock, PARTING_END));
             let (parted, left) = super::owner_tests::scripted(unwritten, Box::new(|_| ()), part);
             let syncs = left.iter().filter(|(step, outcome)| {
                 (*step, *outcome) == (sync, Some(Scripted::Errno(libc::EIO)))

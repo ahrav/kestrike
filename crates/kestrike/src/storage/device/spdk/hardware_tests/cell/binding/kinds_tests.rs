@@ -1986,7 +1986,7 @@ const NO_WAIT: &dyn Fn() -> Duration = &|| Duration::ZERO;
 const ONE_SECOND: &dyn Fn() -> Duration = &|| Duration::from_secs(1);
 const UNFIT: &str = "the override does not fit the driver link of the recorded address";
 const UNSHOWN: &str = "the recorded address does not show the recorded device";
-const UNSHOWN_BOUND: &str = "the recorded address does not show the recorded device inside the 0 ms its caller had left behind the release's own bind: the last read answered NotFound";
+const UNSHOWN_BOUND: &str = "the recorded address does not show the recorded device inside the 0 ms its caller had left behind the release's own bind, in 0 ms of waiting: the last read answered NotFound";
 
 /// A release that starts on `vfio-pci` moves the function to the kernel driver through the guard. Behind that bind, the guard refuses every override but the admitted record's saved one, and writes the saved one ahead of the refusal while the stated serial resolves to the recorded device. Where it does not, the override keeps the kernel driver's name. The rows run over a record with no saved override and over one whose saved override is a text.
 #[test]
@@ -2017,7 +2017,12 @@ fn an_override_refused_behind_the_guard_s_own_bind_leaves_the_saved_one_where_th
         let record = handed.cell.record();
         let mut admitted = handed.recorded.clone();
         admitted.0.original_override = saved.map(str::to_owned);
-        let guard = super::Restoring::of(&handed.local, &admitted, handed.kernel(true), NO_WAIT);
+        let asked = std::cell::Cell::new(0);
+        let no_wait = || {
+            asked.set(asked.get() + 1);
+            Duration::ZERO
+        };
+        let guard = super::Restoring::of(&handed.local, &admitted, handed.kernel(true), &no_wait);
         let unbind = handed.control("vfio-pci/unbind");
         guard.write(&unbind, BDF).unwrap();
         assert_eq!(handed.driver(), None, "{row}");
@@ -2040,6 +2045,12 @@ fn an_override_refused_behind_the_guard_s_own_bind_leaves_the_saved_one_where_th
             writes.extend(written(&[(OVERRIDE, left)]));
         }
         assert_eq!(forwarded(&guard), writes, "{row}: every forwarded write");
+        let readings = u32::from(!shown);
+        assert_eq!(
+            asked.get(),
+            readings,
+            "{row}: the readings of the caller's time"
+        );
     }
 }
 
@@ -2208,7 +2219,7 @@ fn the_restore_behind_a_refused_override_waits_for_a_controller_that_lists_late(
         assert_eq!(settles.get(), polls, "{row}: {refused}");
         assert_eq!(held.2, left, "{row}: the override behind the refusal");
         let unlisted = format!(
-            "{UNFIT}; {UNSHOWN} inside the 1000 ms its caller had left behind the release's own bind: the last read answered NotFound, and the saved override stays unwritten"
+            "{UNFIT}; {UNSHOWN} inside the 1000 ms its caller had left behind the release's own bind, in 1000 ms of waiting: the last read answered NotFound, and the saved override stays unwritten"
         );
         let why = match completes {
             true => UNFIT,
@@ -2251,7 +2262,7 @@ fn a_release_refuses_at_its_caller_s_deadline_behind_its_own_bind() {
     let refused = (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &left));
     let refused = refused.unwrap_err();
     assert_eq!((settles.get(), asked.get()), (4, 1), "{refused}");
-    let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind: the last read answered NotFound; device now";
+    let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the last read answered NotFound; device now";
     assert!(refused.starts_with(named), "{refused}");
     assert!(before.0.is_some());
     assert_eq!((handed.cell.record(), listing(state)), before);
@@ -2612,7 +2623,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     ];
     for (row, answers_at) in rows {
         let handed = Handed::new();
-        assert!(handed.local.parts_by_read());
+        assert!(handed.local.waits_behind_its_bind());
         let state = &handed.cell.state;
         let base = handed.cell.inputs("nvme1n1").base();
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -2689,7 +2700,7 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
     ];
     for (row, returns_at, clean) in rows {
         let handed = Handed::new();
-        assert!(handed.local.parts_by_read());
+        assert!(handed.local.waits_behind_its_bind());
         let state = &handed.cell.state;
         let base = handed.cell.inputs("nvme1n1").base();
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -2744,9 +2755,15 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let (shared, note) = (folded(super::USAGE), folded(super::NOTE));
     let own = "The owner's release of the device behind its stop has no deadline of its own";
     assert!(shared.contains(own), "{shared}");
-    assert!(!shared.contains("one sixteenth"), "{shared}");
+    let parting = [
+        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "Behind its release the owner reads the returned block node until that end and exits 1 where the read gives no answer by that end, returns fewer than 4096 bytes or fails; a stop requested before the owner serves leaves that read no time.",
+    ];
+    for sentence in parting {
+        assert!(shared.contains(sentence), "{sentence}: {shared}");
+    }
     let stated = [
-        "Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "Under these two kinds the owner's release behind its stop also waits for the device until the parting's end that the shared text states.",
         "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
         "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
         "Behind its release the owner also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096 bytes or fails.",
@@ -2842,7 +2859,7 @@ fn a_parting_whose_end_passes_during_the_release_s_preparation_writes_nothing() 
     let _quiet = spawn_quiet();
     const END: u64 = 150_000;
     let handed = Handed::new();
-    assert!(handed.local.parts_by_read());
+    assert!(handed.local.waits_behind_its_bind());
     let state = &handed.cell.state;
     let base = handed.cell.inputs("nvme1n1").base();
     let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -2989,7 +3006,7 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     let _quiet = spawn_quiet();
     const END: u64 = 115_000;
     let handed = Handed::new();
-    assert!(handed.local.parts_by_read());
+    assert!(handed.local.waits_behind_its_bind());
     let state = &handed.cell.state;
     let base = handed.cell.inputs("nvme1n1").base();
     let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -3051,7 +3068,7 @@ fn a_parting_hand_reports_a_failed_end_behind_a_short_or_failed_read_of_the_bloc
     ];
     for (row, label, clean) in rows {
         let handed = Handed::new();
-        assert!(handed.local.parts_by_read());
+        assert!(handed.local.waits_behind_its_bind());
         let state = &handed.cell.state;
         let base = handed.cell.inputs("nvme1n1").base();
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -3111,7 +3128,7 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
     const SPAN: Duration = Duration::from_secs(1);
     const HELD: Duration = Duration::from_secs(10);
     let handed = Handed::new();
-    assert!(handed.local.parts_by_read());
+    assert!(handed.local.waits_behind_its_bind());
     let state = &handed.cell.state;
     let base = handed.cell.inputs("nvme1n1").base();
     let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
@@ -3260,7 +3277,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
     for (asked, readable, end, given, left, reads, clean) in rows {
         let row = format!("asked {asked}, clock {readable}, parting until {given:?}");
         let handed = Handed::new();
-        assert!(handed.local.parts_by_read());
+        assert!(handed.local.waits_behind_its_bind());
         let state = &handed.cell.state;
         let mut base = handed.cell.inputs("nvme1n1").base();
         base.limit_s = 16;
@@ -3525,7 +3542,7 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
 #[test]
 fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_of_its_limit() {
     let _quiet = spawn_quiet();
-    let named = "release: override failed: the recorded address does not show the recorded device inside the 1000 ms its caller had left behind the release's own bind: the last read answered";
+    let named = "release: override failed: the recorded address does not show the recorded device inside the 1000 ms its caller had left behind the release's own bind, in 1000 ms of waiting: the last read answered";
     let answers = ["NotFound", "Namespaces(0)", "another namespace or geometry"];
     let polls = Duration::from_secs(1).as_millis() / NODE_POLL.as_millis();
     let refused_behind = |listed: u32| {
@@ -3561,10 +3578,16 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     let (handed, late, before) = refused_behind(0);
     let whole = Some(&handed.recorded);
     let unsettled = |_: u32| panic!("a poll for a function found on the kernel driver");
+    let asked = std::cell::Cell::new(0);
+    let left = || {
+        asked.set(asked.get() + 1);
+        Duration::from_secs(1)
+    };
     let lock = handed.cell.lock();
     let kernel = handed.settling(true, &unsettled);
-    let found = (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND));
+    let found = (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &left));
     let found = found.unwrap_err();
+    assert_eq!(asked.get(), 0, "no reading of the caller's time: {found}");
     let single =
         format!("release: override failed: {UNSHOWN}: the read answered NotFound; device now");
     assert!(found.starts_with(&single), "{found}");
@@ -4076,8 +4099,8 @@ impl Owner for Unbinding<'_> {
         self.kind.release_within(lock, serial, whole, left, ahead)
     }
 
-    fn parts_by_read(&self) -> bool {
-        self.kind.parts_by_read()
+    fn waits_behind_its_bind(&self) -> bool {
+        self.kind.waits_behind_its_bind()
     }
 }
 
