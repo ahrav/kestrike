@@ -191,9 +191,11 @@ unset COPY_PID
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
 # shell's job table holds it as running, and a `wait` for it would last until
 # another child of the shell ends. A `kill` that finds no process at the tool's
-# ID names a tool the shell has reaped, with no exit to wait for. Where `/proc`
-# shows this shell under its own ID, the handler signals the tool only if the
-# tool's record names this shell as its parent.
+# ID names a tool the shell has reaped, with no exit to wait for. Where the
+# `NStgid` line of `/proc/self/status` holds one entry, this shell's ID, `/proc`
+# belongs to this shell's PID namespace, and the handler signals the tool only
+# if the tool's record names this shell as its parent. On every other reading
+# of that file the handler signals the tool by its ID alone.
 on_signal() {
   local copier record code=143
   if [ -n "$STARTING" ]; then
@@ -205,8 +207,8 @@ on_signal() {
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$CHILD" ]; then
     record=''
-    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
-    if [ "${record%% *}" = "$BASHPID" ]; then
+    builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
+    if [[ $record == *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
       [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
