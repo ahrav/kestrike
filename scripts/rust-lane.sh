@@ -592,15 +592,17 @@ standing() {
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name gap code=0 began=$SECONDS
+  local listed changed name gap code=0 began=$SECONDS log shown=
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
       || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
   done
   rm -f "$EVIDENCE/unheld.txt"
+  { exec {log}> "$EVIDENCE/unheld.txt"; } 2> /dev/null \
+    || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
-    "${MOUNT_CASE[@]}" --show-output > "$EVIDENCE/unheld.txt" 2>&1 || code=$?
+    "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
   echo "unheld took $((SECONDS - began)) s of its 60s deadline"
   [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
@@ -608,14 +610,24 @@ unheld_case() {
     <(standing 2>&1) <(printf '%s\n' "$listed"))
   [ -z "$changed" ] \
     || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
-  gap=$(bash scripts/tool.sh lane-read unheld "$EVIDENCE/unheld.txt") || {
-    tail -n 40 "$EVIDENCE/unheld.txt"
+  if [ -L "$EVIDENCE/unheld.txt" ] || [ ! "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ]; then
+    shown="unheld.txt in the evidence is a link or a file this step did not create"
+  elif [ ! -f "/proc/self/fd/$log" ]; then
+    shown="the log this step opened is not a regular file"
+  fi
+  [ -z "$shown" ] || {
+    echo "unheld: $shown; the lane prints none of its lines"
+    fail "$shown, in a run that exited $code; see unheld.txt in the evidence"
+  }
+  gap=$(bash scripts/tool.sh lane-read unheld "/proc/self/fd/$log") || {
+    tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
   }
   [ "$code" -eq 0 ] || {
-    tail -n 40 "$EVIDENCE/unheld.txt"
+    tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
   }
+  exec {log}>&-
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
   done
