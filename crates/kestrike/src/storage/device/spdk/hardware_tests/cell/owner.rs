@@ -2068,10 +2068,7 @@ fn kept_admitted(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(Admitt
     let found = store_admitted(dir, KEPT, mounted, owner).map_err(|shape| cut(&shape.what))?;
     let marker = keeping(dir).map_err(|unread| cut(&unread.what))?;
     let kept = found.1.as_ref().map(|kept| kept.line.as_str());
-    let lines = marker.as_deref().map(|marker| {
-        let moved = marker.find('\n').map_or(marker.len(), |end| end + 1);
-        marker.split_at(moved)
-    });
+    let lines = marker.as_deref().map(keep_lines);
     let superseded = match (kept, lines) {
         (Some(_), None) => return Err(cut("no keep marker stands, so no keep moved it aside")),
         (Some(line), Some((moved, _))) if moved == line => false,
@@ -2080,6 +2077,12 @@ fn kept_admitted(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(Admitt
         (None, _) => false,
     };
     Ok((found, superseded))
+}
+
+/// The first slice identifies the store a keep moved aside and includes its terminating newline, if present. The second identifies the earlier kept store and is empty for a one-line marker.
+fn keep_lines(marker: &str) -> (&str, &str) {
+    let moved = marker.find('\n').map_or(marker.len(), |end| end + 1);
+    marker.split_at(moved)
 }
 
 /// `keeping` reads the keep marker's text, or `None` where no marker stands.
@@ -2101,6 +2104,8 @@ pub(super) const RETIRING: &str = "soak-store.retiring";
 pub(crate) const KEPT: &str = "soak-store.kept";
 /// The keep marker's first line identifies the store being moved to `KEPT`. Its optional second line identifies the previous store at `KEPT`. [`keep_store_with`] publishes the marker before changing either store. The marker persists until recovery installs the first-line store at the live name or retirement removes it.
 pub(super) const KEEPING: &str = "soak-store.keeping";
+/// Recovery returns `UNINSTALLED` when the kept name is vacant, the staged identity differs from both marker lines, and the live name is vacant or its identity differs from the first line.
+pub(super) const UNINSTALLED: &str = "the store the keep marker names stands at neither the kept nor the live name, and the removed soak-store keeps its records";
 
 fn present(path: &Path) -> Result<bool, Cut> {
     match std::fs::symlink_metadata(path) {
@@ -2362,7 +2367,7 @@ pub(crate) fn recover_held_store(held: &Path) -> Result<(), Cut> {
     recover_store_by(held, &mount_root, state_private)
 }
 
-/// `recover_store_with` puts the store at the kept name back at the live name and removes the keep marker. The live entry passes [`store_admitted`] and the kept entry [`kept_admitted`] before either changes, so a refusal of the admission leaves every entry as it stood. The install calls [`identified`] on the kept name before its rename and on the live name after it, each against the kept store the admission opened; a mismatch returns a `Cut` before the install's sync, with the keep marker and the replaced store's records in place. After a `Cut` of [`identified`], the name the `Cut` gives holds another writer's entry, and the store that stood at that name stands where that writer moved it. The records of the store it replaces, the live store or with none standing the store an earlier call staged, stand until the kept store stands at the live name and the state directory is synced. An I/O failure behind the admission leaves the kept store at the kept or the live name and the replaced store at the live or the staging name, where it holds every record and the keep marker stands until the install's sync has returned. A call that finds the keep marker with no entry at the kept name finishes the staged retirement behind a sync of the state directory and removes the marker. When [`kept_admitted`] sets `superseded` to `true`, the call retires the entry at `KEPT` and then removes the keep marker. A kept store that the keep marker's second line or the retirement marker names is retired in place of the install, with the live entry unchanged; where the retirement marker names the live store beside such a kept store, `recover_store_with` returns `Ok` with every entry as it stood.
+/// `recover_store_with` puts the store at the kept name back at the live name and removes the keep marker. The live entry passes [`store_admitted`] and the kept entry [`kept_admitted`] before either changes, so a refusal of the admission leaves every entry as it stood. The install calls [`identified`] on the kept name before its rename and on the live name after it, each against the kept store the admission opened. A refusal of the first check returns its `Cut` ahead of the rename. On a refusal of the second, the install renames the entry at the live name back to the kept name through [`state::aside`], syncs the state directory and returns that `Cut`; a failure of the rename back or of the sync adds its error to the `Cut`, and a failed rename back leaves the refused entry at the live name. Each refusal leaves the keep marker and the replaced store's records in place. Where the `Cut` is the mismatch of [`identified`] alone, the kept name holds another writer's entry and the kept store stands where that writer moved it; [`kept_admitted`] refuses that entry while its identity differs from both lines of the keep marker. The records of the store it replaces, the live store or with none standing a staged store whose identity differs from both lines of the keep marker, stand until the kept store stands at the live name and the state directory is synced. An I/O failure behind the admission leaves the kept store at the kept or the live name and the replaced store at the live or the staging name, where it holds every record and the keep marker stands until the install's sync has returned. A call that finds the keep marker with no entry at the kept name removes the marker, behind a sync of the state directory and the end of a staged retirement, in three states: no store is staged, a line of the keep marker names the staged store, or the marker's first line names the entry at the live name. In every other state it returns [`UNINSTALLED`] with every entry as it stood. When [`kept_admitted`] sets `superseded` to `true`, the call retires the entry at `KEPT` and then removes the keep marker. A kept store that the keep marker's second line or the retirement marker names is retired in place of the install, with the live entry unchanged; where the retirement marker names the live store beside such a kept store, `recover_store_with` returns `Ok` with every entry as it stood.
 pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     recover_store_by(dir, mounted, state_owner)
 }
@@ -2393,11 +2398,28 @@ fn recover_store_by(
     let install = |replacement: &Store| {
         identified(dir, KEPT, replacement, mounted)?;
         state::aside(&kept, &store).map_err(failed)?;
-        identified(dir, crate::soak::STORE_DIR, replacement, mounted)?;
-        state::sync_directory(dir).map_err(failed)
+        let Err(cut) = identified(dir, crate::soak::STORE_DIR, replacement, mounted) else {
+            return state::sync_directory(dir).map_err(failed);
+        };
+        // If rollback or directory sync fails, the `Cut` reports both the identification error and the recovery error.
+        let back = state::aside(&store, &kept).and_then(|()| state::sync_directory(dir));
+        Err(match back {
+            Ok(()) => cut,
+            Err(error) => Cut::new(format!("{}; {}", cut.what, failed(error).what)),
+        })
     };
     match (replacement, live) {
-        (None, _) => resumed(dir, staged, marker, mounted)?,
+        (None, live) => {
+            // A staged identity that differs from both marker lines identifies the displaced live store. Recovery preserves its records until the live identity matches the marker's first line.
+            let keep = keeping(dir)?.unwrap_or_default();
+            let (moved, earlier) = keep_lines(&keep);
+            let installed = live.is_some_and(|live| live.line == moved);
+            let replaced = |staged: &Store| staged.line != moved && staged.line != earlier;
+            if !installed && staged.as_ref().is_some_and(replaced) {
+                return Err(Cut::new(UNINSTALLED));
+            }
+            resumed(dir, staged, marker, mounted)?
+        }
         (Some(replacement), Some(live)) => {
             resumed(dir, staged, marker, mounted)?;
             set_aside(dir, crate::soak::STORE_DIR, &live, mounted)?;
