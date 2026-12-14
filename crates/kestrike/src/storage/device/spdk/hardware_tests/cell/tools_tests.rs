@@ -860,20 +860,47 @@ fn own_child(id: u32) -> Result<Option<char>, String> {
     }
 }
 
+/// `Alive` records the instant `first_line_reading` detects the fixture's first line, the process ID named by that line, and the result of `own_child` for that process at detection.
+type Alive = (Instant, u32, Result<Option<char>, String>);
+
+/// `waited` counts microseconds since the child started. While `alive` is `None`, `first_line_reading` returns `None` at or beyond `CHILD_LIMIT_S` seconds, before polling `said`. Below the limit, it returns `Some(0)` while waiting for the first line. On detection, it records an `Alive` snapshot. From that reading onward, it measures microseconds since detection regardless of `waited`, returning `None` if the count exceeds `u64::MAX`.
+fn first_line_reading(said: &Path, waited: u64, alive: &mut Option<Alive>) -> Option<u64> {
+    if alive.is_none() {
+        if waited >= super::commands_tests::CHILD_LIMIT_S * 1_000_000 {
+            return None;
+        }
+        *alive = lingering(said).map(|child| (Instant::now(), child, own_child(child)));
+    }
+    match alive {
+        Some((alive, _, _)) => u64::try_from(alive.elapsed().as_micros()).ok(),
+        None => Some(0),
+    }
+}
+
+#[test]
+fn a_first_line_that_stands_at_or_past_the_child_limit_starts_no_count() {
+    let scratch = Scratch::new();
+    let said = scratch.path().join("said");
+    let own = std::process::id();
+    std::fs::write(&said, format!("{STAYS}{own}\n")).unwrap();
+    assert_eq!(lingering(&said), Some(own), "the line stands");
+    let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let mut alive = None;
+    for waited in [limit, limit + 1, u64::MAX] {
+        assert_eq!(first_line_reading(&said, waited, &mut alive), None);
+        assert!(alive.is_none(), "{waited}: {alive:?}");
+    }
+    let inside = first_line_reading(&said, limit - 1, &mut alive);
+    assert!(inside.is_some_and(|since| since < limit), "{inside:?}");
+    assert!(matches!(alive, Some((_, child, _)) if child == own));
+    let counted = first_line_reading(&said, u64::MAX, &mut alive);
+    assert!(counted.is_some(), "a found line counts from its reading");
+}
+
 /// `unfinished_behind_its_first_line` requires the launch to return the `unfinished at the limit` error and `said` to hold one `STAYS` line alone. The process that line names must be a running child of this process at the reading that finds the line and reaped when `launched_alone` returns. Each failed check panics.
 fn unfinished_behind_its_first_line(said: &Path, base: impl FnMut() -> Option<u64>) {
-    let child_limit_us = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
     let (mut since, mut alive) = (super::units_tests::since_the_spawn(base), None);
-    let mut clock = || {
-        let waited = since()?;
-        if alive.is_none() {
-            alive = lingering(said).map(|child| (Instant::now(), child, own_child(child)));
-        }
-        match alive {
-            Some((alive, _, _)) => u64::try_from(alive.elapsed().as_micros()).ok(),
-            None => (waited < child_limit_us).then_some(0),
-        }
-    };
+    let mut clock = || first_line_reading(said, since()?, &mut alive);
     let ran = launched_alone(LINGERING, said, None, (&mut clock, 200_000));
     let text = error_stream(said);
     let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
