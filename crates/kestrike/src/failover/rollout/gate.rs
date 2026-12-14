@@ -816,6 +816,7 @@ enum Latched {
     Handled,
     Recovered,
     Both,
+    Taken,
 }
 
 impl Latched {
@@ -825,6 +826,10 @@ impl Latched {
     fn read(&mut self, action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
         let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);
         let (grade, lineage) = graded(action, observation, bounds);
+        if *self == Self::Taken || grade == Grade::Unhealthy(Reason::Takeover) {
+            *self = Self::Taken;
+            return grade;
+        }
         let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;
         *self = match (handled, recovered) {
             (false, false) => Self::Neither,
@@ -1339,6 +1344,7 @@ impl Gate {
     /// evidence of restarts alone. A transfer verifies on a healthy grade only once both of its latched facts hold
     /// ([`Latched`]), whichever ticks read them.
     fn grade_all(&mut self, observation: &Observation<'_>) {
+        let mut verified = Vec::new();
         for admitted in &mut self.actions {
             let restart = target(&admitted.action).is_none();
             let settled = match admitted.progress {
@@ -1358,6 +1364,9 @@ impl Gate {
             {
                 let kept = admitted.progress == Progress::Verified { full: true };
                 admitted.progress = Progress::Verified { full: full || kept };
+                if !restart {
+                    verified.push(admitted.action.shard.0);
+                }
             }
             #[cfg(test)]
             if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
@@ -1370,6 +1379,14 @@ impl Gate {
             }
             if admitted.progress == Progress::Unverified && resumed(&admitted.action, observation) {
                 admitted.resumed_us.get_or_insert(observation.now_us);
+            }
+        }
+        for shard in verified {
+            let record = observation.shard(shard).and_then(|fact| fact.record);
+            if let Some(record) = record {
+                self.consume(shard);
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(shard, tenure);
             }
         }
     }
@@ -1565,10 +1582,9 @@ impl Gate {
         None
     }
 
-    /// Whether a transfer of the gate that has not ended moves `shard` from the owner and tenure of `before` to
-    /// `record`'s owner. The tenure binds the explanation to the transfer admitted at it, so a transfer explains one
-    /// owner change. A planned transfer keeps its generation, so the record stands at the admitted one: a flip that
-    /// names the transfer's target owner at the next generation is not the transfer's write.
+    /// Whether an unverified transfer of the gate moves `shard` from the owner and tenure of `before` to `record`'s
+    /// owner before a grading tick observes a takeover by the transfer target ([`Latched::Taken`]). The admission
+    /// tenure limits each transfer to explaining one owner change. `record` must match the admission generation.
     fn explains(
         &self,
         shard: Shard,
@@ -1578,7 +1594,8 @@ impl Gate {
         let written = record.attempts > attempts;
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            !admitted.progress.ended()
+            admitted.progress == Progress::Unverified
+                && admitted.latched != Latched::Taken
                 && admitted.resumed_us.is_none()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
@@ -1876,7 +1893,14 @@ impl Gate {
             self.forget(release.id, observation.now_us);
         }
         if replaced {
-            self.expire(observation, false);
+            let (carried, restored) = (&mut self.carried, &self.restored);
+            (self.owners).retain(|shard, _| {
+                let kept = observation.shard(*shard).is_some() || restored.contains(shard);
+                if !kept {
+                    carried.remove(shard);
+                }
+                kept
+            });
         }
         let finished_hosts = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)

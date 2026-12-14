@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -648,10 +648,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Precondition:** `gate.state` `Held`. The Action's two handoff routes for `inventory` read their own
   preconditions in its place, whatever `gate.state` reads, since a refused `Handoff` is a command's decision
   and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
-  reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the gate's
-  record of that handoff's action shows its retry not admitted, and a fresh report of its owner host or of its
-  target holds an entry for which the gate's check refuses the retry `inventory`
-  ([RB-handoff](RB-handoff.md) step 3).
+  reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the
+  handoff's shard record stands at the owner, the tenure and the standby its action was admitted at, the gate's
+  record of that action shows its retry not admitted, and a fresh report of its owner host or of its target
+  holds an entry for which the gate's check refuses a retry `inventory`. Those reads show a possible blocker,
+  and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
@@ -711,8 +712,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the gate makes the comparison behind the install, and on a change the rollback wave reads `Halted` with
   `takeover` and admits nothing until a `Resume`. Where the tick of a `Start` of another color or of another
   release id lists the shard with its record unread, the gate refuses that `Start` `store` and changes
-  nothing: send it again once the record reads. A `Rollback` on such a tick is installed, and the gate then
-  compares no owner for the shard. The input of `roll` is
+  nothing: send it again once the record reads. A `Rollback` on such a tick is installed, and the shard keeps
+  the recorded owner: the tick that reads its record compares it and halts `takeover` on a change. The input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only

@@ -282,7 +282,7 @@ fn a_start_that_replaces_the_wave_is_refused_while_a_kept_baseline_s_shard_is_li
             refused,
             true,
         ),
-        ("a rollback", rollback, Decision::Accepted, false),
+        ("a rollback", rollback, Decision::Accepted, true),
     ];
     for (name, command, decision, halted) in rows {
         let (mut gate, mut world) = unfinished();
@@ -942,6 +942,98 @@ fn a_rollback_that_replaces_the_wave_halts_on_the_takeover_of_a_shard_listed_aga
     let rolled = tick(&mut gate, &mut world, vec![rollback]);
     assert_eq!(rolled.decisions, [Decision::Accepted]);
     assert_eq!((read(&rolled), rolled.admitted.len()), (TAKEOVER, 0));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(gate.halt(), None, "{resumed:?}");
+}
+
+fn retaken(world: &mut World, at: u32, by: u64, kind: RecoveryKind) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    record.owner = host(by);
+    record.attempts += 1;
+    record.standby = None;
+    let epoch = ActivatedEpoch::new(record.attempts * 2).unwrap();
+    let tenure = Some((record.generation, epoch));
+    let entry = world.entry(at);
+    entry.tenure = tenure;
+    entry.recovery.kind = Some(kind);
+}
+
+#[test]
+fn a_handoff_verified_under_a_halt_explains_no_later_takeover_by_its_target() {
+    let (mut gate, mut world) = unfinished();
+    world.later(1);
+    let command = handoff(&world, 3, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    world.omitted.push(shard(3));
+    world.inputs.store_alarm = true;
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    world.complete(&action);
+    world.later(20);
+    world.omitted.clear();
+    let verified = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((read(&verified), gate.unreleased().count()), (standing, 0));
+    world.later(1);
+    retaken(&mut world, 3, 2, RecoveryKind::Takeover);
+    let third = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&third), standing);
+    world.later(1);
+    retaken(&mut world, 3, 1, RecoveryKind::Takeover);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(read(&resumed), TAKEOVER);
+}
+
+#[test]
+fn a_takeover_by_the_target_read_under_a_halt_ends_the_handoff_s_explanation() {
+    for restarted in [true, false] {
+        let (mut gate, mut world) = unfinished();
+        world.later(1);
+        let command = handoff(&world, 3, 7);
+        tick(&mut gate, &mut world, vec![command]);
+        world.later(1);
+        world.omitted.push(shard(3));
+        held_at(&mut world, 2, true);
+        let standing = (State::Halted, Some(Reason::ReplacementHeld));
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&held), standing, "{restarted}");
+        held_at(&mut world, 2, false);
+        world.later(1);
+        world.omitted.clear();
+        retaken(&mut world, 3, 1, RecoveryKind::Takeover);
+        let taken = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&taken), standing, "{restarted}");
+        world.later(1);
+        if restarted {
+            retaken(&mut world, 3, 1, RecoveryKind::Restart);
+        }
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(read(&resumed), TAKEOVER, "{restarted}: {resumed:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{restarted}");
+    }
+}
+
+#[test]
+fn a_handoff_verified_under_a_halt_reads_as_no_takeover_behind_the_resume() {
+    let (mut gate, mut world) = unfinished();
+    world.later(1);
+    let command = handoff(&world, 3, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    world.omitted.push(shard(3));
+    world.inputs.store_alarm = true;
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    world.complete(&action);
+    world.later(20);
+    world.omitted.clear();
+    let verified = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((read(&verified), gate.unreleased().count()), (standing, 0));
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(gate.halt(), None, "{resumed:?}");
