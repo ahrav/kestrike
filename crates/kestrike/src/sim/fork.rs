@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::{Word, raw};
+
 /// The frame's leading bytes.
 const MAGIC: &[u8; 8] = b"icfork1\n";
 
@@ -220,12 +222,8 @@ fn last_error(call: &str) -> String {
 /// returns whether the call answered 0. `close_range` needs Linux 5.9; on
 /// another answer the thread's last error holds the reason.
 ///
-/// The variadic `syscall` wrapper reads each operand after the number as a
-/// machine word. The call passes six `c_long` words: the first descriptor,
-/// the largest descriptor number, flags of zero, and zero in the three
-/// slots the handler leaves unread, which an entry observer such as a
-/// seccomp filter still sees. The words stand in one array of six
-/// `c_long`, so a narrower operand or a missing word does not compile.
+/// The three slots the handler leaves unread hold zero, since an entry
+/// observer such as a seccomp filter still sees all six words.
 ///
 /// # Safety
 ///
@@ -236,29 +234,17 @@ fn last_error(call: &str) -> String {
 /// afterwards neither use nor drop a value that owns such a descriptor,
 /// nor use a borrow of one.
 pub(super) unsafe fn close_above_report() -> bool {
-    let words: [libc::c_long; 6] = [
-        libc::c_long::from(REPORT_FD + 1),
-        libc::c_long::from(libc::c_uint::MAX),
+    let words = [
+        Word::from(REPORT_FD + 1),
+        Word::from(libc::c_uint::MAX),
         0,
         0,
         0,
         0,
     ];
-    let [first, last, flags, fourth, fifth, sixth] = words;
-    // SAFETY: `close_range` takes plain integers and touches no memory, and
-    // each operand after the number is the `c_long` the wrapper reads. The
-    // caller's contract covers the descriptors the call closes.
-    unsafe {
-        libc::syscall(
-            libc::SYS_close_range,
-            first,
-            last,
-            flags,
-            fourth,
-            fifth,
-            sixth,
-        ) == 0
-    }
+    // SAFETY: `close_range` takes plain integers by value and touches no
+    // memory. The caller's contract covers the descriptors the call closes.
+    unsafe { raw(libc::SYS_close_range, words) == 0 }
 }
 
 /// Forks the process with a report pipe between parent and child, once it
