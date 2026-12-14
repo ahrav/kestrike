@@ -234,6 +234,7 @@
    "in": ["It owes one more for each attachment debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`)",
           "whatever the shard's row reads and whether the directory lists the shard",
           "Count one debt against the host where that record's first event is an attach that names the host",
+          "Where that record holds no event, count one debt against each host this proof covers",
           "The loop starts the debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event alone",
           "the second of two reports of the host from one boot, the second of a later sequence, each with a known `headroom.attachments` gauge and an entry of the volume",
           "the second of two volume listings `detach_settle_us` or more apart that both omit the host's instance on the volume",
