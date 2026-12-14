@@ -309,8 +309,6 @@ fn kill_unreaped_child(case: &str, pid: libc::pid_t) -> bool {
     }
 }
 
-/// Dropping `release` unwritten closes the last gate writer, so the hook reads EOF and `status_quiet` returns an
-/// error within [`LET_IN`]; a later [`spawn_quiet`] observes a live membership count of zero.
 #[test]
 fn a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten() {
     let id = "bind::fixture_tests::a_child_held_before_its_exec_ends_where_its_gate_is_dropped_unwritten";
@@ -940,8 +938,6 @@ fn a_fixture_dropped_in_a_panic_under_a_refusing_stderr_keeps_the_panic() {
     });
 }
 
-/// Under a soft descriptor limit of zero the removal's first open fails with `EMFILE`, so no entry of the tree is
-/// removed.
 #[test]
 fn a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree() {
     let id = "bind::fixture_tests::a_fixture_dropped_in_a_panic_whose_removal_fails_keeps_the_panic_and_the_tree";

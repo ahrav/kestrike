@@ -729,6 +729,76 @@ fn the_loom_summary_reads_a_source_whose_path_from_the_checkout_is_the_longest_a
     }
 }
 
+fn report(lane: &Lane, root: &Path, words: &[&str]) -> Run {
+    let mut command = lane.command(env!("CARGO_BIN_EXE_kestrike-tools"));
+    command
+        .arg(root)
+        .args(["lane-summary", "report"])
+        .args(words)
+        .current_dir(root);
+    lane.run(command)
+}
+
+/// All three `EVIDENCE` spellings must produce the same credited summary. The `.` and doubled
+/// `/` spellings push the raw `report.json` path past `PATH_MAX - 1` bytes.
+#[test]
+fn the_summary_reads_an_evidence_directory_spelled_with_a_dot_component_at_the_lookup_limit() {
+    const FILE: &str = "report.json";
+    let most = usize::try_from(libc::PATH_MAX).expect("a length fits");
+    let lane = Lane::new();
+    let root = lane.path("root");
+    for directory in [&root, &root.join("e")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    let chain = names(most - 1 - "e".len() - 1 - FILE.len());
+    let credited = concat!(
+        r#"{"credited": true, "tests": {"t": {"outcome": "allowed", "positive": 1, "#,
+        r#""negative": 0}}}"#,
+    );
+    nested(&lane, &root.join("e"), &chain, FILE, credited);
+    let below = chain.join("/");
+    let plain = format!("e/{below}");
+    assert_eq!(plain.len() + 1 + FILE.len(), most - 1);
+    let mut printed = Vec::new();
+    for evidence in [plain, format!("e/./{below}"), format!("e//{below}/.")] {
+        let step = report(&lane, &root, &["rc11", &evidence, ""]);
+        let spelling = &evidence[..4];
+        assert_eq!(step.code, Some(0), "{spelling}: {}", step.stderr);
+        holds(&step.stdout, "### RC11 litmus oracle: credited\n");
+        holds(&step.stdout, "\n- t: allowed (1 positive, 0 negative)\n");
+        printed.push(step.stdout);
+    }
+    assert!(printed.iter().all(|stdout| *stdout == printed[0]));
+}
+
+/// The GenMC diagnostic identifies the registry by its working-directory-relative path,
+/// `verification/genmc/expected.json`.
+#[test]
+fn the_genmc_summary_names_its_registry_from_the_working_directory() {
+    let lane = Lane::new();
+    let root = lane.path("root");
+    for directory in [&root, &root.join("evidence")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    write(
+        &root.join("evidence/report.json"),
+        r#"{"credited": true, "cases": {}}"#,
+    );
+    let step = report(&lane, &root, &["genmc", "evidence", "pr"]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        step.stderr
+            .starts_with("lane-summary: verification/genmc/expected.json: "),
+        "{step:?}"
+    );
+}
+
 #[test]
 fn the_genmc_summary_names_the_records_its_receipt_credits() {
     let lane = Lane::new();

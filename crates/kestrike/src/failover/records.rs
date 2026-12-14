@@ -1177,6 +1177,21 @@ impl ShardRecord {
     pub(crate) fn creatable(&self) -> bool {
         self.format().0 <= SHARD_CREATE_MAX
     }
+
+    fn current_session(&self) -> u64 {
+        session_of(
+            self.generation.get() as u32,
+            self.attempts.saturating_mul(2),
+        )
+    }
+
+    pub(crate) fn names_own_session(&self) -> bool {
+        self.checkpoint.is_none_or(|named| {
+            crate::storage::Session::is_activated(named.session)
+                && named.session >> 32 == self.generation.get()
+                && named.session <= self.current_session()
+        })
+    }
 }
 
 impl Record for ShardRecord {
@@ -1293,10 +1308,18 @@ impl Record for ShardRecord {
         let later = named(self) > named(prior);
         // Any changed `E` breaks the Tenure rule, which is reported first, and an `E` above ATTEMPTS_MAX does not
         // encode, so `current` only has to avoid overflow.
-        let current = session_of(
-            self.generation.get() as u32,
-            self.attempts.saturating_mul(2),
-        );
+        let current = self.current_session();
+        // An activated record that names no checkpoint takes its first one from its current session.
+        let foreign = prior.attempts != 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session != current);
+        let unactivated = prior.attempts == 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session >> 32 != self.generation.get());
+        // A changed checkpoint over a named record is of an activated session of the record's generation, at or below `current`.
+        let renamed = prior.checkpoint.is_some()
+            && self.checkpoint != prior.checkpoint
+            && !self.names_own_session();
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1304,7 +1327,7 @@ impl Record for ShardRecord {
             (self.namespace != prior.namespace, SuccessorRule::Namespace),
             (tenure, SuccessorRule::Tenure),
             (
-                (changed && !later) || self.cut < prior.cut,
+                (changed && !later) || self.cut < prior.cut || foreign || unactivated || renamed,
                 SuccessorRule::Checkpoint,
             ),
             (
@@ -3033,6 +3056,7 @@ mod tests {
                         capture: 0,
                         ..named
                     }),
+                    attempts: 6,
                     ..shard
                 },
             ),

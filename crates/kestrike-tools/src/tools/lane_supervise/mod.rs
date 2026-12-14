@@ -11,12 +11,14 @@ mod limit;
 #[cfg(target_os = "linux")]
 mod members;
 #[cfg(target_os = "linux")]
+mod poll;
+#[cfg(target_os = "linux")]
 mod supervise;
 
 #[cfg(target_os = "linux")]
 pub use limit::limit;
 #[cfg(target_os = "linux")]
-pub use supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE, run};
+pub use supervise::{GRACE, LAUNCH, REAP, TIMED_OUT, UNREAD, USAGE, run};
 
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
