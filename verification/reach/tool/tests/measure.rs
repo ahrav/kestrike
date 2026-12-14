@@ -1933,7 +1933,8 @@ fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
     }
 }
 
-/// The script requires a readable, nonempty answer even when `campaign-executable` exits 0.
+/// The script requires a readable answer of one nonempty line even when `campaign-executable`
+/// exits 0.
 #[test]
 fn an_answer_file_that_is_unread_or_empty_ends_the_script_with_125() {
     const ANSWER: &str = "  set -- \"$TMPDIR\"/measure.*/campaign\n  [ -f \"$1\" ] || exit 3";
@@ -1946,6 +1947,10 @@ fn an_answer_file_that_is_unread_or_empty_ends_the_script_with_125() {
         (
             "removed",
             format!("{ANSWER}\n  rm \"$1\" || exit 3\n  exit 0"),
+        ),
+        (
+            "two-lines",
+            format!("{ANSWER}\n  printf '%s\\n' /one /two\n  exit 0"),
         ),
     ];
     for (leg, lines) in legs {

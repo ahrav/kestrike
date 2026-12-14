@@ -122,10 +122,11 @@ trap 'exit $(($? == 125 ? 125 : 143))' TERM
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if ! IFS= read -r campaign < "$answer/campaign" || [[ -z "$campaign" ]]; then
+if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
   echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
   exit 125
 fi
+campaign=${lines[0]}
 rm -rf -- "$answer"
 answer=
 trap - EXIT HUP INT TERM
