@@ -144,7 +144,7 @@ fn an_open_receipt_the_provider_refuses_alarms_while_another_receipt_holds_every
     assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
     let other = cell.shard(2);
     let held = cell.bounds.config().replacement;
-    issued_at(&mut cell, &lost, held, true);
+    let first = issued_at(&mut cell, &lost, held, false);
     cell.fixture.world.volume(lost.active, in_use());
     cell.fixture.world.volume(other.active, error());
     let needed = loss_run(cell.bounds.config().loss_ticks);
@@ -191,6 +191,14 @@ fn an_open_receipt_the_provider_refuses_alarms_while_another_receipt_holds_every
     assert_eq!(receipt(&cell, 2), Some(opened.clone()));
     let layouts = &cell.fixture.world.provider.layouts;
     assert!(layouts.iter().all(|(token, _)| *token != opened.token()));
+    let latched = peer(&cell).latch(&StandbyGate::qualified(), first.request);
+    assert!(latched.unwrap().value().held);
+    let sent = create_times(&mut cell, 10, 1, |_| {});
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!((sent[0].1, sent[0].2), (Ok(()), Verdict::Advance));
+    let made = &cell.fixture.world.provider.created;
+    let tokens: Vec<&str> = made.iter().map(|(token, _)| token.as_str()).collect();
+    assert_eq!(tokens, [opened.token()]);
 }
 
 /// `Reconciler::create_replacement` over an issued receipt whose layout the provider refuses settles the token by
@@ -571,6 +579,7 @@ fn a_rejection_read_on_a_tick_whose_budgets_are_spent_retires_the_replacement_on
         let spent = bounds.clone().with_calls(1).with_writes(0);
         (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
         let state = record_of(&cell, replacement).state;
+        let shard_before = cell.shard(3);
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3).unwrap();
         let waits = (Verdict::Wait(Reason::Budget), None);
@@ -588,6 +597,13 @@ fn a_rejection_read_on_a_tick_whose_budgets_are_spent_retires_the_replacement_on
         let retired = record_of(&cell, replacement).state;
         assert_eq!(retired, VolumeState::Retired, "{row:?}");
         assert_eq!(cell.shard(3).spare, None, "{row:?}");
+        let shard_after = cell.shard(3);
+        let kept = (shard_after.generation, shard_after.active);
+        assert_eq!(
+            kept,
+            (shard_before.generation, shard_before.active),
+            "{row:?}"
+        );
     }
 }
 
