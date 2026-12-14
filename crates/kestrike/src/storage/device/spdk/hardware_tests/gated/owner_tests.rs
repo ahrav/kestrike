@@ -1844,7 +1844,10 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
     let path = setup.state.as_path();
     let seeded = b"the row's own entry\n";
     let stand_in = std::sync::OnceLock::new();
-    let landed = AtomicU32::new(0);
+    let (landed, cleared) = (
+        std::sync::Mutex::new(Vec::new()),
+        std::sync::OnceLock::new(),
+    );
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
         if names_a_publish(name, bytes) {
             stand_in.get_or_init(|| {
@@ -1854,13 +1857,20 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
                 stand_in
             });
         }
-        let published = state::publish(dir, name, bytes);
         if !name.starts_with("cell-open.") {
-            return published;
+            return state::publish(dir, name, bytes);
         }
+        let line = serde_json::from_slice::<serde_json::Value>(bytes).unwrap_or_default();
+        let word = |key: &str| line[key].as_str().unwrap_or_default().to_owned();
         let held = stand_in.get().map(|stand_in| stand_in.held.join(name));
-        if published.is_ok() && held.is_some_and(|held| held.is_file()) {
-            landed.fetch_add(1, Ordering::AcqRel);
+        if word("reason_code") == "Exit::Fault" {
+            cleared.get_or_init(|| held.as_deref().is_some_and(absent));
+        }
+        let published = state::publish(dir, name, bytes);
+        let kept = held.and_then(|held| std::fs::read(held).ok());
+        let own = published.is_ok() && kept.as_deref() == Some(bytes);
+        if let Ok(mut landed) = landed.lock() {
+            landed.push((word("open"), word("reason_code"), own));
         }
         published.and(Err(io::Error::other("behind the rename")))
     };
@@ -1878,11 +1888,78 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
     let stand_in = stand_in
         .get()
         .expect("the stand-in behind the local checks");
-    assert!(landed.load(Ordering::Acquire) >= 2, "{tenured:?}");
+    let landed = landed.into_inner().unwrap();
+    let landed: Vec<_> = (landed.iter())
+        .map(|(open, code, own)| (open.as_str(), code.as_str(), *own))
+        .collect();
+    let flow = [
+        ("cold", "opened fresh", true),
+        ("refused", "record", true),
+        ("refused", "Exit::Fault", true),
+    ];
+    assert_eq!(
+        landed, flow,
+        "the line, its spare and the refusal: {tenured:?}"
+    );
+    let cleared = cleared.get().copied();
+    assert_eq!(cleared, Some(true), "the writer's cleanup: {tenured:?}");
     assert!(absent(&stand_in.held.join("cell-open.1")), "{tenured:?}");
     let kept = std::fs::read(path.join("cell-open.1")).ok();
     assert_eq!(kept.as_deref(), Some(&seeded[..]), "the seeded entry");
     assert_eq!(stand_in.names(), ["cell-open.1"]);
+}
+
+#[test]
+fn a_directory_put_at_the_state_path_behind_the_host_local_read_hides_no_retirement_marker_from_the_draw()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut sim, _) = rig(&arena);
+    let first = tenure_of(&mut sim, &mut Doubled::new(), &setup, 1);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let store = std::fs::metadata(setup.state.join(crate::soak::STORE_DIR)).unwrap();
+    let born = store
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH);
+    let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let path = setup.state.as_path();
+    let stand_in = std::sync::OnceLock::new();
+    let ticks_ns = || {
+        stand_in.get_or_init(|| StandIn::new(path));
+        boot_ticks()
+    };
+    let run = Run {
+        ticks_ns: &ticks_ns,
+        ..Run::of(2)
+    };
+    let (mut sim, drivers) = rig(&arena);
+    let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Refused, "store", Recorded::Written),
+        "{tenured:?}"
+    );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), sim.stops), (0, 0));
+    let stand_in = stand_in
+        .get()
+        .expect("the stand-in behind the host-local read");
+    assert!(stand_in.holds(&setup.lock));
+    let refused = record_in(&stand_in.held, "cell-open.2");
+    assert_eq!(refused["reason_code"], "store", "{refused}");
+    let kept = std::fs::read(stand_in.held.join("soak-store.retiring")).ok();
+    assert_eq!(kept.as_deref(), Some(marker.as_bytes()), "the marker");
+    assert_eq!(
+        stand_in.names(),
+        Vec::<String>::new(),
+        "the state path's directory"
+    );
 }
 
 #[test]
@@ -2606,14 +2683,22 @@ fn staged(how: Staged, dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::R
 fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let modes = [Staged::Refused, Staged::SyncError, Staged::Panic];
-    for (start, how) in [false, true]
+    let cases = [false, true]
         .into_iter()
-        .flat_map(|start| modes.map(|how| (start, how)))
+        .flat_map(|start| modes.map(|how| (start, how)));
+    for (replaced, (start, how)) in [false, true]
+        .into_iter()
+        .flat_map(|replaced| cases.clone().map(move |case| (replaced, case)))
     {
         let setup = owner_setup();
         let (mut rig, _) = rig(&arena);
         let calls = AtomicU32::new(0);
+        let path = setup.state.as_path();
+        let stand_in = std::sync::OnceLock::new();
         let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if replaced && names_a_publish(name, bytes) {
+                stand_in.get_or_init(|| StandIn::new(path));
+            }
             let named = match start {
                 true => names_a_publish(name, bytes),
                 false => name.starts_with("cell-open."),
@@ -2629,11 +2714,14 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         assert_eq!(tenured.open, Opened::Refused, "{how:?}: {tenured:?}");
+        let stand_in = stand_in.get();
+        assert_eq!(stand_in.is_some(), replaced, "{how:?}: {tenured:?}");
+        let dir = stand_in.map_or(path, |stand_in| stand_in.held.as_path());
         let name = match start {
             true => "cell-gated.1",
             false => "cell-open.1",
         };
-        let staged = state::read_bounded(&setup.state, &format!("{name}.tmp"), FOREIGN.len());
+        let staged = state::read_bounded(dir, &format!("{name}.tmp"), FOREIGN.len());
         assert_eq!(staged.unwrap().as_deref(), Some(FOREIGN), "{name} {how:?}");
         assert_eq!(
             calls.load(Ordering::Acquire),
@@ -2647,19 +2735,24 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
         );
         match start {
             true => {
-                assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+                assert_eq!(record_in(dir, "cell-open.1")["open"], "refused");
                 assert_eq!(
                     (tenured.record, tenured.start_unsettled),
                     (Recorded::Written, true)
                 );
             }
             false => {
-                assert!(absent(&setup.state.join("cell-open.1")));
+                assert!(absent(&dir.join("cell-open.1")));
                 assert_eq!(
                     (tenured.record, tenured.start_unsettled),
                     (Recorded::Removed, false)
                 );
             }
+        }
+        if let Some(stand_in) = stand_in {
+            assert!(stand_in.holds(&setup.lock), "{name} {how:?}");
+            let names = stand_in.names();
+            assert_eq!(names, Vec::<String>::new(), "the state path's directory");
         }
         assert_eq!(rig.stops, 1);
     }
