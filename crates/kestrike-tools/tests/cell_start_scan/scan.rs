@@ -263,6 +263,12 @@ fn dropped(stmt: &Stmt) -> Option<String> {
 #[derive(Default)]
 struct Names(Vec<Ident>);
 
+impl Names {
+    fn holds(&self, named: &str) -> bool {
+        self.0.iter().any(|ident| name(ident) == named)
+    }
+}
+
 impl<'ast> Visit<'ast> for Names {
     fn visit_ident(&mut self, ident: &'ast Ident) {
         self.0.push(ident.clone());
@@ -460,7 +466,7 @@ impl<'ast> Visit<'ast> for Scan {
             let outer = self.bodies.last_mut().map(|(_, guards, hushed, _)| {
                 let outer = *hushed;
                 for (guard, alive, _) in guards {
-                    let named = *alive && names.0.iter().any(|ident| name(ident) == *guard);
+                    let named = *alive && names.holds(guard);
                     (*alive, *hushed) = (*alive && !named, *hushed || named);
                 }
                 outer
@@ -474,9 +480,7 @@ impl<'ast> Visit<'ast> for Scan {
                 if let Stmt::Local(local) = stmt {
                     let mut bound = Names::default();
                     bound.visit_pat(&local.pat);
-                    let again = |guard: &&mut (String, bool, bool)| {
-                        bound.0.iter().any(|ident| name(ident) == guard.0)
-                    };
+                    let again = |guard: &&mut (String, bool, bool)| bound.holds(&guard.0);
                     own.filter(again).for_each(|guard| guard.0.clear());
                 } else if let Some(dropped) = dropped(stmt) {
                     own.filter(|guard| guard.0 == dropped)
@@ -491,12 +495,15 @@ impl<'ast> Visit<'ast> for Scan {
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
-            if let Some(Stmt::Expr(tail, None)) = block.stmts.last() {
+            let tail = block.stmts.last().filter(|tail| match tail {
+                Stmt::Expr(_, semi) => semi.is_none(),
+                Stmt::Macro(tail) => tail.semi_token.is_none(),
+                Stmt::Local(_) | Stmt::Item(_) => false,
+            });
+            if let Some(tail) = tail {
                 let mut named = Names::default();
-                named.visit_expr(tail);
-                let yielded = |guard: &(String, bool, bool)| {
-                    guard.2 && named.0.iter().any(|ident| name(ident) == guard.0)
-                };
+                named.visit_stmt(tail);
+                let yielded = |guard: &(String, bool, bool)| guard.2 && named.holds(&guard.0);
                 body.3 |= body.1[base..].iter().any(yielded);
             }
             body.1.truncate(base);

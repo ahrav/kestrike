@@ -2782,21 +2782,25 @@ holds none: the scan credits a call expression written
 with no outer attribute on an argument, where it reads no spawn guard as held
 in the calling function or in a body around it. It fails under a held guard on
 a call that names the spawner's type with either method or whose path ends in
-`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
-that imports `run` from `exact_child`. It fails on a `use` item, parsed or
-not, or a macro's tokens that rename that module or import its every name. It
-reads a guard that the tail expression of its own block names while it is held
-as held to the end of the function, closure or async block around that block.
-A pass is no proof that a caller holds no guard. The scan reads a guard where a
-path that ends in `spawn_quiet` is called, so a guard taken through a function
-of another name is unread; it reads a closure where the closure is defined,
-whatever is held where it is called; it reads a direct alias of the spawner's
-type in the file that declares it alone; it leaves unread an import of `run`, a
-rename through `self` and a glob inside a brace group
-(`exact_child::{self as ec}`, `exact_child::{*}`) in a `use` item the parser
-keeps unparsed or among a macro's tokens; and it leaves unread a guard whose
-value leaves its block by `break`, `return` or an assignment to an outer
-binding. The cases read
+`exact_child::run`, and on such a call among a macro's tokens whether or not a
+guard is held. It fails on a `use` item, parsed or not, or a macro's tokens
+that import `run` from `exact_child` by its path, rename that module or import
+its every name. Where the tail expression of a block names one of the block's
+own guards while that guard is held, the scan reads the function, closure or
+async block around the block as held to its end. A pass is no proof that a
+caller holds no guard. The scan reads a guard where a path that ends in
+`spawn_quiet` is called, so a guard taken through a function of another name
+is unread; it reads a closure where the closure is defined, whatever is held
+where it is called; it reads a direct alias of the spawner's type in the file
+that declares it alone; it leaves unread an import of `run`, a rename through
+`self` and a glob inside a brace group after `exact_child`
+(`exact_child::{run}`, `exact_child::{self as ec}`, `exact_child::{*}`) in a
+`use` item the parser keeps unparsed or among a macro's tokens; it reads a
+guard whose value leaves its block other than through the block's tail
+expression, as by `break`, `return`, an assignment to an outer binding, a move
+into another binding or a call, as released at the block's end; and it reads a
+guard that a closure or async block yields as released at that body's end. The
+cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs

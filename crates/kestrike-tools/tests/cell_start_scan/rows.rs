@@ -454,16 +454,25 @@ pub const KINDS: [(&str, &str); 51] = [
         concat!(
             "use {::std::io, crate::exact_child as ec};\nuse {::std::fmt, crate::exact_child::*};\nm!(use crate::exact_child as inner;);\n",
             "fn aliased() {\n    let g = spawn_quiet();\n    ec::run(id, deadline, body);\n    m!(use crate::exact_child::*;);\n}\n",
+            "fn inside() {\n    use {::std::env, crate::exact_child as spawner};\n    m!(crate::exact_child as ec);\n}\n",
+            "use {::std::io, crate::exact_child::{self as ec}};\nm!(use crate::exact_child::{*};);\n",
         ),
-        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*",
+        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*, 10|exact_child as, 11|exact_child as",
     ),
     (
         concat!(
             "fn yielded() {\n    let kept = {\n        let g = spawn_quiet();\n        g\n    };\n    drop(kept);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn optional(shared: bool) {\n    let kept = if shared { let q = super::binding::spawn_quiet(); Some(q) } else { None };\n    let child = crate::exact_child::ExactChild::spawn(case, &env);\n}\n",
             "fn control() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g);\n        1\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn braced() {\n    let kept = {\n        let g = spawn_quiet();\n        m! { g }\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn valued() {\n    let n = {\n        let g = spawn_quiet();\n        g.len()\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn closure() {\n    let f = || {\n        let kept = { let g = spawn_quiet(); g };\n        crate::exact_child::run(id, deadline, body);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn unnamed() {\n    let n = {\n        let g = spawn_quiet();\n        1\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn dropped_tail() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn outer() {\n    let g = spawn_quiet();\n    let n = { g.len() };\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn stated() {\n    let n = {\n        let g = spawn_quiet();\n        keep(g);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "7|run, 11|spawn, 19|run|crate::exact_child",
+        "7|run, 11|spawn, 19|run|crate::exact_child, 26|run, 33|run, 38|run, 40|run|crate::exact_child, 47|run|crate::exact_child, 54|run|crate::exact_child, 60|run|crate::exact_child, 67|run|crate::exact_child",
     ),
 ];
 
@@ -482,7 +491,7 @@ pub const SPAWNER: &str = concat!(
 
 /// Each plant holds the text it replaces in [`SPAWNER`], its replacement, the one line the reading
 /// of the planted source gains over the baseline's and the baseline lines that reading loses.
-pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 26] = [
+pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 27] = [
     (
         "entered, is_child, report, signals_sent,\n};\n",
         "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
@@ -640,6 +649,12 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 26] = [
         "    let ran = vec![r#child::run(id, deadline, body)];\n    child::run_through(",
         "run macro child",
         &[],
+    ),
+    (
+        "    child::run_through(quiet,",
+        "    child::run_through(r#quiet,",
+        "run child::run_through",
+        &["run child::run_through quiet"],
     ),
 ];
 
