@@ -13,8 +13,10 @@
 //! under the bound `TOOL_SECONDS` and stays in the script's process group.
 //! `lane-supervise` empties the start's process group when `TOOL_SECONDS`
 //! expires, when the start exits, or when `lane-supervise` receives
-//! SIGHUP, SIGINT, or SIGTERM. Each start runs in its own session,
-//! detached from the controlling terminal.
+//! SIGHUP, SIGINT, or SIGTERM. When one of those signals ends the script
+//! during a start, the script's exit trap sends `lane-supervise` SIGTERM
+//! and waits for it. Each start runs in its own session, detached from
+//! the controlling terminal.
 //!
 //! A test signals a process in one of three ways. `Child::kill` goes to a
 //! child that the test started, and it signals only a child the test has
@@ -218,6 +220,10 @@ impl Host {
     /// unless the caller sets it, and with SIGHUP, SIGINT and SIGTERM at
     /// their default action. A test process can inherit each as ignored,
     /// and a shell traps no signal that was ignored when it started.
+    /// The script starts without the runner's `POSIXLY_CORRECT`,
+    /// `SHELLOPTS` and `BASH_ENV`, which set the mode, the options and the
+    /// startup file of each Bash that inherits them; a case sets the one
+    /// it needs on the returned command.
     /// When `REACH_ZERO` is nonempty, the script's Bash receives it as
     /// `argv[0]`.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
@@ -258,6 +264,9 @@ impl Host {
             .env_remove("REACH_HOST")
             .env_remove("REACH_UNTRACKED")
             .env_remove("REACH_ZERO")
+            .env_remove("POSIXLY_CORRECT")
+            .env_remove("SHELLOPTS")
+            .env_remove("BASH_ENV")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("BATCH_SECONDS")
@@ -685,6 +694,59 @@ fn a_script_that_a_signal_ends_leaves_no_batch_worker() {
             .expect("the script ends");
         assert_eq!(status.code(), Some(code), "{name}");
     }
+}
+
+/// The script's environment holds an exported `SHELLOPTS` with `monitor`.
+/// The script keeps `SHELLOPTS` to its own shell, so each batch's shell
+/// starts with job control off and its worker stays in the pool's process
+/// group. A SIGINT to the script ends every batch worker, and the script
+/// exits 130.
+#[test]
+fn a_script_under_an_exported_monitor_option_leaves_no_batch_worker_at_a_sigint() {
+    let mut host = Host::new("monitor-pool");
+    let script = host
+        .measure("hold", None)
+        .env("SHELLOPTS", "monitor")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the script starts");
+    let pid = script.id();
+    host.script = Some(script);
+    assert!(until(60, || host.held().len() >= 2), "no batch");
+    let held = host.held();
+    assert!(send_to_child(libc::SIGINT, std::process::id(), pid));
+    assert!(
+        until(10, || !held.iter().any(|pid| running(pid))),
+        "batch workers outlive the script"
+    );
+    let script = host.script.take().expect("the script");
+    let status = script.wait_with_output().expect("the script ends").status;
+    assert_eq!(status.code(), Some(130));
+}
+
+/// The child of the test executable holds `POSIXLY_CORRECT=1` and
+/// `SHELLOPTS=xtrace`. A Bash that inherits them starts in POSIX mode,
+/// where it reads no `BASH_ENV` file, and traces each command on standard
+/// error. [`Host::measure`] starts the script without them, so the case of
+/// the script started with job control on, which rests on its `BASH_ENV`
+/// lines, passes in that child.
+#[test]
+fn a_case_holds_its_verdict_under_a_runner_in_posix_mode_with_xtrace_exported() {
+    const ID: &str =
+        "a_script_started_with_job_control_on_keeps_its_first_supervisor_in_its_process_group";
+    let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+        .args(["--exact", ID, "--nocapture", "--test-threads=1"])
+        .env("POSIXLY_CORRECT", "1")
+        .env("SHELLOPTS", "xtrace")
+        .stdin(Stdio::null())
+        .output()
+        .expect("premise: the test executable starts");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
 }
 
 /// A pool whose leader a signal kills reports that status while its
@@ -1328,14 +1390,17 @@ fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
     assert_eq!(host.temporary(), [] as [&str; 0], "the script's files");
 }
 
-/// The same wait as [`HELD_120`] with a child that sleeps 5 seconds.
-const HELD_5: &str =
-    "  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)";
-
 const SIGNALS: [(&str, i32, i32); 3] = [
     ("TERM", libc::SIGTERM, 143),
     ("INT", libc::SIGINT, 130),
     ("HUP", libc::SIGHUP, 129),
+];
+
+/// Each start's word of `reach-measure`, with a path that the script
+/// makes in its first phase behind that start.
+const STARTS: [(&str, &str); 2] = [
+    ("campaign-executable", "state"),
+    ("batches", "scratch/export.json"),
 ];
 
 /// Starts the script with its streams at the null device, as the leader of
@@ -1396,32 +1461,30 @@ fn within(host: &mut Host, command: &mut Command, seconds: u64) -> (Option<i32>,
     (code, read("stdout"), read("stderr"))
 }
 
-/// A signal to the script alone, during either start of the tool, ends the
-/// script with the signal's code once the start has ended: the script's
-/// traps stand over both starts, and bash runs a trap behind its
-/// foreground command. The start's child has ended by then.
+/// A signal to the script alone, during either start of the tool, stops
+/// that start. The child starts a 120-second sleep. The script exits with
+/// the signal's status within 60 seconds, ahead of its next phase and
+/// with no file left, and the child has exited by then.
 #[test]
-fn a_signal_to_the_script_alone_during_a_start_ends_the_script_behind_that_start() {
-    for word in ["campaign-executable", "batches"] {
+fn a_signal_to_the_script_alone_stops_a_start_and_ends_the_script() {
+    for (word, next) in STARTS {
         for (name, signal, code) in SIGNALS {
-            let mut host = Host::new(&format!("start-{word}-{name}"));
-            host.ahead_of(word, HELD_5);
+            let mut host = Host::new(&format!("alone-{word}-{name}"));
+            host.ahead_of(word, HELD_120);
             let held = started_at(&mut host, word, name);
             let pid = host.script.as_ref().expect("the script").id();
             assert!(
                 send_to_child(signal, std::process::id(), pid),
                 "{word} {name}"
             );
-            assert_eq!(ended(&mut host, 120), Some(code), "{word} {name}");
+            assert_eq!(ended(&mut host, 60), Some(code), "{word} {name}");
             assert_eq!(
                 unended(&held),
                 None,
                 "{word} {name}: the start's child outlives the script"
             );
-            assert!(
-                !host.root.join("scratch/export.json").exists(),
-                "{word} {name}"
-            );
+            assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
+            assert_eq!(host.temporary(), [] as [&str; 0], "{word} {name}");
         }
     }
 }
@@ -1451,77 +1514,123 @@ fn a_signal_to_the_script_s_group_stops_a_start_and_ends_the_script() {
 
 /// A member of a start's process group that ignores SIGTERM gets SIGKILL
 /// from the supervisor 30 seconds behind the bound, ahead of the
-/// supervisor's exit. The script exits 124 and the member has ended by
-/// then. The member's streams are the null device, so it holds no pipe
-/// that the script or this case reads.
+/// supervisor's exit. At either start the script exits 124 ahead of its
+/// next phase, and the member has ended by then. The member's streams are
+/// the null device, so it holds no pipe that the script or this case
+/// reads. The two starts run on threads of their own, since each lasts
+/// the supervisor's 30 seconds.
 #[test]
 fn a_member_of_a_start_that_ignores_sigterm_ends_ahead_of_the_script_s_exit_at_the_bound() {
-    let host = Host::new("member");
-    host.ahead_of(
-        "campaign-executable",
-        "  sh -c 'trap \"\" TERM; : > \"$REACH_FIXTURE/held/$$\"; exec sleep 300' \\\n    < /dev/null > /dev/null 2>&1 &\n  sleep 120",
-    );
-    let began = Instant::now();
-    let output = host
-        .measure("count", None)
-        .env("TOOL_SECONDS", "3")
-        .output()
-        .expect("the script runs");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(124), "{stderr}");
-    let held = host.held();
-    assert_eq!(held.len(), 1, "the start's members: {held:?}");
-    assert_eq!(
-        unended(&held[0]),
-        None,
-        "a member of the start's group outlives the script: {stderr}"
-    );
-    assert!(began.elapsed().as_secs() < 100, "{:?}", began.elapsed());
-    assert!(!host.root.join("state").exists());
+    std::thread::scope(|scope| {
+        for (word, next) in STARTS {
+            scope.spawn(move || {
+                let host = Host::new(&format!("member-{word}"));
+                host.ahead_of(
+                    word,
+                    "  sh -c 'trap \"\" TERM; : > \"$REACH_FIXTURE/held/$$\"; exec sleep 300' \\\n    < /dev/null > /dev/null 2>&1 &\n  sleep 120",
+                );
+                let began = Instant::now();
+                let output = host
+                    .measure("count", None)
+                    .env("TOOL_SECONDS", "3")
+                    .output()
+                    .expect("the script runs");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(124), "{word}: {stderr}");
+                let held = host.held();
+                assert_eq!(held.len(), 1, "{word}: the start's members: {held:?}");
+                assert_eq!(
+                    unended(&held[0]),
+                    None,
+                    "{word}: a member of the start's group outlives the script: {stderr}"
+                );
+                assert!(
+                    began.elapsed().as_secs() < 100,
+                    "{word}: {:?}",
+                    began.elapsed()
+                );
+                assert!(!host.root.join(next).exists(), "{word}: {next}");
+            });
+        }
+    });
+}
+
+/// Starts the script as the leader of a session that `terminal` controls,
+/// with the terminal as its standard error and the null device as its
+/// standard input. `led` drops `command` behind the start, so `terminal`
+/// holds this process's only descriptors of the slave.
+fn led(host: &mut Host, mut command: Command, terminal: &Terminal) {
+    command.stdin(Stdio::null()).stderr(terminal.slave());
+    // SAFETY: the hook runs in the forked child ahead of its `exec` and
+    // calls `setsid` and `ioctl` alone, which are async-signal-safe;
+    // `last_os_error` reads `errno` and allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            let none: libc::c_int = 0;
+            if libc::setsid() == -1 || libc::ioctl(2, libc::TIOCSCTTY, none) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    host.script = Some(command.spawn().expect("the script starts"));
 }
 
 /// The script leads a session that a terminal with `TOSTOP` set controls,
-/// and the launcher writes a line to that terminal ahead of the first
-/// start's tool. The start runs in a session of its own, which has no
-/// controlling terminal, so the write gets no SIGTTOU: the line reaches
-/// the terminal and the start ends inside its bound of 5 seconds. The
-/// script then ends with the 7 of the fixture's supervisor binary, the
-/// first command behind that start.
+/// and the launcher writes a line to that terminal ahead of the tool of
+/// each start. Each start runs in a session of its own, which has no
+/// controlling terminal, so its write gets no SIGTTOU: both lines reach
+/// the terminal, each start ends inside its bound of 20 seconds, and the
+/// script ends with 0 and the tally of a valid run on its standard output.
 #[test]
-fn a_start_that_writes_to_a_terminal_with_tostop_set_ends_with_its_own_status() {
-    const LINE: &str = "reach-fixture: a line for the terminal";
-    let mut host = Host::new("tostop");
-    host.ahead_of("campaign-executable", &format!("  echo '{LINE}' >&2"));
-    std::fs::write(host.root.join("bin/campaign"), "#!/bin/sh\nexit 7\n")
-        .expect("a supervisor binary");
-    let terminal = Terminal::open();
-    {
-        let mut command = host.measure("count", None);
-        command
-            .env("TOOL_SECONDS", "5")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(terminal.slave());
-        // SAFETY: the hook runs in the forked child ahead of its `exec` and
-        // calls `setsid` and `ioctl` alone, which are async-signal-safe;
-        // `last_os_error` reads `errno` and allocates nothing.
-        unsafe {
-            command.pre_exec(|| {
-                let none: libc::c_int = 0;
-                if libc::setsid() == -1 || libc::ioctl(2, libc::TIOCSCTTY, none) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        host.script = Some(command.spawn().expect("the script starts"));
+fn a_run_whose_starts_write_to_a_terminal_with_tostop_set_ends_with_its_tally() {
+    let line = |word: &str| format!("reach-fixture: a line of {word} for the terminal");
+    let mut host = Host::new("tostop-tally");
+    for word in ["campaign-executable", "batches"] {
+        host.ahead_of(word, &format!("  echo '{}' >&2", line(word)));
     }
+    let terminal = Terminal::open();
+    let tally = std::fs::File::create_new(host.root.join("stdout")).expect("a new output file");
+    let mut command = host.measure("count", None);
+    command.env("TOOL_SECONDS", "20").stdout(tally);
+    led(&mut host, command, &terminal);
     let written = terminal.written(120);
     let code = ended(&mut host, 10);
     let written = written.expect("premise: every holder of the terminal ends");
     let text = String::from_utf8_lossy(&written);
-    assert_eq!(code, Some(7), "{text}");
-    assert!(text.contains(LINE), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    for word in ["campaign-executable", "batches"] {
+        assert!(text.contains(&line(word)), "{word}: {text}");
+    }
+    let tally = std::fs::read_to_string(host.root.join("stdout")).expect("the script's output");
+    assert!(
+        tally.contains("upload: 50 of 50 roots pass"),
+        "{tally}: {text}"
+    );
+}
+
+/// Under the same terminal the launcher writes a line and exits 9 ahead
+/// of the tool of one start. At either start the line reaches the
+/// terminal and the script ends with that 9, the launcher's own status,
+/// ahead of its next phase.
+#[test]
+fn a_launcher_that_fails_behind_a_line_to_a_tostop_terminal_ends_the_script_with_its_status() {
+    const LINE: &str = "reach-fixture: a line for the terminal";
+    for (word, next) in STARTS {
+        let mut host = Host::new(&format!("tostop-{word}"));
+        host.ahead_of(word, &format!("  echo '{LINE}' >&2\n  exit 9"));
+        let terminal = Terminal::open();
+        let mut command = host.measure("count", None);
+        command.env("TOOL_SECONDS", "20").stdout(Stdio::null());
+        led(&mut host, command, &terminal);
+        let written = terminal.written(120);
+        let code = ended(&mut host, 10);
+        let written = written.expect("premise: every holder of the terminal ends");
+        let text = String::from_utf8_lossy(&written);
+        assert_eq!(code, Some(9), "{word}: {text}");
+        assert!(text.contains(LINE), "{word}: {text}");
+        assert!(!host.root.join(next).exists(), "{word}: {next}");
+    }
 }
 
 /// The supervisor executes its command directly because the command's
@@ -1819,17 +1928,19 @@ const HOLDER: &str = "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120'
      sleep 0.05\n  \
      done";
 
-const UNSTOPPED: &str = "  trap 'exit 125' HUP INT TERM\n  \
+/// The stand-in exits 125 one second behind its first `HUP`, `INT` or
+/// `TERM`, as the supervisor's 125 for a member that outlasts its SIGKILL
+/// follows the signal by the supervisor's waits. Its handler ignores the
+/// three signals ahead of its `sleep`, which inherits that disposition.
+const UNSTOPPED: &str = "  trap 'trap \"\" HUP INT TERM; sleep 1; exit 125' HUP INT TERM\n  \
      true > \"$REACH_FIXTURE/held/$$\" || exit 3\n  \
      for second in $(seq 120); do sleep 1; done\n  \
      exit 3";
 
-const UNSTARTED: &str = "  true > \"$REACH_FIXTURE/held/$$\" || exit 3\n  sleep 2\n  exit 125";
-
 #[test]
 fn a_stand_in_that_writes_no_held_name_ends_with_3() {
     let host = Host::new("unheld");
-    let exits = [(HOLDER, 30), (UNSTOPPED, 10), (UNSTARTED, 10)].map(|(lines, seconds)| {
+    let exits = [(HOLDER, 30), (UNSTOPPED, 10)].map(|(lines, seconds)| {
         let mut stand_in = Command::new("/bin/sh")
             .args(["-c", lines])
             .env("REACH_FIXTURE", host.root.join("unheld"))
@@ -1851,8 +1962,8 @@ fn a_stand_in_that_writes_no_held_name_ends_with_3() {
     });
     assert_eq!(
         exits,
-        [Some(3), Some(3), Some(3)],
-        "the holder's launcher within 30 seconds, each stand-in of the supervisor within 10"
+        [Some(3), Some(3)],
+        "the holder's launcher within 30 seconds, the stand-in of the supervisor within 10"
     );
 }
 
@@ -1882,20 +1993,30 @@ fn a_signal_behind_a_start_s_traps_and_ahead_of_its_launch_ends_the_script_with_
     }
 }
 
-/// With `set -T`, `reap` inherits the `RETURN` trap, so Bash runs the trap when `reap` returns.
-const AT_THE_RETURN_OF_REAP: &str = "set -T\n\
-    trap 'if [[ ${FUNCNAME[0]-} == reap ]]; then\n  \
+/// Bash runs the `DEBUG` trap ahead of each command of the script's exit
+/// trap. The lines send the signal once, ahead of the first command that
+/// follows that trap's `trap : HUP INT TERM`.
+const BEHIND_THE_STOP: &str = "reach_sent=\n\
+    reach_set=\"trap -- ':' SIGTERM\"\n\
+    trap 'if [[ -z $reach_sent && $(trap -p TERM) == \"$reach_set\" ]]; then\n  \
+    reach_sent=1\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
     kill -s \"$REACH_SIGNAL\" $$\n\
-    fi' RETURN";
+    fi' DEBUG";
 
+/// Signals go to the script alone, one every 50 microseconds, from the
+/// start of the supervisor's stand-in until the script's exit. The first
+/// one stops the stand-in, which exits 125 a second later, and the script
+/// ends with that 125 ahead of its next phase, with the stand-in ended.
+/// In the last legs the stand-in exits 125 by itself and one signal
+/// reaches the script inside its exit trap, behind the stop.
 #[test]
 fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
-    for word in ["campaign-executable", "batches"] {
+    for (word, next) in STARTS {
         for (name, signal, _) in SIGNALS {
             let mut host = Host::new(&format!("kept-{word}-{name}"));
-            host.ahead_of_supervisor(word, UNSTARTED);
-            started_at(&mut host, word, name);
+            host.ahead_of_supervisor(word, UNSTOPPED);
+            let held = started_at(&mut host, word, name);
             let mut script = host.script.take().expect("the script");
             let process = Process::open(script.id())
                 .filter(|process| process.parent() == Some(std::process::id()));
@@ -1910,26 +2031,80 @@ fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
             host.script = status.is_none().then_some(script);
             let code = status.and_then(|status| status.code());
             assert_eq!(code, Some(125), "{word} {name}");
-            let next = if word == "batches" {
-                "scratch/export.json"
-            } else {
-                "state"
-            };
+            assert_eq!(
+                unended(&held),
+                None,
+                "{word} {name}: the stand-in outlives the script"
+            );
             assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
         }
     }
-    for (name, _, _) in SIGNALS {
-        let mut host = Host::new(&format!("reaped-{name}"));
-        host.ahead_of_supervisor("batches", "  exit 125");
-        let mut command = host.measure_behind(AT_THE_RETURN_OF_REAP);
-        command.env("REACH_SIGNAL", name);
-        let (code, _, stderr) = within(&mut host, &mut command, 120);
-        assert!(
-            host.root.join("sent").exists(),
-            "premise: {name}: the signal went to the script as `reap` returned: {stderr}"
-        );
-        assert_eq!(code, Some(125), "{name}: {stderr}");
-        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
+    for (word, next) in STARTS {
+        for (name, _, _) in SIGNALS {
+            let mut host = Host::new(&format!("behind-{word}-{name}"));
+            host.ahead_of_supervisor(word, "  exit 125");
+            let mut command = host.measure_behind(BEHIND_THE_STOP);
+            command.env("REACH_SIGNAL", name);
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            assert!(
+                host.root.join("sent").exists(),
+                "premise: {word} {name}: the signal went to the script inside its exit trap: {stderr}"
+            );
+            assert_eq!(code, Some(125), "{word} {name}: {stderr}");
+            assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
+        }
+    }
+}
+
+/// A function named `exit` marks the script's first call of `exit`. With
+/// `set -T`, Bash runs the `DEBUG` trap ahead of each command, inside the
+/// function too. Behind the mark the trap runs first ahead of the
+/// function's `builtin exit` and next ahead of the first command of the
+/// script's exit trap, where the lines send the signal.
+const AT_THE_EXIT_TRAP: &str = "set -T\n\
+    exit() {\n  \
+    reach_exiting=1\n  \
+    builtin exit \"$@\"\n\
+    }\n\
+    trap 'case ${reach_exiting-} in\n\
+    1) reach_exiting=2 ;;\n\
+    2)\n  \
+    reach_exiting=3\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s \"$REACH_SIGNAL\" $$\n  \
+    ;;\n\
+    esac' DEBUG";
+
+/// One signal reaches the script alone during a start, and a second one
+/// reaches it ahead of the first command of its exit trap. The script
+/// stops the supervisor's stand-in, waits for its 125 and ends with it
+/// ahead of its next phase, and the stand-in has ended by then.
+#[test]
+fn a_signal_at_the_start_of_the_exit_trap_leaves_the_stop_of_a_start_whole() {
+    for (word, next) in STARTS {
+        for (name, signal, _) in SIGNALS {
+            let mut host = Host::new(&format!("twice-{word}-{name}"));
+            host.ahead_of_supervisor(word, UNSTOPPED);
+            let mut command = host.measure_behind(AT_THE_EXIT_TRAP);
+            command.env("REACH_SIGNAL", name);
+            let held = started(&mut host, &mut command, &format!("{word} {name}"));
+            let pid = host.script.as_ref().expect("the script").id();
+            assert!(
+                send_to_child(signal, std::process::id(), pid),
+                "{word} {name}"
+            );
+            assert_eq!(ended(&mut host, 60), Some(125), "{word} {name}");
+            assert!(
+                host.root.join("sent").exists(),
+                "premise: {word} {name}: the second signal went to the script behind its `exit`"
+            );
+            assert_eq!(
+                unended(&held),
+                None,
+                "{word} {name}: the stand-in outlives the script"
+            );
+            assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
+        }
     }
 }
 
@@ -2000,10 +2175,10 @@ fn a_holder_of_a_start_s_output_holds_no_script_behind_the_supervisor_s_125() {
 }
 
 /// A stand-in for the supervisor names itself in the held directory, waits
-/// for SIGHUP, SIGINT or SIGTERM and exits 125, the supervisor's code for
-/// a stop that did not complete. A signal to the script's group during
-/// either start ends the script with that 125, ahead of its next phase
-/// and with no file left.
+/// for SIGHUP, SIGINT or SIGTERM and exits 125 a second behind the first
+/// of them, the supervisor's code for a stop that did not complete. A
+/// signal to the script's group during either start ends the script with
+/// that 125, ahead of its next phase and with no file left.
 #[test]
 fn a_stop_that_the_supervisor_did_not_complete_ends_the_script_with_125() {
     for word in ["campaign-executable", "batches"] {
