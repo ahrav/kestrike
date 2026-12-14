@@ -2130,6 +2130,32 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
+    let copies = [
+        [
+            r#"staged="$(mktemp "$kind/measure.XXXXXX")""#,
+            r#"exec 7< "$staged""#,
+            r#"fresh "$staged" 7"#,
+            r#"cp "$measured" /dev/fd/7"#,
+            mode,
+            "exec 7<&-",
+            r#"unarmed "$staged""#,
+        ],
+        [
+            r#"paired="$(mktemp "$kind/bind.XXXXXX")""#,
+            r#"exec 7< "$paired""#,
+            r#"fresh "$paired" 7"#,
+            r#"cp "$binder" /dev/fd/7"#,
+            mode,
+            "exec 7<&-",
+            r#"second="$(sha256sum < "$paired")""#,
+        ],
+    ];
+    for window in copies {
+        let from = lines.iter().position(|line| *line == window[0]);
+        if from.and_then(|from| lines.get(from..from + window.len())) != Some(&window[..]) {
+            return Err("a command stands between a copy, its mode and its close".to_owned());
+        }
+    }
     let from = lines.iter().position(|line| *line == tail[0]);
     if from.and_then(|from| lines.get(from..from + tail.len())) != Some(&tail[..]) {
         return Err("a command stands between the lines of the tail".to_owned());
@@ -2295,6 +2321,26 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             "mv -f -T \"$staged\" \"$copy\"; staged=\n",
             "mv -f -T \"$staged\" \"$copy\"; staged=\nsync\n",
+            between,
+        ),
+        (
+            "cp \"$measured\" /dev/fd/7\n",
+            "cp \"$measured\" /dev/fd/7\nsync\n",
+            between,
+        ),
+        (
+            "cp \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\n",
+            "cp \"$measured\" /dev/fd/7\nchmod 0755 /dev/fd/7\nsync\n",
+            between,
+        ),
+        (
+            "cp \"$binder\" /dev/fd/7\n",
+            "cp \"$binder\" /dev/fd/7\nsync\n",
+            between,
+        ),
+        (
+            "cp \"$binder\" /dev/fd/7\nchmod 0755 /dev/fd/7\n",
+            "cp \"$binder\" /dev/fd/7\nchmod 0755 /dev/fd/7\nsync\n",
             between,
         ),
         (
@@ -9442,11 +9488,25 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
                 "chmod() {{\n  rm -f -- \"${name}\" && ln -s \"$VICTIM\" \"${name}\" || return 1\n  \
                  command chmod \"$@\"\n}}\n"
             );
-            for (how, stub, code) in [
-                ("a link after `mktemp`", planted, 1),
-                ("a link put behind the check, ahead of `chmod`", behind, 0),
+            let checked = "eval \"checked () $(declare -f fresh | tail -n +2)\"\nfresh() {\n  \
+                           checked \"$@\" || return 1\n  rm -f -- \"$1\" && ln -s \"$VICTIM\" \"$1\"\n}\n"
+                .to_owned();
+            for (row, how, stub, code) in [
+                ("planted", "a link after `mktemp`", planted, 1),
+                (
+                    "checked",
+                    "a link put behind the check, ahead of the write",
+                    checked,
+                    0,
+                ),
+                (
+                    "behind",
+                    "a link put behind the check, ahead of `chmod`",
+                    behind,
+                    0,
+                ),
             ] {
-                let kind = dir.join(format!("kind-{at}-{name}-{code}"));
+                let kind = dir.join(format!("kind-{at}-{name}-{row}"));
                 std::fs::create_dir(&kind).unwrap();
                 let set = [
                     ("KIND", kind.as_os_str()),

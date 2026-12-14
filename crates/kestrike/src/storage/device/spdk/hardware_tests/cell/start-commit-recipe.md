@@ -1474,7 +1474,11 @@ as no pair.
   need `/dev/fd/<N>` to resolve, for the shell and for the commands it starts, as Linux's link to
   `/proc/self/fd` gives it. Behind a file's
   `mktemp` it opens the file once for reading on a descriptor; a link whose target that open cannot read
-  ends the block at the open with the shell's own message. The function `fresh` then ends the block with
+  ends the block at the open with the shell's own message. That open needs the owner's read permission on
+  the file `mktemp` made, so a default ACL on `$kind` whose owner entry lacks read ends the block at the
+  open, ahead of any write. The open waits where the staging name holds a FIFO with no writer, ahead of
+  `fresh` and with the kind's lock held, until a writer opens it or the operator ends the block. The
+  function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   where the staging name, read once without following a link, names another entry than the descriptor's
   file, which a symbolic link at the name does, or where that file has a second name or a byte, since
