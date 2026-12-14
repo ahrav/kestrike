@@ -1322,6 +1322,141 @@ fn a_reported_exit_the_gate_never_admitted_counts_its_host_in_flight() {
     assert_eq!(gate.flight(&observation).hosts, [host(2)]);
 }
 
+/// Host 2's reported `Draining` exit on shard 6 places the owner in flight. Host 1 is its standby. The view omits
+/// shard 6 unless `listed`.
+fn omitted_pair(listed: bool) -> (Gate, World) {
+    let mut world = solo();
+    world.put(shard_record(6, 2, Some(1)));
+    world.entry(6).exit = exit(operation(9), ExitStatus::Draining);
+    if !listed {
+        world.omitted.push(shard(6));
+    }
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    gate.rebuild([], [], 0).unwrap();
+    (gate, world)
+}
+
+fn handoff(world: &World, at: u32, id: u8) -> Command {
+    let record = &world.records[&shard(at)];
+    Command::Handoff {
+        id: operation(id),
+        shard: shard(at),
+        generation: record.generation,
+        attempts: record.attempts,
+    }
+}
+
+/// The pair check uses shard 6's listed record to link standby host 1 to its in-flight owner, host 2. When the view
+/// omits shard 6, the gate holds host 1's restart with `Reason::Inventory` and refuses the transfer of shard 3 onto
+/// host 1 with the same reason.
+fn refused_beside_the_owner_in_flight(listed: bool, reason: Reason) {
+    let (mut gate, mut world) = omitted_pair(listed);
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(restart.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(reason), Vec::new())
+    );
+    let (mut gate, mut world) = omitted_pair(listed);
+    let command = handoff(&world, 3, 1);
+    let transfer = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        (transfer.decisions, transfer.admitted),
+        (vec![Decision::Refused(reason)], Vec::new())
+    );
+}
+
+#[test]
+fn the_standby_of_an_omitted_shard_beside_its_owner_in_flight_is_refused_inventory() {
+    refused_beside_the_owner_in_flight(false, Reason::Inventory);
+}
+
+#[test]
+fn the_standby_of_a_listed_shard_beside_its_owner_in_flight_is_refused_by_the_pair_check() {
+    refused_beside_the_owner_in_flight(true, Reason::OwnerInFlight);
+}
+
+/// When host 2 reports ownership of shard 6 but the view omits its record, the gate refuses host 2's handoff of
+/// shard 2 with `Inventory`, and admits it once the view lists shard 6.
+#[test]
+fn a_transfer_by_the_owner_of_an_omitted_shard_is_refused_inventory() {
+    let mut world = World::new();
+    world.put(shard_record(6, 2, Some(3)));
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    gate.rebuild([], [], 0).unwrap();
+    let command = handoff(&world, 2, 1);
+    world.omitted.push(shard(6));
+    let refused = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Inventory)]);
+    world.omitted.clear();
+    let admitted = tick(&mut gate, &mut world, vec![command]);
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{:?}",
+        admitted.decisions
+    );
+    assert_eq!(admitted_pairs(&admitted), [(2, 2)]);
+}
+
+/// Each case specifies host 1's entry for omitted shard 6, its report freshness, and the expected outcome for both
+/// operations: `Some(reason)` means the gate holds host 1's restart and refuses the transfer onto host 1; `None`
+/// means the gate admits both.
+#[test]
+fn the_standby_of_an_omitted_shard_is_refused_by_an_attached_entry_of_that_shard_alone() {
+    use crate::failover::records::VolumeState;
+    type Reported = Option<(Option<VolumeState>, Option<RecordedRole>)>;
+    let setup = |reported: Reported, fresh: bool| {
+        let (gate, mut world) = omitted_pair(false);
+        world.unlisted.push(shard(6));
+        if let Some((state, role)) = reported {
+            let mut entry = standby_entry(&world.records[&shard(6)]);
+            entry.volume_state = state;
+            entry.role = role;
+            world.departed.push((host(1), entry));
+        }
+        world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
+        (gate, world)
+    };
+    let standby = Some(RecordedRole::Standby);
+    let inventory = Some(Reason::Inventory);
+    let cases: [(Reported, bool, Option<Reason>); 9] = [
+        (None, true, None),
+        (Some((Some(VolumeState::Retired), standby)), true, None),
+        (Some((Some(VolumeState::Deleted), standby)), true, None),
+        (Some((None, standby)), true, inventory),
+        (Some((None, None)), true, inventory),
+        (
+            Some((Some(VolumeState::Provisioning), standby)),
+            true,
+            inventory,
+        ),
+        (Some((Some(VolumeState::Fresh), standby)), true, inventory),
+        (Some((Some(VolumeState::Active), standby)), true, inventory),
+        (Some((None, standby)), false, Some(Reason::Stale)),
+    ];
+    for (at, (reported, fresh, refusal)) in cases.into_iter().enumerate() {
+        let (mut gate, mut world) = setup(reported, fresh);
+        let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        match refusal {
+            None => assert_eq!(admitted_pairs(&restart), [(1, 1)], "case {at}"),
+            Some(reason) => assert_eq!(
+                (restart.state, restart.reason, restart.admitted),
+                (State::Held, Some(reason), Vec::new()),
+                "case {at}"
+            ),
+        }
+        let (mut gate, mut world) = setup(reported, fresh);
+        let command = handoff(&world, 3, 1);
+        let transfer = tick(&mut gate, &mut world, vec![command]);
+        match refusal {
+            None => assert_eq!(admitted_pairs(&transfer), [(3, 3)], "case {at}"),
+            Some(reason) => {
+                assert_eq!(transfer.decisions, [Decision::Refused(reason)], "case {at}")
+            }
+        }
+    }
+}
+
 #[test]
 fn two_gates_exceed_the_cap_only_by_actions_no_report_shows_yet() {
     let mut world = World::new();

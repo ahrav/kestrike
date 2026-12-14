@@ -137,6 +137,8 @@ pub(crate) struct World {
     pub(crate) unread: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
+    /// Hosts still report volumes for these shards when the directory omits them from the view.
+    pub(crate) omitted: Vec<Shard>,
     reports: Vec<HostReport>,
 }
 
@@ -212,6 +214,7 @@ impl World {
             unnamed: Vec::new(),
             unread: Vec::new(),
             departed: Vec::new(),
+            omitted: Vec::new(),
             reports: Vec::new(),
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
@@ -284,6 +287,7 @@ impl World {
             })
             .collect();
         let shards = (self.records.values())
+            .filter(|record| !self.omitted.contains(&record.shard))
             .map(|record| {
                 let (state, blocker) = self.states[&record.shard];
                 ShardFact {

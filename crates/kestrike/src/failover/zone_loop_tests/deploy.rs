@@ -44,7 +44,7 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, RequestKey, Sequence, decode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
@@ -1218,8 +1218,8 @@ fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
     assert_eq!(zone.unreleased(), 1);
 }
 
-#[test]
-fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
+/// After the first handoff request, the owner reports `Exited` for the same operation on shard 2.
+fn sibling_resends(state: Option<VolumeState>) -> usize {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
@@ -1234,6 +1234,7 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
             operation: ExitOperation::new([7; 16]).unwrap(),
             status: ExitStatus::Exited,
         }),
+        volume_state: state,
         ..entry(
             volume(2).as_str(),
             2,
@@ -1245,9 +1246,25 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
         zone.step();
     }
     let requests = zone.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1].operation, requests[0].operation);
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.operation == requests[0].operation)
+    );
     assert_eq!(zone.unreleased(), 1);
+    requests.len()
+}
+
+#[test]
+fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
+    assert_eq!(sibling_resends(Some(VolumeState::Retired)), 2);
+}
+
+#[test]
+fn an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resend() {
+    for state in [None, Some(VolumeState::Active)] {
+        assert_eq!(sibling_resends(state), 1, "{state:?}");
+    }
 }
 
 #[test]
