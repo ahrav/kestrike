@@ -471,6 +471,43 @@ fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
     });
 }
 
+const ENDED: &str =
+    "native::env_tests::an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line";
+
+/// In both hold states, `echo` terminates another writer's unfinished line before writing its first line.
+#[test]
+fn an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line() {
+    crate::exact_child::run(ENDED, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let admitted = Environment::ahead(|| unsafe { sys::spdk_sys_log_hold() });
+        assert!(admitted, "premise: the child's latch is clear");
+        let shim = dpdk_stream();
+        // SAFETY: the shim's stream stays open, and the text is NUL-terminated.
+        let partial = || unsafe { libc::fputs(c"partial".as_ptr(), shim) };
+        partial();
+        super::env::echo("first\nsecond\n");
+        let mut held = [0u8; 64];
+        let mut refused = u64::MAX;
+        // SAFETY: `held` is writable for its length and `refused` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(held.as_mut_ptr().cast(), held.len(), &raw mut refused)
+        };
+        assert_eq!(
+            (&held[..taken], refused),
+            (&b"partial\nfirst\nsecond\n"[..], 0),
+            "the echo under a hold"
+        );
+        // SAFETY: the call touches the shim's own state alone.
+        unsafe { sys::spdk_sys_log_release() };
+        let printed = on_a_pipe(|| {
+            partial();
+            super::env::echo("third\n");
+        });
+        assert_eq!(printed, "partial\nthird\n", "the echo outside a hold");
+    });
+}
+
 const BEHIND: &str =
     "native::env_tests::another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress";
 

@@ -266,6 +266,7 @@ const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
 unsafe extern "C" {
     fn flockfile(stream: *mut libc::FILE);
     fn funlockfile(stream: *mut libc::FILE);
+    fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
 /// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
@@ -401,6 +402,10 @@ pub(crate) fn echo(log: &str) {
     // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         flockfile(stream);
+        // The added newline separates pending output from the echo's first line.
+        if __fpending(stream) != 0 {
+            libc::fputc(libc::c_int::from(b'\n'), stream);
+        }
         for line in log.split_inclusive('\n') {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
