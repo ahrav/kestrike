@@ -2345,11 +2345,12 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
         Unlaunched::Refused(status).to_string(),
         "systemd-run: exit status: 1"
     );
+    let mut passed = [0, 1].into_iter();
     let killed = ran(
         "sh",
         shell("exec sleep 4"),
         false,
-        (&mut child_clock(), 200_000),
+        (&mut || passed.next(), 1),
     );
     assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
     let started = ran(
