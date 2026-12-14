@@ -6,7 +6,8 @@ as the skill numbers them. The ledger's `source.ref` values of the first ledger'
 (`ks-get-not-older-than-collected`, `ks-bound-record-passes-its-checks`, `ks-upload-no-fault`
 and `ks-cluster-link-faults`) point at these lines; the two rows of M0-5 (registered-escape-enrolled-chaos),
 `ks-no-fill-admitted-after-close` and `ks-escape-2075`, cite by tracker number the incident
-this file names several-extent-fill-promised and the merged sources of the escape, and the
+this file names several-extent-fill-promised and the merged sources of the escape, among
+them the registration of the history by escape-registered-scripted-history (M0-4), and the
 two rows of M2-4 (reach-scenario-judge-break), `ks-required-events-reached` and
 `ks-reach-required-events`, cite by number the work this file names
 reach-counters-sweep-status, the report-required-events-covered change, chaos-contract's
@@ -31,7 +32,9 @@ question or a ruling here, such as A6, OQ-4.1 or OQ-12, that key finds the line.
 approval policy cites the section "Open for the owner" by its title. A citation that
 gives a number alone is found from the row or the field that holds it: the opening of
 this file names the rows of M0-5 and M2-4 by id, and "Numbers" names each field of
-`chaos/project.yaml` beside its source.
+`chaos/project.yaml` beside its source. An entry of the ledger's `excluded` list has no
+id and is found by its property: the entry on the rate at which a required event is
+reached cites the source of the admission rate, which the ruling on OQ-2 names.
 
 Two kinds of ruling count, and "Ruled for the owner" states each ruling with who made
 it and when:
@@ -77,7 +80,7 @@ and its adoption.
   (`record-escape-live`, `record-escape-judged-open`, `record-loop-1`, `record-upload-1`,
   `record-upload-2`, `record-cluster-1`, `record-cluster-2`), and the earlier makes of
   those runs, all of which the git history keeps.
-  chaos-contract orders each of them in its milestones M0-1 to M0-5 and states no gate on this
+  The specification chaos-contract orders each of them in its milestones M0-1 to M0-5 and states no gate on this
   part, and `chaos/loop/log.md` names the workstream lead's decisions for this unit's
   runs. The sentence "Until then no scenario run starts" of `chaos/approval-policy.md`
   is this contract's proposal; it stands unchanged, and the owner adopts or amends it.

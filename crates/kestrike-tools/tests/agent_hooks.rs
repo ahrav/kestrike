@@ -651,6 +651,20 @@ fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
                 (Some(1), found.as_str()),
                 "{done}"
             );
+            // With that project file committed and the index's copy unchanged, its note is not
+            // judged again and its list still decides: of the two files the index changes, it
+            // freezes the one under tools/frozen/.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &line);
+            }
+            let done = scan(&repo);
+            let found = format!("tools/pinned.rs:1: {}\n", reference(297));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
             repo.stage("chaos/project.yaml", &project);
             repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
         }
@@ -666,13 +680,22 @@ fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
         let found = format!("chaos/interview.md:1: {}\n", reference(297));
         assert_eq!(done.stdout, found, "{done}");
         if !staged {
-            // `HEAD` and the index now freeze the interview, and the parent commit does not: the
-            // scan of the parent takes the parent's list and reports the interview.
-            let later = "frozen_paths:\n  - chaos/project.yaml\n  - chaos/interview.md\n  \
-                         - tools/frozen/\n  - tools/pinned.rs\n";
-            repo.stage("chaos/project.yaml", later);
+            // `HEAD` and the index now freeze the interview and no longer the project file, so
+            // the scan of `HEAD` reports the project file's note alone. The parent commit does
+            // not freeze the interview: the scan of the parent takes the parent's list and
+            // reports the interview alone.
+            let later = format!(
+                "frozen_paths:\n  - chaos/interview.md\n  - tools/frozen/\n  - tools/pinned.rs\n\
+                 note: {line}"
+            );
+            repo.stage("chaos/project.yaml", &later);
             let done = scan(&repo);
-            assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+            let noted = format!("chaos/project.yaml:5: {}\n", reference(297));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), noted.as_str()),
+                "{done}"
+            );
             let done = run(repo.tracker_scan().args(["--commit", "HEAD^"]));
             assert_eq!(
                 (done.code, done.stdout.as_str()),

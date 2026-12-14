@@ -146,7 +146,7 @@ in-process datagram links of one world.
 
 ## Failure history
 
-- chaos-contract, "Problem": 47 cache bugs proven since 2026-11-19 were found by code reading
+- The specification chaos-contract, "Problem": 47 cache bugs proven since 2026-11-19 were found by code reading
   and proof lanes, none by a sweep. M0-4 registers one escape.
 - `KNOWN` in `crates/campaign-supervisor/src/campaign/known.rs` is empty at this
   commit: no open finding is registered.

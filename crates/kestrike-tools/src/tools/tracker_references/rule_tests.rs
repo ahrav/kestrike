@@ -273,6 +273,11 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
         "chaos/runs",
         "chaos/runs-old/run.json",
         "chaos/receipts.md",
+        "crates/kestrike-tools/tests/agent_hooks.rs",
+        "crates/kestrike-tools/tests/chaos_recorded.rs",
+        "crates/kestrike-tools/tests/chaos_recorded_old/ledger.json",
+        "crates/kestrike-tools/tests/chaos_contract_streams.rs",
+        "crates/kestrike-tools/tests/chaos_contract_streams_old/a.rs",
         "tools/bare-old/run.rs",
     ] {
         assert!(!exempt(path.as_bytes(), &frozen), "{path}");
