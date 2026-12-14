@@ -85,20 +85,20 @@ enum Driver {
 }
 
 /// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
+fn plain(v: &mut Value) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
                 .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or("fixture number")?
                 .into();
         }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
+        Value::Object(map) => map.values_mut().try_for_each(plain)?,
+        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
         _ => {}
     }
+    Ok(())
 }
 
 fn n(v: &Value, key: &str) -> u64 {
@@ -432,7 +432,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if trace["#meta"]["put"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
     let steps = states.len().checked_sub(1).map(|steps| steps as u64);
     if steps.is_none() || steps != trace["#meta"]["put"]["steps"].as_u64() {
@@ -730,6 +730,12 @@ fn negative_control_a_number_outside_the_model_fails_the_replay() {
             trace["#meta"]["put"]["steps"] = u64::MAX.into();
         }),
         Err("fixture length".into())
+    );
+    assert_eq!(
+        edited("step_a", &|trace| {
+            trace["#meta"]["put"]["steps"] = serde_json::json!({ "#bigint": "-5" });
+        }),
+        Err("fixture number".into())
     );
     // Truncating the edited DATA argument to 32 bits would yield fragment number 1.
     assert_eq!(
