@@ -876,7 +876,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
 /// Bash runs a pending trap before the script's next command. The stand-in can finish writing a
 /// beat after a `TERM` arrives, so the case calls `beaten` twice. A fresh beat after the second
 /// removal shows that the stand-in reached its next command.
-fn beaten(beat: &Path, reason: &str) {
+fn beaten(beat: &Path, stopped: &Path, reason: &str) {
     let begun = Instant::now();
     match fs::remove_file(beat) {
         Ok(()) => {}
@@ -884,9 +884,10 @@ fn beaten(beat: &Path, reason: &str) {
         Err(error) => panic!("{}: {error}", beat.display()),
     }
     loop {
-        let written = beat
-            .try_exists()
-            .unwrap_or_else(|error| panic!("{}: {error}", beat.display()));
+        let written = [beat, stopped].into_iter().any(|path| {
+            path.try_exists()
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        });
         if settled(written.then_some(()), begun.elapsed(), PAUSED, reason).is_some() {
             return;
         }
@@ -922,9 +923,16 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             Some(143),
         ),
         (
-            "one entry, the shell's, a record of another parent",
+            "one entry, the shell's, a record that names the shell, a tool that exits 125",
             one,
-            record("1"),
+            record("\"$PPID\""),
+            Some(125),
+        ),
+        (
+            "one entry, the shell's, a record of another parent with the shell's number in its \
+             name and its group",
+            one,
+            planted(r#"printf '%s (a) S %s (b) S 1 %s 1\n' "$$" "$PPID" "$PPID" > "$FIX/$$/stat""#),
             None,
         ),
         (
@@ -946,8 +954,20 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             Some(125),
         ),
         (
+            "two entries, both the shell's, a tool that exits 126",
+            two,
+            String::new(),
+            Some(126),
+        ),
+        (
             "one entry of another number",
             other,
+            String::new(),
+            Some(143),
+        ),
+        (
+            "one entry of another number that starts and ends with the shell's",
+            r#"printf "Name:\tbash\nNStgid:\t${BASHPID}0$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             String::new(),
             Some(143),
         ),
@@ -958,8 +978,8 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             Some(143),
         ),
         (
-            "no NStgid line",
-            r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            "no NStgid line, a Name line that ends as the entry would",
+            r#"printf "Name:\tNStgid:\t$BASHPID\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             String::new(),
             Some(143),
         ),
@@ -1000,7 +1020,7 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let mut shell = bash(&lane, &text);
         shell.current_dir(lane.dir());
         let ran = waited(shell, Streams::Piped, PAUSED, name);
-        let ended = termed.unwrap_or(143);
+        let ended = if termed == Some(125) { 125 } else { 143 };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
         let marked = || stopped.try_exists().expect("the marker's path reads");
@@ -1009,8 +1029,8 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             await_untracked(&lane, 0);
             assert_eq!(tracked(&lane), Vec::new(), "{name}");
         } else {
-            beaten(&beat, name);
-            beaten(&beat, name);
+            beaten(&beat, &stopped, name);
+            beaten(&beat, &stopped, name);
             assert!(!marked(), "{name}: the tool got TERM");
             let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
             assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
