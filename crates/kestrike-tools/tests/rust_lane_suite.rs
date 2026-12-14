@@ -16,7 +16,7 @@ use crate::process_support::Pinned;
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::led_by;
 use crate::rust_lane::suite::{
-    Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows,
+    Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows, behind_the_suite,
     behind_the_unheld_step, ends, first, held_domain, held_line, made, rows, text_of,
 };
 use crate::rust_lane_deadline::{await_untracked, tracked};
@@ -160,16 +160,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     };
     let ordered = suite.base().join("ordered");
     made(&ordered);
-    let printed_mark = suite.base().join("tmp/printed");
     let (sleep, cat) = (shell_word(&which("sleep")), shell_word(&which("cat")));
-    let mark = shell_word(&printed_mark);
-    executable(
-        &ordered.join("sleep"),
-        &format!(
-            "#!/usr/bin/env bash\n[ \"$1\" = 1line ] || exec {sleep} \"$@\"\n\
-             until [ -e {mark} ]; do {sleep} 0.05; done\n"
-        ),
-    );
     executable(
         &ordered.join("cat"),
         &format!(
@@ -186,13 +177,13 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     ];
     let arranged = Arranged::new(&attempts)
         .bound(128)
-        .watchdog("1line")
+        .watchdog("20s")
         .env("PATH", ahead(&suite, &ordered));
     let ended = suite.run(&arranged);
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
     assert_eq!(
         ended.stderr.lines().last(),
-        Some("deadline: bash passed 1line; stopping it")
+        Some("deadline: bash passed 20s; stopping it")
     );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);
@@ -205,6 +196,42 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
             ["sim_worker-4567", "signal 15"]
         ]
     );
+}
+
+/// The later binary waits for the case's go-ahead, which the case writes two seconds behind the
+/// binary's mark. The lane reads its whole-second counter ahead of the suite's start and behind
+/// its end, so the suite's line holds two seconds or more and at most one second above the whole
+/// seconds the case counted around the lines, and it names the watchdog the lines were given.
+#[test]
+fn the_lane_states_the_seconds_its_suite_took_beside_its_watchdog() {
+    let Some(suite) = Suite::new() else {
+        return;
+    };
+    let (waiting, go) = (
+        suite.base().join("tmp/waiting"),
+        suite.base().join("tmp/go"),
+    );
+    let attempts = [(
+        "a test that waits for its go-ahead",
+        Act::MarkThenAwait("waiting".into(), "go".into()),
+    )];
+    let arranged = Arranged::new(&attempts).bound(128).watchdog("2m");
+    let began = Instant::now();
+    let started = suite.start(&arranged);
+    arrived(&waiting);
+    std::thread::sleep(Duration::from_secs(2));
+    File::create_new(&go).expect("the go-ahead is written");
+    let ended = started.ended();
+    let spent = began.elapsed().as_secs();
+    assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
+    let (seconds, watchdog, behind) = behind_the_suite(&ended);
+    assert_eq!((watchdog, behind), ("2m", ""), "{}", ended.stdout);
+    assert!(
+        (2..=spent + 1).contains(&seconds),
+        "the suite took {seconds} s inside the case's {spent} s: {}",
+        ended.stdout
+    );
+    assert_eq!(suite.evidence_text("exit.txt"), "0\n");
 }
 
 /// The interval runs from the modification time of `exit.txt` to that of `lane.err`, which the
@@ -304,7 +331,7 @@ fn a_copier_that_ended_ahead_of_the_suite_s_output_fails_the_lane() {
     let ended = started.ended();
     let reason = "the copy of the suite's output ended 137 ahead of the output's end; run.txt may \
                   lack lines the suite printed";
-    let shown = (ended.code, behind_the_unheld_step(&ended));
+    let shown = (ended.code, behind_the_suite(&ended).2);
     assert_eq!(
         shown,
         (Some(1), format!("::error::{reason}\n").as_str()),

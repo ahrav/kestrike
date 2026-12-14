@@ -5329,6 +5329,17 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
+/// `ran_as_a_child` runs `child` under `CHILD_LIMIT_S` seconds, which `ran_since_the_spawn` measures from the first `base` reading after the child spawns.
+pub(super) fn ran_as_a_child(
+    name: &str,
+    child: std::process::Command,
+    listing: bool,
+    base: impl FnMut() -> Option<u64>,
+) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
+    super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
+}
+
 pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -5344,10 +5355,110 @@ fn child_read(
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
-    let ran = super::units::ran(case, child, listing, (&mut clock, limit));
+    let ran = ran_as_a_child(case, child, listing, super::measure::clock_us);
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+}
+
+/// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
+///
+/// # Panics
+///
+/// `launched_behind_a_held_guard` releases the guard before panicking if the first-reading signal times out after `CHILD_LIMIT_S` seconds or `launch` ends before its first reading. The helper also panics if `launch` panics or returns after fewer than two readings. The gap check requires both of the first two readings to be `Some` and the second value to exceed the first by more than `CHILD_LIMIT_S` seconds.
+pub(crate) fn launched_behind_a_held_guard<T: Send + std::fmt::Debug>(
+    launch: impl FnOnce(&mut dyn FnMut() -> Option<u64>) -> T + Send,
+) -> T {
+    use std::sync::atomic::AtomicU64;
+    use std::time::Duration;
+    let ahead = &AtomicU64::new(0);
+    let (announce, announced) = std::sync::mpsc::channel();
+    let guard = super::binding::spawn_quiet();
+    let (ended, total, read) = std::thread::scope(|scope| {
+        let launched = scope.spawn(move || {
+            let (mut total, mut read) = (0_u64, Vec::new());
+            let ended = launch(&mut || {
+                let offset = |now: u64| now.checked_add(ahead.load(Ordering::SeqCst));
+                let value = super::measure::clock_us().and_then(offset);
+                if read.len() < 2 {
+                    read.push(value);
+                }
+                total += 1;
+                if total == 1 {
+                    let _ = announce.send(());
+                }
+                value
+            });
+            (ended, total, read)
+        });
+        let announced = announced.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
+        if announced.is_ok() {
+            ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
+        }
+        drop(guard);
+        assert!(
+            announced.is_ok(),
+            "the launch read no clock ahead of the guard: {announced:?}"
+        );
+        launched.join().unwrap()
+    });
+    assert!(
+        total >= 2,
+        "no reading followed the guard's release: {total} in total, and the launch returned {ended:?}"
+    );
+    let limit = CHILD_LIMIT_S * 1_000_000;
+    let gap = match read[..] {
+        [Some(first), Some(second)] => second.checked_sub(first),
+        _ => None,
+    };
+    assert!(
+        gap.is_some_and(|gap| gap > limit),
+        "the second reading stands more than {limit} microseconds past the first: {read:?}"
+    );
+    ended
+}
+
+#[test]
+fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let mut child = std::process::Command::new("/bin/sh");
+    child.args(["-c", "exit 0"]);
+    let ended = launched_behind_a_held_guard(|base| ran_as_a_child("sh", child, false, base));
+    let (status, _) = ended.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microsecond_below() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let mut sleeper = std::process::Command::new("/bin/sh");
+    sleeper.args(["-c", "exec sleep 30"]);
+    let script = [7, 7, 7 + 59_999_999, 7 + 60_000_000];
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", sleeper, false, || {
+        readings += 1;
+        script.get(readings - 1).copied()
+    });
+    let unfinished = super::units::Ran::Unknown("sh: unfinished at the limit".to_owned());
+    assert_eq!((ended, readings), (Err(unfinished), script.len()));
+
+    let scratch = Scratch::new();
+    let freed = scratch.path().join("freed");
+    let held = format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done; exit 3",
+        freed.display()
+    );
+    let mut waiter = std::process::Command::new("/bin/sh");
+    waiter.args(["-c", &held]);
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", waiter, false, || {
+        readings += 1;
+        if readings == 3 {
+            std::fs::write(&freed, "").ok()?;
+        }
+        Some(if readings < 3 { 7 } else { 7 + 59_999_999 })
+    });
+    let code = ended.map(|(status, _)| status.code());
+    assert_eq!(code, Ok(Some(3)), "{readings}");
+    assert!(readings > 3, "the exit showed ahead of the fourth reading");
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -5802,9 +5913,7 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                     command.env_remove(name);
                 }
             }
-            let mut clock = super::measure::clock_us;
-            let limit = clock().unwrap() + 60_000_000;
-            let ran = super::units::ran(case, command, false, (&mut clock, limit));
+            let ran = ran_as_a_child(case, command, false, super::measure::clock_us);
             let (ended, _) = ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
             assert_eq!(
                 ended.code(),
@@ -11112,7 +11221,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let bound = &source[source.find("\npub(crate) fn submit_bound(").unwrap()..];
     let bound = tokens(&bound[..bound.find("\n}\n").unwrap()]);
     let passed = concat!(
-        "letwrite_open=|opened|opened_by(opened,&mutstd::io::stdout().lock());",
+        "letwrite_open=|opened|opened_by(opened,&mutPrinted);",
         "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),)};",
         "submitted(var,binder,given,units,clock,write_open,release)",
     );

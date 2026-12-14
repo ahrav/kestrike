@@ -963,6 +963,11 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
             "\n",
+            "pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {\n",
+            "    panic.is::<crate::",
+            "soak::RecordsRefused>()\n",
+            "}\n",
+            "\n",
             "pub(crate) fn unstaged(_target: &Path) {}\n",
             "\n",
             "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
@@ -973,7 +978,7 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "    let Some(lock) = lock else {\n",
             "        return Ok(());\n",
             "    };\n",
-            "    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
+            "    let named = fs::symlink_metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
             "    match named {\n",
             "        Ok(true) => Ok(()),\n",
             "        Ok(false) => {\n",
@@ -997,6 +1002,10 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {\n",
             "    false\n",
             "}\n",
             "\n",
@@ -1123,6 +1132,19 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "        self.0.nsid == expected.nvme.nsid\n",
             "            && self.0.sector_size == expected.nvme.sector_size\n",
             "            && self.0.capacity == expected.nvme.capacity\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let records = bind::fixture::mountinfo(table, \"/\");\n",
+            "        let task = self.0.proc.join(\"thread-self\");\n",
+            "        fs::create_dir_all(&task).unwrap();\n",
+            "        fs::write(task.join(\"mountinfo\"), records).unwrap();\n",
+        ),
+        concat!(
+            "        fs::write(self.0.proc.join(\"self/",
+            "mounts\"), table).unwrap();\n",
         ),
     ),
     (
@@ -1627,10 +1649,13 @@ const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
 /// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
 /// follows the last of them.
-const FILTERS: [&str; 3] = [
+const FILTERS: [&str; 6] = [
     "LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<\"$listed\" \\",
     "  | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \\",
     "  | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \\",
+    "  | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \\",
+    "  | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \\",
+    "  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \\",
 ];
 const COMPARE: &str = r#"  | cmp - "$kind/closure.txt""#;
 const DEPENDS: [&str; 2] = [
@@ -2829,6 +2854,23 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         assert_ne!(changed, block, "{old}");
         let refused = sequenced(&changed, first).unwrap_err();
         assert!(refused.starts_with(refusal), "{old}: {refused}");
+    }
+    for (filter, name) in FILTERS[3..].iter().zip(["proc-macro2", "quote", "syn"]) {
+        let held = format!("  | LC_ALL=C command grep -v -x -F '{name} v");
+        let between = "a command stands between a filter";
+        for (old, planted, refusal) in [
+            ([filter, "\n"].concat(), String::new(), key),
+            (held.clone(), held.replacen(" -x", "", 1), key),
+            (held.clone(), held.replacen(" -F", "", 1), key),
+            (held.clone(), held.replacen(" command", "", 1), key),
+            (held.clone(), held.replacen(" LC_ALL=C", "", 1), key),
+            (held.clone(), format!("  | cat \\\n{held}"), between),
+        ] {
+            let changed = later.replacen(&old, &planted, 1);
+            assert_ne!(changed, later, "{old}");
+            let refused = sequenced(&changed, false).unwrap_err();
+            assert!(refused.starts_with(refusal), "{planted}: {refused}");
+        }
     }
     for name in [
         "built",
@@ -4469,10 +4511,10 @@ fn undecodable(dir: &std::path::Path) -> Vec<(&'static str, Vec<u8>)> {
 
 /// The later block's lines from its check of `closure.txt` through its first build, run on stand-in
 /// listings against a stand-in `closure.txt`, with a stand-in Cargo that leaves a mark where the build
-/// starts. A listing that holds the kind's lines with any of the three named lines among them passes the
+/// starts. A listing that holds the kind's lines with any of the six named lines among them passes the
 /// `cmp` and reaches the build. A listing with one further line ends at the `cmp`, which reports where
 /// the two differ, and starts no build: a named crate at another version, with another feature set or
-/// under a longer name, a line that differs from a named line at one of its dots, and a fourth crate.
+/// under a longer name, a line that differs from a named line at one of its dots, and a seventh crate.
 /// Under a locale in which the further line is no text, the filters still hand it to the `cmp`.
 #[test]
 fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line_to_the_compare() {
@@ -4531,16 +4573,55 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     let attribute = "unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)";
     let supervisor = "kept-threads v0.1.0 (crates/kept-threads) child";
     let literals = "litrs v1.1.0";
+    let tokens = "proc-macro2 v1.0.107 default,proc-macro,span-locations";
+    let quoting = "quote v1.0.47 proc-macro";
+    let syntax = "syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit";
+    let named = [attribute, supervisor, literals, tokens, quoting, syntax];
+    let seventh = [&named[..], &["indoc v2.0.7"]].concat();
     let newer = attribute.replace("v0.1.0", "v0.2.0");
-    let rows: [(&str, &[&str], bool); 18] = [
+    let rows: [(&str, &[&str], bool); 28] = [
         ("the kind's lines alone", &[], true),
         ("the attribute's line alone", &[attribute], true),
         ("the supervisor's line alone", &[supervisor], true),
         ("the third line alone", &[literals], true),
+        ("the fourth line alone", &[tokens], true),
+        ("the fifth line alone", &[quoting], true),
+        ("the sixth line alone", &[syntax], true),
+        ("the six named lines", &named, true),
         (
-            "the three named lines",
-            &[attribute, supervisor, literals],
-            true,
+            "the fourth crate with the features a procedural macro takes",
+            &["proc-macro2 v1.0.107 default,proc-macro"],
+            false,
+        ),
+        (
+            "the fourth crate at another version",
+            &["proc-macro2 v1.0.108 default,proc-macro,span-locations"],
+            false,
+        ),
+        (
+            "the fifth crate with its default feature",
+            &["quote v1.0.47 default,proc-macro"],
+            false,
+        ),
+        (
+            "the fifth crate at another version",
+            &["quote v1.0.48 proc-macro"],
+            false,
+        ),
+        (
+            "the sixth crate with the features a procedural macro takes",
+            &["syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro"],
+            false,
+        ),
+        (
+            "the sixth crate at another version",
+            &["syn v2.0.120 clone-impls,default,derive,full,parsing,printing,proc-macro,visit"],
+            false,
+        ),
+        (
+            "another byte at a dot of the sixth line",
+            &["syn v2x0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit"],
+            false,
         ),
         (
             "the third crate at another version",
@@ -4594,11 +4675,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
             &["unit-test-attribute v0.1x0 (proc-macro) (crates/unit-test-attribute)"],
             false,
         ),
-        (
-            "a fourth crate",
-            &[attribute, supervisor, literals, "indoc v2.0.7"],
-            false,
-        ),
+        ("a seventh crate", &seventh, false),
     ];
     for (row, added, passes) in rows {
         let added: Vec<&[u8]> = added.iter().map(|line| line.as_bytes()).collect();
@@ -4606,7 +4683,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     }
     for (locale, name) in undecodable(dir) {
         let further = [b"extra v0.1.0 (crates/".as_slice(), &name, b")"].concat();
-        let row = format!("a fourth crate whose line is no text under {locale}");
+        let row = format!("a further crate whose line is no text under {locale}");
         let set = [
             ("LC_ALL", os("")),
             ("LC_CTYPE", os(locale)),
@@ -4629,21 +4706,18 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         "grep \"$@\" | grep -v -x -F 'indoc v2.0.7'\n",
     );
     executable(&dir.join("bin/lenient"), drops);
-    let fourth: Vec<&[u8]> = [attribute, supervisor, literals, "indoc v2.0.7"]
-        .iter()
-        .map(|line| line.as_bytes())
-        .collect();
+    let longer: Vec<&[u8]> = seventh.iter().map(|line| line.as_bytes()).collect();
     let aliased = "alias grep=lenient\ngrep -c x /dev/null || true\n";
     let shadowed = "grep() { lenient \"$@\"; }\ngrep -c x /dev/null || true\n";
     for (row, caller) in [
-        ("a fourth crate under the caller's alias of grep", aliased),
+        ("a seventh crate under the caller's alias of grep", aliased),
         (
-            "a fourth crate under the caller's function named grep",
+            "a seventh crate under the caller's function named grep",
             shadowed,
         ),
     ] {
         let caller = ["shopt -s expand_aliases\n", caller, &script].concat();
-        let (found, output) = found(&caller, &fourth, &[("SEEN", seen.as_os_str())]);
+        let (found, output) = found(&caller, &longer, &[("SEEN", seen.as_os_str())]);
         assert_eq!(
             (found, used().as_deref()),
             ((Some(1), true, false), Some("grep\n")),
@@ -4664,7 +4738,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     let block = format!("{}{own})\n", &later[..to]);
     let recorded = [("PATH", stated.as_os_str()), ("SEEN", seen.as_os_str())];
     let scoped = "a calling scope declares a name this block sets\n";
-    let named: Vec<&[u8]> = fourth[..3].to_vec();
+    let named: Vec<&[u8]> = longer[..6].to_vec();
     for (row, caller, passes) in [
         ("no declaration of LC_ALL", block.clone(), true),
         (
@@ -4687,7 +4761,7 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
     ] {
         let (found, output) = found(&caller, &named, &recorded);
         let wanted = match passes {
-            true => ((Some(0), false, true), Some("C\nC\nC\n"), false),
+            true => ((Some(0), false, true), Some("C\nC\nC\nC\nC\nC\n"), false),
             false => ((Some(1), false, false), None, true),
         };
         assert_eq!(
@@ -4697,20 +4771,20 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         );
     }
     let caller = format!("hash -p \"$PWD/bin/lenient\" grep\n{block}");
-    let (held, output) = found(&caller, &fourth, &recorded);
+    let (held, output) = found(&caller, &longer, &recorded);
     assert_eq!(
         (held, used().as_deref()),
-        ((Some(1), true, false), Some("C\nC\nC\n")),
-        "a fourth crate under a location the caller's shell holds for grep: {output}"
+        ((Some(1), true, false), Some("C\nC\nC\nC\nC\nC\n")),
+        "a seventh crate under a location the caller's shell holds for grep: {output}"
     );
     let open = caller.replacen("set -e -o pipefail\nhash -r\n", "set -e -o pipefail\n", 1);
     assert_ne!(open, caller);
-    let (found, output) = found(&open, &fourth, &recorded);
+    let (found, output) = found(&open, &longer, &recorded);
     let stood_in = used().map(|log| log.lines().filter(|line| *line == "grep").count());
     assert_eq!(
         (found, stood_in),
-        ((Some(0), false, true), Some(3)),
-        "a fourth crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
+        ((Some(0), false, true), Some(6)),
+        "a seventh crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
     );
 }
 
@@ -7655,11 +7729,10 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let random = host.proc().join("sys/kernel/random");
     let board = host.sys().join("devices/virtual/dmi/id");
     let genuine = "/dev/root / xfs rw 0 0\n".to_owned();
-    let table = host.proc().join("self/mounts");
     for covered in [&random, &board] {
         let inside = covered.strip_prefix(scratch.path()).unwrap();
         let mounts = format!("{genuine}tmpfs /{} tmpfs rw 0 0\n", inside.display());
-        std::fs::write(&table, mounts).unwrap();
+        host.mounts(&mounts);
         assert_eq!(host.instance_and_boot(), None, "{}", covered.display());
         let lock = locked(&state);
         let refused = probed(&inputs.base(), &host, &lock).unwrap_err();
@@ -7670,7 +7743,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         assert_eq!(released, Err("release: the host's identity".to_owned()));
         assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
     }
-    std::fs::write(&table, genuine).unwrap();
+    host.mounts(&genuine);
     let pair = (INSTANCE.to_owned(), BOOT.to_owned());
     assert_eq!(host.instance_and_boot(), Some(pair));
     let lock = locked(&state);

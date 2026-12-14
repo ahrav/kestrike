@@ -4,10 +4,12 @@
 //! release, each embedded text hashes to the blob the head names for it, each row names a script at
 //! its pinned blob and holds every member, and the row count equals the pinned count.
 //!
-//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. A base file marked
-//! `tree` comes from the checkout. [`Tree::build`] rejects the file if its blob differs from the blob
-//! named in the head. [`Outcome::differs`] compares what a library entry gave with the row: both
-//! streams, the exit code and every entry the run created, changed or removed below the tree.
+//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. [`from_checkout`]
+//! reads a base file marked `tree`: a path below [`RUNS`] as the commit [`COMMIT`] holds it in the
+//! checkout's history, and any other path as the checkout's tree holds it. [`Tree::build`] rejects
+//! the file if its blob differs from the blob named in the head. [`Outcome::differs`] compares what
+//! a library entry gave with the row: both streams, the exit code and every entry the run created,
+//! changed or removed below the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,6 +18,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges;
@@ -480,12 +483,56 @@ impl Document {
     }
 }
 
+/// The directory of the runs of record. A base reads a file below it as the recording commit
+/// [`COMMIT`] holds it, from the checkout's history.
+const RUNS: &str = "chaos/runs/";
+
+/// [`STORED`] caches the bytes [`COMMIT`] holds, by path, for reads below [`RUNS`]. After a
+/// successful read of a path, later reads of it in this process return the cached bytes.
+static STORED: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// `stored` returns the bytes of `path` as [`COMMIT`] holds it, read from the checkout's history.
+///
+/// # Errors
+///
+/// `stored` returns an error naming `path` if `git` fails to start or exits with a failure.
+fn stored(path: &str) -> Result<Vec<u8>, String> {
+    let mut held = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(data) = held.get(path) {
+        return Ok(data.clone());
+    }
+    let output = Command::new("git")
+        .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
+        .current_dir(top())
+        .env_clear()
+        .envs(GIT)
+        .output()
+        .map_err(|error| format!("{path}: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{path}: git returned {} for {COMMIT}: {}",
+            output.status,
+            said.trim_end()
+        ));
+    }
+    held.insert(path.to_owned(), output.stdout.clone());
+    Ok(output.stdout)
+}
+
+/// `from_checkout` returns the bytes of `path`: a path below [`RUNS`] as [`COMMIT`] holds it, read
+/// from the checkout's history, and any other path as the checkout's tree holds it.
+///
 /// # Errors
 ///
 /// `from_checkout` returns an error naming `path` if the read fails or the file's SHA-1 blob ID
 /// differs from `blob`.
 pub fn from_checkout(path: &str, blob: &str) -> Result<Vec<u8>, String> {
-    let data = fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?;
+    let data = if path.starts_with(RUNS) {
+        stored(path)?
+    } else {
+        fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?
+    };
     if blob_id::<Sha1>(&data) != blob {
         return Err(format!(
             "{path} is not the blob {blob} the recorded file names"
@@ -1047,6 +1094,62 @@ pub fn rules<'a>(row: &'a Object, known: &[&str]) -> Vec<&'a str> {
 pub fn unruled(row: &Object, _: Part<'_>, recorded: String, _: &[u8]) -> Result<String, String> {
     assert_eq!(rules(row, &[]), [""; 0]);
     Ok(recorded)
+}
+
+/// `probe_words` writes `<role>` for the bytes between `; aws role ` and the next `;`, and between
+/// `assumed-role/` and the next `/`. It then writes `<instance>` for each `i-` followed by a
+/// maximal run of 8 or 17 lowercase hexadecimal digits.
+pub fn probe_words(recorded: &[u8]) -> Vec<u8> {
+    let leads: [(&[u8], u8); 2] = [(b"; aws role ", b';'), (b"assumed-role/", b'/')];
+    let mut named = Vec::with_capacity(recorded.len());
+    let mut rest = recorded;
+    loop {
+        let name = |(lead, end): (&[u8], u8)| {
+            let at = rest.windows(lead.len()).position(|bytes| bytes == lead)?;
+            let start = at + lead.len();
+            let length = rest[start..].iter().position(|byte| *byte == end)?;
+            Some((start, length))
+        };
+        let Some((start, length)) = leads.into_iter().filter_map(name).min() else {
+            break;
+        };
+        named.extend_from_slice(&rest[..start]);
+        named.extend_from_slice(b"<role>");
+        rest = &rest[start + length..];
+    }
+    named.extend_from_slice(rest);
+    let mut owed = Vec::with_capacity(named.len());
+    let mut rest = named.as_slice();
+    while let Some(at) = rest.windows(2).position(|bytes| bytes == b"i-") {
+        let behind = &rest[at + 2..];
+        let hex = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        let digits = behind.iter().take_while(|byte| hex(byte)).count();
+        if matches!(digits, 8 | 17) {
+            owed.extend_from_slice(&rest[..at]);
+            owed.extend_from_slice(b"<instance>");
+            rest = &behind[digits..];
+        } else {
+            owed.extend_from_slice(&rest[..at + 2]);
+            rest = behind;
+        }
+    }
+    owed.extend_from_slice(rest);
+    owed
+}
+
+/// `unnamed` gives a row's recorded text with [`probe_words`] applied to standard output. It panics
+/// if the row names a rule.
+pub fn unnamed(
+    row: &Object,
+    part: Part<'_>,
+    recorded: String,
+    gave: &[u8],
+) -> Result<String, String> {
+    let recorded = unruled(row, part, recorded, gave)?;
+    if part != Part::Stdout {
+        return Ok(recorded);
+    }
+    String::from_utf8(probe_words(recorded.as_bytes())).map_err(|error| error.to_string())
 }
 
 pub fn with_text(row: &Object, key: &str, text: &str) -> Object {

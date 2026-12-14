@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::sources::sources_within;
-use super::{BUILT, WRITER, sources};
+use super::{BUILT, MODELS, WRITER, sources};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned};
@@ -29,7 +29,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -39,6 +39,7 @@ const FILES: [&str; 9] = [
     "scripts/tool.sh",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    "quint/session.qnt",
 ];
 
 struct Checkout {
@@ -209,9 +210,11 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 
 #[test]
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
-    for file in &FILES[1..6] {
+    for file in FILES[1..6].iter().chain(&FILES[9..]) {
         let checkout = committed();
-        let extra = file.replace("lib.rs", "extra.rs");
+        let extra = file
+            .replace("lib.rs", "extra.rs")
+            .replace("session.qnt", "extra.rs");
         checkout.write(".gitignore", "extra.rs\n");
         checkout.write(&extra, "\n");
         assert_eq!(
@@ -362,6 +365,106 @@ fn the_checks_read_the_repository_at_the_top_under_each_repository_variable() {
 }
 
 #[test]
+fn a_changed_model_that_core_worktree_hides_behind_a_clean_second_tree_is_refused() {
+    let model = "quint/session.qnt";
+    assert!(model.starts_with(&format!("{MODELS}/")));
+    let checkout = committed();
+    let head = checkout.head();
+    let clone = checkout.scratch.0.join("clone");
+    let second = clone.to_str().expect("the scratch path is UTF-8");
+    checkout.git(&["clone", "--quiet", "--template=", ".", second]);
+    checkout.git(&["config", "core.worktree", second]);
+    checkout
+        .checked(&head)
+        .expect("the top's own files at the commit pass");
+    checkout.write(model, "two\n");
+    assert_eq!(
+        fs::read_to_string(clone.join(model)).expect("the second tree's model reads"),
+        "one\n"
+    );
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        model,
+    ];
+    assert_eq!(
+        checkout.git(&status),
+        "",
+        "a status without a pinned work tree reads the second tree"
+    );
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        differs(&format!(" M {model}"))
+    );
+}
+
+/// Under a `core.worktree` above the top, Git reads each pathspec below the top's own
+/// directory name, where the index holds no entry: an unpinned `ls-files -v` lists nothing.
+#[test]
+fn a_skipped_index_entry_is_refused_by_its_tag_under_a_core_worktree_above_the_top() {
+    let model = "quint/session.qnt";
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.git(&["update-index", "--assume-unchanged", model]);
+    let above = checkout
+        .scratch
+        .0
+        .to_str()
+        .expect("the scratch path is UTF-8");
+    checkout.git(&["config", "core.worktree", above]);
+    assert_eq!(
+        checkout.git(&["ls-files", "-v", "--", MODELS]),
+        "",
+        "a listing without a pinned work tree names no entry of the top"
+    );
+    checkout.write(model, "two\n");
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        format!(
+            "the sources the Quint lane builds hold an index entry marked to be skipped: h {model}"
+        )
+    );
+    checkout.git(&[
+        "--work-tree=.",
+        "update-index",
+        "--no-assume-unchanged",
+        model,
+    ]);
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        differs(&format!(" M {model}"))
+    );
+    checkout.write(model, "one\n");
+    checkout
+        .checked(&head)
+        .expect("the top's own files at the commit pass");
+}
+
+/// The files under the top equal the commit's files, so a status that compares them with the
+/// index of the repository above the top lists nothing.
+#[test]
+fn a_top_below_its_repository_s_top_level_is_refused_with_the_top_and_the_top_level() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let level = checkout.top.clone();
+    checkout.top = level.join("below");
+    for file in FILES {
+        checkout.write(file, "one\n");
+    }
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        format!(
+            "git rev-parse could not read the checkout's commit: {} is not the top level of its \
+             repository, {}",
+            checkout.top.display(),
+            level.display()
+        )
+    );
+}
+
+#[test]
 fn a_changed_file_that_a_replace_ref_shows_as_the_commit_s_is_refused() {
     let checkout = committed();
     checkout.write("scripts/tool.sh", "two\n");
@@ -466,7 +569,14 @@ fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
 
 #[test]
 fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writer_s_sources() {
-    let listed: Vec<&str> = [&MANIFESTS[..1], &COMPILED[..], &WRITER[..4], &WRITER[5..]].concat();
+    let listed: Vec<&str> = [
+        &MANIFESTS[..1],
+        &COMPILED[..],
+        &WRITER[..4],
+        &WRITER[5..],
+        &[MODELS],
+    ]
+    .concat();
     assert_eq!(BUILT.to_vec(), listed);
     assert_eq!(WRITER[4], "Cargo.lock");
     for (built, file) in BUILT.iter().zip(FILES) {
@@ -505,4 +615,31 @@ fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
         "the sources the Quint lane builds hold an index entry marked to be skipped: h \
          scripts/tool.sh"
     );
+}
+
+#[test]
+fn a_status_that_could_not_scan_a_directory_is_a_refusal_with_git_s_words() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the superuser lists a directory of any mode");
+        return;
+    }
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.write("quint/sub/added.qnt", "\n");
+    let hidden = checkout.top.join("quint/sub");
+    let mode = |mode: u32| {
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o311);
+    let checked = checkout.checked(&head);
+    mode(0o700);
+    let reason = refusal(checked);
+    assert!(
+        reason.starts_with(
+            "git status could not list the sources the Quint lane builds: git exited 0 and said: "
+        ),
+        "{reason}"
+    );
+    assert!(reason.contains("quint/sub"), "{reason}");
 }

@@ -1454,3 +1454,60 @@ fn the_tsan_step_fails_each_control_without_its_race_report() {
         }
     }
 }
+
+/// The control writes its race report and exits 125, the code `deadline` returns for a command
+/// whose exit it could not read. The step fails with the unread exit named, leaves 125 in
+/// `exit.txt` and writes no control verdict.
+#[test]
+fn the_tsan_step_refuses_a_control_whose_exit_reads_as_the_deadline_s_unread_exit() {
+    let lane = Lane::new();
+    let options = Tsan {
+        control_exit: 125,
+        ..Tsan::default()
+    };
+    let ran = tsan_lane(&lane, &options);
+    assert_eq!(ran.step.code, Some(1), "{}", ran.output());
+    assert_eq!(
+        ran.evidence("controls.txt"),
+        format!("{TSAN_CONTROL}\t125\tfound\n")
+    );
+    let failure = ran.evidence("failure.txt");
+    let unread = format!(
+        "the exit of the ThreadSanitizer control {TSAN_CONTROL} was not read (125) with its report found"
+    );
+    assert!(failure.contains(&unread), "{failure}");
+    assert_eq!(ran.evidence("exit.txt"), "125\n");
+    let summary = ran.summary();
+    assert!(summary.contains(NO_CREDIT), "{summary}");
+    assert!(!summary.contains(CONTROL_VERDICT), "{summary}");
+}
+
+/// The control writes its race report and exits 129, 130, 137 or 143, the codes of SIGHUP,
+/// SIGINT, SIGKILL and SIGTERM. The step fails, records the code in `exit.txt` and writes no control verdict.
+#[test]
+fn the_tsan_step_refuses_a_control_whose_exit_reads_as_a_stop_by_a_signal() {
+    for code in [129, 130, 137, 143] {
+        let lane = Lane::new();
+        let options = Tsan {
+            control_exit: code,
+            ..Tsan::default()
+        };
+        let ran = tsan_lane(&lane, &options);
+        assert_eq!(ran.step.code, Some(1), "{code}: {}", ran.output());
+        assert_eq!(
+            ran.evidence("controls.txt"),
+            format!("{TSAN_CONTROL}\t{code}\tfound\n")
+        );
+        let failure = ran.evidence("failure.txt");
+        let stopped = format!(
+            "the ThreadSanitizer control {TSAN_CONTROL} ended with {code}, a stop by SIGHUP \
+             (129), SIGINT (130), SIGKILL (137) or SIGTERM (143), with its report found; a \
+             control passes on its own nonzero exit alone"
+        );
+        assert!(failure.contains(&stopped), "{code}: {failure}");
+        assert_eq!(ran.evidence("exit.txt"), format!("{code}\n"));
+        let summary = ran.summary();
+        assert!(summary.contains(NO_CREDIT), "{code}: {summary}");
+        assert!(!summary.contains(CONTROL_VERDICT), "{code}: {summary}");
+    }
+}

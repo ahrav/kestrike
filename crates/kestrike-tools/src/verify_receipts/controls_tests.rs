@@ -314,13 +314,15 @@ fn each_control_is_refused_by_its_first_gap() {
     let whole = r#""named": true, "diagnostic": true, "failed": true, "recorded": true"#;
     assert_eq!(one(&format!(r#""exit": 1, {whole}"#)).unwrap(), [""; 0]);
     assert_eq!(one(&format!(r#""exit": "1", {whole}"#)).unwrap(), [""; 0]);
-    assert_eq!(one(&format!(r#""exit": 125, {whole}"#)).unwrap(), [""; 0]);
+    assert_eq!(one(&format!(r#""exit": 101, {whole}"#)).unwrap(), [""; 0]);
 
     let unnamed = ["log holds no single run of that test"];
     assert_eq!(one(r#""named": false"#).unwrap(), unnamed);
     assert_eq!(one(r#""exit": 0, "diagnostic": false"#).unwrap(), unnamed);
 
-    for exit in ["0", "false", "0.0", "124", "130.0", "143"] {
+    for exit in [
+        "0", "false", "0.0", "124", "125", "129", "130.0", "137", "143",
+    ] {
         let said = if exit == "false" { "False" } else { exit };
         assert_eq!(
             one(&format!(r#""exit": {exit}, {whole}"#)).unwrap(),

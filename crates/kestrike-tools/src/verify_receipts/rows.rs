@@ -320,8 +320,8 @@ pub fn cited_sources(row: &Object) -> Option<&[Value]> {
 }
 
 /// `disagreement_gaps` returns, in order: a gap for `sources` that [`cited_sources`] refuses; for a
-/// `holds` that fails [`nonblank`]; when `holds` is present and `corrected` is missing or fails
-/// [`positive`]; and for a `corrected` in a row with no `holds`.
+/// `holds` that fails [`nonblank`]; when `holds` is present and `corrected` is other than `true`;
+/// and for a `corrected` in a row with no `holds`.
 #[must_use]
 pub fn disagreement_gaps(row: &Object) -> Vec<Text> {
     let mut gaps: Vec<Text> = Vec::new();
@@ -332,8 +332,8 @@ pub fn disagreement_gaps(row: &Object) -> Vec<Text> {
     if holds.is_some_and(|holds| !nonblank(holds)) {
         gaps.push("holds, when present, states the owner's answer".into());
     }
-    if holds.is_some() && !row.get("corrected").is_some_and(positive) {
-        gaps.push("holds and no corrected pull request by number".into());
+    if holds.is_some() && !matches!(row.get("corrected"), Some(Value::Bool(true))) {
+        gaps.push("holds and no corrected that reads true".into());
     }
     if holds.is_none() && row.get("corrected").is_some() {
         gaps.push("holds corrected and no holds".into());

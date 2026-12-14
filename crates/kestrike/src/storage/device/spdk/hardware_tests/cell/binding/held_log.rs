@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
+use super::super::said::kept;
 use crate::native::Environment;
 
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -37,7 +38,7 @@ impl HeldLog {
 
     pub(crate) fn aside() {
         if LIVE.load(Ordering::Acquire) {
-            let drain = || drained(&mut std::io::stderr().lock());
+            let drain = || drained(&mut Kept(std::io::stderr().lock()));
             let _ = super::super::tools::threaded(Box::new(drain));
         }
     }
@@ -94,16 +95,32 @@ fn drained(err: &mut impl Write) {
         if !ended {
             let _ = err.write_all(b"\n");
         }
-        let _ = writeln!(err, "cell: the held log's buffer refused {refused} lines");
+        let _ = err
+            .write_all(format!("cell: the held log's buffer refused {refused} lines\n").as_bytes());
     }
     let _ = err.flush();
+}
+
+struct Kept<'a>(std::io::StderrLock<'a>);
+
+impl Write for Kept<'_> {
+    fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+        if !kept(format_args!("{}", String::from_utf8_lossy(text))) {
+            self.0.write_all(text)?;
+        }
+        Ok(text.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 impl Drop for HeldLog {
     fn drop(&mut self) {
         // SAFETY: the call touches the shim's own state alone.
         unsafe { sys::spdk_sys_log_release() };
-        drained(&mut std::io::stderr().lock());
+        drained(&mut Kept(std::io::stderr().lock()));
         LIVE.store(false, Ordering::Release);
     }
 }

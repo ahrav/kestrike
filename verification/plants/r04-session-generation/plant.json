@@ -2,7 +2,6 @@
   "id": "r04-session-generation",
   "row": 4,
   "fix": {
-    "pull_request": 1588,
     "commit": "761eaeb5a89e10b851471f782443dad550bbc891"
   },
   "files": [

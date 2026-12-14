@@ -1,18 +1,11 @@
 //! Each entry's verdict on a scratch repository and on the checkout.
-//!
-//! [`passing`] commits one file for each path of the port list, holding that path's rows, so the
-//! scratch tree passes by the list the tool holds. Each [`Change`] then adds one refused thing
-//! to the index, and to a commit: a new `.py` file, a file renamed to `.py`, a script whose
-//! first line names an interpreter, a workflow line that starts one, and a new starting line in
-//! the lane script. An entry is judged on the passing tree first, so its refusal of a change is
-//! the change's doing.
 
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::tools::no_python::{LEFT, LEFT_PATH, NAME, tips};
+use kestrike_tools::tools::no_python::{LEFT_PATH, NAME, tips};
 
 use crate::pre_push_checks::push::{BINARY, Run, ZERO, finished, spawn_with_input, top};
 use crate::restart::executable;
@@ -20,6 +13,26 @@ use crate::scan_research_artifacts::Repo;
 
 /// The line the lane script's change adds.
 const LANE_LINE: &str = "  count=$(python3 -c 'print(1)')";
+
+/// The cases use fixed port-list rows so their coverage is independent of the checkout's port
+/// list.
+const ROWS: [(&str, &str); 3] = [
+    (
+        ".github/workflows/hardware.yml",
+        "          python3 - <<'PY'",
+    ),
+    ("scripts/rust-lane.sh", "  python3 -c 'import json, sys"),
+    ("verification/reach/measure.sh", "  python3 -c '"),
+];
+
+/// `list` renders `rows` as the Rust `LEFT` declaration the rule reads.
+fn list(rows: &[(&str, &str)]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
+        .collect();
+    format!("pub const LEFT: &[(&str, &str)] = &[\n{rows}];\n")
+}
 
 /// One refused change: its name, the Git and file steps that stage it, and the tree's faults
 /// behind it, each without the words that name the tree.
@@ -69,7 +82,7 @@ const CHANGES: [Change; 5] = [
     },
 ];
 
-fn added(repo: &Repo, path: &str, text: &str) {
+pub(super) fn added(repo: &Repo, path: &str, text: &str) {
     repo.write(path.as_bytes(), text.as_bytes());
     repo.git(&["add", "--", path]);
 }
@@ -77,19 +90,17 @@ fn added(repo: &Repo, path: &str, text: &str) {
 /// The lane script's path. The scratch tree holds a file there whatever rows the port list has.
 const LANE: &str = "scripts/rust-lane.sh";
 
-/// `passing` makes a repository whose head holds the checkout's port list at its path, for each
-/// path of the list a file of that path's rows in the list's order, the lane script, and the file
-/// `notes.txt`.
-fn passing(name: &str) -> Repo {
+/// `passing` commits the port list from [`ROWS`] at [`LEFT_PATH`], writes each listed path's rows
+/// in list order, and includes the lane script and `notes.txt` in the same commit.
+pub(super) fn passing(name: &str) -> Repo {
     let repo = Repo::new(name);
-    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
     let mut files: Vec<(&str, String)> = vec![
         ("notes.txt", "n\n".to_owned()),
-        (LEFT_PATH, list),
+        (LEFT_PATH, list(&ROWS)),
         (LANE, "set -eu\n".to_owned()),
     ];
-    for (path, line) in LEFT {
-        match files.iter_mut().find(|(held, _)| held == path) {
+    for (path, line) in ROWS {
+        match files.iter_mut().find(|(held, _)| *held == path) {
             Some((_, text)) => *text += &format!("{line}\n"),
             None => files.push((path, format!("{line}\n"))),
         }
@@ -99,30 +110,30 @@ fn passing(name: &str) -> Repo {
 }
 
 /// `restored` puts the index and the work tree back to the tree of `commit`.
-fn restored(repo: &Repo, commit: &str) {
+pub(super) fn restored(repo: &Repo, commit: &str) {
     repo.git(&["reset", "-q", "--hard", commit]);
 }
 
-fn tool(repo: &Repo, args: &[&str], input: &str) -> Run {
+pub(super) fn tool(repo: &Repo, args: &[&str], input: &str) -> Run {
     let mut command = repo.command(BINARY);
     command.arg(&repo.temp).arg(NAME).args(args);
     finished(spawn_with_input(&mut command, input))
 }
 
 /// The lines the tool writes for `faults` of the tree `words` name.
-fn lines(words: &str, faults: &[&str]) -> String {
+pub(super) fn lines(words: &str, faults: &[&str]) -> String {
     faults
         .iter()
         .map(|fault| format!("{NAME}: {words}: {fault}\n"))
         .collect()
 }
 
-fn passed(words: &str) -> (Option<i32>, String, String) {
+pub(super) fn passed(words: &str) -> (Option<i32>, String, String) {
     let line = format!("{NAME}: {words}: the tree holds no Python\n");
     (Some(0), line, String::new())
 }
 
-fn read(run: Run) -> (Option<i32>, String, String) {
+pub(super) fn read(run: Run) -> (Option<i32>, String, String) {
     (run.code, run.stdout, run.stderr)
 }
 
@@ -204,8 +215,8 @@ fn hooked(repo: &Repo) {
     }
 }
 
-/// `hook` runs the copy of the hook `name` with `args` and `input` and returns its run and the
-/// tools the stand-in recorded behind `no-python`.
+/// `hook` runs the copy of the hook `name` with `args` and `input` and returns its run and each
+/// tool other than `no-python` that the stand-in recorded, in the order the hook started them.
 fn hook(repo: &Repo, name: &str, args: &[&str], input: &str) -> (Run, String) {
     let record = repo.repo.join("later.ran");
     let _ = fs::remove_file(&record);
@@ -262,7 +273,7 @@ fn built_in(repo: &Repo, directory: &Path) -> (Option<i32>, String) {
 }
 
 /// `built_into` is [`built_in`] with `target` as the target directory.
-fn built_into(repo: &Repo, directory: &Path, target: &Path) -> (Option<i32>, String) {
+pub(super) fn built_into(repo: &Repo, directory: &Path, target: &Path) -> (Option<i32>, String) {
     cargo_in(repo, directory, target, &["check"])
 }
 
@@ -281,25 +292,21 @@ fn cargo_in(repo: &Repo, directory: &Path, target: &Path, words: &[&str]) -> (Op
     (run.code, run.stderr)
 }
 
-fn built(repo: &Repo) -> (Option<i32>, String) {
+pub(super) fn built(repo: &Repo) -> (Option<i32>, String) {
     built_in(repo, &repo.repo)
 }
 
-/// The workspace of the scratch repository is the package `no-python` alone, with the three
-/// source files its build script compiles at the paths the script names, each a copy of the
-/// checkout's file.
-#[test]
-fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without_one() {
-    let repo = passing("no-python-build");
+/// `workspaced` preserves the checkout paths that `no-python`'s build script uses to compile
+/// its sources.
+pub(super) fn workspaced(repo: &Repo) -> (Vec<(String, String)>, String) {
     let mut files = vec![(
         "Cargo.toml".to_owned(),
         "[workspace]\nresolver = \"3\"\nmembers = [\"crates/no-python\"]\n".to_owned(),
     )];
     for path in [
         "crates/no-python/Cargo.toml",
-        "crates/no-python/build.rs",
+        "crates/no-python/check-index.rs",
         "crates/no-python/src/lib.rs",
-        "crates/kestrike-tools/src/tools/no_python/left.rs",
         "crates/kestrike-tools/src/tools/no_python/rule.rs",
         "crates/kestrike-tools/src/tools/no_python/tree.rs",
     ] {
@@ -307,6 +314,13 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
         files.push((path.to_owned(), text));
     }
     let base = repo.commit(&files);
+    (files, base)
+}
+
+#[test]
+fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without_one() {
+    let repo = passing("no-python-build");
+    let (files, base) = workspaced(&repo);
     assert_eq!(built(&repo), (Some(0), String::new()));
     for change in &CHANGES {
         (change.stage)(&repo);
@@ -349,39 +363,6 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
     assert_eq!(code, Some(101), "{said}");
     assert!(said.contains(CHANGES[0].faults[0]), "{said}");
     restored(&repo, &base);
-    // A second checkout that builds into the first one's target directory gets its own verdict,
-    // and the first keeps its own behind it: Cargo runs the script for the checkout it builds.
-    let other = passing("no-python-build-other");
-    other.commit(&files);
-    added(&other, "tools/new.py", "x = 1\n");
-    let target = repo.temp.join("target");
-    let (code, said) = built_into(&other, &other.repo, &target);
-    assert_eq!(code, Some(101), "{said}");
-    let line = format!("  {NAME}: the index: tools/new.py: the file's name is a Python file's\n");
-    assert!(said.contains(&line), "{said}");
-    assert_eq!(built(&repo), (Some(0), String::new()));
-    // A checkout below a directory whose name holds a line feed has an index path of two lines,
-    // which the script does not hand to Cargo as a path to watch.
-    let split = repo.temp.join("two\nlines");
-    fs::create_dir(&split).expect("the directory is made");
-    let init = other
-        .command("git")
-        .args(["clone", "-q", "--no-hardlinks"])
-        .arg(&repo.repo)
-        .arg(split.join("clone"))
-        .output()
-        .expect("git starts");
-    assert!(
-        init.status.success(),
-        "{}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-    let (code, said) = built_into(&repo, &split.join("clone"), &repo.temp.join("split-target"));
-    assert_eq!(code, Some(101), "{said}");
-    assert!(
-        said.contains("the reply is no absolute path of one line"),
-        "{said}"
-    );
 }
 
 /// `checkout` is a command in the checkout's top directory without the caller's `GIT_`
@@ -416,7 +397,7 @@ fn the_checkout_s_index_and_head_pass_through_the_tool() {
     );
 }
 
-fn no_verdict(repo: &Repo, args: &[&str], input: &str, sentence: &str) {
+pub(super) fn no_verdict(repo: &Repo, args: &[&str], input: &str, sentence: &str) {
     let run = tool(repo, args, input);
     assert_eq!(
         (run.code, run.stdout.as_str()),
@@ -452,17 +433,19 @@ fn a_tree_the_tool_cannot_read_has_no_verdict() {
     let unread = line(&head) + &format!("refs/heads/x  {head} {ZERO}\n");
     no_verdict(&repo, &["--pushed"], &unread, "malformed ref line: ");
     fs::write(repo.repo.join(".git/index"), "no index").expect("the index is overwritten");
-    no_verdict(&repo, &["--staged"], "", "git ls-files");
+    no_verdict(&repo, &["--staged"], "", "ls-files --stage -z");
 }
 
 #[test]
 fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     let (a, b) = ("a".repeat(40), "b".repeat(64));
     let line = |local: &str| format!("refs/heads/x {local} refs/heads/y {ZERO}\n");
+    let wide = |local: &str| format!("refs/heads/x {local} refs/heads/y {}\n", "0".repeat(64));
     assert_eq!(tips(b""), Ok(Vec::new()));
     assert_eq!(tips(line(ZERO).as_bytes()), Ok(Vec::new()));
-    let input = line(&a) + &line(ZERO) + &line(&b) + &line(&a);
-    assert_eq!(tips(input.as_bytes()), Ok(vec![a.clone(), b]));
+    assert_eq!(tips(wide(&"0".repeat(64)).as_bytes()), Ok(Vec::new()));
+    let input = line(&a) + &line(ZERO) + &wide(&b) + &line(&a);
+    assert_eq!(tips(input.as_bytes()), Ok(vec![a.clone(), b.clone()]));
     assert_eq!(tips(line(&a).trim_end().as_bytes()), Ok(vec![a.clone()]));
     // A blank line names no ref, and an id reads in lowercase, the form Git writes.
     assert_eq!(tips((line(&a) + "\n").as_bytes()), Ok(vec![a.clone()]));
@@ -478,6 +461,12 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
         format!("refs/heads/x  {a} {ZERO}\n"),
         format!(" {a} refs/heads/y {ZERO}\n"),
         line(&a) + "refs/heads/x\n",
+        line(&b),
+        wide(&a),
+        format!("refs/heads/x {a}  {ZERO}\n"),
+        format!("refs/heads/x\t{a} refs/heads/y {ZERO}\n"),
+        line(&a) + " \n",
+        line(&"a".repeat(1 << 20)),
     ] {
         let refused = tips(input.as_bytes());
         assert!(
@@ -489,12 +478,10 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     }
 }
 
-/// `with_row` is the checkout's port list with one more row behind its last, for `path` and
-/// `line`.
 fn with_row(path: &str, line: &str) -> String {
-    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
-    let (rows, _) = list.rsplit_once("];").expect("the list ends");
-    format!("{rows}    (\"{path}\", r#\"{line}\"#),\n];\n")
+    let mut rows = ROWS.to_vec();
+    rows.push((path, line));
+    list(&rows)
 }
 
 /// A tree is held to the port list it holds itself. A row added to the tree's own list admits
@@ -523,8 +510,8 @@ fn a_tree_is_held_to_the_port_list_at_its_own_path() {
     restored(&repo, &base);
     // Two tips on the two sides of a port pass in one push, each by its own list: the second
     // drops the first row of the list and that row's line.
-    let (path, line) = LEFT[0];
-    let ported: String = LEFT[1..]
+    let (path, line) = ROWS[0];
+    let ported: String = ROWS[1..]
         .iter()
         .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
         .collect();
@@ -665,7 +652,7 @@ fn a_file_outside_the_scanned_ones_is_read_whole_only_where_it_opens_as_a_script
 const LOUD_GIT: &str = r#"#!/bin/sh
 PATH=$STAND_PATH
 export PATH
-if [ "$1" = cat-file ]; then
+if [ "$3" = cat-file ]; then
   head -c 1048576 /dev/zero | tr '\0' 'e' >&2
   if [ -n "${LOUD_EXIT-}" ]; then exit "$LOUD_EXIT"; fi
 fi
@@ -701,6 +688,13 @@ fn a_batch_that_fills_its_standard_error_ends_with_the_verdict() {
         run.stderr.contains("; git cat-file --batch: eeee"),
         "the line holds Git's words"
     );
+    let words = run
+        .stderr
+        .trim_end()
+        .rsplit_once("; git cat-file --batch: ");
+    let (_, words) = words.expect("the line holds Git's words");
+    assert_eq!(words.len(), 65_536, "the first bytes of the megabyte");
+    assert!(words.bytes().all(|byte| byte == b'e'));
     assert_eq!(run.stderr.matches('\n').count(), 1);
 }
 
@@ -804,7 +798,7 @@ exec git "$@"
 
 /// `answered` runs the tool with `args` in `repo` behind the stand-in, which answers the Git
 /// command line that holds `word` with `reply` and the exit status `exit`.
-fn answered(repo: &Repo, args: &[&str], word: &str, reply: &[u8], exit: u8) -> Run {
+pub(super) fn answered(repo: &Repo, args: &[&str], word: &str, reply: &[u8], exit: u8) -> Run {
     let stand = crate::pre_push_checks::push::fresh(&repo.temp, "stand-in-");
     executable(&stand.join("git"), ANSWERING_GIT);
     fs::write(stand.join("reply"), reply).expect("the reply is written");
@@ -889,7 +883,7 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
             "ls-files",
             Vec::new(),
             3,
-            "git ls-files --stage -z: exit status: 3",
+            "ls-files --stage -z --full-name -- :/: exit status: 3",
         ),
         (
             &["--commit", "HEAD"],
@@ -931,7 +925,7 @@ fn a_reply_of_git_of_another_form_has_no_verdict() {
             "cat-file",
             format!("{id} blob 9223372036854775807\n").into_bytes(),
             0,
-            "does not fit in memory",
+            "is larger than the 134217728 bytes the rule holds of one file",
         ),
     ];
     for (args, word, reply, exit, sentence) in rows {
@@ -1110,7 +1104,7 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
     let repo = passing("no-python-range-port");
     let base = repo.git(&["rev-parse", "HEAD"]);
     assert_eq!(read(step(&repo, &base)), passed(&base));
-    let mut shells: Vec<String> = LEFT
+    let mut shells: Vec<String> = ROWS
         .iter()
         .map(|(path, _)| *path)
         .chain([LANE])
@@ -1124,8 +1118,8 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
         read(step(&repo, &repo.base)),
         (Some(1), String::new(), lines(&base, &shells))
     );
-    let (path, line) = LEFT[0];
-    let ported: String = LEFT[1..]
+    let (path, line) = ROWS[0];
+    let ported: String = ROWS[1..]
         .iter()
         .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
         .collect();
@@ -1149,7 +1143,7 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
 fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
     let repo = passing("no-python-range-copy");
     let base = repo.git(&["rev-parse", "HEAD"]);
-    let (path, line) = LEFT[0];
+    let (path, line) = ROWS[0];
     let held = fs::read_to_string(repo.repo.join(path)).expect("the listed file reads");
     added(&repo, path, &format!("{held}{line}\n"));
     added(&repo, LEFT_PATH, &with_row(path, line));

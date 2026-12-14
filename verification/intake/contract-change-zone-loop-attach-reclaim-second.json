@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-second",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records zone-loop-attach-reclaim and zone-loop-enrollment-actuation, and the rule DRAIN-YIELDS of crates/kestrike/src/failover/zone_loop/plan.rs. A census slot's host that the directory drains and the shard record names neither owner nor standby, and whose live attach end_ready refuses (an entry that binds no instance, or a recorded pair under a key other than its entry's and no spent key), kept its slot and took its next enrollment step, its designation included. It now has failed for its slot as a lost host has: the plan takes no step for it and reserves the slot for another host, or for the live named standby alone, the reservation's loss evidence reads the same rule and moves the slot, and the attach stays live with no end. A slot at an earlier target whose draining host held such an attach stayed with that host and its shard read NoEligibleHost; it now moves the same way. Zone::choose passes a draining host only as the fixed host, which that rule leaves the named standby alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "Its invariant states DRAIN-YIELDS, its reference names plan::drained as the rule Zone::slot_failed and Tick::lost share, and its tests list names the five tests that pin the rule and its clauses; the record zone-loop-enrollment-actuation states the changed reading of its draining control."
+  }
+}

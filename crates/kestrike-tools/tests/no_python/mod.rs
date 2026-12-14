@@ -7,4 +7,6 @@
 
 #[cfg(target_os = "linux")]
 mod entries;
+#[cfg(target_os = "linux")]
+mod readers;
 mod rule;

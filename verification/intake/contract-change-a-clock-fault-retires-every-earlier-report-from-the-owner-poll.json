@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-clock-fault-retires-every-earlier-report-from-the-owner-poll",
+  "kind": "contract-change",
+  "changed": "One obligation record is added: a-clock-fault-retires-every-earlier-report-from-the-owner-poll. The stated rule of Volume::poll_report changes: a stored Report expired one serving window after submission, measured on the latest deadline sample; it now also expires at the first clock fault after it, so poll_report, Volume::owner_poll, Volume::owner_reclaim and the new Volume::polled_since_fault read a Report submitted at or before the last clock fault's deadline sample as Unreadable, and Volume::submit_report submits a Report only at a reading above that sample.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-clock-fault-retires-every-earlier-report-from-the-owner-poll",
+    "reason": "Its invariant states the new contract of the owner's poll evidence across a clock fault: the Report parsed before the fault, the Report outstanding at it and a view's copy of either are no evidence after it, the first Report submitted past the fault's sample is, and a deposing status's rejudge takes that Report. A failed or backward serving-clock reading stopped the latest deadline sample, so the window-age cutoff alone left a pre-fault Report usable for as long as the clock stayed failed."
+  }
+}

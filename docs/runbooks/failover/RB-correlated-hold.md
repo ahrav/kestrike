@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -228,7 +228,9 @@ pending receipt step 2 admits, does not wait for it.
 - **Target proof:** the shard row.
 - **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`).
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
-  flight; a released replacement already in flight can raise the count above it.
+  flight; a released replacement already in flight can raise the count above it. A receipt at `Created` whose
+  volume's row of the zone listing refuses its layout counts as none in flight (`listed_layout` and REPLACE in
+  `failover/zone_loop/plan.rs`).
 - **Timeout:** `{replacement_wait}`.
 - **Deviation:** the row reads `RetirementRequested`, the row behind which step 4's Precondition admits a release:
   the row does not show the release. `assess` in `failover/zone_loop/plan.rs` returns the request ahead of the
@@ -241,7 +243,8 @@ pending receipt step 2 admits, does not wait for it.
   an exit B it takes carries the verification. Where it takes neither exit, the released receipt, at `Issued` or
   at `Created`, stays above the record and counts as a replacement in flight for as long as the request stands:
   `fn replacements` counts every shard's pending receipt that is not held and is past `Open`, whatever the shard's
-  row reads, and the row prints no receipt. With `replacements_inflight_max` such receipts in flight, another
+  row reads, and the row prints no receipt. The count leaves out a receipt at `Created` whose volume's row of the
+  zone listing refuses its layout, by its capacity or by its `kestrike:layout` tag (`listed_layout`, same file). With `replacements_inflight_max` such receipts in flight, another
   shard's released replacement at `Open` gets no step until this request ends, so the escalation of RB-retirement
   for this request, and the escalation for a row that waits at `Open` for a free unit, name this shard, its
   request and its receipt. The row stays `ReplacementHeld`: reread the receipt, whatever the three holds of
@@ -264,7 +267,9 @@ pending receipt step 2 admits, does not wait for it.
   (step 1). While the loss is not confirmed on a complete view over the loss run (`complete_loss` in
   `failover/zone_loop/plan.rs`), the replace step sends no create in any phase: the active volume no
   longer reads lost, the shard's view of the zone's volumes is incomplete on the tick, as step 1's Deviation
-  reads it, or its run of complete views is short. At `Open` and `Issued` the step waits. At `Created` it
+  reads it, or its run of complete views is short. At `Open` and `Issued` the step waits; the one call it still
+  makes at `Issued` is the settling read of a receipt whose layout the adapter refuses, which sends no create
+  ([RB-orphan-cleanup](RB-orphan-cleanup.md), What the code does). At `Created` it
   attaches, names and flips nothing, and two acts still run: it retires a created volume that itself reads lost
   on a complete view over the loss run and opens the next attempt, and it retires one whose attachment listing
   it rejected. Otherwise read the receipt as step 2 does and go by its phase.
@@ -306,7 +311,11 @@ pending receipt step 2 admits, does not wait for it.
   provider error text (`CreateError` in `failover/loss.rs`). The row stays at `Created` past `{replacement_wait}`:
   the volume exists, and the row's `volume` names it; its attach, its naming as the shard's spare or the flip has
   not completed, for example while no host qualifies to attach it (`replacement_host` in
-  `failover/zone_loop/plan.rs`). Read the volume's state and attachments
+  `failover/zone_loop/plan.rs`), or while the zone listing shows the volume with a capacity that leaves the
+  receipt's layout fewer than two payload units or with a `kestrike:layout` tag that states another layout or
+  none (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
+  replace step ends in the `Layout` step error, and the receipt holds no in-flight unit. Read the volume's
+  state, attachments, `Size` and `Tags`
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`) and escalate
   to `{escalation_owner}` with the row and the reply; the receipt stays released.
 - **Retry or reconcile:** none.

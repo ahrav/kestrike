@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -11,7 +11,8 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    SCRIPT, borrowed, checkout, cleared, items, made, member, object, parsed, string, text, written,
+    SCRIPT, borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
+    record_launcher, string, text, written,
 };
 use super::{KANI, kani_toolchain};
 use crate::pre_push_checks::push::Run;
@@ -218,6 +219,14 @@ impl BatchLane {
             .run_within(self.command(profile, overrides), Duration::from_secs(300))
     }
 
+    /// `PWD` lets Bash keep `start` as its logical working directory where `start` is a link.
+    pub(super) fn run_at(&self, start: &Path, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        cleared(&self.lane.path("kani-runs.txt"));
+        let mut command = self.command(profile, overrides);
+        command.current_dir(start).env("PWD", start);
+        self.lane.run_within(command, Duration::from_secs(300))
+    }
+
     pub(super) fn ran(&self) -> Vec<Vec<String>> {
         let log = self
             .lane
@@ -246,6 +255,21 @@ impl BatchLane {
         fs::write(self.top.join("tracked.txt"), "changed after the commit\n")
             .expect("the tracked file changes");
     }
+
+    /// `recording` puts a recorder in the place of the top's launcher and of the stand-in Cargo,
+    /// commits the top with its new launcher, and returns the log both recorders append to.
+    pub(super) fn recording(&self) -> PathBuf {
+        let log = self.lane.path("starts.txt");
+        record_launcher(&self.top, &self.top, &log);
+        record_cargo(&self.lane, &log);
+        git(&self.lane, &self.top, &["add", "--force", "--all"]);
+        git(
+            &self.lane,
+            &self.top,
+            &["commit", "--quiet", "-m", "recording launcher"],
+        );
+        log
+    }
 }
 
 const CARGO: &str = r#"#!/usr/bin/env bash
@@ -264,6 +288,7 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
 for name in "${names[@]}"; do
+    if [ "$name" = "${STUB_UNREAD:-}" ]; then exit 125; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
         exec sleep 600
