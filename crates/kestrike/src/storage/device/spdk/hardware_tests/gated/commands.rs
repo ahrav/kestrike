@@ -448,6 +448,10 @@ thread_local! {
     /// publication. `Readying::start` takes it on the thread that starts the writer.
     pub(crate) static ADMITTED: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
         const { std::cell::RefCell::new(None) };
+    /// `STARTING` runs once on the ready record's writer, ahead of its pending publication. `Readying::start`
+    /// takes it on the thread that starts the writer.
+    pub(crate) static STARTING: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) struct Readying {
@@ -485,16 +489,20 @@ impl Readying {
         );
         let (readied, withdrawn) = (Arc::clone(&confirmed), Arc::clone(&cancelled));
         #[cfg(test)]
-        let mut between = ADMITTED.take();
+        let (ahead, mut between) = (STARTING.take(), ADMITTED.take());
         let writer = move |held: std::fs::File| {
             move || {
+                #[cfg(test)]
+                if let Some(ahead) = ahead {
+                    ahead();
+                }
                 let within = commands::pinned(&held);
                 let mut notes = Vec::new();
                 let published = (&base, ordinal, digest.as_str());
                 let admitted = std::cell::Cell::new(false);
                 let mut guarded = |dir: &Path, name: &str, bytes: &[u8]| {
                     if !admitted.get() && withdrawn.load(Ordering::Acquire) {
-                        return Err(std::io::ErrorKind::Interrupted.into());
+                        return Err(commands::withdrawal());
                     }
                     publish(dir, name, bytes)
                 };

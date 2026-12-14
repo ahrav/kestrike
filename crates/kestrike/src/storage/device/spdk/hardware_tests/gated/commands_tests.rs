@@ -1458,6 +1458,65 @@ fn a_writer_withdrawn_behind_its_admission_publishes_its_own_confirmed_record() 
 }
 
 #[test]
+fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    state::publish(&dir, &name, confirmed.as_bytes()).unwrap();
+    let standing = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    super::commands::STARTING.set(Some(Box::new(move || {
+        let _ = enter.send(());
+        let _ = held.recv_timeout(Duration::from_secs(60));
+    })));
+    let published = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&published);
+    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        seen.store(true, Ordering::Release);
+        state::publish(dir, name, bytes)
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert!(
+        super::commands::STARTING.take().is_none(),
+        "premise: the start took the seam"
+    );
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("a withdrawn writer confirms no record");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert!(
+        !published.load(Ordering::Acquire),
+        "the writer published nothing"
+    );
+    assert_eq!(
+        state::read(&dir, &name).unwrap(),
+        Some(confirmed),
+        "{notes:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join(&name)).unwrap().ino(),
+        standing,
+        "the entry at the ready name is the file that stood there"
+    );
+    assert_eq!(
+        notes,
+        ["the ready record's writer was withdrawn ahead of its pending publication"]
+    );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
 fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
     use super::super::cell::exercise::{composing, composition};
     let earlier = Composition::Cache { named: true };

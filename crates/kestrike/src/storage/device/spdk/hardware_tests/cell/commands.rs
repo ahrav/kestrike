@@ -2415,6 +2415,30 @@ pub(crate) type Admission<'a> = &'a mut dyn FnMut() -> bool;
 pub(crate) const WITHDRAWN: &str =
     "the ready record's writer was withdrawn behind its pending publication";
 
+pub(crate) const UNWRITTEN: &str =
+    "the ready record's writer was withdrawn ahead of its pending publication";
+
+/// `Withdrawn` is the payload of [`withdrawal`], so [`ready_confirmed`] tells that refusal from a failed write.
+#[derive(Debug)]
+struct Withdrawn;
+
+impl std::fmt::Display for Withdrawn {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "the ready record's writer was withdrawn")
+    }
+}
+
+impl std::error::Error for Withdrawn {}
+
+/// `withdrawal` is the error a withdrawn writer's publisher returns ahead of a write.
+pub(crate) fn withdrawal() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, Withdrawn)
+}
+
+fn withdrew(error: &std::io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<Withdrawn>())
+}
+
 pub(crate) fn ready_confirmed(
     within: &Path,
     (base, ordinal, workload_sha256): (&Base, u64, &str),
@@ -2425,6 +2449,10 @@ pub(crate) fn ready_confirmed(
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
     if let Err(error) = publish(within, &name, pending.as_bytes()) {
+        if withdrew(&error) {
+            notes.push(UNWRITTEN.to_owned());
+            return false;
+        }
         // A failed `publish` can leave another writer's entry at `name`.
         let claimed = |bytes: &[u8]| bytes == pending.as_bytes() || bytes == line.as_bytes();
         let limit = pending.len().max(line.len());
