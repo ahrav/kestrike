@@ -560,6 +560,44 @@ fn no_survivors(fixture: &BatchLane) {
     );
 }
 
+#[test]
+fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
+    let fixture = BatchLane::new();
+    let planned = &fixture.scheduled;
+    assert!(planned.len() > 1, "the scheduled profile plans two batches");
+    let step = fixture.run("scheduled", &[("STUB_UNREAD", &planned[0][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(fixture.ran(), planned[..1], "{step:?}");
+    no_survivors(&fixture);
+    assert_eq!(
+        listed_batches(&fixture),
+        expected_files(planned.len(), 1..=1)
+    );
+    assert_eq!(fixture.lane.read("evidence/kani-1.exit"), "125\n");
+    let run = fixture.record(RECORD);
+    assert_eq!(
+        (
+            items(member(&run, "runs")).len(),
+            member(&run, "timeout"),
+            member(&run, "complete")
+        ),
+        (1, &Value::Null, &Value::Bool(false))
+    );
+    assert_eq!(
+        (
+            step.code,
+            member(&report, "credited"),
+            member(&report, "harnesses")
+        ),
+        (Some(1), &Value::Bool(false), &object(vec![])),
+        "{report:?}"
+    );
+    assert!(
+        string(member(&report, "reason")).contains("run record is not marked complete"),
+        "{report:?}"
+    );
+}
+
 fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
     let begun = Instant::now();
     while !child.ended() {
