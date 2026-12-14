@@ -26,6 +26,7 @@ pub(super) const NO_USER_NAMESPACE: i32 = 3;
 pub(super) const NO_ID_MAP: i32 = 4;
 pub(crate) const NO_CHROOT: i32 = 5;
 pub(crate) const NO_MOUNT: i32 = 6;
+pub(crate) const MOUNT_FAILED: i32 = 16;
 const PIN_REFUSED: i32 = 10;
 const LISTING_READ: i32 = 11;
 const WALK_REACHED: i32 = 12;
@@ -269,6 +270,15 @@ enum Alias {
 }
 
 pub(crate) fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ulong) -> bool {
+    mount_code(source, over, kind, flags).is_ok()
+}
+
+pub(crate) fn mount_code(
+    source: &Path,
+    over: &Path,
+    kind: &CStr,
+    flags: libc::c_ulong,
+) -> Result<(), i32> {
     let source = CString::new(source.as_os_str().as_bytes()).unwrap();
     let over = CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: the three strings are NUL-terminated and outlive the call,
@@ -282,7 +292,13 @@ pub(crate) fn mounted(source: &Path, over: &Path, kind: &CStr, flags: libc::c_ul
             std::ptr::null(),
         )
     };
-    result == 0
+    if result == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::EPERM | libc::EACCES) => Err(NO_MOUNT),
+        _ => Err(MOUNT_FAILED),
+    }
 }
 
 fn checked_with_the_alias(fixture: &Fixture, alias: Alias) -> i32 {

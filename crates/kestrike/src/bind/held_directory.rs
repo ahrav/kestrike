@@ -27,6 +27,12 @@ pub(crate) struct Place {
     pub(crate) ino: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
+    pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 impl Place {
     const MASK: u32 = libc::STATX_MNT_ID | libc::STATX_INO;
 
@@ -54,7 +60,14 @@ impl Place {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
-        Self::read(&unsafe { found.assume_init() })
+        let found = unsafe { found.assume_init() };
+        #[cfg(test)]
+        let found = {
+            let mut found = found;
+            found.stx_mask &= !UNREPORTED.get();
+            found
+        };
+        Self::read(&found)
     }
 
     pub(super) fn read(found: &libc::statx) -> io::Result<Self> {
@@ -202,9 +215,9 @@ impl HeldDirectory {
     }
 
     /// `parent` opens `..` of the held directory. From a mount's root, `..` leads to the directory above the
-    /// mount point. Where a mount covers the directory `..` names, `parent` returns that mount's root. At the
-    /// calling process's root directory, `..` names that root. The lookup needs search permission on the held
-    /// directory.
+    /// mount point, except where a mount covers that directory: `parent` then returns the covering mount's
+    /// root. At the calling process's root directory, `..` names that root. The lookup needs search permission
+    /// on the held directory.
     pub(crate) fn parent(&self) -> io::Result<Self> {
         self.openat(c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
             .map(Self)

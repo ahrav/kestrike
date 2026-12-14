@@ -8,7 +8,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
-use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mounted, own_user_namespace};
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+};
 use super::fixture::not_run;
 use super::held_directory::{HeldDirectory, Place};
 
@@ -354,8 +356,8 @@ fn bound_places(first: &Path, second: &Path) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
-    if !mounted(first, second, c"", libc::MS_BIND) {
-        return NO_MOUNT;
+    if let Err(code) = mount_code(first, second, c"", libc::MS_BIND) {
+        return code;
     }
     let [first, second] =
         [first, second].map(|path| HeldDirectory::open(path).unwrap().place().unwrap());
@@ -385,6 +387,9 @@ fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
             match outcome {
                 0 => {}
                 NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => {
+                    panic!("premise: the bind fails with an error other than a refusal")
+                }
                 ANOTHER_FILE => panic!("premise: the bind has the device and inode of its source"),
                 ONE_MOUNT => panic!("the places of the two paths carry one mount ID"),
                 EQUAL_PLACES => {
