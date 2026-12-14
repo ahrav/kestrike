@@ -256,8 +256,9 @@ deadline() {
 
 fail() {
   echo "::error::$1"
-  # Under `noclobber`, `fail` unlinks an earlier failure.txt so the redirect can create the file.
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/failure.txt"
+  # `fail` unlinks `$EVIDENCE/failure.txt` so the redirect can create a fresh file under `noclobber`.
+  rm -f -- "$EVIDENCE/failure.txt"
+  set -o noclobber
   printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1

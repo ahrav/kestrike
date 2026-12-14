@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -984,6 +984,58 @@ fn a_link_at_failure_txt_behind_the_run_is_replaced_by_the_closing_refusal() {
         lane.read("evidence/failure.txt"),
         Some(format!("{reason}\n"))
     );
+}
+
+#[test]
+fn a_link_at_failure_txt_ahead_of_a_refusal_behind_the_run_is_replaced_and_its_target_kept() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let before = |scratch: &Path| {
+        fs::write(scratch.join("outside-late.txt"), "outside\n").expect("the target is written");
+    };
+    let reason = "a refusal of the lane behind the run";
+    let rows = [
+        "ln -s -- \"$PWD/outside-late.txt\" \"$EVIDENCE/failure.txt\"",
+        "ln -- \"$PWD/outside-late.txt\" \"$EVIDENCE/failure.txt\"",
+        "ln -s -- \"$PWD/absent.txt\" \"$EVIDENCE/failure.txt\"",
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for put in rows {
+        let after = format!("{put}\nfail '{reason}'");
+        let plan = Plan {
+            before: Some(&before),
+            after: &after,
+            ..Plan::printing(green.clone())
+        };
+        let lane = lane(&plan);
+        let Ran { code, out, err } = &lane.ran;
+        assert_eq!((*code, err.as_str()), (Some(1), ""), "{put}: {out}");
+        assert_eq!(
+            behind_the_run_s_line(out),
+            format!("::error::{reason}\n"),
+            "{put}"
+        );
+        let status =
+            fs::symlink_metadata(lane.evidence().join("failure.txt")).expect("failure.txt stands");
+        ended.push((
+            put,
+            lane.read("outside-late.txt"),
+            lane.read("absent.txt"),
+            status.file_type().is_file(),
+            status.nlink(),
+            lane.read("evidence/failure.txt"),
+        ));
+        expected.push((
+            put,
+            Some("outside\n".to_owned()),
+            None,
+            true,
+            1,
+            Some(format!("{reason}\n")),
+        ));
+    }
+    assert_eq!(ended, expected);
 }
 
 /// The stand-in tool replaces the log's name and then reads the opened log with the real tool.
