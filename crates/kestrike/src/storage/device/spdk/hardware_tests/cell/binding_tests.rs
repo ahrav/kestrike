@@ -4705,6 +4705,26 @@ fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory(
     }
 }
 
+#[test]
+fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_in_its_child() {
+    let scratch = Scratch::new();
+    let outer = scratch.path();
+    std::fs::create_dir(outer.join("relative")).unwrap();
+    let module = module_path!().split_once("::").expect("a module").1;
+    let case = format!("{module}::undo_rolls_the_measure_copy_back_between_the_two_renames_alone");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", &case, "--test-threads=1"]);
+    child.current_dir(outer).env("TMPDIR", "relative");
+    let output = output_quiet(&mut child).expect("the test executable starts");
+    let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    assert!(
+        output.status.success() && text.contains("test result: ok. 1 passed;"),
+        "the row under TMPDIR=relative reaches its check and passes: {text}"
+    );
+    let left = std::fs::read_dir(outer.join("relative")).unwrap().count();
+    assert_eq!(left, 0, "the row's scratch directory is removed: {text}");
+}
+
 /// The locales of the host, as `locale -a` lists them, in which GNU grep reads a line as no text, each
 /// with a directory name whose bytes are no text of its encoding: a name in UTF-8 under the first listed
 /// of four encodings that are neither C nor UTF-8, and a name that holds the byte `0xe9` alone under the
