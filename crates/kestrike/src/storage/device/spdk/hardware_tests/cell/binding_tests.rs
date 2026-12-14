@@ -9765,6 +9765,12 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     made("ln -s \"$VICTIM\" \"$made\""),
                     REFUSED_OPEN,
                 ),
+                (
+                    "substituted",
+                    "an empty file of one name, put at the name ahead of the open",
+                    made(": > \"$made\""),
+                    REFUSED_OPEN,
+                ),
                 ("piped", "a FIFO with a reader", piped, REFUSED_CHECK),
                 (
                     "exchanged",
