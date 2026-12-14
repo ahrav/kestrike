@@ -28,7 +28,8 @@
 //! fails either check stays open and unowned, and the supervisor sends no
 //! signal through it. A launch whose child executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
-//! unreaped children where the kernel refuses the kill. If the launch
+//! unreaped children where the kernel refuses the kill or where no exit
+//! record comes inside [`GRACE`] behind the kill. If the launch
 //! fails, `start` returns its error. If the first wait for the child
 //! fails, `start` keeps the child in that list, sends it no signal and
 //! returns the error. A child can remain running after a wait error.
@@ -118,8 +119,8 @@ const PIECE: usize = 8 * 1024;
 /// the readers of a child dropped before its end.
 static READERS: Kept<()> = Kept::new();
 
-/// [`GRACE`] bounds the wait for the child to exit after the kernel refuses
-/// the supervisor's `SIGKILL`.
+/// [`GRACE`] bounds the wait for the child to exit after the supervisor's
+/// `SIGKILL`, whether the kernel accepted or refused it.
 pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
@@ -253,16 +254,17 @@ pub enum Outcome {
         stderr: Vec<String>,
     },
     /// It was still running at the deadline, after reporting `reports`; the
-    /// supervisor then attempted to kill and reap it. `stdout` holds the
+    /// supervisor then attempted to kill it and reaped it inside [`GRACE`].
+    /// `stdout` holds the
     /// collected standard-output lines.
     Stalled {
         reports: Vec<String>,
         stdout: Vec<String>,
         stderr: Vec<String>,
     },
-    /// The child was still running at the deadline, the kernel refused the
-    /// supervisor's `SIGKILL`, and the
-    /// child was still running when [`GRACE`] ended. The module keeps the
+    /// The child was still running at the deadline, and behind the
+    /// supervisor's `SIGKILL`, accepted or refused, no wait reaped it
+    /// before [`GRACE`] ended, or a wait failed. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
     /// and `stderr` hold the lines collected before `finish` returned, at
     /// most [`KEPT_BYTES`] of each pipe with each line counted with its
@@ -293,7 +295,7 @@ impl fmt::Debug for Outcome {
             } => (format!("crashed by signal {signal}"), stdout, stderr),
             Self::Stalled { stdout, stderr, .. } => ("stalled".into(), stdout, stderr),
             Self::Unreaped { stdout, stderr, .. } => {
-                ("left running behind a refused kill".into(), stdout, stderr)
+                ("left unreaped behind its kill".into(), stdout, stderr)
             }
         };
         write!(
@@ -308,7 +310,7 @@ impl fmt::Debug for Outcome {
 /// One supervised child running one test ID. Dropping an unsettled
 /// supervisor attempts to kill and reap its child.
 pub struct ExactChild {
-    /// `None` after a cleanup moves a child it could neither kill nor
+    /// `None` after a cleanup moves a child it could not
     /// reap to [`UNREAPED`] with its process descriptor. That cleanup
     /// settles the supervisor.
     started: Option<Launched>,
@@ -441,8 +443,8 @@ impl ExactChild {
 
     /// Waits until `deadline` for the child to exit and classifies its end.
     /// The supervisor attempts to kill and reap a child still running at the
-    /// deadline. If `signal` returns an error and leaves the supervisor
-    /// unsettled, and the child still runs when [`GRACE`] ends, `finish`
+    /// deadline. Where its waits behind the `SIGKILL`, accepted or refused,
+    /// end at [`GRACE`] or fail with the child unreaped, `finish`
     /// returns [`Outcome::Unreaped`] after draining both pipes.
     ///
     /// # Panics
@@ -504,7 +506,8 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If the kill or the wait fails.
+    /// If the kill or the wait fails. A failed wait moves the child to
+    /// [`UNREAPED`] with its process descriptor first.
     pub fn kill(mut self) -> Outcome {
         if !self.settled
             && let Err(error) = self.signal()
@@ -513,7 +516,15 @@ impl ExactChild {
         }
         let waited = self.child().wait();
         self.settled = true;
-        let status = waited.unwrap_or_else(|error| panic!("wait for child {}: {error}", self.pid));
+        let status = match waited {
+            Ok(status) => status,
+            Err(error) => {
+                if let Some(launched) = self.started.take() {
+                    keep(launched);
+                }
+                panic!("wait for child {}: {error}", self.pid)
+            }
+        };
         self.exited(status).0
     }
 
@@ -540,31 +551,23 @@ impl ExactChild {
         (outcome, stderr)
     }
 
-    /// Returns `false` when `signal` returned an error and left the
-    /// supervisor unsettled, the child was still running when [`GRACE`]
-    /// ended, and the child moved to [`UNREAPED`].
+    /// Returns `false` when the child is still unreaped behind its kill,
+    /// accepted or refused, at the [`GRACE`] deadline, or a wait failed,
+    /// and the child moved to [`UNREAPED`].
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
             return true;
         }
-        let sent = self.signal();
+        let _ = self.signal();
         if self.settled {
             return true;
         }
         self.settled = true;
-        if sent.is_ok() {
-            let _ = self.child().wait();
+        let until = Instant::now() + GRACE;
+        if self.child().reaped_by(until) {
             return true;
         }
-        let until = Instant::now() + GRACE;
-        loop {
-            match self.child().try_wait() {
-                Ok(Some(_)) => return true,
-                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                Ok(None) if Instant::now() < until && paused(Duration::from_millis(10)) => {}
-                Ok(None) | Err(_) => return !reap_unreaped(self.started.take()),
-            }
-        }
+        !reap_unreaped(self.started.take())
     }
 
     /// `signal` counts one attempt and sends `SIGKILL` through the child's

@@ -10,12 +10,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::launch::{UNWRITTEN, Word, Written, piped, raw, send, status, waits};
+use super::launch::{CREATING, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
 use super::{
     CUT, DRAINS, ExactChild, GRACE, KEPT_BYTES, Launch, Launched, Outcome, UNREAPED, credited,
     entered, enters, is_child, reap_unreaped, report, run, signals_sent,
@@ -41,6 +41,11 @@ fn a_control_child() {
         Ok("pass") => report("passing"),
         Ok("release") => released(None),
         Ok("chatter") => released(Some(Duration::from_millis(1))),
+        Ok("silent") => {
+            report("silencing");
+            silenced();
+            released(None);
+        }
         Ok("prompted") => prompted(),
         Ok("bears") => {
             let mut borne = std::process::Command::new("cat")
@@ -107,6 +112,22 @@ impl Drop for Watchdog {
         if let Some(thread) = self.thread.take() {
             forget_payload(thread.join());
         }
+    }
+}
+
+/// `silenced` points the child's standard output and standard error at
+/// `/dev/null`, which closes the child's ends of both pipes while it runs.
+fn silenced() {
+    let null = fs::OpenOptions::new().write(true).open("/dev/null");
+    let null = null.expect("premise: the child opens `/dev/null`");
+    for target in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: `dup2` takes both descriptors by value, and `null` stays
+        // open across the call.
+        let placed = unsafe { libc::dup2(null.as_raw_fd(), target) };
+        assert_eq!(
+            placed, target,
+            "premise: the child points {target} at `/dev/null`"
+        );
     }
 }
 
@@ -1265,7 +1286,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         );
         assert!(!credited(CONTROL, &outcome), "{outcome:?}");
         assert!(
-            format!("{outcome:?}").starts_with("left running behind a refused kill\n"),
+            format!("{outcome:?}").starts_with("left unreaped behind its kill\n"),
             "{outcome:?}"
         );
         assert!(took >= GRACE && took < GRACE + DRAINS + slack, "{took:?}");
@@ -1489,7 +1510,7 @@ fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refus
         let eperm = io::Error::from_raw_os_error(libc::EPERM);
         assert_eq!(told, Some(format!("kill child {}: {eperm}", pids[0])));
         assert!(kill_took < GRACE, "{kill_took:?}");
-        assert_eq!(ended, "left running behind a refused kill");
+        assert_eq!(ended, "left unreaped behind its kill");
         assert!(finish_took < DRAINS + GRACE, "{finish_took:?}");
         assert_eq!(
             signals, 3,
@@ -2307,6 +2328,7 @@ fn a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused() {
         "child::tests::a_launch_keeps_the_child_whose_kill_at_the_bound_is_refused",
         failure(libc::EPERM),
         "`EPERM`",
+        Duration::ZERO,
     );
 }
 
@@ -3790,21 +3812,27 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
     run(id, DEADLINE, || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
-        let blocking = u32::try_from(libc::WEXITED).unwrap();
+        let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
         let mut filter = reporting(&[
             (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
             (
                 libc::SYS_waitid,
                 &[Arg::Low {
                     index: 3,
-                    word: blocking,
+                    word: polling,
                 }],
             ),
         ]);
+        let launching = Arc::new(AtomicBool::new(true));
+        let refusing = Arc::clone(&launching);
         let mut calls = 0;
         let attended = attending(id, listener(&mut filter), move |notice| {
             if libc::c_long::from(notice.data.nr) == libc::SYS_waitid {
-                return Ok(failure(libc::EPERM));
+                return Ok(if refusing.load(Ordering::SeqCst) {
+                    failure(libc::EPERM)
+                } else {
+                    continued()
+                });
             }
             if notice.pid != this {
                 return Ok(continued());
@@ -3820,6 +3848,7 @@ fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
         let mut launch = Launch::of("cat");
         launch.stdin(input);
         let launched = launch.spawn();
+        launching.store(false, Ordering::SeqCst);
         let Err(error) = launched else {
             panic!("a launch returns a child behind a refused restore of its mask");
         };
@@ -4193,6 +4222,162 @@ fn a_finish_whose_wait_writes_nothing_keeps_its_child() {
     });
 }
 
+fn on_the_descriptor(number: RawFd) -> Vec<libc::sock_filter> {
+    let word = u32::try_from(number).unwrap();
+    reporting(&[
+        (libc::SYS_pidfd_send_signal, &[Arg::Low { index: 0, word }]),
+        (libc::SYS_waitid, &[Arg::Low { index: 1, word }]),
+    ])
+}
+
+#[test]
+fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() {
+    let id =
+        "child::tests::a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let (killed, answering) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let (seen, nothing) = (Arc::clone(&killed), Arc::clone(&answering));
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    seen.store(true, Ordering::SeqCst);
+                    return Ok(continued());
+                }
+                let empty = seen.load(Ordering::SeqCst) && nothing.load(Ordering::SeqCst);
+                Ok(if empty { value(0) } else { continued() })
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = stalled.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
+        assert!(
+            killed.load(Ordering::SeqCst),
+            "premise: the finish sent its kill"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED
+            .lock()
+            .unwrap()
+            .first()
+            .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
+        assert_eq!((unreaped(), listed), (1, Some((pid, number))));
+        assert_eq!(
+            state_of(pid),
+            Some('Z'),
+            "premise: the accepted kill ended the child"
+        );
+        answering.store(false, Ordering::SeqCst);
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    let id = "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it";
+    run(id, DEADLINE, || {
+        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
+            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let until = Instant::now() + REAP;
+        let silencing =
+            std::iter::from_fn(|| child.next_report(until)).find(|line| line == "silencing");
+        assert!(silencing.is_some(), "premise: the child closes its pipes");
+        let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
+        let hold = GRACE + Duration::from_millis(500);
+        let kill = u64::try_from(libc::SIGKILL).unwrap();
+        let (mut killed, mut waited) = (false, false);
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    killed |= notice.data.args[1] == kill;
+                    return Ok(if killed { value(0) } else { continued() });
+                }
+                if killed && !std::mem::replace(&mut waited, true) {
+                    std::thread::sleep(hold);
+                }
+                Ok(continued())
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(
+            took >= hold && took < GRACE + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
+        assert_eq!((unreaped(), listed), (1, Some(pid)));
+        assert!(
+            state_of(pid).is_some_and(|state| state != 'Z'),
+            "premise: the listener's answer delivered no kill to child {pid}"
+        );
+        drop(release);
+        exits(pid);
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_kill_whose_wait_writes_nothing_keeps_its_child() {
+    let id = "child::tests::a_kill_whose_wait_writes_nothing_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let killer = std::thread::spawn(move || {
+            answered(&[libc::SYS_waitid], libc::SECCOMP_RET_ERRNO);
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stalled.kill()));
+            killed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<String>().cloned())
+        });
+        let told = killer.join().expect("premise: the killer's thread returns");
+        let written = "`waitid` returned 0 and wrote no state";
+        assert_eq!(told, Some(format!("wait for child {pid}: {written}")));
+        let kept = UNREAPED.lock().unwrap().pop();
+        let mut kept = kept.expect("the kill dropped the child whose wait wrote nothing");
+        assert_eq!((kept.id(), kept.descriptor().as_raw_fd()), (pid, number));
+        let status = kept
+            .wait()
+            .expect("premise: the case's thread waits for the kept child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    });
+}
+
 #[test]
 fn a_launch_whose_identity_request_is_refused_owns_the_child_that_reported() {
     unnamed(
@@ -4446,16 +4631,20 @@ fn a_launch_kills_at_its_bound_the_child_that_stands_behind_its_setup_error() {
 /// notification for `SIGKILL` while it holds the child's `execve`. The
 /// launch returns `TimedOut` with the live child in `UNREAPED` for later
 /// reaping.
-fn stands_behind_a_kill(id: &'static str, answer: libc::seccomp_notif_resp, named: &'static str) {
-    run(id, DEADLINE, || {
+fn stands_behind_a_kill(
+    id: &'static str,
+    answer: libc::seccomp_notif_resp,
+    named: &'static str,
+    waited: Duration,
+) {
+    run(id, DEADLINE, move || {
         let sent = signals_sent();
         let kill = Arg::Low {
             index: 1,
             word: u32::try_from(libc::SIGKILL).unwrap(),
         };
-        let stall = Duration::from_secs(4);
         let calls = [(libc::SYS_pidfd_send_signal, &[kill][..])];
-        let (attended, release) = holding(id, &calls, stall, move |_| Ok(answer));
+        let (attended, release) = holding(id, &calls, REAP, move |_| Ok(answer));
         let bound = Duration::from_millis(300);
         let began = Instant::now();
         let launched = Launch::of("/bin/sh").spawn_within(bound);
@@ -4466,7 +4655,7 @@ fn stands_behind_a_kill(id: &'static str, answer: libc::seccomp_notif_resp, name
         );
         let slack = Duration::from_secs(2);
         assert!(
-            took >= bound && took < bound + slack,
+            took >= bound + waited && took < bound + waited + slack,
             "the launch waited {took:?} behind a kill answered with {named}"
         );
         assert_eq!(signals_sent(), sent + 1);
@@ -4495,6 +4684,7 @@ fn a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_proc
         "child::tests::a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_process",
         failure(libc::ESRCH),
         "`ESRCH`",
+        Duration::ZERO,
     );
 }
 
@@ -4504,7 +4694,193 @@ fn a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_a_positive_r
         "child::tests::a_launch_keeps_the_child_that_stands_behind_a_kill_answered_with_a_positive_result",
         value(1),
         "the result 1",
+        Duration::ZERO,
     );
+}
+
+/// A kill that the listener answers with 0, which delivers no signal,
+/// leaves the child standing: the launch waits [`GRACE`] for its exit
+/// record and retains the live child when [`GRACE`] expires.
+#[test]
+fn a_launch_keeps_the_child_that_stands_past_the_grace_behind_an_accepted_kill() {
+    stands_behind_a_kill(
+        "child::tests::a_launch_keeps_the_child_that_stands_past_the_grace_behind_an_accepted_kill",
+        value(0),
+        "the result 0",
+        GRACE,
+    );
+}
+
+fn holding_the_creation_lock(hold: Duration) -> std::thread::JoinHandle<()> {
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = held.send(());
+        std::thread::sleep(hold);
+    });
+    let taken = holds.recv_timeout(REAP);
+    assert!(taken.is_ok(), "premise: the thread takes the creation lock");
+    holder
+}
+
+#[test]
+fn a_launch_waits_for_the_creation_lock_inside_its_bound() {
+    let id = "child::tests::a_launch_waits_for_the_creation_lock_inside_its_bound";
+    run(id, DEADLINE, || {
+        let (bound, slack) = (Duration::from_millis(200), Duration::from_secs(2));
+        let before = (open_descriptors(), signals_sent());
+        let holder = holding_the_creation_lock(Duration::from_secs(3));
+        let began = Instant::now();
+        let held = Launch::of("true").spawn_within(bound);
+        let took = began.elapsed();
+        let Err(error) = held else {
+            panic!("a launch created a child behind a creation lock held past its bound");
+        };
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (
+                io::ErrorKind::TimedOut,
+                format!(
+                    "the creation lock stayed held, and the launch created no child inside \
+                     {bound:?}"
+                )
+            )
+        );
+        assert!(took >= bound && took < bound + slack, "{took:?}");
+        assert_eq!((open_descriptors(), signals_sent()), before, "{error}");
+        assert!(
+            childless(),
+            "the launch behind the held lock created a child"
+        );
+        holder.join().unwrap();
+
+        let hold = Duration::from_millis(300);
+        let holder = holding_the_creation_lock(hold);
+        let began = Instant::now();
+        let launched = Launch::of("true").spawn_within(Duration::from_secs(10));
+        let took = began.elapsed();
+        holder.join().unwrap();
+        let mut launched =
+            launched.expect("a launch fails behind a hold that ends inside its bound");
+        assert!(took + Duration::from_millis(50) >= hold, "{took:?}");
+        assert!(launched.wait().is_ok_and(|status| status.success()));
+
+        let poisoner = std::thread::spawn(|| {
+            let _creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+            panic!("the case poisons the creation lock");
+        });
+        forget_payload::<()>(Err(poisoner
+            .join()
+            .expect_err("premise: the thread panics")));
+        assert!(
+            CREATING.is_poisoned(),
+            "premise: the creation lock is poisoned"
+        );
+        let launched = Launch::of("true").spawn_within(Duration::from_secs(10));
+        let mut launched = launched.expect("a launch fails behind a poisoned creation lock");
+        assert!(launched.wait().is_ok_and(|status| status.success()));
+        assert!(childless(), "a launch left its child unreaped");
+    });
+}
+
+#[test]
+fn a_thread_id_that_the_launch_reads_past_its_bound_gives_no_ownership() {
+    let id = "child::tests::a_thread_id_that_the_launch_reads_past_its_bound_gives_no_ownership";
+    run(id, DEADLINE, || {
+        let this = caller().cast_unsigned();
+        let frame = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: frame,
+        }];
+        let mut filter = reporting(&[(libc::SYS_read, &counted)]);
+        let bound = Duration::from_millis(500);
+        let hold = bound + Duration::from_millis(500);
+        let mut first = true;
+        let attended = attending(id, listener(&mut filter), move |notice| {
+            if notice.pid == this && std::mem::take(&mut first) {
+                std::thread::sleep(hold);
+            }
+            Ok(continued())
+        });
+        let before = (open_descriptors(), signals_sent());
+        let began = Instant::now();
+        let launched = Launch::of("true").spawn_within(bound);
+        let took = began.elapsed();
+        let Err(error) = launched else {
+            panic!("a launch owns the child whose thread ID it read past its bound");
+        };
+        let told = error.to_string();
+        let late = format!("and no child of it reported its thread ID inside {bound:?}");
+        assert!(
+            error.kind() == io::ErrorKind::TimedOut && told.ends_with(&late),
+            "{told}"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(took >= hold && took < hold + slack, "{took:?}");
+        assert_eq!(
+            signals_sent(),
+            before.1,
+            "the launch signalled the child: {told}"
+        );
+        let added = open_descriptors().difference(&before.0).count();
+        assert_eq!(
+            added, 1,
+            "the creation's descriptor stays open and unowned: {told}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        let pid = told.strip_prefix("the creation of child ");
+        let pid = pid.and_then(|rest| rest.split_once(' ')?.0.parse().ok());
+        let pid = pid.unwrap_or_else(|| panic!("the error names no child: {told}"));
+        let mut created = Unreaped {
+            case: id,
+            pid,
+            status: None,
+        };
+        let status = created
+            .reap()
+            .unwrap_or_else(|outstanding| panic!("{outstanding}"));
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "the unowned child of the launch ended by another cause: wait status {status:#x}"
+        );
+    });
+}
+
+#[test]
+fn a_childs_error_report_whose_write_eintr_interrupts_is_repeated() {
+    let id = "child::tests::a_childs_error_report_whose_write_eintr_interrupts_is_repeated";
+    run(id, DEADLINE, || {
+        let this = caller().cast_unsigned();
+        let frame = u32::try_from(size_of::<libc::c_int>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: frame,
+        }];
+        let mut filter = reporting(&[(libc::SYS_write, &counted)]);
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&writes);
+        let attended = attending(id, listener(&mut filter), move |notice| {
+            if notice.pid == this {
+                return Ok(continued());
+            }
+            let write = counts.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(if write == 2 {
+                failure(libc::EINTR)
+            } else {
+                continued()
+            })
+        });
+        let mut missing = Launch::of("/kept-threads/no/such/program");
+        assert_eq!(refusal(&mut missing), os(libc::ENOENT));
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            3,
+            "premise: the child writes its thread ID, its interrupted report and the report again"
+        );
+        assert!(childless(), "a launch left the child whose setup failed");
+    });
 }
 
 /// A listener whose filter's last thread has ended reports `POLLHUP`, and

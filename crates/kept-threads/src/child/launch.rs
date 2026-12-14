@@ -33,7 +33,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::ptr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 // `raw` requires a 64-bit `c_long` because it passes `c_long` words to
@@ -49,10 +49,14 @@ compile_error!(
 
 /// Bounds the wait of [`Launch::spawn`] for its child to execute the
 /// program or report its setup's error.
+/// The bound runs from the launch's entry and also bounds its wait for
+/// [`CREATING`].
 const SETUP: Duration = Duration::from_secs(60);
 
 /// [`Launched::ended_by`] caps its sleep between two waits at `PACE`
 /// once a poll has reported the child's descriptor.
+/// [`creating`] and [`Launched::reaped_by`] sleep at most `PACE` between
+/// two tries.
 const PACE: Duration = Duration::from_millis(10);
 
 /// The directories a search for a slashless program name tries when the
@@ -72,7 +76,9 @@ const PATH_MAX: usize = 4096;
 /// window inherits them and holds them until its own `execve` or exit,
 /// which delays the launch's return by that long; a crate that forks
 /// elsewhere serializes those forks with its starts through its `Start`.
-static CREATING: Mutex<()> = Mutex::new(());
+/// A launch that finds `CREATING` held at its deadline fails before its
+/// first pipe.
+pub(super) static CREATING: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// The `SIGKILL` sends that [`send`] attempted on this thread.
@@ -467,8 +473,9 @@ unsafe fn defaults() -> libc::c_int {
 /// gives `SIGPIPE` and each signal the parent handles the default action
 /// and sets the mask of the thread that launched it, `mask`. A child whose
 /// setup
-/// fails writes the error number to `stage.reports` and exits with
-/// [`UNEXECUTED`].
+/// fails writes the error number to `stage.reports`, repeats that write
+/// when `write` returns `EINTR`, and exits with [`UNEXECUTED`]. Any other
+/// failure of the write comes from an answer in the kernel's place.
 ///
 /// # Safety
 ///
@@ -513,12 +520,18 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: Signals) -> ! {
         };
     }
     let report = errno.to_ne_bytes();
-    // SAFETY: `report.as_ptr()` remains valid for reads of `report.len()`
-    // bytes throughout `write`.
-    unsafe {
-        libc::write(stage.reports, report.as_ptr().cast(), report.len());
-        libc::_exit(UNEXECUTED)
+    loop {
+        // SAFETY: `report.as_ptr()` remains valid for reads of
+        // `report.len()` bytes throughout `write`.
+        let told = unsafe { libc::write(stage.reports, report.as_ptr().cast(), report.len()) };
+        let interrupted =
+            told < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+        if !interrupted {
+            break;
+        }
     }
+    // SAFETY: `_exit` ends the child's process.
+    unsafe { libc::_exit(UNEXECUTED) }
 }
 
 /// `executed` makes the child's `execve` of `path` and returns its error
@@ -621,12 +634,17 @@ impl Launch {
     }
 
     /// Creates a child that executes the program and returns it once the
-    /// child has executed, waiting at most 60 seconds.
+    /// child has executed. The deadline lies `SETUP`, 60 seconds, past the
+    /// call's entry and bounds the wait for the creation lock and every
+    /// read of the child's report: a part of the report that `filled` reads
+    /// past the deadline counts as none.
     ///
     /// # Errors
     ///
     /// The error of a word the kernel cannot take, of a pipe or of the
-    /// creation, which leave no child; `InvalidData` or `TimedOut` where
+    /// creation, which leave no child; `TimedOut` from `creating` where the
+    /// creation lock stays held until the deadline, which leaves no pipe
+    /// and no child; `InvalidData` or `TimedOut` where
     /// the creation's child reported no thread ID, which leaves the
     /// creation's descriptor open and unowned; the error number of the
     /// child's failed setup, after waiting for the child to exit or the
@@ -637,14 +655,24 @@ impl Launch {
     ///
     /// The launch sends `SIGKILL` to a child that executed no program by
     /// the deadline and to a child that still runs at the deadline after
-    /// reporting its setup error. The launch waits for the exit record of
-    /// a child whose kill the kernel accepted. The module's list keeps a
-    /// child whose kill the kernel refused, a child that is still unreaped
-    /// after the kernel returns `ESRCH` for the kill, and a child whose
-    /// wait failed.
+    /// reporting its setup error. Behind a kill the kernel accepted, the
+    /// launch waits up to [`GRACE`](super::GRACE) for the exit record, so
+    /// it can return that long past the deadline. The module's list keeps
+    /// a child whose kill the kernel refused, a child that is still
+    /// unreaped after the kernel returns `ESRCH` for the kill, a child with
+    /// no exit record inside that wait, and a child whose wait failed.
     ///
     /// Where the kernel or a seccomp policy refuses `PIDFD_GET_INFO`, the
     /// launch rests on the child's thread ID report alone.
+    ///
+    /// The child reports a setup error as four bytes on a pipe, fewer than
+    /// `PIPE_BUF`, so its write lands whole or not at all, and the launch
+    /// holds the pipe's read end until it has read, so `EPIPE` cannot reach
+    /// the write. The child repeats a write that `EINTR` interrupted. Any
+    /// other failure of that write comes only from an answer in the
+    /// kernel's place, such as a seccomp listener's or a tracer's; the
+    /// child then exits with status 127 having written nothing, and the
+    /// launch reads the empty report as an executed program.
     ///
     /// When the kernel refuses to restore the caller's signal mask after
     /// `clone3`, the launch fails with that error and the calling thread
@@ -654,9 +682,10 @@ impl Launch {
     }
 
     pub(super) fn spawn_within(&mut self, bound: Duration) -> io::Result<Launched> {
+        let until = Instant::now() + bound;
         let image = Image::of(self)?;
         let (argv, envp) = (terminated(&image.args), terminated(&image.env));
-        let creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
+        let creating = creating(until, bound)?;
         let mut standard = Vec::new();
         let input = match self.stdin.take() {
             Some(input) => input,
@@ -691,7 +720,6 @@ impl Launch {
             ),
         };
         let (pid, descriptor) = created.map_err(unrestored)?;
-        let until = Instant::now() + bound;
         let mut report = File::from(report);
         let descriptor =
             confirmed(&mut report, pid, descriptor, until, bound).map_err(unrestored)?;
@@ -773,15 +801,16 @@ impl Launched {
     }
 
     /// `killed` sends the child `SIGKILL`. After a signal the kernel
-    /// accepted, `killed` makes a blocking wait when `awaited` is true
-    /// and calls [`Self::released`] otherwise. On `ESRCH`, `killed`
+    /// accepted, `killed` calls [`Self::reaped_by`] with a bound of
+    /// [`GRACE`](super::GRACE) when `awaited` is true and calls
+    /// [`Self::released`] otherwise. On `ESRCH`, `killed`
     /// calls [`Self::released`]. The module's list retains the child
-    /// when the blocking wait fails or [`Self::released`] returns
+    /// when [`Self::reaped_by`] or [`Self::released`] returns
     /// `false`. After any other refusal, the module's list retains the
     /// child because the child may still run.
     fn killed(mut self, awaited: bool) {
         let gone = match self.kill() {
-            Ok(()) if awaited => self.wait().is_ok(),
+            Ok(()) if awaited => self.reaped_by(Instant::now() + super::GRACE),
             Ok(()) => self.released(),
             Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => self.released(),
             Err(_) => false,
@@ -794,6 +823,21 @@ impl Launched {
     fn kept(mut self) {
         drop(self.pipes());
         super::keep(self);
+    }
+
+    pub(super) fn reaped_by(&mut self, until: Instant) -> bool {
+        loop {
+            match self.try_wait() {
+                Ok(Some(_)) => return true,
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || !paused(left.min(PACE)) {
+                return false;
+            }
+        }
     }
 }
 
@@ -900,9 +944,41 @@ pub(super) fn piped(standard: &mut Vec<(OwnedFd, OwnedFd)>) -> io::Result<(Owned
     ))
 }
 
+/// `creating` returns [`CREATING`]'s guard once `try_lock` finds the lock
+/// free or poisoned. `CREATING` guards only `()`, so `creating` accepts
+/// the guard after poisoning.
+///
+/// # Errors
+///
+/// `creating` returns `TimedOut` with `bound` in the message if `CREATING`
+/// is busy and `until` has elapsed, or if the sleep between attempts fails.
+fn creating(until: Instant, bound: Duration) -> io::Result<MutexGuard<'static, ()>> {
+    loop {
+        match CREATING.try_lock() {
+            Ok(held) => return Ok(held),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let told = if left.is_zero() {
+            "the creation lock stayed held"
+        } else if paused(left.min(PACE)) {
+            continue;
+        } else {
+            "the sleep between two tries of the held creation lock failed"
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{told}, and the launch created no child inside {bound:?}"),
+        ));
+    }
+}
+
 /// `filled` reads `report` into `words` until `words` is full or the
 /// report ends, and returns the count of bytes read. It returns `None`
 /// once `until` passes first.
+/// A poll or a read that returns after `until` also yields `None`, so the
+/// bytes such a read returns never count.
 ///
 /// # Errors
 ///
@@ -918,8 +994,15 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
         if !polled(report.as_raw_fd(), left)? {
             continue;
         }
+        if Instant::now() >= until {
+            return Ok(None);
+        }
         let room = words.get_mut(count..).unwrap_or_default();
-        match report.read(room) {
+        let read = report.read(room);
+        if read.is_ok() && Instant::now() >= until {
+            return Ok(None);
+        }
+        match read {
             Ok(0) => break,
             Ok(read) => count = count.saturating_add(read),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
