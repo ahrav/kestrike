@@ -18,15 +18,26 @@
 //!   shard's volume retired or deleted ([`released`]). The gate keeps at most [`MAX_HOSTS`] pairs and evicts none:
 //!   from the tick that reads a name the full set has no place for, it refuses every restart and transfer
 //!   [`Reason::Inventory`] for its life. The pairs live in the gate alone: a gate built anew holds none and
-//!   [`Gate::rebuild`] restores none. An unreleased action tells the gate of an omitted shard with no report: its
-//!   row names the shard and no volume. While an unreleased action stands on a shard the view omits and no volume
-//!   of that shard is named, the gate refuses every restart and transfer [`Reason::Inventory`]
-//!   ([`Gate::unnamed`]), until a held report names a volume of the shard, the view lists the shard, or the action
-//!   ends. That refusal is bounded: an action on an omitted shard reads no evidence and no resume, so it halts
+//!   [`Gate::rebuild`] restores none. A shard the view omits that no held report and no unreleased action makes
+//!   known stays outside the rule, and the gate reads no listing for its volume.
+//! - SUPERSEDED: a fresh reading of a `(shard, volume)` retired or deleted ends the naming of that pair by every
+//!   stale report and every retired host's report that lists it, on the tick of the reading and on each later tick
+//!   that still holds such a report. A volume record's state only advances, so each such entry is older than the
+//!   reading. The gate keeps the pair ([`Gate::superseded`]) from the tick that read the fresh entry, so the old
+//!   entries name nothing once the fresh report drops its entry. A tick drops the pair when its view lists the
+//!   shard or none of its stale and retired reports lists the pair with an entry that may hold a role. A fresh
+//!   entry that may hold a role names its pair whatever the set holds. The set holds at most [`MAX_HOSTS`] pairs:
+//!   a reading it has no place for is not kept, and the old entries name the pair again once the fresh entry
+//!   leaves. A name refuses and admits nothing, so the bound costs admissions alone.
+//! - BOUND: an action carries the active volume of its shard's record at admission ([`Action::volume`]), through
+//!   its retry and through the controller's log into a rebuilt gate. While an unreleased action stands on a shard
+//!   the view omits and that exact `(shard, volume)` is not named, the gate refuses every restart and transfer
+//!   [`Reason::Inventory`] ([`Gate::unnamed`]), until a held report names the pair, the view lists the shard, or
+//!   the action ends. A name of another volume of the shard lifts nothing, a spare that a third host reports
+//!   included: the listing is read for the named volumes alone, and the action's owner and standby hold the bound
+//!   one. That refusal is bounded: an action on an omitted shard reads no evidence and no resume, so it halts
 //!   the gate `ProgressUnverified` once it stands unverified past the progress bound. An action that a tick read
-//!   resumed while the view listed its shard has no such bound and ends by an `Abandon`. A shard the view omits
-//!   that no held report and no unreleased action makes known stays outside both rules, and the gate reads no
-//!   listing for its volume.
+//!   resumed while the view listed its shard has no such bound and ends by an `Abandon`.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
@@ -119,6 +130,8 @@ pub enum ActionKind {
 }
 
 /// One admitted action on one shard of `host`. `shard` holds the shard and the `(g, E)` of its record at admission.
+/// `volume` holds the active volume of that record at admission, which the action's owner and its standby hold; a
+/// retry carries its parent's (BOUND).
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +139,7 @@ pub struct Action {
     pub id: ExitOperation,
     pub host: Host,
     pub shard: (Shard, ShardGeneration, u32),
+    pub volume: VolumeId,
     pub kind: ActionKind,
     pub seen: Option<([u8; 16], u64)>,
     pub admitted_us: u64,
@@ -930,7 +944,8 @@ pub struct TickOutcome {
 /// The gate of one zone.
 ///
 /// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
-/// The module's CAPS, APART, NAMED, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
+/// The module's CAPS, APART, NAMED, SUPERSEDED, BOUND, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold
+/// for it.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -946,6 +961,10 @@ pub struct Gate {
     /// Each `(shard, volume)` that a tick of this gate read named under a shard its view omitted ([`named`]), kept
     /// until a tick releases it ([`released`]): at most [`MAX_HOSTS`] of them (NAMED).
     named: BTreeSet<(Shard, VolumeId)>,
+    /// Each `(shard, volume)` that a tick of this gate read retired or deleted in a fresh report while a stale or
+    /// a retired host's report listed it, kept until a tick drops it ([`Gate::name`]): at most [`MAX_HOSTS`] of
+    /// them (SUPERSEDED).
+    superseded: BTreeSet<(Shard, VolumeId)>,
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart and transfer [`Reason::Inventory`] from that tick on.
     unkept: bool,
@@ -982,6 +1001,7 @@ impl Gate {
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
             named: BTreeSet::new(),
+            superseded: BTreeSet::new(),
             unkept: false,
         }
     }
@@ -1157,6 +1177,7 @@ impl Gate {
                     action.retry == 1
                         && action.host == parent.action.host
                         && action.shard == parent.action.shard
+                        && action.volume == parent.action.volume
                         && action.kind == parent.action.kind
                 });
                 if replaced {
@@ -1299,10 +1320,20 @@ impl Gate {
     }
 
     /// Drops each kept name the tick releases, then keeps each name the tick's reports give (NAMED). A name the
-    /// full set has no place for sets [`Gate::unkept`] and displaces none.
+    /// full set has no place for sets [`Gate::unkept`] and displaces none. Ahead of the naming, the tick drops each
+    /// superseded pair that none of its stale and retired reports lists, a pair whose shard the view lists
+    /// included, and keeps each pair that a fresh report reads retired or deleted while such a report lists it
+    /// (SUPERSEDED).
     fn name(&mut self, observation: &Observation<'_>) {
         (self.named).retain(|&name| !released(observation, name));
-        for name in named(observation) {
+        let old = old(observation);
+        (self.superseded).retain(|pair| old.contains(pair));
+        for pair in ended(observation) {
+            if old.contains(&pair) && self.superseded.len() < MAX_HOSTS {
+                self.superseded.insert(pair);
+            }
+        }
+        for name in named(observation, &self.superseded) {
             if self.named.len() < MAX_HOSTS {
                 self.named.insert(name);
             } else if !self.named.contains(&name) {
@@ -1312,22 +1343,26 @@ impl Gate {
     }
 
     /// The names the admission checks read on `observation`, ascending and without repeats: each kept name that
-    /// `observation` does not release, and each name its reports give. [`Gate::deliverable`] may read a view that
-    /// no tick of the gate read, so the names of that view's reports count beside the kept ones.
+    /// `observation` does not release, and each name its reports give, a superseded pair's old entries left out
+    /// (SUPERSEDED). [`Gate::deliverable`] may read a view that no tick of the gate read, so the names of that
+    /// view's reports count beside the kept ones.
     fn names(&self, observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
         let kept = (self.named.iter().copied()).filter(|&name| !released(observation, name));
-        let mut names: Vec<(Shard, VolumeId)> = kept.chain(named(observation)).collect();
+        let given = named(observation, &self.superseded);
+        let mut names: Vec<(Shard, VolumeId)> = kept.chain(given).collect();
         names.sort_unstable();
         names.dedup();
         names
     }
 
-    /// Whether an unreleased action stands on a shard that the view omits and that `names` holds no volume of
-    /// (NAMED). The action's row names the shard and no volume, so the listing cannot show which hosts hold it.
+    /// Whether an unreleased action stands on a shard that the view omits while `names`, ascending, lacks the
+    /// action's own `(shard, volume)` (BOUND). The listing is read for the named volumes alone, so until that pair
+    /// is named it cannot show which hosts hold the action's volume.
     fn unnamed(&self, observation: &Observation<'_>, names: &[(Shard, VolumeId)]) -> bool {
         (self.unreleased()).any(|action| {
             let (shard, ..) = action.shard;
-            observation.shard(shard).is_none() && names.iter().all(|&(named, _)| named != shard)
+            let bound = names.binary_search(&(shard, action.volume)).is_ok();
+            observation.shard(shard).is_none() && !bound
         })
     }
 
@@ -1912,6 +1947,7 @@ impl Gate {
             id,
             host: record.owner,
             shard: (shard, generation, attempts),
+            volume: record.active,
             kind: ActionKind::Transfer { target },
             seen: seen(observation, target),
             admitted_us: observation.now_us,
@@ -2227,11 +2263,15 @@ impl Gate {
             }
             let next = (observation.owned(fact.host))
                 .filter(|record| self.verified(release.id, fact.host, record).is_none())
-                .map(|record| (record.shard, record.generation, record.attempts))
-                .map(|shard| Action {
+                .map(|record| {
+                    let shard = (record.shard, record.generation, record.attempts);
+                    (shard, record.active)
+                })
+                .map(|(shard, volume)| Action {
                     id: identity(release.id, fact.host, shard),
                     host: fact.host,
                     shard,
+                    volume,
                     kind: ActionKind::Restart {
                         release: release.id,
                         digest: release.target,
@@ -2710,33 +2750,50 @@ fn may_hold_role(entry: &VolumeEntry) -> bool {
     )
 }
 
+/// The entries of the shards the view omits in the fresh reports (`fresh`), or in the stale reports and the
+/// reports of the hosts the directory retired.
+fn omitted<'a>(
+    observation: &'a Observation<'_>,
+    fresh: bool,
+) -> impl Iterator<Item = &'a VolumeEntry> + 'a {
+    let hosts = (observation.hosts.iter()).filter(move |fact| fact.fresh == fresh);
+    let retired = (observation.retired.iter().copied()).filter(move |_| !fresh);
+    (hosts.filter_map(|fact| fact.report).chain(retired))
+        .flat_map(|report| &report.entries)
+        .filter(|entry| observation.shard(entry.shard).is_none())
+}
+
+/// The `(shard, volume)` pairs that a fresh report reads retired or deleted under the shards the view omits.
+fn ended(observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
+    (omitted(observation, true).filter(|entry| !may_hold_role(entry)))
+        .map(|entry| (entry.shard, entry.volume))
+        .collect()
+}
+
+/// The `(shard, volume)` pairs that a stale report or a retired host's report lists, with an entry that may hold a
+/// role, under the shards the view omits.
+fn old(observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
+    (omitted(observation, false).filter(|entry| may_hold_role(entry)))
+        .map(|entry| (entry.shard, entry.volume))
+        .collect()
+}
+
 /// The `(shard, volume)` pairs that the held reports name under the shards the view omits. A stale report still
 /// counts as evidence of possible volume ownership, and so does the report of a host the directory retired. A
 /// fresh report that reads the same shard's volume retired or deleted ends that evidence: a volume record's state
-/// only advances, so the fresh reading is the later one.
-fn named(observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
-    let omitted = |entry: &&VolumeEntry| observation.shard(entry.shard).is_none();
-    let reports = |fresh: bool| {
-        let hosts = (observation.hosts.iter()).filter(move |fact| fact.fresh == fresh);
-        hosts.filter_map(|fact| fact.report)
-    };
-    let fresh = || {
-        reports(true)
-            .flat_map(|report| &report.entries)
-            .filter(omitted)
-    };
-    let stale = (reports(false).chain(observation.retired.iter().copied()))
-        .flat_map(|report| &report.entries)
-        .filter(omitted);
-    let ended: Vec<(Shard, VolumeId)> = fresh()
-        .filter(|entry| !may_hold_role(entry))
-        .map(|entry| (entry.shard, entry.volume))
-        .collect();
-    let standing = |entry: &&VolumeEntry| !ended.contains(&(entry.shard, entry.volume));
-    fresh()
-        .chain(stale.filter(standing))
+/// only advances, so the fresh reading is the later one. So does a pair of `superseded`, which an earlier tick read
+/// so (SUPERSEDED). A fresh entry that may hold a role names its pair under either.
+fn named(
+    observation: &Observation<'_>,
+    superseded: &BTreeSet<(Shard, VolumeId)>,
+) -> Vec<(Shard, VolumeId)> {
+    let ended = ended(observation);
+    let pair = |entry: &VolumeEntry| (entry.shard, entry.volume);
+    let standing =
+        |entry: &&VolumeEntry| !ended.contains(&pair(entry)) && !superseded.contains(&pair(entry));
+    (omitted(observation, true).chain(omitted(observation, false).filter(standing)))
         .filter(|entry| may_hold_role(entry))
-        .map(|entry| (entry.shard, entry.volume))
+        .map(pair)
         .collect()
 }
 

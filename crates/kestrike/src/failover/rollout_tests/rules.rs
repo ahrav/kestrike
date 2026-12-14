@@ -2489,6 +2489,7 @@ pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
         id: operation(id),
         host: record.owner,
         shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
         kind: ActionKind::Restart {
             release: 1,
             digest: NEW,
@@ -4309,12 +4310,12 @@ fn a_rebuilt_row_under_a_retry_identity_that_names_another_shard_replaces_nothin
     }
 }
 
-/// A logged row under an action's retry identity is that action's retry only with a retry count of 1 and the
-/// action's kind. With a row of count 2, and with a transfer of the restarted shard, the rebuilt gate keeps the
-/// action unreleased beside the row in either log order, and once the action's backoff has passed it holds
-/// `Resumed` and admits no retry under the identity the row holds.
+/// A logged row under an action's retry identity is that action's retry only with a retry count of 1, the
+/// action's kind and the action's volume. With a row of count 2, with a transfer of the restarted shard, and with
+/// a row on another volume, the rebuilt gate keeps the action unreleased beside the row in either log order, and
+/// once the action's backoff has passed it holds `Resumed` and admits no retry under the identity the row holds.
 #[test]
-fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_or_kind_replaces_nothing() {
+fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_kind_or_volume_replaces_nothing() {
     let (world, action, retry) = retried();
     let target = world.records[&shard(1)].standby.unwrap();
     assert_ne!(target, action.host);
@@ -4323,7 +4324,12 @@ fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_or_kind_replace
         kind: ActionKind::Transfer { target },
         ..retry
     };
-    for row in [second, transfer] {
+    let rebound = Action {
+        volume: volume("vol-0f"),
+        ..retry
+    };
+    assert_ne!(rebound.volume, action.volume);
+    for row in [second, transfer, rebound] {
         for log in [[action, row], [row, action]] {
             let mut world = world.clone();
             let mut restarted = Gate::new(bounds());

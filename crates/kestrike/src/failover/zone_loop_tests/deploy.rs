@@ -1068,6 +1068,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         id: ExitOperation::new([8; 16]).unwrap(),
         host: host(4),
         shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
         kind: crate::failover::rollout::ActionKind::Transfer { target: host(1) },
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
@@ -1681,6 +1682,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         id: ExitOperation::new([8; 16]).unwrap(),
         host: named,
         shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
         kind: crate::failover::rollout::ActionKind::Transfer {
             target: record.owner,
         },
