@@ -9882,9 +9882,39 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     );
                 }
             }
+            let kind = dir.join(format!("kind-{at}-{name}-once"));
+            std::fs::create_dir(&kind).unwrap();
+            let reads = dir.join(format!("reads-{at}-{name}"));
+            let set = [
+                ("KIND", kind.as_os_str()),
+                ("MEASURED", measured.as_os_str()),
+                ("BINDER", binder.as_os_str()),
+                ("READS", reads.as_os_str()),
+            ];
+            let script = [options, fresh, ONCE, named, staging, &renamed].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let read = std::fs::read_to_string(&reads).unwrap_or_default();
+            let staged = format!("{}/{pattern}.", kind.display());
+            let names: Vec<bool> = read.lines().map(|line| line.starts_with(&staged)).collect();
+            let final_name = std::fs::symlink_metadata(kind.join("final")).is_ok();
+            assert_eq!(
+                (ended, names, final_name),
+                (Some(0), vec![true], true),
+                "block {at}, `${name}`: fresh reads the staging name once, and a second read fails \
+                 the row: {output}"
+            );
         }
     }
 }
+
+/// `ONCE` wraps `stat`, records the first read of each name outside `/dev/` in `$READS`, and fails a second
+/// read of that name, so a check that reads a staging name twice ends its block.
+const ONCE: &str = concat!(
+    "stat() {\n  local name=\"${!#}\"\n  if [ \"${name#/dev/}\" = \"$name\" ]; then\n",
+    "    if grep -q -x -F -- \"$name\" \"$READS\" 2>/dev/null; then\n",
+    "      printf 'a second read of %s\\n' \"$name\" >&2; return 1\n    fi\n",
+    "    printf '%s\\n' \"$name\" >> \"$READS\"\n  fi\n  command stat \"$@\"\n}\n",
+);
 
 #[test]
 fn a_staging_name_swapped_for_another_executable_behind_its_write_never_runs_and_ends_the_block() {
