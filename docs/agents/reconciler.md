@@ -78,26 +78,32 @@ its first tick, a new loop adds the restart read of ATTACH-DEBT
 (`crates/kestrike/src/failover/zone_loop/plan.rs`) to each tick whose
 volume listing read and whose store reads all answered
 (`Observation::answered` in
-`crates/kestrike/src/failover/zone_loop/observe.rs`): the census read, each
-shard's record reads, each volume record lookup and each receipt reread
-returned a record, an absence or bytes that do not decode. The read costs
-one store read for each due volume: a listed volume that carries a layout
-tag, or one whose record an earlier tick failed to read, that the tick read
-in no shard's records and that no earlier tick settled. It costs one more
-read, of the shard's receipt, where such a volume's record names a listed
-shard that the tick read beside one attach event, and at most five for
-each shard the
-directory omits that such a record names. A tick whose volumes are all
-settled adds none. A volume whose read fails, or whose shard's records are
-unread, is read again on the next such tick, and a volume leaves the
-settled ones when the loop writes its attach record. While the read is
-owed in that time, the plan gives no new attachment slot. A replacement
-with no attach event waits, and so does a standby start: one that needs a
-new attachment slot, and one whose attach the volume record already holds,
-which the plan holds to the attachment gauge as beside a debt. The read is
-owed from the loop's start until a tick reads a volume listing, and then
-while a due volume is unsettled and the loop holds no debt for it, on a
-tick that makes the read and on one whose store reads did not all answer.
+`crates/kestrike/src/failover/zone_loop/observe.rs`): the census read
+returned a census or its absence, and each shard's record reads, each
+volume record lookup and each receipt reread returned a record, an absence
+or bytes that do not decode. A census that does not decode leaves the
+store reads unanswered. On each such tick the read costs one store read
+for each due volume: a listed volume that carries a layout tag, or one
+that an earlier tick left unread, that the tick read in no shard's
+records. It costs one more read, of the shard's receipt, where such a
+volume's record names a listed shard that the tick read beside one attach
+event, and at most five for each shard the directory omits that such a
+record names. The loop remembers no volume as read: each such tick of that
+time reads every due volume again. In a zone of two hosts and three shards
+with one shard omitted, a tick's own nine store reads grow by six for two
+due volumes of which one names the omitted shard. A due volume that a tick
+does not read stays due until a tick reads it, also where a later listing
+states no layout for it: a volume whose read fails, each due volume of a
+tick whose store reads did not all answer or whose volume listing failed,
+and a volume whose attach record write by the loop returned an error. A
+write of a second reconciler that lands between two reads of one tick is
+charged at the next tick. While the read is owed in that time, the plan
+gives no new attachment slot. A replacement with no attach event waits,
+and so does a standby start, at every attachment gauge: one that needs a
+new attachment slot, and one whose attach the volume record already holds.
+The read is owed from the loop's start until a tick reads a volume
+listing, and then on each tick that leaves a due volume unread while the
+loop holds no debt for it.
 Where a volume's record reads, holds one attach event of a volume that has
 held no tenure (`reconcile::unused`), and names a shard whose records are
 unread, the loop starts that volume's debt: the host of that attach event

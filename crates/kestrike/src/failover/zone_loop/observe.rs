@@ -924,9 +924,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// `due` returns `None` when `view.volumes` is `Err`.
     ///
-    /// A volume is due when its listed row states a layout (LAYOUT-LISTED in `zone_loop::replace`) or an earlier
-    /// pass failed to read its record. A volume drops out of `due` when `view`'s shard records name or retire
-    /// it, or an earlier pass settled it.
+    /// A listed layout or an earlier unread result makes a volume a candidate for `due`.
     pub(super) fn due(&self, view: &ZoneView) -> Option<BTreeSet<VolumeId>> {
         let listed = view.volumes.as_ref().ok()?;
         let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
@@ -936,18 +934,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|row| row.volume);
         let due = tagged
             .chain(self.survey.unread.iter().copied())
-            .filter(|volume| !named.contains(volume) && !retired.contains(volume))
-            .filter(|volume| !self.survey.settled.contains(volume));
+            .filter(|volume| !named.contains(volume) && !retired.contains(volume));
         Some(due.collect())
     }
 
-    /// Each restart pass reads volume records in ascending `VolumeId` order.
-    ///
-    /// A volume settles when the read returns no record, or a record that selects no shard: one that names
-    /// none, or holds no single attach event `reconcile::unused` admits. A record that selects a shard settles
-    /// its volume once [`Self::surveyed`] accepts the shard's records for it; until then the pass adds the
-    /// volume to [`Pass::named`]. On a read or decode error, the pass leaves the volume unsettled and adds its
-    /// ID to [`Pass::unread`].
     pub(super) fn omitted(&mut self, view: &ZoneView, due: &BTreeSet<VolumeId>) -> Pass {
         let mut pass = Pass {
             omitted: Vec::new(),
@@ -963,9 +953,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 {
                     pass.named.push((volume, (shard, host)));
                 }
-                Ok(_) => {
-                    self.survey.settled.insert(volume);
-                }
+                Ok(_) => {}
                 Err(_) => {
                     pass.unread.insert(volume);
                 }
@@ -1009,8 +997,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 pub(super) struct Pass {
     /// The records the pass read for shards the directory omits.
     pub(super) omitted: Vec<ShardView>,
-    /// Each unsettled volume whose record selects a shard with unread records: the volume, that shard and the
-    /// host of the record's attach event.
+    /// Each selected volume with its shard and host, where `ZoneLoop::surveyed` returns `false` for the shard
+    /// and volume.
     pub(super) named: Vec<(VolumeId, (Shard, Host))>,
     /// The volumes whose record the pass failed to read or decode.
     pub(super) unread: BTreeSet<VolumeId>,

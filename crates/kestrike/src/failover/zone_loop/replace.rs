@@ -633,8 +633,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
-        // `record_attach` can commit the attach event even when the write times out.
-        self.survey.settled.remove(&volume);
         match written {
             Ok(_) => {
                 let owed = (observed.shard, host);
@@ -642,7 +640,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
-            Err(error) => (self.failed(error), None),
+            Err(error) => {
+                self.survey.unread.insert(volume);
+                (self.failed(error), None)
+            }
         }
     }
 
