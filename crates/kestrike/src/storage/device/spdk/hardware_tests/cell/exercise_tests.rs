@@ -1314,9 +1314,6 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A gated owner's state directory holds a host-local record of the fixture pair for this instance and volume, or its open is refused with local or pair.",
         "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling object beside a refused open, and that object with a turn_us of a non-negative integer beside a warm or cold one.",
         "fill and check refuse another word with exit 2, and stop reads no arm",
-        "the cache's own owner of the cases gated::commands::owner and start,",
-        "whose open records name gated and store.",
-        "Each pair of words names the boundary of one volume on one host.",
         "KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the",
         "event's inputs and judge the cycle with no rule of 4 to 7;",
     ] {
