@@ -987,14 +987,20 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     }
 
     let unchanged = |ran: Result<&Ran, String>| {
-        let stated = ends(provenance(), ran.clone(), released()).record;
-        assert_eq!(stated["generator"], stated_generator());
-        let mut unmeasured_record = ends(unmeasured.clone(), ran, released()).record;
-        let generator = unmeasured_record.get("generator");
-        assert_eq!(generator, Some(&serde_json::Value::Null));
-        unmeasured_record["generator"] = stated["generator"].clone();
-        assert_eq!(unmeasured_record, stated);
-        stated
+        let stated = ends(provenance(), ran.clone(), released());
+        assert_eq!(stated.record["generator"], stated_generator());
+        let given = std::iter::once(serde_json::Value::Null).chain(shapes.iter().cloned());
+        for generator in given {
+            let unstated = Provenance {
+                generator: generator.clone(),
+                ..provenance()
+            };
+            let mut checked = stated.clone();
+            checked.record["generator"] = generator.clone();
+            let end = ends(unstated, ran.clone(), released());
+            assert_eq!(end, checked, "{generator}");
+        }
+        (stated.record)
             .get("cut")
             .cloned()
             .expect("the record states its cut")
