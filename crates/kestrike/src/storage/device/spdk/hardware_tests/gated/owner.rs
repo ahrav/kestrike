@@ -216,8 +216,9 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 
 /// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
 /// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread, whose descriptor table holds that descriptor, so where procfs is
-/// mounted at `/proc` the path names the held directory for the length of the call.
+/// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
+/// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
+/// both threads hold it through their shared descriptor table.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -389,9 +390,10 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 
 struct Scope<'d> {
     /// `dir` is the `/proc/thread-self/fd/<fd>` path of the directory descriptor `gated.local.lock` holds for the
-    /// whole tenure. Where procfs is mounted at `/proc`, a name under `dir` resolves in the held directory, whatever
-    /// the state path names. The tenure's thread and the scoped `open-record-writer` thread share the descriptor
-    /// table that the lookup reads.
+    /// whole tenure. A name under `dir` resolves in the held directory, whatever the state path names, when the
+    /// resolving thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number.
+    /// The tenure's thread and the scoped `open-record-writer` thread share the descriptor table that the lookup
+    /// reads.
     dir: PathBuf,
     run: String,
     cycle: u64,
@@ -723,7 +725,8 @@ fn prepared(
     (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
-    // The marker is read, and a leftover removed, in the directory the lock holds, whatever its state path names.
+    // Marker reads and leftover removal use `scope.dir`, which names the directory the lock holds under the two
+    // conditions `Scope::dir` states, whatever its state path names.
     match super::super::cell::owner::condemned_at_draw(&scope.dir) {
         Ok(false) => {}
         Ok(true) => {
