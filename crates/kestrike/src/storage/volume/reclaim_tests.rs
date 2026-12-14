@@ -960,6 +960,55 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
     run(Some(asked));
 }
 
+/// A close of a volume that latched its loss through the driver's service, with its table still open, closes
+/// admission ahead of any loss query: the close's one query is its quiesce's, and where that query unwinds the
+/// volume is closed already and the next close returns its quiesce progress.
+#[test]
+fn a_close_behind_a_loss_latched_through_the_service_closes_ahead_of_any_loss_query() {
+    use crate::storage::{Admission, QuiesceProgress};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for unwinds in [true, false] {
+        let (storage, arena) = (super::gate_fixture::storage(), arena());
+        let (mut dev, control, registry, _time) = serving_owner(&storage, &arena, &[]);
+        registry.borrow_mut().gone_at_service = Some(control.clone());
+        dev.service_disk();
+        assert_eq!(
+            (dev.lost, dev.table_report().admission, dev.is_closed()),
+            (true, Admission::Open, false),
+            "premise: the service latched the loss into the volume, with the table open"
+        );
+        let queries = {
+            let mut registry = registry.borrow_mut();
+            registry.lost_unwinds = unwinds;
+            registry.lost_queries
+        };
+        let closed = catch_unwind(AssertUnwindSafe(|| dev.close()));
+        assert!(
+            dev.is_closed(),
+            "unwinds {unwinds}: the close closed admission ahead of its first loss query"
+        );
+        assert_eq!(
+            (
+                closed.is_err(),
+                registry.borrow().lost_queries - queries,
+                registry.borrow().lost_unwinds
+            ),
+            (unwinds, 1, false),
+            "unwinds {unwinds}: the close's one loss query is its quiesce's, which unwinds where scripted"
+        );
+        let again = dev.close();
+        assert!(
+            matches!(again, QuiesceProgress::Quiesced(_)),
+            "unwinds {unwinds}: the next close returns its quiesce progress: {again:?}"
+        );
+        assert_eq!(
+            registry.borrow().lost_queries - queries,
+            1,
+            "unwinds {unwinds}: a table that recorded the loss asks its driver for none"
+        );
+    }
+}
+
 #[test]
 fn a_deposing_status_while_a_preempt_is_outstanding_withdraws_and_the_preempt_changes_nothing() {
     use super::bootstrap_tests::submitted;

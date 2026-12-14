@@ -2025,6 +2025,16 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
     }
 }
 
+/// `record` at single reach, in the form the single-reach format encodes: no standby and no spare.
+fn single_reach(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: crate::failover::records::Reach::Instance,
+        standby: None,
+        spare: None,
+        ..record
+    }
+}
+
 #[test]
 fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_one_and_its_creator_admits_a_later_clear()
  {
@@ -2074,6 +2084,11 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
             "{what}, from a client that admits single-reach creates: {checkpoint:?}"
         );
         assert_eq!(
+            admitting.create_shard(single_reach(record)).map(drop),
+            refused,
+            "{what}, a single-reach record from that client: {checkpoint:?}"
+        );
+        assert_eq!(
             store.0.borrow().keys().count(),
             0,
             "{what}: each refusal comes before any write"
@@ -2083,6 +2098,21 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
             "{what}: the refused create raises no mark for the shard"
         );
     }
+
+    let store = Shared::new();
+    assert_eq!(
+        client(&store).create_shard(single_reach(named)).map(drop),
+        Err(StoreError::Codec(CodecError::Version)),
+        "control: a client that admits no single-reach create refuses the single-reach record for its format"
+    );
+    let mut admitting = client(&store);
+    admitting.admit_single_reach_creates();
+    let created = admitting.create_shard(single_reach(named)).unwrap();
+    assert_eq!(
+        (created.value().reach, created.value().checkpoint),
+        (crate::failover::records::Reach::Instance, Some(NAMED)),
+        "control: the admitting client creates the single-reach record that names its current session's capture"
+    );
 
     let store = Shared::new();
     let log = MemLog::default();

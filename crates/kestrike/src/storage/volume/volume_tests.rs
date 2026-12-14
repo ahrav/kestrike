@@ -1610,52 +1610,75 @@ fn a_close_of_a_lost_volume_asks_the_driver_for_no_loss_ahead_of_its_quiesce() {
 
 #[test]
 fn a_loss_latched_inside_a_turn_s_pick_ends_the_read_lost_with_no_chunk() {
-    for latched in [true, false] {
-        let storage = storage(2);
-        let arena = arena();
-        let (mut volume, control) = attach(&storage, &arena, TICK);
-        let record = record(3, 100, CHUNK, SESSION, 1);
-        place(&storage, &control, &record);
-        let mut out = Vec::with_capacity(8);
-        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
-        let delivered = control.delivered(Operation::Read);
-        if latched {
-            control.latch_gone_at_pick();
-        }
-        let (mut turns, mut chunks, mut status) = (0, 0, None);
-        while status.is_none() && turns < 16 {
-            control.tick(64);
-            volume.poll_terminals(0, &out);
-            let _ = volume.poll_storage_prepared(0, &mut out);
-            turns += 1;
-            for event in out.drain(..) {
-                match event {
-                    ReadEvent::Done {
-                        op: of,
-                        status: ended,
-                        ..
-                    } => {
-                        assert_eq!(of, op);
-                        status = Some(ended);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Turn {
+        TwoCalls,
+        OneCall,
+    }
+    for turn in [Turn::TwoCalls, Turn::OneCall] {
+        for latched in [true, false] {
+            let row = format!("{turn:?}, latched {latched}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let record = record(3, 100, CHUNK, SESSION, 1);
+            place(&storage, &control, &record);
+            let mut out = Vec::with_capacity(8);
+            let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+            let delivered = control.delivered(Operation::Read);
+            if latched {
+                control.latch_gone_at_pick();
+            }
+            let (mut turns, mut chunks, mut status) = (0, 0, None);
+            let (mut delivering, mut ending) = (None, None);
+            while status.is_none() && turns < 16 {
+                control.tick(64);
+                match turn {
+                    Turn::TwoCalls => {
+                        volume.poll_terminals(0, &out);
+                        let _ = volume.poll_storage_prepared(0, &mut out);
                     }
-                    ReadEvent::Chunk { .. } => chunks += 1,
+                    Turn::OneCall => _ = volume.poll_storage(0, &mut out),
+                }
+                turns += 1;
+                if delivering.is_none() && control.delivered(Operation::Read) > delivered {
+                    delivering = Some(turns);
+                }
+                for event in out.drain(..) {
+                    match event {
+                        ReadEvent::Done {
+                            op: of,
+                            status: ended,
+                            ..
+                        } => {
+                            assert_eq!(of, op);
+                            status = Some(ended);
+                            ending = Some(turns);
+                        }
+                        ReadEvent::Chunk { .. } => chunks += 1,
+                    }
                 }
             }
-        }
-        let read = control.delivered(Operation::Read) - delivered;
-        if latched {
-            assert_eq!(
-                (status, chunks, read, volume.is_lost()),
-                (Some(ReadStatus::Lost), 0, 1, true),
-                "a loss latched in the pick that delivers the read's command ends the read lost in that turn"
-            );
-        } else {
-            assert_eq!(
-                (status, volume.is_lost()),
-                (Some(ReadStatus::Complete), false),
-                "control: with no loss the read completes"
-            );
-            assert!(chunks > 0 && read > 0, "control: {chunks} chunks");
+            let read = control.delivered(Operation::Read) - delivered;
+            if latched {
+                assert_eq!(
+                    (status, chunks, read, volume.is_lost()),
+                    (Some(ReadStatus::Lost), 0, 1, true),
+                    "{row}: a loss latched in the pick that delivers the read's command ends the read lost"
+                );
+                assert_eq!(
+                    (delivering, ending),
+                    (Some(1), Some(1)),
+                    "{row}: the turn whose pick delivers the read's command and latches the loss ends the read, with the one poll of a one-call turn as its only loss query"
+                );
+            } else {
+                assert_eq!(
+                    (status, volume.is_lost()),
+                    (Some(ReadStatus::Complete), false),
+                    "control: {row}: with no loss the read completes"
+                );
+                assert!(chunks > 0 && read > 0, "control: {row}: {chunks} chunks");
+            }
         }
     }
 }

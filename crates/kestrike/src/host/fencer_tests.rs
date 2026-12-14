@@ -1411,6 +1411,75 @@ fn a_step_whose_poll_records_a_device_loss_fails_behind_its_successful_terminal(
     }
 }
 
+/// `Checking` reads as [`Ticking`] and, at the reading it takes once the driver logged two commands, scripts the
+/// identity check of the next Report: an unwind for `None`, and the returned error otherwise.
+struct Checking {
+    ticks: Ticking,
+    registry: Control,
+    check: Option<crate::storage::ReportError>,
+    scripted: Cell<bool>,
+}
+
+impl ServingClock for Checking {
+    fn now_us(&self) -> Option<u64> {
+        let mut registry = self.registry.borrow_mut();
+        if registry.log.len() == 2 && !self.scripted.replace(true) {
+            registry.report_check = self.check;
+            registry.report_check_unwinds = self.check.is_none();
+        }
+        drop(registry);
+        self.ticks.now_us()
+    }
+}
+
+/// A restart whose second Report completes with valid bytes under a success status acquires no tenure and bumps
+/// nothing further where that Report's identity check unwinds once: the table records the unwind as a loss and the
+/// step refuses. The control whose check returns an ordinary error reads the refused bytes and reaches FB.
+#[test]
+fn a_restart_whose_second_report_s_identity_check_unwinds_once_acquires_no_tenure() {
+    use crate::storage::ReportError;
+    for check in [None, Some(ReportError::OwnHostIdKey)] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Checking {
+            ticks: Ticking::default(),
+            registry: Rc::clone(&registry),
+            check,
+            scripted: Cell::new(false),
+        };
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        assert_eq!(
+            (
+                commands(&registry),
+                registry.borrow().report_check_unwinds,
+                control.gone()
+            ),
+            (vec!["report", "preempt", "report"], false, false),
+            "premise: {check:?}: the second Report's check ran as scripted on a live device"
+        );
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            match check {
+                None => Err(Check::SecondReport(Failed(None))),
+                Some(_) => Ok(()),
+            },
+            "{check:?}: {restarted:?}"
+        );
+        assert_eq!(
+            shard_now(&store).attempts,
+            5,
+            "{check:?}: the sequence's one bump stands and nothing follows the refused step"
+        );
+        assert!(matches!(fencer.release(), Release::Driver(_)), "{check:?}");
+    }
+}
+
 /// REPORT-JUDGED: a restart reads a Report the driver's identity check judged and refused, and holds at a Report
 /// the check never judged, with the Report completed under a success status in both rows.
 #[test]
