@@ -353,6 +353,57 @@ fn miri_calls(lane: &Lane) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn a_failed_read_of_the_environment_or_of_miri_env_txt_ends_the_miri_lane_with_the_read_s_line() {
+    let real = "PATH=${PATH#*:}";
+    let grep = format!(
+        "#!/bin/bash\ncase \" $* \" in\n  *\" -zaE \"*) {real} grep \"$@\" | {real} grep -zav \
+         '^CARGO_UNSTABLE_A\\.B='; exit 2 ;;\nesac\n{real} exec grep \"$@\"\n"
+    );
+    let cat = format!(
+        "#!/bin/bash\ncase \"$*\" in\n  */miri-env.txt) {real} grep -v '^CARGO_UNSTABLE_A\\.B=' \
+         \"$@\"; exit 1 ;;\nesac\n{real} exec cat \"$@\"\n"
+    );
+    let rows = [
+        (
+            "grep",
+            grep,
+            "the lane could not read its environment into miri-env.txt for the check of the \
+             variables that survive clearing",
+        ),
+        (
+            "cat",
+            cat,
+            "the lane could not read miri-env.txt back for the check of the variables that \
+             survive clearing",
+        ),
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (name, text, reason) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        executable(&lane.bin().join(name), &text);
+        let mut command = step(&lane, "miri");
+        command.env("CARGO_UNSTABLE_A.B", "1");
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        let failure = lane.read("evidence/failure.txt");
+        ended.push((name, got.code, failure, miri_calls(&lane).len()));
+        expected.push((name, Some(1), format!("{reason}\n"), 0));
+    }
+    assert_eq!(ended, expected);
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let mut command = step(&lane, "miri");
+    command.env("CARGO_UNSTABLE_A.B", "1");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(lane.read("evidence/failure.txt"), format!("{SURVIVED}\n"));
+}
+
 /// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.
 /// The lane reads 125, the code `deadline` returns for a command whose exit it could not read, as
 /// an unread exit.
