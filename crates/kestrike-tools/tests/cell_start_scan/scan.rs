@@ -175,13 +175,8 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
         && (matches!(named, "Command" | "libc" | "include") && word(1) == "as" || renamed)
     {
         format!("{named} as")
-    } else if strict && named == SPAWNER[1] && (word(1) == "as" || colons(1) && word(3) == "*") {
-        let imported = if word(1) == "as" { " as" } else { "::*" };
-        format!("{named}{imported}")
     } else if strict
-        && named == "self"
-        && colons(-2)
-        && word(-3) == SPAWNER[1]
+        && (named == SPAWNER[1] || named == "self" && colons(-2) && word(-3) == SPAWNER[1])
         && (word(1) == "as" || colons(1) && word(3) == "*")
     {
         let imported = if word(1) == "as" { " as" } else { "::*" };
@@ -261,7 +256,10 @@ fn moved(local: &Local) -> Option<String> {
         return None;
     };
     let plain = bound.by_ref.is_none() && bound.subpat.is_none();
-    let from = from.path.get_ident().filter(|_| from.attrs.is_empty() && from.qself.is_none());
+    let from = from
+        .path
+        .get_ident()
+        .filter(|_| from.attrs.is_empty() && from.qself.is_none());
     let from = from.filter(|_| plain).map(name)?;
     (from == name(&bound.ident)).then_some(from)
 }
@@ -397,8 +395,6 @@ impl<'ast> Visit<'ast> for Bindings {
     fn visit_block(&mut self, _: &'ast syn::Block) {}
 
     fn visit_expr(&mut self, _: &'ast Expr) {}
-
-    fn visit_member(&mut self, _: &'ast syn::Member) {}
 
     fn visit_path(&mut self, _: &'ast syn::Path) {}
 
