@@ -82,6 +82,9 @@ that the rules below admit under the record's bound_ppm, and hugepages of null o
 free count that the rules below admit beside no shape, whose phases are none beside exit 1, or, where units
 lists a unit, the five phases in order, each an object of the members the record states for a phase with one
 entry for each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
+each entry's hit_bytes and fill_bytes at most 536870912 bytes together for each of its rows, hit_bytes of 0 in
+each load and refill entry, rows of 1 or more in each load entry and the rows and fill_bytes of unit 1's,
+and for each saturation entry the hit_bytes of its unit's generator,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
@@ -839,7 +842,15 @@ impl Merged {
             ended = phase.end_us;
             after && phase.formed(word, self.units.len())
         };
-        self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each)
+        let formed = self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each);
+        let generated = |(Keyed(entry), Keyed(unit)): (&Keyed<Spanned>, &Keyed<MergedUnit>)| {
+            let Keyed(generator) = &unit.generator;
+            entry.hit_bytes == generator.hit_bytes
+        };
+        let saturated = |Keyed(saturation): &Keyed<MergedPhase>| {
+            saturation.units.iter().zip(&self.units).all(generated)
+        };
+        formed && self.phases.get(SATURATION).is_some_and(saturated)
     }
 }
 
@@ -921,12 +932,28 @@ impl MergedPhase {
             sum(|entry| entry.fill_bytes),
         ];
         let stated = [self.rows, self.hit_bytes, self.fill_bytes].map(Some);
+        let held = |entry: &Spanned| {
+            let bytes = u128::from(entry.hit_bytes) + u128::from(entry.fill_bytes);
+            bytes <= u128::from(entry.rows) * u128::from(ROW_BYTES_MAX)
+        };
+        let hitless = |entry: &Spanned| entry.hit_bytes == 0;
+        let first = entries().next().map(|entry| (entry.rows, entry.fill_bytes));
+        let loaded = match word {
+            "load" => {
+                let alike = entries().all(|entry| Some((entry.rows, entry.fill_bytes)) == first);
+                alike && first.is_some_and(|(rows, _)| rows > 0) && entries().all(hitless)
+            }
+            "refill" => entries().all(hitless),
+            _ => true,
+        };
         self.phase == word
             && self.units.len() == units
             && spanned
             && (begin_us, end_us) == (Some(self.begin_us), Some(self.end_us))
             && command
             && sums == stated
+            && entries().all(held)
+            && loaded
     }
 }
 
