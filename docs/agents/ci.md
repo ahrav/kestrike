@@ -2813,7 +2813,8 @@ the file holds a glob import, or a function, a constant, a static (in an
 `extern` block or outside one), a tuple struct, an import or a pattern that
 binds the name `drop`, or that name among tokens the parser leaves unparsed,
 such as a macro's, an attribute's or those of a `use` item it keeps unparsed.
-It compares
+A drop call with an outer attribute on the call or on its argument, as
+`#[allow(unused)] drop(g);`, ends no hold. It compares
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail; one under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
@@ -2836,9 +2837,10 @@ reads the innermost body around any other call of a path that ends in
 `spawn_quiet`, such as `kept = spawn_quiet();`, as held to that body's end,
 and a guard that a closure captures keeps its record in the body that bound
 it; and it reads each body once, a plain assignment's value ahead of its
-target and everything else in source order, so a call that a loop's next pass
-runs behind a hold set later in the loop's body, or one in a compound
-assignment's target, reads by its place in the text. The
+target, the arguments of a call it reads as the spawner's ahead of that call,
+as Rust evaluates them, and everything else in source order, so a call that a
+loop's next pass runs behind a hold set later in the loop's body, or one in a
+compound assignment's target, reads by its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
