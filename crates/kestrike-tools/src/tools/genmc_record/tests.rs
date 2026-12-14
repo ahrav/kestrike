@@ -1,4 +1,6 @@
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::{Host, USAGE, answer, started};
@@ -6,7 +8,25 @@ use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::replay;
+use crate::tools::json_field::replay_support::{Row, replay, with_row};
+
+fn ended(row: &Row<'_>) -> Result<String, Stop> {
+    let environ: Environ = std::env::vars_os().collect();
+    let start = |words: &[&OsStr]| {
+        let stand_in = row.dir.join("bin").join(words[0]);
+        let bare = !words[0].as_encoded_bytes().contains(&b'/');
+        let mut placed = words.to_vec();
+        if bare {
+            placed[0] = stand_in.as_os_str();
+        }
+        started(row.dir, &environ, &placed)
+    };
+    let host = Host {
+        top: row.dir,
+        start: &start,
+    };
+    answer(&row.words(), &host)
+}
 
 /// Each recorded row holds how the GenMC recipe's inline program ended under Python 3.9.25 over
 /// a provisioned prefix and stand-ins for `ldd`, the compilers and `rustc`, with the record it
@@ -14,23 +34,40 @@ use crate::tools::json_field::replay_support::replay;
 /// A stand-in named by a bare word is the one in the row's `bin/`.
 #[test]
 fn each_recorded_prefix_gives_the_program_s_record() {
-    let environ: Environ = std::env::vars_os().collect();
-    replay(include_str!("recorded.json"), |row| {
-        let start = |words: &[&OsStr]| {
-            let stand_in = row.dir.join("bin").join(words[0]);
-            let bare = !words[0].as_encoded_bytes().contains(&b'/');
-            let mut placed = words.to_vec();
-            if bare {
-                placed[0] = stand_in.as_os_str();
-            }
-            started(row.dir, &environ, &placed)
-        };
-        let host = Host {
-            top: row.dir,
-            start: &start,
-        };
-        answer(&row.words(), &host)
-    });
+    replay(include_str!("recorded.json"), ended);
+}
+
+#[test]
+fn a_patches_directory_whose_lookup_is_denied_ends_the_record_and_leaves_no_identity() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: root passes a closed directory");
+        return;
+    }
+    let ended = with_row(
+        include_str!("recorded.json"),
+        "a provisioned prefix",
+        |row| {
+            let closed = row.dir.join("closed");
+            let patches = row.dir.join("recipe/patches");
+            fs::create_dir(&closed).expect("the directory is made");
+            fs::rename(&patches, closed.join("patches")).expect("the patches move");
+            std::os::unix::fs::symlink(closed.join("patches"), &patches).expect("the link is made");
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))
+                .expect("the mode is set");
+            let ended = ended(row);
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o700))
+                .expect("the mode is set");
+            let identity = row.dir.join("prefix/identity.json");
+            assert!(!identity.try_exists().expect("the entry reads"));
+            ended
+        },
+    );
+    let stop = ended.expect_err("the lookup is refused");
+    assert!(
+        stop.code == 1 && stop.stdout.is_empty() && stop.stderr.contains("/recipe/patches: "),
+        "{stop:?}"
+    );
 }
 
 #[test]
