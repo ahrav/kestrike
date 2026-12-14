@@ -24,9 +24,10 @@
 //! `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has released
 //! fails with `ESRCH`. The launch owns that descriptor once a wait through
 //! it has found a process and the created child has reported its own
-//! thread ID through the launch's report pipe; a descriptor number that
-//! fails either check stays open and unowned, and the supervisor sends no
-//! signal through it. A launch that owns the descriptor of a child that
+//! thread ID through the launch's report pipe; a descriptor number whose
+//! report ends or times out with an incomplete thread ID stays open and
+//! unowned, and the supervisor sends signals only through descriptors it
+//! owns. A launch that owns the descriptor of a child that
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
 //! unreaped children where the kernel refuses the kill or where no exit
