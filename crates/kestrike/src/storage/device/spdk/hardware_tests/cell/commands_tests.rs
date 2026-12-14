@@ -14332,7 +14332,10 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
     let lines: Vec<&str> = command.lines().collect();
     let call = "    let held = unsafe { binding::HeldLog::begin() };";
     let at = lines.iter().position(|line| *line == call).unwrap();
-    let note = at.checked_sub(1).map(|above| lines[above]).unwrap_or_default();
+    let note = at
+        .checked_sub(1)
+        .map(|above| lines[above])
+        .unwrap_or_default();
     let exclusive = "exclusive access to SPDK's log callback and DPDK's log stream";
     assert!(
         note.starts_with("    // SAFETY: ") && note.contains(exclusive),

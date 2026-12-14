@@ -75,7 +75,11 @@ fn the_install_s_safety_sections_name_each_call_on_the_two_log_values_it_sets() 
         .skip(1)
         .map(|rest| &rest[..rest.find("    pub(crate) unsafe fn ").unwrap()])
         .collect();
-    assert_eq!(sections.len(), 2, "the Safety sections of `begin` and `begin_at`");
+    assert_eq!(
+        sections.len(),
+        2,
+        "the Safety sections of `begin` and `begin_at`"
+    );
     for section in sections {
         let missing: Vec<&str> = EXCLUDED
             .into_iter()
