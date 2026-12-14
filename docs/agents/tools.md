@@ -2112,12 +2112,15 @@ The cases
 bytes and exit code of each word but `other-features` and `unheld`, which replace no inline program, with the rows of `recorded.json` beside each tool,
 which hold what the inline
 program at the recorded commit printed for the same input under Python 3.9.25 in the locale
-`en_US.UTF-8`. Three differences stand beside [What a port keeps](#what-a-port-keeps).
+`en_US.UTF-8`. Four differences stand beside [What a port keeps](#what-a-port-keeps).
 A value that holds a lone surrogate is refused with exit 1 in every locale, where the interpreter under the
 locales `C`, `POSIX` and `C.UTF-8` wrote a surrogate U+DC80 to U+DCFF as its byte. The tools read a file as
 UTF-8 whatever the locale, where the programs read it in the locale's encoding; the words `build-record`
 and `check-record` alone read it as UTF-8 with replacement, as their programs did. A command line of another
-form exits 2 with the usage, where the programs had none. A start through the launcher costs its rustup and
+form exits 2 with the usage, where the programs had none. The tools convert an integer of a JSON
+document, a decimal operand and a count from at most 4,300 digits, the limit Python 3.9.25 starts with, so
+the two agree under the interpreter's default; under `PYTHONINTMAXSTRDIGITS` the programs converted to
+that variable's limit, or with none for 0, and the tools read no such variable. A start through the launcher costs its rustup and
 Cargo calls: 0.25 s against the interpreter's 0.01 s on an aarch64 host of 32 CPUs, the median of three warm
 calls each. The first start in a checkout that holds no build of the tools pays that build, 59 s on an
 aarch64 host of 16 CPUs as the median of three builds. The lanes `preflight`, `fuzz` and `fuzz-smoke`
@@ -2173,7 +2176,16 @@ files: `run.txt` for a qualified lane, whose lines print where a row's `witnesse
 found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
 `guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
 named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
-preemption bound, with `$LOOM` as the version. Where the evidence holds a `pins.txt`, a credited checker
+preemption bound, with `$LOOM` as the version. It walks that tree as the program's `rglob` did: a
+directory ahead of the directories it holds, those in the order of the directory's listing, through no
+link, and it reads a file at the visit of its directory. A link's target is looked up: a lookup that
+fails with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` passes the link by, one that a permission denies ends
+the walk of the link's directory, and any other error ends the summary with exit 1. An entry whose type
+the directory's listing leaves unknown is looked up by its whole path at its turn in the walk, and an
+error of that lookup ends as a link's does. The file `MODULE.rs`
+is looked up by its path, so it is found in a directory that can be searched and not listed. A directory
+989 or more directories below `src` ends the summary with exit 1, where the program ended in a
+`RecursionError`. Where the evidence holds a `pins.txt`, a credited checker
 lane prints its lines last, and a lane the selection judges from a `report.json`, the Loom lane aside,
 prints them behind its own lines and ahead of the report's `reason` line. The fuzz lanes, the Loom lane,
 a checker lane's red summary, the summary of a lane with no `report.json` and the red summary of a
@@ -2183,7 +2195,7 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
-| 1 | A file or a document has another form than the lane's lines read, a command cannot start, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
@@ -2200,10 +2212,20 @@ matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose gra
 where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
 are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's
 order among themselves, where the program's sort placed each by what its comparisons with `NaN` gave.
-The three commands start as the crate's other children start: `git`, `bash` and `cargo` are searched
-along this process's `PATH` by one start a candidate, each name of the environment is handed once with
-its first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, which ends the
-summary with exit 1, where the program tried the next entry.
+The three commands start through the crate's shared start, `process::spawned`: `git`, `bash` and `cargo`
+are searched along this process's `PATH` by one start a candidate, and each name of the environment is
+handed once with its first value. A candidate that is missing or denied (`ENOENT`, `ENOTDIR`, `EACCES`,
+`ESTALE`, `ENODEV`, `ETIMEDOUT`) passes the search on. Any other error of a candidate ends the search
+and the summary with exit 1, `ENOEXEC`, `ELOOP`, the kernel's `ENAMETOOLONG` and `ETXTBSY` among them,
+where the program tried the next entry. An empty entry gives the candidate `./NAME`, where the program
+passed `NAME`: both name the file of the working directory, and a `#!` command found there gets
+`./NAME` as its path. An entry of `PATH_MAX` bytes or more gives no candidate, as under the program, and
+the child holds the whole `PATH`. A wait that fails with `ECHILD`, as where SIGCHLD is ignored or carries
+`SA_NOCLDWAIT`, reads as exit 0 beside both streams, as the program read it; on a host whose C library
+sends the shared start through `fork`, as a glibc below 2.29 does for a command with a working
+directory, the start itself fails where SIGCHLD is ignored, and the summary ends with exit 1. On such a
+host a start that fails where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored panics inside the
+standard library's wait for the child it forked, and the tool ends with exit 101.
 
 ### The quarantine lane
 
@@ -2375,7 +2397,10 @@ gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and
 `TOOLCHAIN`, the fields `release`, `commit-hash` and `LLVM version` of its `rustc -vV`, the rustup name
 `NAME`, its path and the SHA-256 of its `rustc`. It exits 1 with `provision: <binary> loads no libLLVM`
 where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
-or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. The
+or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. A
+`RECIPE/patches` whose lookup fails otherwise than with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF`, a
+permission error included, ends the record with exit 1, and one whose listing a permission denies holds
+no patch, as under the program; `reach-measure batches` lists `SCRATCH/prof` by the same rule. The
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
 record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
@@ -2502,7 +2527,8 @@ The ends:
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID.
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
-  of a signal that found the command gone, a failed state reading, a command still unreaped 10
+  of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
+  among them, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
   behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
   command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
@@ -2533,7 +2559,12 @@ default action. A `TERM` that the kernel refuses for the group, with `ESRCH`, `E
 error, skips the wait: the `KILL` goes out behind
 its own reading, and the tool's line says that the `TERM` was refused and the group got its `KILL`.
 The child is unreaped at each signal and so a member of the group it leads, which makes `ESRCH` for
-that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125.
+that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125. Where the
+state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skipped as well: the
+`KILL` goes out behind its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
+makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
