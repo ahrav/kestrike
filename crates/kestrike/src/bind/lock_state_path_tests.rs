@@ -2,12 +2,13 @@
 //!
 //! - STATE-PATH: `OwnerLock::acquire` resolves the path it is given in one open and keeps that descriptor. The
 //!   lock entry and the lock's directory belong to the opened directory, whatever directory the path's canonical
-//!   name leads to before or after that open. The lock's `state_dir` and the given path both name the opened
-//!   directory when `acquire` returns a lock.
+//!   name leads to before or after that open. The lock's `state_dir` is the canonical path of the given path,
+//!   and `acquire` returns a lock when that path and the given path each named the opened directory at its
+//!   lookup.
 //!
 //! Cleanup precedes the assertions, so a failed assertion leaves no scratch directory behind.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
@@ -179,7 +180,7 @@ fn a_path_re_pointed_ahead_of_the_open_locks_the_directory_it_names_at_the_open(
     );
 }
 
-/// `acquire` reads `state_dir` once it holds the lock, so a rename between the directory's open and the lock
+/// `acquire` resolves `state_dir` once it holds the lock, so a rename between the directory's open and the lock
 /// entry's open yields the first directory's new path.
 #[test]
 fn a_held_directory_renamed_while_its_lock_is_taken_is_labelled_with_its_new_path() {
@@ -198,8 +199,8 @@ fn a_path_re_pointed_while_the_lock_is_taken_refuses_the_lock() {
     assert_eq!(observed, refused());
 }
 
-/// The rename follows the read of `state_dir`, so that path names the stand-in when `acquire` compares it
-/// with the held directory. The given path still names the first directory.
+/// The rename follows the resolution of `state_dir`, so that path names the stand-in when `acquire` compares
+/// it with the held directory. The given path still names the first directory.
 #[test]
 fn a_state_dir_that_names_a_stand_in_refuses_the_lock() {
     let scene = Scene::new("label-stand-in");
@@ -216,4 +217,53 @@ fn a_state_dir_that_names_a_link_to_the_held_directory_refuses_the_lock() {
     let given = scene.anchored();
     let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::LinkToFirst);
     assert_eq!(observed, refused());
+}
+
+/// The configured path is a link to the state directory. The directory moves aside for a stand-in once
+/// `acquire` holds it open and returns to its name ahead of `acquire`'s comparisons, so `acquire` resolves
+/// the configured name while the kernel reports the held directory under its name aside. `acquire` returns
+/// the lock on the first directory, and `state_dir` equals `fs::canonicalize` of the configured link.
+#[test]
+fn a_lock_taken_through_a_final_link_has_the_canonical_path_of_the_configured_name_as_its_state_dir()
+ {
+    let scene = Scene::new("configured-link");
+    let configured = scene.dir.join("configured");
+    symlink(&scene.state, &configured).unwrap();
+    let first = scene.anchor.metadata().unwrap();
+    let acted = Rc::new(Cell::new((false, false)));
+    let pending = Rc::new(RefCell::new(None));
+    let (left_at, returns, state, aside) = (
+        Rc::clone(&acted),
+        Rc::clone(&pending),
+        scene.state.clone(),
+        scene.aside.clone(),
+    );
+    let ahead = ahead_of("ownerLockFile", move || {
+        let left = fs::rename(&state, &aside).is_ok() && fs::create_dir(&state).is_ok();
+        left_at.set((left, false));
+        let returned_at = Rc::clone(&left_at);
+        let back = ahead_of("ownerLockNames", move || {
+            let returned = fs::remove_dir(&state).is_ok() && fs::rename(&aside, &state).is_ok();
+            returned_at.set((left, returned));
+        });
+        *returns.borrow_mut() = Some(back);
+    });
+    let held = OwnerLock::acquire(&configured);
+    drop((ahead, pending.borrow_mut().take()));
+    let taken = held
+        .as_ref()
+        .map(|lock| {
+            let holds_first = lock.directory().is(&first).unwrap();
+            (holds_first, lock.state_dir().to_owned())
+        })
+        .map_err(io::Error::kind);
+    let canonical = fs::canonicalize(&configured).map_err(|error| error.kind());
+    let state = scene.state.clone();
+    drop(held);
+    fs::remove_dir_all(scene.dir).unwrap();
+    assert_eq!(
+        (acted.get(), taken, canonical),
+        ((true, true), Ok((true, state.clone())), Ok(state)),
+        "((the directory left its name, it returned), (the lock holds the first directory, state_dir), the canonical path of the configured link)"
+    );
 }

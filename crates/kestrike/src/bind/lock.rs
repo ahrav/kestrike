@@ -4,11 +4,11 @@
 //!
 //! - OWNER-DIRECTORY: an owner lock opens its state path once and keeps that
 //!   descriptor. Its lock entry and every record it reads, writes or removes
-//!   resolve in the descriptor's directory. Its `state_dir` is the path the
-//!   kernel reports for that descriptor, read through `/proc/thread-self/fd`
-//!   once the lock is held, and [`OwnerLock::acquire`] returns the lock when
-//!   that path and the given path each name the held directory by device and
-//!   inode at their respective lookups.
+//!   resolve in the descriptor's directory. Its `state_dir` is the canonical
+//!   path of the supplied `state_dir`, which [`OwnerLock::acquire`] resolves
+//!   after taking the lock, and `acquire` returns the lock when that path and
+//!   the supplied path each name the held directory by device and inode at
+//!   their respective lookups.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -123,8 +123,8 @@ const _: () = {
 
 impl OwnerLock {
     /// `acquire` attempts the lock immediately. It opens `state_dir` once, following a final symbolic link,
-    /// and keeps that descriptor: it opens `bind.lock` in the descriptor's directory and, once it holds the
-    /// lock, reads [`state_dir`](Self::state_dir) from the descriptor.
+    /// and keeps that descriptor: it opens `bind.lock` in the descriptor's directory. Once it holds the lock
+    /// it resolves the canonical path of `state_dir` and stores that path in the lock.
     ///
     /// # Errors
     ///
@@ -136,10 +136,9 @@ impl OwnerLock {
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`.
-    /// - The read error of the held directory's `/proc/thread-self/fd` entry, `NotFound` when procfs is not
-    ///   mounted at `/proc`, and the lookup error of the reported path or of `state_dir`, `NotFound` for a
-    ///   path that names no entry by then.
-    /// - `Other` when the final entry of the reported path or the directory resolved from `state_dir` differs
+    /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
+    ///   `state_dir`, each `NotFound` for a path that names no entry by then.
+    /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
     ///   from the held directory, as after a rename of the state directory during the call.
     /// - The lookup error of the `bind.lock` entry itself, `NotFound` for an entry removed by then.
     /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
@@ -163,12 +162,12 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
-        let state_dir = directory.shown()?;
+        let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
-        let shown = fs::symlink_metadata(&state_dir).and_then(|named| directory.is(&named))?;
-        let reached = fs::metadata(given).and_then(|named| directory.is(&named))?;
-        if !(shown && reached) {
+        let labelled = fs::symlink_metadata(&canonical).and_then(|entry| directory.is(&entry))?;
+        let reached = fs::metadata(given).and_then(|entry| directory.is(&entry))?;
+        if !(labelled && reached) {
             return Err(io::Error::other(
                 "the state path names another directory than the one its lock holds",
             ));
@@ -183,14 +182,17 @@ impl OwnerLock {
         Ok(Self {
             _file: file,
             directory,
-            state_dir,
+            state_dir: canonical,
             named,
             _one_thread: std::marker::PhantomData,
         })
     }
 
-    /// The held directory's path as the kernel reported it during [`acquire`](Self::acquire). A rename of the
-    /// directory after `acquire` returns leaves this path naming another entry or none, and the lock's own
+    /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
+    /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
+    /// same text while the directory and its ancestors keep their names, so the text comparisons in
+    /// `held_dir_with`, `release_under` and `released_within` of the test build's measurement cell hold.
+    /// After a rename, the saved path can resolve to a different entry or fail to resolve; the lock's own
     /// lookups go through [`directory`](Self::directory).
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir

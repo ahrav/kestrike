@@ -10,7 +10,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::walk::{Directory, RECORDS};
 
@@ -68,21 +68,11 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
-    /// `anchored` returns the held descriptor's entry under `/proc/thread-self/fd`. The entry resolves in the
-    /// calling thread's descriptor table for as long as `self` lives.
-    pub(crate) fn anchored(&self) -> PathBuf {
+    /// The path names the held directory while `self` lives if procfs is mounted at `/proc` and the resolving
+    /// thread holds the descriptor at the same number.
+    #[cfg(test)]
+    pub(crate) fn anchored(&self) -> std::path::PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
-    }
-
-    /// Each call to `shown` reads the held directory's kernel-reported path. The path follows a rename of the
-    /// directory or of a directory above it.
-    ///
-    /// # Errors
-    ///
-    /// `shown` propagates the read error of the [`anchored`](Self::anchored) entry, including `NotFound` when
-    /// procfs is not mounted at `/proc`.
-    pub(crate) fn shown(&self) -> io::Result<PathBuf> {
-        std::fs::read_link(self.anchored())
     }
 
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {

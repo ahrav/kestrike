@@ -123,10 +123,7 @@
 //!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
-//!   `/proc/thread-self/fd`, [`OwnerLock::acquire`] reads the path of the
-//!   state directory it holds from that directory's entry under
-//!   `/proc/thread-self/fd` and accepts the path when it names the held
-//!   directory by device and inode, and `Host::netdev_on` reads
+//!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/thread-self/fd/<n>`, where
 //!   `<n>` is the device directory's file descriptor in the calling thread's
 //!   own descriptor table. [`Host::in_initial_pid_namespace`]
