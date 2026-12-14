@@ -276,23 +276,25 @@ fn dropped(stmt: &Stmt, bound: bool) -> Option<String> {
     let (Expr::Path(called), Some(Expr::Path(dropped))) = (&*call.func, call.args.first()) else {
         return None;
     };
-    let steps = called.path.segments.iter().map(|step| name(&step.ident));
-    let steps: Vec<String> = steps.collect();
-    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let whole = call.args.len() == 1 && call.attrs.is_empty() && dropped.attrs.is_empty();
+    let named = dropped
+        .path
+        .get_ident()
+        .filter(|_| whole && dropped.qself.is_none())?;
+    if !ends(called, &["drop"], false) {
+        return None;
+    }
+    let steps = &called.path.segments;
+    let step = |at: usize| name(&steps[at].ident);
     let rooted = called.path.leading_colon.is_some();
     let prelude = called.qself.is_none()
-        && match steps.as_slice() {
-            ["std" | "core", "mem", "drop"] => true,
-            ["drop"] => !rooted && !bound,
-            ["mem", "drop"] => !rooted,
+        && match steps.len() {
+            1 => !rooted && !bound,
+            2 => !rooted && step(0) == "mem",
+            3 => matches!(step(0).as_str(), "std" | "core") && step(1) == "mem",
             _ => false,
         };
-    let whole = call.args.len() == 1 && call.attrs.is_empty() && dropped.attrs.is_empty();
-    let discarded = semi.is_some() || prelude;
-    let named = dropped.path.get_ident().filter(|_| dropped.qself.is_none());
-    named
-        .filter(|_| whole && discarded && ends(called, &["drop"], false))
-        .map(name)
+    (semi.is_some() || prelude).then(|| name(named))
 }
 
 #[derive(Default)]
