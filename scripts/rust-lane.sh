@@ -256,8 +256,9 @@ deadline() {
 
 fail() {
   echo "::error::$1"
-  # `fail` unlinks `$EVIDENCE/failure.txt` so the redirect can create a fresh file under `noclobber`.
-  rm -f -- "$EVIDENCE/failure.txt"
+  # `fail` unlinks `$EVIDENCE/failure.txt` so the redirect can create a fresh file under `noclobber`. `command -p`
+  # finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
+  command -p rm -f -- "$EVIDENCE/failure.txt" || true
   set -o noclobber
   printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
