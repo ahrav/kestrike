@@ -1,11 +1,12 @@
 //! The cases exercise [`sources`] against a scratch Git repository.
 
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, File};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::sources::sources_within;
 use super::{BUILT, MODELS, WRITER, sources};
@@ -506,6 +507,16 @@ fn a_git_that_fails_a_read_is_a_refusal_that_names_the_read_and_git_s_end() {
             format!("git ls-files {listing}: git exited 3: broken"),
         ),
         (
+            "ls-tree",
+            "echo broken >&2; exit 3",
+            format!("git ls-tree {listing}: git exited 3: broken"),
+        ),
+        (
+            "ls-tree",
+            "printf 'junk\\0'; exit 0",
+            "git ls-tree printed a record that names no entry: junk".to_owned(),
+        ),
+        (
             "status",
             "kill -KILL $$",
             format!("git status {listing}: git died with signal 9: "),
@@ -642,4 +653,145 @@ fn a_status_that_could_not_scan_a_directory_is_a_refusal_with_git_s_words() {
         "{reason}"
     );
     assert!(reason.contains("quint/sub"), "{reason}");
+}
+
+fn blobs(path: &str) -> String {
+    format!("the sources the Quint lane builds differ from the commit's blobs: {path}")
+}
+
+impl Checkout {
+    /// This status call uses the repository's Git settings.
+    fn status(&self) -> String {
+        let words = [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+        ];
+        self.git(&[&words[..], &BUILT[..]].concat())
+    }
+
+    fn dated(&self, path: &str, time: SystemTime) {
+        File::options()
+            .write(true)
+            .open(self.top.join(path))
+            .and_then(|file| file.set_modified(time))
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+}
+
+/// Git can report a clean status while a built file's bytes differ from the committed blob: a clean
+/// filter turns the new bytes into the committed ones, and under `core.trustctime=false` and
+/// `core.checkStat=minimal` Git trusts an index entry whose size and modification time match the
+/// file.
+#[test]
+fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_bytes() {
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for file in FILES {
+        for row in ["clean filter", "stat cache"] {
+            let checkout = committed();
+            let head = checkout.head();
+            if row == "clean filter" {
+                checkout.write(".gitattributes", &format!("{file} filter=same\n"));
+                checkout.git(&["config", "filter.same.clean", "sed s/two/one/"]);
+                checkout.write(file, "two\n");
+            } else {
+                checkout.git(&["config", "core.trustctime", "false"]);
+                checkout.git(&["config", "core.checkStat", "minimal"]);
+                checkout.dated(file, past);
+                checkout.git(&["update-index", "--refresh"]);
+                checkout.write(file, "two\n");
+                checkout.dated(file, past);
+            }
+            assert_eq!(checkout.status(), "", "{row}: {file}");
+            assert_eq!(
+                refusal(checkout.checked(&head)),
+                blobs(file),
+                "{row}: {file}"
+            );
+            checkout.write(file, "one\n");
+            checkout
+                .checked(&head)
+                .unwrap_or_else(|error| panic!("{row}: {file}: {error:?}"));
+        }
+    }
+}
+
+/// With `core.ignoreCase=true`, Git reports a clean status when an untracked path differs from a
+/// tracked path only in case.
+#[test]
+fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase() {
+    for file in FILES[1..6].iter().chain(&FILES[9..]) {
+        let checkout = committed();
+        let head = checkout.head();
+        checkout.git(&["config", "core.ignoreCase", "true"]);
+        let other = file
+            .replace("/lib.rs", "/Lib.rs")
+            .replace("/session.qnt", "/Session.qnt");
+        assert_ne!(&other, file);
+        checkout.write(&other, "one\n");
+        assert_eq!(checkout.status(), "", "{file}");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            differs(&format!("?? {other}")),
+            "{file}"
+        );
+        fs::remove_file(checkout.top.join(&other)).expect("the file is removed");
+        checkout
+            .checked(&head)
+            .unwrap_or_else(|error| panic!("{file}: {error:?}"));
+    }
+}
+
+fn fifo(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives across the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+/// Git reports a clean status with a nested repository's `.git` below a built directory or directly
+/// in one, with an empty directory and with a FIFO, all of which the commit lacks.
+#[test]
+fn an_entry_the_commit_lacks_that_git_s_status_leaves_out_is_refused_by_its_path() {
+    let rows = [
+        ("crates/kestrike/src", "crates/kestrike/src/.git/HEAD"),
+        ("quint", "quint/.git/HEAD"),
+        ("quint/.git", "quint/.git"),
+        ("quint/empty", "quint/empty"),
+        ("quint/pipe", "quint/pipe"),
+    ];
+    for (made, refused) in rows {
+        let checkout = committed();
+        let head = checkout.head();
+        let full = checkout.top.join(made);
+        let made = if made == "quint/empty" {
+            fs::create_dir(&full).expect("the directory is made");
+            full
+        } else if made == "quint/pipe" {
+            fifo(&full);
+            full
+        } else if made == "quint/.git" {
+            fs::write(&full, "gitdir: ../elsewhere\n").expect("the link file is written");
+            full
+        } else {
+            checkout.git(&["init", "--quiet", "--template=", made]);
+            full.join(".git")
+        };
+        assert_eq!(checkout.status(), "", "{refused}");
+        assert_eq!(refusal(checkout.checked(&head)), blobs(refused));
+        if made.is_dir() {
+            fs::remove_dir_all(&made).expect("the directory is removed");
+        } else {
+            fs::remove_file(&made).expect("the entry is removed");
+        }
+        checkout
+            .checked(&head)
+            .unwrap_or_else(|error| panic!("{refused}: {error:?}"));
+    }
+    let checkout = unborn();
+    fs::create_dir(checkout.top.join(MODELS)).expect("the directory is made");
+    assert_eq!(checkout.status(), "");
+    assert_eq!(refusal(checkout.checked("")), blobs(MODELS));
 }

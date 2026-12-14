@@ -1,20 +1,31 @@
 //! [`sources`] checks that HEAD names the commit a Quint lane read and that every file under
-//! [`BUILT`] matches that commit.
+//! [`BUILT`] matches that commit. The byte check hashes each path's raw worktree bytes and compares
+//! the result with the blob ID for that path in the commit.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use sha1::Sha1;
+use sha2::Sha256;
 
 use super::models::MODELS;
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned, is_object_id};
 use crate::kani::top::{CEILING, LEVEL, below, ceiling};
+use crate::ownership::PathError;
 use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
-use crate::text::{Text, strip_str};
+use crate::red_green::tree::{
+    EXECUTABLE, Entries, Entry, FILE, LINK, Malformed, blob_id, named_entries, tree_difference,
+};
+use crate::text::{Text, strip_str, text};
 
 /// [`sources`] uses these checkout-relative pathspecs to check the tools' build inputs, the replay's
 /// library-test inputs, and the models under [`MODELS`] against the expected commit.
@@ -36,6 +47,16 @@ const UNBOUND_CONFIG: &str = ".cargo/config";
 
 /// Each Git child of [`sources`] has 60 seconds to exit and close both streams.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// In each listing Git ignores replace refs, bypasses the file system monitor, and matches paths
+/// case-sensitively, so a worktree file `d/F` beside an index entry `d/f` lists on its own.
+const LEAD: [&str; 5] = [
+    "--no-replace-objects",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.ignoreCase=false",
+];
 
 const NAMED: &str = "the sources the Quint lane builds";
 
@@ -83,7 +104,7 @@ pub(super) fn sources_within(
                 "the tools' build would read {UNBOUND_CONFIG}, which the Quint identity leaves unbound"
             )));
         }
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+        Err(error) if missing(&error) => {}
         Err(error) => {
             return Err(tool_failure(format!(
                 "{UNBOUND_CONFIG} could not be looked up: {error}"
@@ -117,7 +138,123 @@ pub(super) fn sources_within(
             shown(entry)
         )));
     }
+    if let Some(path) = differing(top, &git.named(read)?)? {
+        return Err(tool_failure(format!(
+            "{NAMED} differ from the commit's blobs: {}",
+            shown(path.to_string().as_bytes())
+        )));
+    }
     Ok(())
+}
+
+fn missing(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))
+}
+
+fn unread(error: PathError) -> Error {
+    tool_failure(format!(
+        "{NAMED} could not be compared with the commit's blobs: {error}"
+    ))
+}
+
+fn stands(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if missing(&error) => Ok(false),
+        Err(error) => Err(unread(PathError::new(path, error))),
+    }
+}
+
+fn differing(top: &Path, named: &Entries) -> Result<Option<Text>, Error> {
+    for built in BUILT {
+        let full = top.join(built);
+        let path = Text::from(built);
+        let inside = text!(built, "/");
+        let below: Entries = named
+            .iter()
+            .filter(|(key, _)| key.starts_with(&inside))
+            .map(|(key, entry)| {
+                let mut relative = Text::new();
+                relative.push_range(key, inside.len()..key.len());
+                (relative, entry.clone())
+            })
+            .collect();
+        if let Some(entry) = named.get(&path) {
+            if blob_differs(&full, entry).map_err(|error| unread(PathError::new(&full, error)))? {
+                return Ok(Some(path));
+            }
+            continue;
+        }
+        if below.is_empty() {
+            if stands(&full)? {
+                return Ok(Some(path));
+            }
+            continue;
+        }
+        match fs::symlink_metadata(&full) {
+            Ok(status) if status.is_dir() => {}
+            Ok(_) => return Ok(Some(path)),
+            Err(error) if missing(&error) => return Ok(Some(path)),
+            Err(error) => return Err(unread(PathError::new(&full, error))),
+        }
+        if let Some(found) = tree_difference(&full, &below).map_err(unread)? {
+            return Ok(Some(if found == "." {
+                path
+            } else {
+                text!(built, "/", found)
+            }));
+        }
+        if stands(&full.join(".git"))? {
+            return Ok(Some(text!(built, "/.git")));
+        }
+    }
+    Ok(None)
+}
+
+fn blob_differs(full: &Path, entry: &Entry) -> io::Result<bool> {
+    let data = if entry.mode == LINK {
+        match fs::read_link(full) {
+            Ok(target) => target.into_os_string().into_vec(),
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        }
+    } else if entry.mode == FILE || entry.mode == EXECUTABLE {
+        let executable = entry.mode == EXECUTABLE;
+        let differs = |status: &fs::Metadata| {
+            !status.file_type().is_file()
+                || (status.permissions().mode() & 0o100 != 0) != executable
+        };
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(full);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(error) => {
+                return match fs::symlink_metadata(full) {
+                    Ok(status) if differs(&status) => Ok(true),
+                    Err(lookup) if missing(&lookup) => Ok(true),
+                    _ => Err(error),
+                };
+            }
+        };
+        if differs(&file.metadata()?) {
+            return Ok(true);
+        }
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        data
+    } else {
+        return Ok(true);
+    };
+    let id = if entry.id.len() == 40 {
+        blob_id::<Sha1>(&data)
+    } else {
+        blob_id::<Sha256>(&data)
+    };
+    Ok(entry.id != id.as_str())
 }
 
 /// A refusal that quotes an entry stays one line: the entry ends at its first line feed or
@@ -179,9 +316,7 @@ impl Git<'_> {
             |said: String| tool_failure(format!("git {} could not list {NAMED}: {said}", words[0]));
         let mut paths = vec!["--"];
         paths.extend(BUILT);
-        let output = self
-            .ran(&["-c", "core.fsmonitor=false"], words, &paths)
-            .map_err(refused)?;
+        let output = self.ran(&LEAD, words, &paths).map_err(refused)?;
         if output.status.success() && !output.stderr.is_empty() {
             Err(refused(format!(
                 "git exited 0 and said: {}",
@@ -192,6 +327,19 @@ impl Git<'_> {
         } else {
             Err(refused(ended(&output)))
         }
+    }
+
+    fn named(&self, revision: &str) -> Result<Entries, Error> {
+        if revision.is_empty() {
+            return Ok(Entries::new());
+        }
+        let listing = self.listed(&["ls-tree", "-r", "-z", "--full-tree", revision])?;
+        named_entries(&listing).map_err(|Malformed(record)| {
+            tool_failure(format!(
+                "git ls-tree printed a record that names no entry: {}",
+                shown(&record)
+            ))
+        })
     }
 
     /// `-C top --work-tree=.` pins Git's work tree to `top`, overriding `core.worktree`, and the

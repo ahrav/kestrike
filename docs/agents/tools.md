@@ -502,7 +502,9 @@ join reads the shard from, and `host-run` a host run's name. `sources --revision
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
 the root `.cargo/config`, and each file under the paths the lane's two builds and the runner's cases read (`BUILT` of
 `crates/kestrike-tools/src/judge_quint/sources.rs`, the models' directory `quint` among them) is tracked, unchanged from the commit and held by an index
-entry Git compares; the lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
+entry Git compares, and holds the bytes of its blob in the commit, which the word hashes from the worktree through
+no clean filter and no stat cache. An entry below a built directory that the commit lacks, a nested repository's
+`.git`, an empty directory and a FIFO among them, differs. The lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
 prints the `cases` entries of a run it credits with the registry's `cases` map unread, or its refusal with the
