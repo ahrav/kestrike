@@ -3094,7 +3094,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     }
 }
 
-/// On a cell, `command` uses the first plan only for sizing and passes the plan `sized` returns for the staged tape to the tenures and all five phases. It checks the tools file after each tool run, reads the limit after publishing the samples, and drops the sealed targets copy exactly once, after judging and printing the record.
+/// On a cell, `command` uses the first plan only for sizing. The tenures and all five phases use the plan `sized` returns for the staged tape. `command` checks the tools file after each tool run and reads the limit after publishing the samples. `command` rebinds `inputs` once to use the admission lock's state directory, and `judged` receives `(&inputs, tools)` with that binding. `command` drops the sealed targets copy exactly once, after judging and printing the record.
 #[test]
 fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
     let source = include_str!("measure.rs");
@@ -3145,6 +3145,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "published(&inputs.state, ran.samples.text(), custody)",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
+        "let judging = (&inputs, tools);",
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
         "let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);",
@@ -3168,6 +3169,9 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("checked(var)", 1),
         ("drop(targets)", 1),
         ("let targets", 0),
+        ("let inputs", 1),
+        ("let judging", 1),
+        ("judging", 2),
         ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");

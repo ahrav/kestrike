@@ -2801,7 +2801,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
     );
 }
 
-/// The write-only descriptor tells a length refusal (`InvalidData`) from a content read ahead of it (`EBADF`). On success, `Pinned::sealed_as` hashes the whole copy and leaves the offset that a retained clone set.
+/// `Pinned::sealed_as` seals the copy before it refuses a length mismatch with `InvalidData`, and a content read ahead of that refusal would return `EBADF` on the write-only descriptor. On success, `Pinned::sealed_as` hashes the whole copy and leaves the shared file offset as a retained clone set it.
 #[test]
 fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let bytes: &[u8] = br#"{"the targets": "of the preflight"}"#;
@@ -2819,7 +2819,7 @@ fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let raw = |made: io::Result<Pinned>| made.err().and_then(|error| error.raw_os_error());
     let unwritable = reopened(OpenOptions::new().read(true));
     assert_eq!(raw(Pinned::written(unwritable, bytes)), Some(libc::EBADF));
-    let unsealable = anonymous(libc::MFD_CLOEXEC).unwrap();
+    let unsealable = memory_file(|flags| anonymous(flags & !libc::MFD_ALLOW_SEALING)).unwrap();
     assert_eq!(raw(Pinned::written(unsealable, bytes)), Some(libc::EPERM));
     let unreadable = reopened(OpenOptions::new().write(true));
     assert_eq!(raw(Pinned::written(unreadable, bytes)), Some(libc::EBADF));
@@ -2832,8 +2832,15 @@ fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let kind = |made: io::Result<Pinned>| made.err().map(|error| error.kind());
     let mut longer = reopened(OpenOptions::new().write(true));
     longer.write_all(&[bytes, b" "].concat()).unwrap();
+    let retained = longer.try_clone().unwrap();
     let refused = kind(Pinned::sealed_as(longer, bytes));
-    assert_eq!(refused, Some(io::ErrorKind::InvalidData));
+    // SAFETY: `retained` holds its descriptor open across the call, and `F_GET_SEALS` reads and writes no memory of this process.
+    let seals = unsafe { libc::fcntl(retained.as_raw_fd(), libc::F_GET_SEALS) };
+    let fixed = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    assert_eq!(
+        (refused, seals & fixed),
+        (Some(io::ErrorKind::InvalidData), fixed)
+    );
     let other: Vec<u8> = bytes.iter().map(|byte| byte ^ 1).collect();
     let refused = kind(Pinned::sealed_as(filled(&other), bytes));
     assert_eq!(refused, Some(io::ErrorKind::InvalidData));

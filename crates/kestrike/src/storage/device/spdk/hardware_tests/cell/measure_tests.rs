@@ -163,13 +163,40 @@ pub(crate) fn sh() -> Tools {
 
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
     let words = shell_word(&inputs.state.join("words"));
-    let script = format!("#!/bin/sh\necho \"$@\" >> {words}\n{body}\n");
+    let script = format!("#!/bin/sh\nprintf '%s\\000' \"$#\" \"$@\" >> {words}\n{body}\n");
     std::fs::write(&inputs.top, script).unwrap();
 }
 
+/// `invocations` decodes the words log that [`stand_in`] writes: for each call, its argument count and then that many arguments, each ended by a NUL.
+pub(crate) fn invocations(log: &Path) -> Vec<Vec<String>> {
+    let bytes = std::fs::read(log).unwrap();
+    let fields = bytes
+        .strip_suffix(b"\0")
+        .expect("a log that ends with a NUL");
+    let mut fields = fields.split(|&byte| byte == 0);
+    let text = |field: &[u8]| String::from_utf8(field.to_vec()).unwrap();
+    let mut calls = Vec::new();
+    while let Some(count) = fields.next() {
+        let count: usize = text(count).parse().unwrap();
+        let call: Vec<_> = (0..count).map(|_| text(fields.next().unwrap())).collect();
+        calls.push(call);
+    }
+    calls
+}
+
+pub(crate) fn logged(log: &Path) -> String {
+    let lines = invocations(log).into_iter();
+    lines.map(|call| call.join(" ") + "\n").collect()
+}
+
 /// `shell_word` quotes `path` as one shell word, preserving spaces and single quotes.
+///
+/// # Panics
+///
+/// `shell_word` panics where `path` is not UTF-8.
 pub(crate) fn shell_word(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+    let text = path.to_str().expect("a stand-in's script is UTF-8");
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 const SENTINEL: &[u8] = b"the sentinel";
@@ -215,6 +242,12 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
         now += 1;
         Some(now)
     }
+}
+
+/// Fixture judge runs use `deadline` as their absolute cutoff in monotonic microseconds.
+fn deadline(inputs: &Inputs) -> u64 {
+    let now = clock_us().expect("the monotonic clock");
+    now.saturating_add(inputs.limit_s.saturating_mul(1_000_000))
 }
 
 const ROWS: ([u64; 3], u64) = ([8, 9, 8], 1 << 20);
@@ -546,7 +579,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     )
     .unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let words = logged(&scratch.path().join("words"));
     let expected = format!(
         "measure-tape tape --workload {} --seed 6\n",
         inputs.workload.display()
@@ -699,8 +732,15 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
     );
     let samples = scratch.path().join("cell-samples");
-    let judge =
-        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let judge = || {
+        judged(
+            (&inputs, &sh()),
+            "made",
+            &samples,
+            (&mut clock_us, deadline(&inputs)),
+        )
+        .map_err(unjudged)
+    };
     let manifest = b"kernel=6.1.0-wc\npatch=distribution-unpatched\n";
     let made = serde_json::json!({"compared_bytes": 9, "share_ppm": 7});
     let shared = serde_json::json!({"share": 3, "arena": 1, "free": 5});
@@ -825,7 +865,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         "\n        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),\n";
     assert_eq!(command.matches(keyed).count(), 1);
     assert_eq!(command.matches("targets_sha256").count(), 1);
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let words = logged(&scratch.path().join("words"));
     let handed = format!(
         "measure-judge samples --workload {} --samples {}",
         inputs.workload.display(),
@@ -851,14 +891,14 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
             (&candidate, &sh()),
             "made",
             &samples,
-            (&mut clock(), u64::MAX),
+            (&mut clock_us, deadline(&candidate)),
         )
         .map_err(unjudged)
     };
     let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
-    let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
+    let words = logged(&scratch.path().join("words"));
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
@@ -912,9 +952,9 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     );
     stand_in(&read.inputs, &copied);
     let samples = state.join("cell-samples");
-    let judging = (&read.inputs, &sh());
+    let image = read.tools.as_ref().expect("the preflight's tools image");
     let lines = judged(
-        judging,
+        (&read.inputs, image),
         "made",
         &samples,
         (&mut clock_us, read.plan.limit_us),
@@ -926,16 +966,7 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
 /// The judge reads the bytes hashed by `targets_sha256` through this process's `/proc/<pid>/fd/<n>` path. Those bytes stay fixed whether the child leaves the operator's targets file rewritten or restores it after the read. `shell_word` preserves the space and single quote in scratch paths embedded in the shell script.
 #[test]
 fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_preflight_s_bytes() {
-    use std::os::unix::fs::DirBuilderExt;
-    let outer = Scratch::new();
-    let sentinel = outer.path().join("a");
-    std::fs::write(&sentinel, "the sentinel").unwrap();
-    let parent = outer.path().join("a b'c");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .unwrap();
-    let scratch = Scratch::under(&parent);
+    let scratch = Quoted::new();
     let at = |name: &str| scratch.path().join(name);
     let first = r#"{"the targets": "of the preflight"}"#;
     let rewrite = r#"{"the targets": "of the judge's child"}"#;
@@ -967,13 +998,14 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
             there = shell_word(&there),
         );
         stand_in(&read.inputs, &body);
-        let judging = (&read.inputs, &sh());
+        let image = read.tools.as_ref().expect("the preflight's tools image");
         let lines = judged(
-            judging,
+            (&read.inputs, image),
             "made",
             &samples,
             (&mut clock_us, read.plan.limit_us),
         );
+        scratch.held();
         let read_back = |path: &Path| std::fs::read_to_string(path).unwrap();
         let reads = (read_back(&there), read_back(&seen), read_back(&targets));
         let wanted = (rewrite.to_owned(), first.to_owned(), after.to_owned());
@@ -984,21 +1016,39 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
         );
     }
     let handed = read.inputs.targets.clone().expect("a candidate's targets");
-    let descriptor = handed.strip_prefix(format!("/proc/{}/fd", std::process::id()));
-    let descriptor = descriptor
+    let named = handed.strip_prefix(format!("/proc/{}/fd", std::process::id()));
+    let descriptor = named
         .ok()
         .and_then(|name| name.to_str()?.parse::<i32>().ok());
     assert!(descriptor.is_some(), "{}", handed.display());
-    let words = std::fs::read_to_string(state.join("words")).unwrap();
-    let word = format!("--targets {}", handed.display());
-    assert_eq!(words.lines().count(), 2);
-    assert!(words.lines().all(|line| line.ends_with(&word)));
-    let names = std::fs::read_dir(outer.path()).unwrap();
-    let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
-    names.sort();
-    assert_eq!(names, ["a", "a b'c"]);
-    let kept = std::fs::read_to_string(&sentinel).unwrap();
-    assert_eq!(kept, "the sentinel");
+    let calls = invocations(&state.join("words"));
+    let word = ["--targets".to_owned(), handed.to_str().unwrap().to_owned()];
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.ends_with(&word)), "{calls:?}");
+    scratch.held();
+}
+
+#[test]
+fn the_words_log_holds_each_argument_of_each_call_and_a_path_that_is_not_utf_8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Quoted::new();
+    let inputs = inputs(scratch.path());
+    stand_in(&inputs, "exit 0");
+    let odd = ["a\nb", r"c\nd\\e", "", "f g"];
+    let quiet = super::binding::spawn_quiet();
+    for args in [&odd[..], &[]] {
+        let mut call = std::process::Command::new("/bin/sh");
+        let call = call.arg(&inputs.top).args(args);
+        let status = call.stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(status.success(), "{status:?}");
+    }
+    drop(quiet);
+    let calls = invocations(&scratch.path().join("words"));
+    assert_eq!(calls, [odd.map(str::to_owned).to_vec(), Vec::new()]);
+    scratch.held();
+    let unnamed = std::ffi::OsStr::from_bytes(b"/a\xff");
+    let refused = std::panic::catch_unwind(|| shell_word(Path::new(unnamed)));
+    assert!(refused.is_err());
 }
 
 #[test]
@@ -1180,6 +1230,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], "refill-cap");
+    assert_eq!(end.record["targets_sha256"], "b".repeat(64));
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&1.into(), &0.into())
@@ -1225,6 +1276,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["release"], "release: VfioInUse");
     assert_eq!(end.record["exit"], 1);
+    assert_eq!(end.record["targets_sha256"], "b".repeat(64));
     assert!(end.record["kernel_read"].is_null());
     let note = end.record["limit"].as_str().unwrap();
     assert!(note.contains("a run the controller ends at its limit"));
@@ -1292,7 +1344,13 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     ] {
         stand_in(&inputs, &body);
         let judge = || {
-            judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged)
+            judged(
+                (&inputs, &sh()),
+                "made",
+                &samples,
+                (&mut clock_us, deadline(&inputs)),
+            )
+            .map_err(unjudged)
         };
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
         assert_eq!((end.exit, end.measures.len()), (1, 0), "{body}");
@@ -2195,8 +2253,15 @@ fn a_refill_whose_fills_fail_ends_with_exit_0_and_the_judge_s_other_lines() {
         &inputs,
         &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
     );
-    let judge =
-        || judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged);
+    let judge = || {
+        judged(
+            (&inputs, &sh()),
+            "made",
+            &samples,
+            (&mut clock_us, deadline(&inputs)),
+        )
+        .map_err(unjudged)
+    };
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
