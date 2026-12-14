@@ -213,7 +213,8 @@ abandoned action is accounted for.
   or with the owner's report naming the operation id with
   `restarting-transfer-refused`: the instance's state shows nothing of a write already in transit to the store.
   Each report read of these proofs, `resumed-*` and `restarting-transfer-refused` alike, counts only from the
-  former owner's entry for the action's shard whose `entries.tenure` stands at the action's tenure; the same id on
+  former owner's entry for the action's shard whose `entries.tenure` stands at the action's tenure, `(g, 2E)` for
+  the action's `(g, E)`; the same id on
   another shard's entry or at another tenure is no proof.
   Then choose: a new wave of another release id, or a rollback ([RB-rollback](RB-rollback.md)). A
   `Start` of the same release with a new authorization continues the stopped wave only when no action was

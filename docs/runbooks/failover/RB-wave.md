@@ -626,9 +626,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   refused candidate is `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
   and escalates, at once for `inventory`, whose input clears by no act of the gate: the way on is
   `{escalation_owner}`'s, by a procedure of its own, either a directory change that
-  lists the shard again, made only once the installed wave admits nothing, stopped by
+  lists the shard again, under the README's rules for editing the directory file and, where a wave is installed,
+  made only once the installed wave admits nothing, stopped by
   [RB-emergency-stop](RB-emergency-stop.md) with its actions accounted for, and followed by a new `Start` under
-  step 2, whose pre-send checks read the amended directory's `directory_version` and shard list, or the end of
+  step 2 (for a rollback wave, a new `Rollback` under [RB-rollback](RB-rollback.md) step 2), whose pre-send
+  checks read the amended directory's `directory_version` and shard list; a handoff with no wave installed starts
+  again at [RB-handoff](RB-handoff.md) step 1 under a fresh lock and target proof. Or the end of
   that volume's attachment to the host, for a volume that holds no serving owner role, whose procedure is
   `TBD - BLOCKS EXECUTION`. The hold also clears by itself once that volume's record reads retired or deleted;
   once no such entry stands, the installed wave goes on. An entry that leaves a report while its volume's record
@@ -856,8 +859,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   report names the transfer's operation id in `entries.exit.operation` with
   `restarting-transfer-refused`. Each report read of these proofs, `resumed-*` and
   `restarting-transfer-refused` alike, counts only from the former owner's entry for the action's shard whose
-  `entries.tenure` stands at the action's tenure; the same id on another shard's entry or at another tenure is no
-  proof. Proofs 2 and 4 read the operation as `resumed-*`, which ends the request in place
+  `entries.tenure` stands at the action's tenure, `(g, 2E)` for the action's `(g, E)`; the same id on another
+  shard's entry or at another tenure is no proof. Proofs 2 and 4 read the operation as `resumed-*`, which ends the request in place
   before its withdrawal and so before any transfer write. Proof 1 shows nothing of such a write: for a transfer it
   counts only together with one of those reads. Where none shows the write committed, refused or fenced, do not
   abandon: escalate to `{escalation_owner}`.
@@ -906,7 +909,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `gate.reason` only and does not show an action's release (that readback: `TBD - BLOCKS EXECUTION`).
 - **Rollback or roll-forward:** none; a `Start` or `Rollback` of another release id is the way forward, sent as
   the Deviation states.
-- **Evidence:** both persons, the action id, and the proof as read, with the time of each read. For proof 1: the
+- **Evidence:** both persons, the action id, and the proof as read, with the time of each read. For each report
+  read: the entry's `entries.shard` and `entries.tenure` with the report's boot and sequence. For proof 1: the
   instance state, and for a stopped instance the hibernation answer. For proof 2: the report entry
   (`entries.exit.operation` and `entries.exit.status`) and the shard record. For proof 3: the shard record. For
   proof 4: the report entry (`entries.exit.operation` and `entries.exit.status`). For a transfer under proof 1: the
