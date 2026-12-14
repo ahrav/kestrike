@@ -204,7 +204,7 @@ abandoned action is accounted for.
   submitted, as [RB-wave](RB-wave.md) step 7 states for its own proofs: the `resumed-*` report of proof 1 above ends
   the request in place before its withdrawal and so before any transfer write, and the record of proof 2 above, at
   another generation or attempt counter than the action's, shows that the write can no longer commit, since it is
-  an exact-version compare-and-swap on the record version its certify read at the action's `(g, E)` and every
+  an exact-version compare-and-swap on the record version its certify committed at the action's `(g, E)` and every
   later write raises that version. The instance read of proof 3 above, RB-wave step 7's proof 1, counts for a
   transfer only together with a shard-record read issued after it that names another generation or attempt
   counter than the action's, or with the owner's report naming the operation id with

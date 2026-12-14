@@ -22,13 +22,13 @@
 
 The deploy gate of each zone's loop admits restarts and handoffs one tick at a time (`failover/rollout/gate.rs`):
 
-- CAPS: admissions keep the hosts in flight and the transfers in flight within the bounds; APART: no admission puts
-  a shard's owner and its standby in flight together. The pair check reads the records of the shards the directory
-  lists. For a shard the directory omits, the gate refuses `inventory` a restart or a handoff whose host, or whose
-  handoff's target, reports an attached volume of that shard, one whose last read record reads neither retired nor
-  deleted (`Gate::check`). A named standby of such a shard whose report lists no volume of it holds no live attach
-  of it, so the gate admits its restart beside the shard's owner in flight, and the owner loses no ready standby
-  by it.
+- CAPS: admissions keep the hosts in flight and the transfers in flight within the bounds; APART: for the shards
+  the directory lists, no admission puts a shard's owner and its standby in flight together. The pair check reads
+  the records of those shards. For a shard the directory omits, the gate refuses `inventory` a restart or a
+  handoff whose host, or whose handoff's target, reports a volume of that shard whose last read record reads
+  neither retired nor deleted, or that the host has not read (`Gate::check`). A named standby of such a shard
+  whose report lists no volume of it holds no live attach of it, so the gate admits its restart, and a handoff
+  onto it, beside the shard's owner in flight, and the owner loses no ready standby by it.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
@@ -520,7 +520,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Gate::host_moves` lists the move under that identity with a time no older than the gate's last tick, whose
   time is above the time of the tick before it, and
   sends `Command::HostMoved` under the same identity once the move has ended. Where the `HostMove` is refused,
-  the host is not moved: it stays in place, on its build, and the refusal stops no wave by this step. That wait has a bound: from the controller's recorded time of the first refusal of a `HostMove` for the host in this rollout, under any identity, which is the `observed_us` of the first document behind the tick that refused it, `{wave_progress_us}` later with no `HostMove` for the host accepted, and at once for a refusal that stands for the gate's life (`inventory` from a gate behind the zone loop, whose view holds no inventory, and `receipts`), record the move as withheld and the rollout as partial, with the host and the refusal's reason, and escalate to `{escalation_owner}`. A later refusal of a `HostMove` for the host, under the same identity or a new one, does not restart the count, and an accepted `HostMove` ends it. A refusal `owns` takes the path of a host that gained a shard, below, and not this bound. From that record on the host is taken out of the hosts left for the controller to move outside the gate, which the end of the hold of step 2's action counts. Where the list of a rebuilt gate shows the move with no time, the move has lapsed and stands: the host is not moved, and the controller ends the move with its `HostMoved`; where the gate reads `rebuilding`, as behind a refused rebuild, its list shows every move with no time and the move stands unlapsed: the controller waits for a rebuild that succeeds and neither moves the host nor ends the move; where the move lapses after the host's
+  the host is not moved: it stays in place, on its build, and the refusal stops no wave by this step. That wait has a bound: from the controller's recorded time of the first refusal of a `HostMove` for the host in this rollout, under any identity, which is the time of the tick that refused it, the `observed_us` of that tick's document, `{wave_progress_us}` later with no `HostMove` for the host accepted, and at once for a refusal that stands for the gate's life (`inventory` from a gate behind the zone loop, whose view holds no inventory, and `receipts`), record the move as withheld and the rollout as partial, with the host and the refusal's reason, and escalate to `{escalation_owner}`. A later refusal of a `HostMove` for the host, under the same identity or a new one, does not restart the count, and an accepted `HostMove` ends it. A refusal `owns` takes the path of a host that gained a shard, below, and not this bound. From that record on the host is taken out of the hosts left for the controller to move outside the gate, which the end of the hold of step 2's action counts. Where the list of a rebuilt gate shows the move with no time, the move has lapsed and stands: the host is not moved, and the controller ends the move with its `HostMoved`; where the gate reads `rebuilding`, as behind a refused rebuild, its list shows every move with no time and the move stands unlapsed: the controller waits for a rebuild that succeeds and neither moves the host nor ends the move; where the move lapses after the host's
   restart began, record the host and escalate to `{escalation_owner}`. Where the controller cannot establish whether the host's restart began, as behind a lost reply or for a move that a successor's rebuild restored, it sends no `HostMoved`: record the host and escalate to `{escalation_owner}`. The gate refuses a first `HostMove`
   `inventory` on a view that holds no verified inventory of the zone's shard records, and the zone loop's view
   holds none, so the acceptance of a move through the loop is `TBD - BLOCKS EXECUTION` (O-12). While the move
@@ -589,11 +589,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   that the loop's configuration names the controller is `TBD - BLOCKS EXECUTION`: the reconciler service's
   configuration file takes no field for a controller, and the service opens no deploy phase (step 2).
 - **Expected invariant:** each admitted restart is a same-host restart that loads warm; an owner and its standby
-  are never in flight together.
+  are never in flight together, beside the residual of a shard the directory omits that What the code does states.
 - **Timeout:** `{wave_progress_us}` from its admission, per unreleased action that has not resumed in place; a resumed first attempt has no bound, and its retry's bound runs from the retry's admission. A host kept in place ahead of its move outside the gate at a stale report, a report with no readable digest or an unverified set has `{wave_progress_us}` from the check that first kept it. A refused `HostMove` has `{wave_progress_us}` from the controller's recorded time of the first refusal of a `HostMove` for its host, and a refusal that stands for the gate's life ends the wait at once. A `Start` for a later color that waits for an escalation's answer has `{wave_progress_us}` from the escalation's record. Each bound reads the gate's clock, and a controller restart or a rebuilt gate starts it again.
 - **Deviation:** `Held`: [step 4](#step-4-a-held-wave). `Halted`: [step 5](#step-5-a-halted-wave).
-- **Retry or reconcile:** the controller may send a refused `HostMove` again under the same identity; after a lost
-  reply it reads `Gate::host_moves` first (What the code does).
+- **Retry or reconcile:** the controller may send a refused `HostMove` again under the same identity, and after a
+  refusal `unknown` it mints a new identity above the host's last ended one; after a lost reply of a `HostMove`
+  it reads `Gate::host_moves` first, and a lost reply of a `HostMoved` follows the lost-reply rule of What the
+  code does.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, and the two lists and the shard record read, with its `directory_version`,
   its shard list and each record's format, as read ahead of each move of a host outside the gate. For
@@ -618,16 +620,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the act. `inventory` on a restart or a retry: a fresh report of the candidate's host, or of a handoff's target,
   lists a volume of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor
   `deleted`, an unread state included, so the gate cannot read whether that shard's owner or standby is in flight
-  (`Gate::check`). Read each fresh report of the wave's hosts for an entry whose `entries.shard` the directory's
+  (`Gate::check`). Read every fresh report of the zone's hosts for an entry whose `entries.shard` the directory's
   shard list lacks and whose `entries.volume_state` reads neither `retired` nor `deleted`; the readback of the
   refused candidate is `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
-  and escalates: the way on is `{escalation_owner}`'s, by a procedure of its own, either a directory change that
+  and escalates, at once for `inventory`, whose input clears by no act of the gate: the way on is
+  `{escalation_owner}`'s, by a procedure of its own, either a directory change that
   lists the shard again, under the README's rules for editing the directory file, or the end of
   that volume's attachment to the host, for a volume that holds no serving owner role, whose procedure is
   `TBD - BLOCKS EXECUTION`. The hold also clears by itself once that volume's record reads retired or deleted;
-  once no such entry stands, the wave goes on. The same check withholds the delivery of an admitted action whose
-  host or target comes to list such a volume (`Gate::deliverable`): the gate reads no `inventory` for it, and
-  past `{wave_progress_us}` the action halts `progress-unverified` (step 5). The input of `roll` is
+  once no such entry stands, the wave goes on. The same check withholds the first copy, a resend or a rebuilt
+  row's send of an admitted action not yet delivered whose host or target comes to list such a volume
+  (`Gate::deliverable`): the gate reads no `inventory` for it, and past `{wave_progress_us}` the action can halt
+  `progress-unverified` (step 5). The input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
@@ -675,11 +679,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `TBD - BLOCKS EXECUTION`, the readback the code section names), with what `entries.exit.status` reads for each
   in its owner's report. Where the other action has not resumed in place, its step 3 timeout can run past this
   step's: the escalation then says when that timeout ends, which the same readback gives. For `inventory`, name
-  the host, the shard, `entries.volume` and `entries.volume_state` of each entry the read found.
+  the host, the shard, `entries.volume`, `entries.volume_state`, `entries.role` and `entries.serving` of each
+  entry the read found.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reason over time; for `inventory`, each entry the read found, with its host and the report's
-  sequence.
+  `writer.boot` and sequence.
 
 ### Step 5: A halted wave
 
@@ -706,9 +711,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   commit and the other volume recovered, the row still reads `Replacing` and the receipt `held: false`:
   RB-correlated-hold step 2 then stops with nothing to release, and step 6 applies once no row reads
   `ReplacementHeld` and no other volume of the zone reads impaired or lost),
-  `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified` (for an
-  action whose delivery the gate withheld for a volume of a shard the directory omits, read the reports as step 4
-  reads them for `inventory`),
+  `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified` (the
+  gate can also withhold the delivery of an action not yet delivered for a volume of a shard the directory omits,
+  and its readback of that verdict is `TBD - BLOCKS EXECUTION`: for every `progress-unverified`, read the reports
+  as step 4 reads them for `inventory`),
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
   an `Abandon`.
@@ -839,7 +845,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   generation or attempt counter than the action's `(g, E)`, which shows that the write can no longer commit: it
   committed, or a later write fenced it, and the record does not say which
   ([RB-unknown-write](RB-unknown-write.md) step 3). The write is an exact-version compare-and-swap on the record
-  version its certify read at the action's `(g, E)`, and every later write raises that version. Or the owner's
+  version its certify committed at the action's `(g, E)`, and every later write raises that version. Or the owner's
   report names the transfer's operation id in `entries.exit.operation` with
   `restarting-transfer-refused`. Proofs 2 and 4 read the operation as `resumed-*`, which ends the request in place
   before its withdrawal and so before any transfer write. Proof 1 shows nothing of such a write: for a transfer it

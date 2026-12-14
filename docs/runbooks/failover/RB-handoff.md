@@ -120,9 +120,10 @@
   standby the record names is under the controller's move outside the gate ([RB-wave](RB-wave.md) step 3;
   `Gate::handoff`). Wait for that move's end, which the controller's `Command::HostMoved` records, and send
   again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
-  the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted` (`Gate::check`), so the
-  gate cannot read that shard's pair; read the reports and take the way on as [RB-wave](RB-wave.md) step 4
-  states for `inventory`, then send again. The admitted target reads `draining`
+  the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
+  included (`Gate::check`), so the gate cannot read that shard's pair. Record the decision, release
+  `{directory_lock}`, read the reports and escalate as [RB-wave](RB-wave.md) step 4 states for `inventory`, and
+  once no such entry stands start again at step 1, under a fresh lock and read. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off

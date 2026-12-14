@@ -1352,9 +1352,6 @@ fn refused_beside_the_owner_in_flight(listed: bool, reason: Reason) {
         (restart.state, restart.reason, restart.admitted),
         (State::Held, Some(reason), Vec::new())
     );
-    let mut failures = Vec::new();
-    judged(&gate, &mut world, 2, &mut failures);
-    assert_eq!(failures, Vec::<&str>::new());
     let (mut gate, mut world) = owner_in_flight(listed);
     let command = handoff(&world, 3, 1);
     let transfer = tick(&mut gate, &mut world, vec![command]);

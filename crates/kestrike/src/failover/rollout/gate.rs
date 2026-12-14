@@ -362,8 +362,8 @@ pub enum Reason {
     Owns,
     /// A `HostMove` requires the view to hold a verified inventory of the zone's shard records
     /// ([`Inputs::inventory`]). For a restart or transfer, the view must include `entry.shard` for each entry in the
-    /// host's report that satisfies `may_hold_role(entry)`, and for a transfer in the target's report too
-    /// ([`Gate::check`]).
+    /// host's report whose `volume_state` is `None`, `Provisioning`, `Fresh`, or `Active`, and for a transfer in the
+    /// target's report too ([`Gate::check`]).
     Inventory,
 }
 
