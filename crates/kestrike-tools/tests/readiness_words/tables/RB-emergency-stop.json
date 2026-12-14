@@ -228,5 +228,6 @@
   {"case": "a_committed_emergency_stop_takes_a_wave_held_on_inventory_ahead_of_a_directory_change",
    "document": "docs/runbooks/failover/RB-emergency-stop.md",
    "region": [{"step": "1", "field": "Target proof"}],
-   "in": ["For a wave that [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change: also the entries that step's read found and recorded, each with its host, its `entries.shard`, which the directory's shard list lacks, and its `entries.volume_state`."]}
+   "in": ["For a wave that [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change: also the entries that step's read found and recorded, each with its host, its `entries.shard`, which the directory's shard list lacks, and its `entries.volume_state`."]},
+  {"case": "a_committed_emergency_stop_proves_a_wave_held_on_inventory_with_nothing_in_flight", "document": "docs/runbooks/failover/RB-emergency-stop.md", "region": [{"step": "1", "field": "Target proof"}], "in": ["An installed wave that reads `Held` with `inventory` and holds no action in flight, which [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change, is such a wave too, read with its authorization's `until_us`."], "order": ["withholds its `Resume` for this stop, and its authorization's `until_us`.", "An installed wave that reads `Held` with `inventory` and holds no action in flight", "For a wave that [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change:"]}
 ]}
