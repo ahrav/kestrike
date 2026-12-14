@@ -189,6 +189,8 @@ impl Host {
     /// unless the caller sets it, and with SIGHUP, SIGINT and SIGTERM at
     /// their default action. A test process can inherit each as ignored,
     /// and a shell traps no signal that was ignored when it started.
+    /// When `REACH_ZERO` is nonempty, the script's Bash receives it as
+    /// `argv[0]`.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
         let path = std::env::var("PATH").expect("a search path");
@@ -196,7 +198,8 @@ impl Host {
         command
             .args([
                 "-c",
-                "umask \"$REACH_UMASK\" && exec env --default-signal=HUP,INT,TERM \"$0\" \"$@\"",
+                "umask \"$REACH_UMASK\" && exec env --default-signal=HUP,INT,TERM \
+                 ${REACH_ZERO:+bash -c 'exec -a \"$REACH_ZERO\" bash \"$0\" \"$@\"'} \"$0\" \"$@\"",
             ])
             .arg(script)
             .arg("storage")
@@ -214,6 +217,7 @@ impl Host {
             .env_remove("REACH_RECOVERY")
             .env_remove("REACH_HOST")
             .env_remove("REACH_UNTRACKED")
+            .env_remove("REACH_ZERO")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("BATCH_SECONDS")
@@ -255,6 +259,27 @@ impl Host {
             "--message",
             "a launcher with lines ahead of a start",
         ]);
+    }
+
+    /// Bash reads the file `BASH_ENV` names before the script's first
+    /// line. A Bash that reads the file runs `lines` where its `$0` ends
+    /// in `/measure.sh`.
+    fn measure_behind(&self, lines: &str) -> Command {
+        let file = self.root.join("entry.sh");
+        let text = format!("case $0 in\n*/measure.sh)\n{lines}\n;;\nesac\n");
+        let mut written = std::fs::File::create_new(&file).expect("a new file of entry lines");
+        std::io::Write::write_all(&mut written, text.as_bytes()).expect("the entry lines");
+        let mut command = self.measure("count", None);
+        command.env("BASH_ENV", file);
+        command
+    }
+
+    fn stand_in(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.root.join("bin").join(name);
+        std::fs::write(&path, text).expect("a stand-in");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable stand-in");
+        path
     }
 
     /// Returns entry names from the script's `TMPDIR`.
@@ -1261,20 +1286,24 @@ const SIGNALS: [(&str, i32, i32); 3] = [
 /// a process group of its own, and waits until the launcher's lines ahead
 /// of `word` have written one held name. Returns that name.
 fn started_at(host: &mut Host, word: &str, name: &str) -> String {
-    let script = host
-        .measure("count", None)
+    let mut command = host.measure("count", None);
+    started(host, &mut command, &format!("{word} {name}"))
+}
+
+/// `started` returns the single held entry after verifying that its
+/// child is running. `command` starts the script as the leader of a
+/// process group of its own.
+fn started(host: &mut Host, command: &mut Command, label: &str) -> String {
+    let script = command
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .expect("the script starts");
     host.script = Some(script);
-    assert!(
-        until(120, || host.held().len() == 1),
-        "{word} {name}: no start"
-    );
+    assert!(until(120, || host.held().len() == 1), "{label}: no start");
     let held = host.held().remove(0);
-    assert!(running(&held), "{word} {name}: the start's child has ended");
+    assert!(running(&held), "{label}: the start's child has ended");
     held
 }
 
@@ -1290,6 +1319,25 @@ fn ended(host: &mut Host, seconds: u64) -> Option<i32> {
         host.script = None;
     }
     status.and_then(|status| status.code())
+}
+
+/// `within` requires both `host.root/stdout` and `host.root/stderr` to be
+/// available for creation. The exit code is `None` when the script is
+/// still running at `seconds` or a signal ended it.
+fn within(host: &mut Host, command: &mut Command, seconds: u64) -> (Option<i32>, String, String) {
+    let file =
+        |name: &str| std::fs::File::create_new(host.root.join(name)).expect("a new output file");
+    command
+        .stdin(Stdio::null())
+        .stdout(file("stdout"))
+        .stderr(file("stderr"));
+    host.script = Some(command.spawn().expect("the script starts"));
+    let code = ended(host, seconds);
+    let read = |name: &str| {
+        let bytes = std::fs::read(host.root.join(name)).expect("an output file");
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    (code, read("stdout"), read("stderr"))
 }
 
 /// A signal to the script alone, during either start of the tool, ends the
@@ -1420,30 +1468,195 @@ fn a_start_that_writes_to_a_terminal_with_tostop_set_ends_with_its_own_status() 
     assert!(text.contains(LINE), "{text}");
 }
 
-/// The supervisor gets the running shell's pathname as its command and
-/// searches no `PATH` for it. The search path holds an entry of `PATH_MAX`
+/// The supervisor executes its command directly because the command's
+/// name contains `/`. The search path holds an entry of `PATH_MAX`
 /// bytes between its other entries, and the script still starts both
 /// words of `reach-measure` and ends with 0.
 #[test]
 fn a_search_path_with_an_overlong_entry_ahead_of_its_last_starts_both_words() {
-    let host = Host::new("overlong");
+    let mut host = Host::new("overlong");
     let path = std::env::var("PATH").expect("a search path");
     let overlong = "o".repeat(usize::try_from(libc::PATH_MAX).expect("a positive bound"));
     let bin = host.root.join("bin");
-    let output = host
-        .measure("count", None)
-        .env(
-            "PATH",
-            format!("{}:{path}:/{overlong}:/usr/bin", bin.display()),
-        )
-        .output()
-        .expect("the script runs");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("upload: 50 of 50 roots pass"),
-        "{stderr}"
+    let mut command = host.measure("count", None);
+    command.env(
+        "PATH",
+        format!("{}:{path}:/{overlong}:/usr/bin", bin.display()),
     );
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
+/// Bash derives `BASH` from `argv[0]`, which names the stand-in in this
+/// test.
+#[test]
+fn an_argument_zero_that_names_a_stand_in_starts_both_words_under_the_bash_on_the_search_path() {
+    for leg in ["absolute", "bare"] {
+        let mut host = Host::new(&format!("zero-{leg}"));
+        let stand_in = host.stand_in("unshell", "#!/bin/sh\nexit 7\n");
+        let mut command =
+            host.measure_behind("printf '%s\\n' \"$BASH\" > \"$REACH_FIXTURE/shell\"");
+        if leg == "bare" {
+            command.env("REACH_ZERO", "unshell");
+        } else {
+            command.env("REACH_ZERO", &stand_in);
+        }
+        let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+        let shell = std::fs::read_to_string(host.root.join("shell")).unwrap_or_default();
+        assert_eq!(
+            shell.trim_end(),
+            stand_in.display().to_string(),
+            "premise: {leg}: the script's `BASH` names the stand-in: {stderr}"
+        );
+        assert_eq!(code, Some(0), "{leg}: {stderr}");
+        assert!(
+            stdout.contains("upload: 50 of 50 roots pass"),
+            "{leg}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_script_started_with_job_control_on_keeps_its_first_supervisor_in_its_process_group() {
+    let mut host = Host::new("monitor");
+    host.ahead_of("campaign-executable", HELD_120);
+    let mut command =
+        host.measure_behind("set -m\nprintf '%s\\n' \"$-\" > \"$REACH_FIXTURE/options\"");
+    let held = started(&mut host, &mut command, "monitor");
+    let options = std::fs::read_to_string(host.root.join("options")).unwrap_or_default();
+    assert!(
+        options.contains('m'),
+        "premise: job control is on at the script's entry: {options:?}"
+    );
+    let script = host.script.as_ref().expect("the script");
+    assert!(send_to_group(libc::SIGTERM, script));
+    assert_eq!(ended(&mut host, 60), Some(143));
+    assert_eq!(
+        unended(&held),
+        None,
+        "the start's child outlives the script"
+    );
+}
+
+#[test]
+fn a_removal_that_fails_at_the_script_s_exit_keeps_the_supervisor_s_125() {
+    const LINE: &str = "rm: the fixture refuses the removal";
+    let mut host = Host::new("removal");
+    host.ahead_of_supervisor("campaign-executable", "  exit 125");
+    host.stand_in("rm", &format!("#!/bin/sh\necho '{LINE}' >&2\nexit 1\n"));
+    let mut command = host.measure("count", None);
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(
+        host.temporary().len(),
+        1,
+        "premise: the removal failed: {stderr}"
+    );
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(stderr.contains(LINE), "{stderr}");
+    assert!(!host.root.join("state").exists());
+}
+
+const HOLDER: &str = "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null &\n  \
+     tries=0\n  \
+     until [ -n \"$(ls \"$REACH_FIXTURE/held\")\" ]; do\n    \
+     tries=$((tries + 1))\n    \
+     if [ \"$tries\" -gt 200 ]; then exit 3; fi\n    \
+     sleep 0.05\n  \
+     done";
+
+const UNSTOPPED: &str = "  trap 'exit 125' HUP INT TERM\n  \
+     : > \"$REACH_FIXTURE/held/$$\" || exit 3\n  \
+     for second in $(seq 120); do sleep 1; done\n  \
+     exit 3";
+
+#[test]
+fn a_stand_in_that_writes_no_held_name_ends_with_3() {
+    let host = Host::new("unheld");
+    let exits = [(HOLDER, 30), (UNSTOPPED, 10)].map(|(lines, seconds)| {
+        let mut stand_in = Command::new("bash")
+            .args(["-c", lines])
+            .env("REACH_FIXTURE", host.root.join("unheld"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("premise: the stand-in starts");
+        let mut status = None;
+        let ended = until(seconds, || {
+            status = stand_in.try_wait().ok().flatten();
+            status.is_some()
+        });
+        if !ended {
+            let _ = stand_in.kill();
+            let _ = stand_in.wait();
+        }
+        status.and_then(|status| status.code())
+    });
+    assert_eq!(
+        exits,
+        [Some(3), Some(3)],
+        "the holder's launcher within 30 seconds, the supervisor's stand-in within 10"
+    );
+}
+
+const AHEAD: &str = "reach_sent=\n\
+    trap 'if [[ -z $reach_sent && \
+    $BASH_COMMAND == *lane-supervise*\"reach-measure $REACH_WORD\"* ]]; then\n  \
+    reach_sent=1\n  \
+    kill -s \"$REACH_SIGNAL\" $$\n\
+    fi' DEBUG";
+
+#[test]
+fn a_signal_behind_a_start_s_traps_and_ahead_of_its_launch_ends_the_script_with_no_launch() {
+    for word in ["campaign-executable", "batches"] {
+        for (name, _, code) in SIGNALS {
+            let mut host = Host::new(&format!("ahead-{word}-{name}"));
+            host.ahead_of_supervisor(word, "  : > \"$REACH_FIXTURE/held/$$\"\n  exit 7");
+            let mut command = host.measure_behind(AHEAD);
+            command.env("REACH_WORD", word).env("REACH_SIGNAL", name);
+            let (ended, _, stderr) = within(&mut host, &mut command, 120);
+            assert_eq!(ended, Some(code), "{word} {name}: {stderr}");
+            assert_eq!(
+                host.held(),
+                [] as [&str; 0],
+                "{word} {name}: the supervisor's stand-in ran"
+            );
+        }
+    }
+}
+
+const UNSTARTED: &str = "  : > \"$REACH_FIXTURE/held/$$\" || exit 3\n  sleep 2\n  exit 125";
+
+#[test]
+fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
+    for word in ["campaign-executable", "batches"] {
+        for (name, signal, _) in SIGNALS {
+            let mut host = Host::new(&format!("kept-{word}-{name}"));
+            host.ahead_of_supervisor(word, UNSTARTED);
+            started_at(&mut host, word, name);
+            let mut script = host.script.take().expect("the script");
+            let process = Process::open(script.id())
+                .filter(|process| process.parent() == Some(std::process::id()));
+            let process = process.expect("premise: the script is this case's child");
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut status = None;
+            while status.is_none() && Instant::now() < deadline {
+                process.send(signal);
+                std::thread::sleep(Duration::from_micros(50));
+                status = script.try_wait().expect("the script's state");
+            }
+            host.script = status.is_none().then_some(script);
+            let code = status.and_then(|status| status.code());
+            assert_eq!(code, Some(125), "{word} {name}");
+            let next = if word == "batches" {
+                "scratch/export.json"
+            } else {
+                "state"
+            };
+            assert!(!host.root.join(next).exists(), "{word} {name}: {next}");
+        }
+    }
 }
 
 /// The launcher call that starts the supervisor of `campaign-executable`
@@ -1453,21 +1666,14 @@ fn a_search_path_with_an_overlong_entry_ahead_of_its_last_starts_both_words() {
 /// with 125 while the child still runs, and it leaves no file behind.
 #[test]
 fn a_holder_of_a_start_s_output_holds_no_script_behind_the_supervisor_s_125() {
-    let host = Host::new("holder");
-    host.ahead_of_supervisor(
-        "campaign-executable",
-        "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null &\n  \
-         until [ -n \"$(ls \"$REACH_FIXTURE/held\")\" ]; do sleep 0.05; done",
-    );
+    let mut host = Host::new("holder");
+    host.ahead_of_supervisor("campaign-executable", HOLDER);
+    let mut command = host.measure("count", None);
+    command.env("TOOL_SECONDS", "99999999999999999999");
     let began = Instant::now();
-    let output = host
-        .measure("count", None)
-        .env("TOOL_SECONDS", "99999999999999999999")
-        .output()
-        .expect("the script runs");
+    let (code, _, stderr) = within(&mut host, &mut command, 60);
     let elapsed = began.elapsed();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(125), "{stderr}");
+    assert_eq!(code, Some(125), "{stderr}");
     let held = host.held();
     assert_eq!(held.len(), 1, "the holders: {held:?}");
     assert!(
@@ -1488,11 +1694,7 @@ fn a_stop_that_the_supervisor_did_not_complete_ends_the_script_with_125() {
     for word in ["campaign-executable", "batches"] {
         for (name, signal, _) in SIGNALS {
             let mut host = Host::new(&format!("unstopped-{word}-{name}"));
-            host.ahead_of_supervisor(
-                word,
-                "  trap 'exit 125' HUP INT TERM\n  : > \"$REACH_FIXTURE/held/$$\"\n  \
-                 while :; do sleep 1; done",
-            );
+            host.ahead_of_supervisor(word, UNSTOPPED);
             started_at(&mut host, word, name);
             let script = host.script.as_ref().expect("the script");
             assert!(send_to_group(signal, script), "{word} {name}");

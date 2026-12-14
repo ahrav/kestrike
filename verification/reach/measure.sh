@@ -7,6 +7,9 @@
 # tool `reach-measure`, the launcher's build of the tools included, runs
 # under a bound of TOOL_SECONDS (1800 by default).
 set -euo pipefail
+# Each `lane-supervise` process shares the script's process group and
+# receives signals sent to that group.
+set +m
 
 family=$1
 state=$2
@@ -52,6 +55,13 @@ if [[ ! -x "$tools/llvm-profdata" ]]; then
   echo "measure.sh: run \`rustup component add llvm-tools\` first" >&2
   exit 2
 fi
+# The `PATH` lookup makes launcher interpreter selection independent of
+# this shell's `argv[0]`.
+if ! bash=$(type -P bash) || [[ -z "$bash" ]]; then
+  echo "measure.sh: the search path holds no bash" >&2
+  exit 2
+fi
+case $bash in /*) ;; *) bash="$(pwd -P)/$bash" ;; esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
@@ -86,16 +96,18 @@ fi
 # returns, and `$?` in that trap holds the exit status of `lane-supervise`.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 answer=
+# The exit trap ignores `HUP`, `INT` and `TERM`, so the script's exit
+# status stands, and a failed removal leaves that status in place.
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-trap '[[ -z "$answer" ]] || rm -rf -- "$answer"' EXIT
+trap 'trap "" HUP INT TERM; [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
 answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
 trap 'exit $(($? == 125 ? 125 : 129))' HUP
 trap 'exit $(($? == 125 ? 125 : 130))' INT
 trap 'exit $(($? == 125 ? 125 : 143))' TERM
-bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$BASH" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
+"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
   <<< "$messages" > "$answer/campaign"
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -172,8 +184,11 @@ done > "$scratch/batches.list"
 # `timeout --foreground` leaves each worker in that group, so one signal to
 # the group reaches every batch. A worker that outlasts SIGTERM gets SIGKILL
 # from its `timeout` 60 seconds later.
+# `reap` preserves the script's exit status by ignoring `HUP`, `INT` and
+# `TERM` during cleanup.
 pool=
 reap() {
+  trap '' HUP INT TERM
   if [[ -n "$pool" ]]; then kill -TERM -- "-$pool" 2> /dev/null || true; fi
 }
 trap reap EXIT
@@ -196,8 +211,8 @@ pool=
 trap 'exit $(($? == 125 ? 125 : 129))' HUP
 trap 'exit $(($? == 125 ? 125 : 130))' INT
 trap 'exit $(($? == 125 ? 125 : 143))' TERM
-bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$BASH" "$checkout/scripts/tool.sh" reach-measure batches \
+"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
   "$scratch" "$profiles" "$recovery" "$restarts" \
   "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
 trap - EXIT HUP INT TERM
