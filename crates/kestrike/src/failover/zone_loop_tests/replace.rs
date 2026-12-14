@@ -4938,6 +4938,48 @@ fn an_owed_restart_read_leaves_a_recorded_replacement_its_host() {
 }
 
 #[test]
+fn an_owed_restart_read_admits_no_standby_whose_attach_the_record_holds() {
+    use crate::failover::report::RecordedRole;
+    let Exposed {
+        mut cell, attacher, ..
+    } = exposed_beside_a_debt();
+    let active = cell.shard(2).active;
+    plant_volume(&cell, 2, |held| {
+        let era = crate::failover::records::ERA;
+        held.push(EventKind::Attach, attacher, era).unwrap();
+    });
+    let standby = VolumeEntry {
+        shard: shard(2),
+        ..crate::failover::report::tests::bare(active.as_str(), RecordedRole::Standby)
+    };
+    let other = tagged_volume(&mut cell, "vol-0e", Some(attacher));
+    cell.restart();
+    cell.faults.borrow_mut().unread = Some(Key::Volume(other));
+    cell.fixture.headroom.attachments = gauge(40);
+    let listed = |cell: &mut Cell| {
+        cell.survey_of(|at| match crate::failover::sim::host(at) == attacher {
+            true => vec![standby],
+            false => Vec::new(),
+        })
+    };
+    let mut owed = listed(&mut cell);
+    for _ in 0..20 {
+        if state_of(owed.plan(), 2).1 != Some(Blocker::LossUnconfirmed) {
+            break;
+        }
+        cell.now_us += 10 * S;
+        owed = listed(&mut cell);
+    }
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(owed.plan(), 2), refused);
+    assert_eq!(reserved_on(&owed, attacher), [0; 0]);
+    cell.faults.borrow_mut().unread = None;
+    cell.now_us += TICK;
+    let settled = listed(&mut cell);
+    assert_eq!(reserved_on(&settled, attacher), [2]);
+}
+
+#[test]
 fn an_attach_record_whose_debt_ended_on_absent_listings_starts_no_second_debt() {
     for history in ["unrequested", "superseded", "named"] {
         let OneSlot {
