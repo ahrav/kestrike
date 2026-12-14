@@ -28,7 +28,8 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
 use crate::failover::zone_loop::plan::{
-    Context, Debts, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
+    Context, Debts, FRESH_FIRST, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan,
+    presized,
 };
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
@@ -7651,6 +7652,40 @@ fn a_standby_start_a_charged_fresh_need_leaves_out_reads_census_full() {
         let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
         assert_eq!(state_of(&plan, 2), refused, "{what}");
     }
+}
+
+/// The planner accounts for a charged fresh need's host attachment slot separately from its census entry: it
+/// charges host 12's sole free attachment slot to shard 2 while shard 2 reads `CensusFull`.
+#[test]
+fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_standby_starts() {
+    let mut scene = fresh_scene();
+    scene
+        .shards
+        .push(records(3, OWNER, Some(14), volume_record()));
+    scene.listing.shards.push(shard_entry(3));
+    scene.volumes.push(listed(volume(3), &[]));
+    scene.verdicts.insert(14, HostEvidence::Lost);
+    scene.census = census_of(&[
+        (shard_record(1, 15, None), OWNER),
+        (shard_record(3, OWNER, Some(14)), 14),
+    ]);
+    for (&number, report) in scene.reports.iter_mut() {
+        let used = if number == 12 { 63 } else { 64 };
+        report.host.headroom.attachments = Gauge::known(used, 64);
+    }
+    let bounds = capped(2);
+    let plan = scene.plan_under(&bounds);
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+    assert_eq!(reserves(&plan), [], "{:?}", plan.steps);
+    let headroom = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&plan, 1), headroom);
+    assert_eq!(state_of(&plan, 3), headroom);
+    FRESH_FIRST.set(false);
+    let control = scene.plan_under(&bounds);
+    FRESH_FIRST.set(true);
+    assert_eq!(reserves(&control), [(1, 12)], "{:?}", control.steps);
+    assert_eq!(state_of(&control, 2), refused);
 }
 
 /// FRESH-FIRST: a standby start the start window leaves out reads `CensusFull` only for a start credit a charged

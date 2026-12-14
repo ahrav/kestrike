@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -383,7 +383,19 @@ For the shard of each role, the named host:
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
-   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each attachment
+   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each fresh need
+   the planner charges to it with no census reservation (FRESH-FIRST in `failover/zone_loop/plan.rs`). A shard
+   that needs a fresh host, holds no census entry and reads `CensusFull` can take its candidate host in the
+   planner's tally on a tick that can free a census place for it (`Zone::admit`): one role and, unless that
+   host's report lists the shard in the standby role on the shard's active volume, one attach
+   (`Zone::charge`), which the tick's standby needs then find taken. The charge writes no census entry and no
+   record, so the count from the census and the records misses it. Read it from
+   `status.json`: the shard's row reads `NoCandidate` with the blocker `CensusFull` and a `target` of `null`.
+   The row names no host and reads the same for a need the tick did not charge, and the places a tick can free
+   change from tick to tick, so count every such row of a shard this list gives no role: one more attach
+   against each host this proof covers, and one more role in each of item 6's two counts. Where a host's report
+   lists that row's shard in the standby role on that shard's active volume, count the role alone for that
+   host. A shard this list gives a role is charged by that role. It owes one more for each attachment
    debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Count the debts from the
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
@@ -414,9 +426,16 @@ For the shard of each role, the named host:
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
    not bound what it charges. For each such shard, count one debt against the host of each attach record of the
    shard's replacement volumes seen within the last `debt_max_us`, whatever its receipt reads now, or stop and
-   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list. A host
-   with a live attach there that this item counts a debt against takes the role in two cases
-   (`Zone::headroom` in `failover/zone_loop/plan.rs`). In the first, `headroom.attachments` reads room beyond
+   hold the pass for `debt_max_us`. Count that hold from the later of two times: the time it began, and the
+   running reconciler's own start. A reconciler that restarts inside the hold starts the count again: the new
+   loop's restart read dates each debt it starts to the loop's first survey (`ZoneLoop::recall` in
+   `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can charge its host until
+   `debt_max_us` behind that time, past the end of a hold counted from its beginning alone. The hold has run
+   once `debt_max_us` has passed since it began and a document of the running reconciler, told from an earlier
+   run's as this item states, reads `observed_us - started_us` at least `debt_max_us`. A host with room for one
+   more attach takes one role of the list. A host with a live attach there that this item counts a debt against
+   takes the role in two cases (`Zone::headroom` in `failover/zone_loop/plan.rs`). In the first,
+   `headroom.attachments` reads room beyond
    what the host owes, as for a host with no live attach: the loop gives the live attach a slot of its own,
    since the volume record holds an attach ahead of its attach request and the gauge counts attached volumes
    alone. In the second, the host's report lists the shard in the standby role on the shard's active volume
