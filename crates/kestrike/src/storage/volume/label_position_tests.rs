@@ -7,7 +7,7 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::{
     FormatId, Labeled, Layout, MetadataOutcome, Root, Slot, encode,
 };
-use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_of_unit};
+use super::super::super::volume_fixture::{MEDIA, Unit, maintenance_len, root_block, root_of_unit};
 use super::super::bootstrap_tests::{
     FORMAT, arena_maintaining, attach_with, over, prefix_units_at, read_starts, storage_at,
     submitted, tick, writes,
@@ -571,12 +571,7 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
         journal: std::ops::Range { start: 5, end: 3 },
         ..reset()
     };
-    let layout = Layout {
-        unit: 16_384,
-        metadata_units: 96,
-    };
-    let mut block = vec![0; 16_384];
-    encode(Crc32c::detect(), layout, OTHER, &root, Slot::B, &mut block);
+    let block = root_block(16_384, OTHER, &root, Slot::B);
     for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
         let store = own_roots(4096);
         store.borrow_mut()[16_384..32_768].copy_from_slice(&block);
@@ -590,11 +585,15 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
             "{label:?}: the own roots reset"
         );
     }
-    for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+    for (label, ended) in [
+        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
+        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
+        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    ] {
         let store = planted(16_384, &block);
         assert_eq!(
             unchanged(&store, || open(&store, 4096, label, None)),
-            refused(MetadataOutcome::Unformatted, &every_block(4096)),
+            refused(ended, &every_block(4096)),
             "{label:?}: a blank nominal pair"
         );
     }

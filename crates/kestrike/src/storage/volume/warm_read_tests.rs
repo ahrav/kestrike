@@ -971,9 +971,10 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
 }
 
 /// A failed suffix read leaves the final entry set partial, so a load whose suffix inserts pass the entry cap ends
-/// `Unreadable` with `warm.cause == None`. When both suffix reads succeed, the same load ends `Entries` with
-/// `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with `LoadCause::Limit` beside the
-/// failed read.
+/// `Unreadable` with `warm.cause == None`. The first suffix block adds two entries to the slot's three, exceeding the
+/// cap of four, so a suffix of that block alone ends `Entries` with `LoadCause::Limit`. When both suffix reads succeed,
+/// the same load ends `Entries` with `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with
+/// `LoadCause::Limit` beside the failed read.
 #[test]
 fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() {
     use super::super::super::device::DeviceStatus;
@@ -1015,26 +1016,20 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
     plant_suffix(&store, &layout, 0, &[first[0].clone(), second[0].clone()]);
     let region = layout.units - super::super::super::recovery::delta::blocks(&layout);
     let missed = (region + 1) * IO_UNIT as u64;
-    let suffix = Suffix {
+    let whole = Suffix {
         session,
         start: 0,
         certified: 2,
         end: 2,
     };
-    let loaded = |cap: u32, fails: bool| {
-        let source = |session: &crate::storage::Session| {
-            WarmSource::new(
-                &manifest(named, 0, &[suffix], session.generation().get()),
-                Layout {
-                    entries: cap,
-                    ..layout
-                },
-                session,
-                &fenced(&[]),
-            )
+    let loaded = |cap: u32, suffix: Suffix, fails: bool| {
+        let capped = Layout {
+            entries: cap,
+            ..layout
         };
+        let source = naming(named, capped, vec![suffix]);
         relaunch_sourced(&store, 1, source, |_, volume, control| {
-            let mut faulted = !fails;
+            let mut faulted = false;
             for _ in 0..128 {
                 if !volume.readiness().initializing() {
                     break;
@@ -1042,19 +1037,23 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
                 let read = slot_submitted(control)
                     .into_iter()
                     .find(|(_, at)| *at == missed);
-                if !faulted && let Some((token, _)) = read {
+                if fails
+                    && !faulted
+                    && let Some((token, _)) = read
+                {
                     control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     faulted = true;
                 }
                 super::tests::tick(volume, control);
             }
-            assert!(
-                faulted,
-                "cap {cap}: the second suffix block's read was faulted"
+            assert_eq!(
+                faulted, fails,
+                "cap {cap}: the second suffix block's read was faulted where the run fails it"
             );
-            assert!(
+            assert_eq!(
                 device_reads(control).contains(&(missed, IO_UNIT as u32)),
-                "cap {cap}: the second suffix block has a read of its own"
+                suffix.end == 2,
+                "cap {cap}: the second suffix block has a read of its own where the suffix holds it"
             );
             let warm = volume.recovery_record().warm;
             assert_eq!(
@@ -1065,18 +1064,28 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
         })
     };
     let refused = |refusal| MetadataOutcome::Unloadable(refusal);
+    let first_block = Suffix {
+        certified: 1,
+        end: 1,
+        ..whole
+    };
     assert_eq!(
-        loaded(4, true),
+        loaded(4, first_block, false),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
+        "three slot entries and the first block's two inserts pass a cap of four"
+    );
+    assert_eq!(
+        loaded(4, whole, true),
         (refused(LoadRefusal::Unreadable), None, 1),
         "three slot entries and two suffix inserts pass a cap of four behind the failed read"
     );
     assert_eq!(
-        loaded(4, false),
+        loaded(4, whole, false),
         (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
         "the load read whole"
     );
     assert_eq!(
-        loaded(2, true),
+        loaded(2, whole, true),
         (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 1),
         "three slot entries pass a cap of two beside the failed read"
     );
@@ -3507,12 +3516,21 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             "{under:?}: a failed read of another position is no pass"
         );
     }
-    let prefixed = |format, slot: Slot| {
-        use super::super::super::volume_fixture::root_of_unit;
-        let mut block = root_of_unit(4096, format, 3, slot);
+    let prefixed_root = |format, root: &super::super::super::recovery::Root, slot: Slot| {
+        use super::super::super::volume_fixture::root_block;
+        let mut block = root_block(4096, format, root, slot);
         block[16..24].copy_from_slice(&8u64.to_le_bytes());
         super::super::super::recovery::sealed_tests::reseal(&mut block);
         block
+    };
+    let reset = super::super::super::recovery::Root::reset(
+        3,
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let refused_payload = super::super::super::recovery::Root {
+        journal: std::ops::Range { start: 5, end: 3 },
+        ..reset.clone()
     };
     let other = super::super::super::recovery::FormatId([0x5a; 16]);
     for (slot, format, ended) in [
@@ -3520,9 +3538,12 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         (Slot::A, other, MetadataOutcome::OtherDevice),
         (Slot::B, own, MetadataOutcome::FormatMismatch),
     ] {
-        for torn in [false, true] {
-            let mut block = prefixed(format, slot);
-            if torn {
+        for damage in ["none", "torn", "a journal of 5..3"] {
+            let mut block = match damage {
+                "a journal of 5..3" => prefixed_root(format, &refused_payload, slot),
+                _ => prefixed_root(format, &reset, slot),
+            };
+            if damage == "torn" {
                 block[300] ^= 1;
             }
             let mut bytes = clean.clone();
@@ -3530,23 +3551,18 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             bytes[at..at + IO_UNIT].copy_from_slice(&block);
             *store.borrow_mut() = bytes;
             let before = store.borrow().clone();
-            let opened = match torn {
-                false => (ended, blocks(2)),
-                true => (MetadataOutcome::Open, blocks(8)),
+            let opened = match damage {
+                "none" => (ended, blocks(2)),
+                _ => (MetadataOutcome::Open, blocks(8)),
             };
             assert_eq!(
                 labeled_attach(&store, label, (named, layout), None),
                 opened,
-                "{slot:?} under another prefix, torn {torn}"
+                "{slot:?} under another prefix, damage {damage}"
             );
             assert!(*store.borrow() == before, "the medium is unchanged");
         }
     }
-    let reset = super::super::super::recovery::Root::reset(
-        3,
-        crate::storage::TEST_CLOCK.encode(),
-        crate::storage::TEST_FEED.encode(),
-    );
     for (format, ended) in [
         (other, MetadataOutcome::OtherDevice),
         (own, MetadataOutcome::FormatMismatch),
@@ -3561,6 +3577,21 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         );
         assert!(*store.borrow() == before, "the medium is unchanged");
     }
+    *store.borrow_mut() = clean.clone();
+    super::super::sealed_sim_tests::place_sectored(&store, other, &refused_payload, Slot::B);
+    let before = store.borrow().clone();
+    assert_eq!(
+        labeled_attach(&store, label, (named, layout), None),
+        (
+            MetadataOutcome::Unsupported {
+                slot: Slot::B,
+                version: 0x8005
+            },
+            blocks(2)
+        ),
+        "a sealed slot B whose payload the decoder refuses reads as a whole block of another version"
+    );
+    assert!(*store.borrow() == before, "the medium is unchanged");
     for (format, ended) in [
         (other, MetadataOutcome::OtherDevice),
         (own, MetadataOutcome::FormatMismatch),
