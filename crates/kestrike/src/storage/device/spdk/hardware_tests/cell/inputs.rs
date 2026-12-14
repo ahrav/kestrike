@@ -232,9 +232,10 @@ inside the saturation that could not keep its hits' keys), the reading ahead of 
 the pattern's bytes were not made, a reading of the compare failed or stands at or past the limit, the second
 reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
-count, or the compared bytes or the share pass it. A run whose five phases ran with no cut and whose generator
-is null ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds
-a generator object.
+count, or the compared bytes or the share pass it. The probe's form of generator is an object of exactly those
+six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
+generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE
+line, so a record of exit 0 holds a generator of the probe's form.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -255,22 +256,24 @@ in microseconds, and rows due inside the slack before the cutoff stay unissued w
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
 restart_span_s or refill_cap_s. The generator's cut, behind the last phase and ahead of the judge: generator,
-where the five phases ran with no cut and generator is null.
+where the five phases ran with no cut and generator is null or of another form.
 A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside
-the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of
-exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no MEASURE line and
-a RECORD whose measures is 0 and whose verdict is none.
+Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
+exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
+Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no
+MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
-or the tape was refused, a phase was cut, generator is null behind five uncut phases (the cut generator),
-an open or the release was refused, a step of the teardown failed or left a driver or the environment standing,
-the limit passed at a reading of the command's clock, the last of which closes the judging step, the samples
+or the tape was refused, a phase was cut, generator is null or of another form behind five uncut phases (the cut
+generator), an open or the release was refused, a step of the teardown failed or left a driver or the environment
+standing, the command's clock read at or past the limit, or its reading failed, at the reading behind the samples
+file's publication step, which each run that reaches its record takes, or at the reading behind the judging step,
+which a run takes where its samples file was published and none of the ends named ahead of it stands, the samples
 file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's
 head form the state directory's path did not name the locked directory at the judge (the start commit's build
 makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed,

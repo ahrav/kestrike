@@ -924,12 +924,16 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     }
     let usage = USAGE.replace('\n', " ");
     let sentences = [
-        "A run whose five phases ran with no cut and whose generator is null ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator object.",
-        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null.",
-        "a phase was cut, generator is null behind five uncut phases (the cut generator),",
+        "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
+        "A run whose five phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
+        "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
-        "Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
-        "the limit passed at a reading of the command's clock, the last of which closes the judging step, the samples file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's head form the state directory's path did not name the locked directory at the judge (the start commit's build makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed, it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that run ends with exit 0 where no other end of exit 1 stands.",
+        "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
+        "the command's clock read at or past the limit, or its reading failed,",
+        "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
+        "or at the reading behind the judging step, which a run takes where its samples file was published and none of the ends named ahead of it stands,",
+        "the samples file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's head form the state directory's path did not name the locked directory at the judge (the start commit's build makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed, it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that run ends with exit 0 where no other end of exit 1 stands.",
     ];
     for sentence in sentences {
         assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
