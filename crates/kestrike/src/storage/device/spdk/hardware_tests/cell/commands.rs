@@ -1186,8 +1186,8 @@ fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
     let (name, took) = (record_name("took", ordinal), took_record(ordinal, boot));
     let read = state::read(dir, &name);
     let own = read.is_ok_and(|text| text.as_deref() == Some(took.as_str()));
-    // `remove_read` removes the file it read the took record from, so an entry that takes the name behind the
-    // read above stays.
+    // `remove_read` reads the name once more and removes the file it read those bytes from, so an entry that
+    // takes the name behind that read stays.
     let removed = || state::remove_read(dir, &name, took.len(), |held| held == took.as_bytes());
     if own && let Err(error) = removed() {
         told(format_args!("{name}: {:?}", error.kind()));
@@ -1238,8 +1238,8 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
 
 /// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
 /// driver runs. Behind a refused publication it installs `over`, where the name stands empty, by `state::lodged`,
-/// which links a file that has no name. It removes no entry: an entry at `name` that is no publication of this
-/// call stays as it stands, and the call returns `Held::Other` for it.
+/// which links a file that has no name. It removes no entry: an entry at `name` that holds neither `pending` nor
+/// `line` stays as it stands and reads `Held::Other`.
 fn confirmed(
     dir: &Path,
     name: &str,
@@ -1296,8 +1296,8 @@ fn confirmed(
 }
 
 /// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
-/// no driver runs. Behind a publish whose error `state::replaced` reads true for, the entry at `name` is another
-/// writer's: `published` returns that error, publishes no spare and removes nothing.
+/// no driver runs. Behind a publish whose error `state::replaced` reads true for, of the line or of the spare, the
+/// entry at `name` is another writer's: `published` makes no further write and removes nothing.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1313,8 +1313,14 @@ pub(crate) fn published(
     }
     // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
     // another file there.
-    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
-    if !spared && let Err(kept) = state::remove(dir, name) {
+    if !state::foreign_staging(&error) {
+        match publish(dir, name, spare.as_bytes()) {
+            Ok(()) => return Err(error),
+            Err(taken) if state::replaced(&taken) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    if let Err(kept) = state::remove(dir, name) {
         notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)

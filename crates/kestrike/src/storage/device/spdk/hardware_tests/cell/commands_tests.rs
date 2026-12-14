@@ -15098,8 +15098,9 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
 }
 
 /// A publish that ends on another writer's entry at the record's name returns the error `state::replaced` reads
-/// true for. `published` then makes no second write and no removal, so that entry keeps its inode and its bytes;
-/// behind any other failed publish it publishes the spare.
+/// true for. `published` then makes no second write and no removal, so that entry keeps its inode and its bytes,
+/// for the line's publish and for the spare's. Behind a failed publish of another cause that left no file of
+/// another writer at the staging name it publishes the spare.
 #[test]
 fn a_publish_that_another_writer_s_entry_refused_gets_no_spare_and_no_removal() {
     use std::os::unix::fs::MetadataExt;
@@ -15144,6 +15145,31 @@ fn a_publish_that_another_writer_s_entry_refused_gets_no_spare_and_no_removal() 
         state::read(dir, &other).unwrap().as_deref(),
         Some("the spare\n")
     );
+
+    let (mut writes, mut inode) = (0, 0);
+    let mut spare_taken = |dir: &Path, name: &str, bytes: &[u8]| {
+        writes += 1;
+        if writes == 1 {
+            return Err(std::io::Error::other("ahead of the rename"));
+        }
+        state::publish(dir, name, bytes)?;
+        let other = dir.join("another-writer");
+        std::fs::write(&other, b"another writer's\n")?;
+        inode = std::fs::metadata(&other)?.ino();
+        std::fs::rename(&other, dir.join(name))?;
+        Err(state::another(dir, name))
+    };
+    let third = record_name("open", 3);
+    let failed = super::commands::published(dir, &third, lines, &mut spare_taken, &mut notes);
+    assert!(failed.is_err_and(|error| !state::replaced(&error)));
+    assert_eq!(
+        (writes, notes.len()),
+        (2, 0),
+        "the spare's write is the last"
+    );
+    let entry = dir.join(&third);
+    assert_eq!(std::fs::read(&entry).unwrap(), b"another writer's\n");
+    assert_eq!(std::fs::metadata(&entry).unwrap().ino(), inode);
 }
 
 /// The removal of a took record behind a refused custody step removes the file whose bytes it read. Another

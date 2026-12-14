@@ -891,9 +891,10 @@ fn a_cold_open_is_admitted_to_refills_exactly_where_rule_3_takes_it() {
     }
 }
 
-/// The parse leaves a gated open's checkpoint note unread, and `exercise::composed` alone reads it. A warm or cold
-/// open whose note is unread owes a warm open to `admitted`, so no refill runs behind it, and gets no verdict. A
-/// refused open is judged with the note unread.
+/// The parse leaves a gated open's checkpoint note unread, and `exercise::composed` alone reads it. With no event,
+/// a warm or cold open whose note is unread owes a warm open to `admitted`, so no refill runs behind it; under
+/// `replace`, which waives the warm open, `admitted` takes the cold one. Under every event such an open gets no
+/// verdict. A refused open is judged with the note unread.
 #[test]
 fn a_gated_open_whose_checkpoint_note_is_unread_gets_no_refill_and_no_verdict() {
     use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
@@ -926,6 +927,8 @@ fn a_gated_open_whose_checkpoint_note_is_unread_gets_no_refill_and_no_verdict() 
         assert!(parsed.consistent() && parsed.unread(), "{open:?}");
         for clean in [false, true] {
             assert!(!admitted(&parsed, clean, Event::Plain), "{open:?} {clean}");
+            let waived = admitted(&parsed, clean, Event::Replace);
+            assert_eq!(waived, open == Opened::Cold, "{open:?} {clean}: replace");
             assert_eq!(
                 judged(&parsed, &misses, clean),
                 (Ok(()), Err(unread.clone()), Err(unread.clone())),
