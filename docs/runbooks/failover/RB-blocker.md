@@ -265,12 +265,22 @@ gate still holds, a rerun that bumps from the next `E` leaves the gate no releas
 of the gate made the reading of condition 6 before the committed bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 
-A hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
+One hold of this section reaches a report through a final status of its own: a restart held on a bump that
+was not sent (`Refusal::Unsent` in `storage/store/contract.rs`; class `refused`, check `bump`, next `hold`). The
+host code builds that incarnation's final status as it does for the unknown bump (`held_status` in
+`host/recover.rs`), the agent latches it, and each report seals its diagnostic entry (`VolumeEntry::held_unsent`
+in `failover/report.rs`), so `hold-store` pages on it. While the latch stands the host-health rule reads the
+process held, and a standby the record names on another host takes the shard over, as behind the unknown bump
+([RB-unknown-write](RB-unknown-write.md)). The entry's tenure is the `(g, 2E)` of the record the restart read,
+and the record stays at that `E`: the bump reached no record. The reconciler reads the entry as no owner entry,
+so the shard's row shows no blocker for it and reads class `silent`.
+
+Every other hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
 the host code builds a held incarnation's final status for a restart held after a bump whose reply is
 unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on
 a refused warm load (`held_load_status` there; the row `load-refused` of
-[RB-route-recovery](RB-route-recovery.md)), a hold of this section is neither, and the process that held
-has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
+[RB-route-recovery](RB-route-recovery.md)), and for the bump that was not sent of the paragraph above; such a
+hold is none of them, and the process that held has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
 ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Until it does, the
 host's reports hold no entry of the shard, as for an owner process that stopped publishing: the host part's
 `producer.missing` counts the volume (`producer-missing`) and the shard's row reads class `silent`
@@ -312,7 +322,9 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     report does not say which. A lost exact-version race needs no outage: the next rerun reads the record again,
     and its bump settles it. A write the client did not send ended at the host's credential refresh or at its
     connect to the store, before its first request byte (`Refusal::Unsent`): that write did not commit, and the
-    rerun reads the record again before its bump. A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
+    rerun reads the record again before its bump. A held restart's entry of this class (`entries.phase` held,
+    `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a final status for no other
+    refused bump. A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
     still between two reads ([reading a store record](README.md#reading-a-store-record)), is a rejected or denied
     write, or one that still ends before it is sent: check the table as
     [RB-store-degraded](RB-store-degraded.md) step 1 does, the writer principal's permission, and the host's path

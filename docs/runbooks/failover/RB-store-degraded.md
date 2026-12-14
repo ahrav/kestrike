@@ -41,7 +41,8 @@
   reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
   entry reaches a report: a hold that ended `Exit::Held` leaves the host's reports none
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). A bump that was not sent reads `refused`
-  (`Refusal::Unsent`), as a bump the store refused does, and its rerun bumps from the same `E`.
+  (`Refusal::Unsent`); its hold hands over a final status, so its entry reaches the host's reports and
+  `hold-store` pages on it, and its rerun bumps from the same `E`.
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
   with source `Store` and clears `complete.store`; reads never tally `Unknown`, so
   `store-unknown-rate-reconciler` watches a loop that writes, which the service does not run.

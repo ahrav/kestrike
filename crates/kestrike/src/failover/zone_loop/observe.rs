@@ -681,7 +681,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|epoch| (record.generation, epoch));
         let entries = (held.iter())
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
-            .filter(|(_, entry)| entry.volume == record.active && !entry.held_restart())
+            .filter(|(_, entry)| entry.volume == record.active)
+            .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
             .map(|&(host, entry)| (host, *entry))
             .collect();
         let held = held_restart(&record, held, live);

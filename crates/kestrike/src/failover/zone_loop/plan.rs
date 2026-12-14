@@ -575,6 +575,7 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !recorded_holder(entry)
         && !unheld
         && !entry.held_restart()
+        && !entry.held_unsent()
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.

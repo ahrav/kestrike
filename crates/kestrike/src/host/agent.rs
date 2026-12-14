@@ -696,6 +696,7 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
+                        && !entry.held_unsent()
                         && !entry.held_load()
                 })
             }))
@@ -734,7 +735,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && (entry.held_restart() || entry.held_load())
+                    && (entry.held_restart() || entry.held_unsent() || entry.held_load())
             }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
