@@ -643,6 +643,10 @@ fn source_text(path: &Path) -> Option<String> {
     if !status.is_file() {
         return None;
     }
+    assert!(
+        status.len() <= SOURCE_LIMIT,
+        "{path:?} passes {SOURCE_LIMIT} bytes"
+    );
     let mut bytes = Vec::new();
     file.take(SOURCE_LIMIT + 1)
         .read_to_end(&mut bytes)

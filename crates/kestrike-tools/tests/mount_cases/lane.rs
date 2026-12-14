@@ -912,7 +912,7 @@ fn links_a_passing_run_leaves_at_later_records_are_removed_and_their_targets_kep
         stand_in(
             scratch,
             "cargo",
-            &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{links}exit 0\n"),
+            &format!("#!/bin/bash\nset -e\ncat \"$STAND_IN_OUTPUT\"\n{links}exit 0\n"),
         );
     };
     let after = "ln -s -- \"$PWD/outside-late.txt\" \"$EVIDENCE/failure.txt\"\n\
