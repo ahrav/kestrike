@@ -923,8 +923,8 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
-            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}trap on_signal TERM INT\n\
-             deadline 600 sleep 600\n",
+            "set -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
+             trap on_signal TERM INT\ndeadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher)
         );
@@ -1078,7 +1078,8 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         // A `/proc` of another PID namespace can show the shell's number in `self/stat`. Each row
         // plants that match to isolate the `NStgid` check of `self/status`.
         let text = format!(
-            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\nFIX=proc\n\
+            "set -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}\
+             trap on_signal TERM INT\nFIX=proc\n\
              printf '%s (bash) S 1\\n' \"$BASHPID\" > \"$FIX/self/stat\"\n{status}\n\
              deadline 600 sleep 600\n",
             quoted_path(lane.dir()),
