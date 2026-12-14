@@ -27,13 +27,17 @@
 //! the child's thread ID from the report pipe. A launch that
 //! reads the complete thread ID within 60 seconds confirms the child: the
 //! launch owns the descriptor and then reads the child's setup report. A
-//! failed launch takes ownership only to kill and reap the child before
-//! the launch returns its error. That cleanup happens in two cases: the
-//! complete thread ID arrives after the 60 seconds, or the launch's poll
+//! failed launch takes ownership only to kill the child before
+//! the launch returns its error. That kill reaps the child or keeps it in
+//! the module's list of unreaped children. The cleanup happens in two
+//! cases: the launch reads the complete thread ID after the 60 seconds,
+//! or the launch's poll
 //! or read of the report fails and a second read of the report returns
 //! the thread ID. During confirmation and cleanup, a descriptor
 //! that the kernel's `PIDFD_GET_INFO` request names as another process
-//! stays open and unowned. If the launch's read of the report ends, times
+//! stays open and unowned, as does a descriptor for which that request
+//! fails with `ESRCH` or `EBADF`. If the launch's read of the report
+//! ends, times
 //! out or fails with an incomplete thread ID, the descriptor also stays
 //! open and unowned, and the child can keep running: the launch and the
 //! supervisor send signals only through descriptors they own. A launch

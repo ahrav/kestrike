@@ -12,7 +12,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::launch::{CREATING, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
@@ -784,6 +784,17 @@ fn open_descriptors() -> BTreeSet<RawFd> {
 
 const REAP: Duration = Duration::from_secs(20);
 
+/// The kernel writes the line `Pid:\t<pid>` into the `fdinfo` record of a
+/// process descriptor, where `<pid>` identifies the referenced process.
+fn names_process(descriptor: RawFd, pid: libc::pid_t) {
+    let record = fs::read_to_string(format!("/proc/thread-self/fdinfo/{descriptor}"))
+        .expect("premise: `/proc` shows the descriptor's record");
+    assert!(
+        record.lines().any(|line| line == format!("Pid:\t{pid}")),
+        "descriptor {descriptor} is no process descriptor of process {pid}: {record}"
+    );
+}
+
 struct Unreaped {
     case: &'static str,
     pid: libc::pid_t,
@@ -1055,12 +1066,7 @@ fn refused_at_its_wait(id: &'static str, mut stalled: ExactChild, kind: io::Erro
         held.insert(returned);
         assert!(!before.0.contains(&returned), "{text}");
         assert_eq!(after, (held, before.1));
-        let record = fs::read_to_string(format!("/proc/thread-self/fdinfo/{returned}"))
-            .expect("premise: `/proc` shows the descriptor behind the failed start");
-        assert!(
-            record.lines().any(|line| line == format!("Pid:\t{pid}")),
-            "behind the failed start: {record}"
-        );
+        names_process(returned, pid);
         let status = unreaped
             .reap()
             .unwrap_or_else(|outstanding| panic!("{outstanding}"));
@@ -3992,42 +3998,83 @@ fn a_handoff_whose_wait_stalls_leaves_the_list_to_other_threads() {
 
 const NAMES: u32 = 0xC040_FF0B;
 
-fn misnamed_start(id: &'static str, refused_poll: bool) {
+/// `Identity` selects the identity-query outcome for the substituted
+/// descriptor in [`misnamed_start`].
+#[derive(Clone, Copy, PartialEq)]
+enum Identity {
+    /// The listener answers with a record that names the other
+    /// supervisor's child.
+    Other,
+    /// The listener answers `ESRCH`.
+    Released,
+    /// The kernel answers `EBADF`. The listener holds both the starting
+    /// thread's first `pid_t`-sized read and the created child's
+    /// `pid_t`-sized write until the other supervisor kills and reaps its
+    /// child and closes the descriptor.
+    Closed,
+}
+
+/// A listener writes the number of another supervisor's descriptor into
+/// the descriptor word of the start's `clone3` call. The start fails with
+/// `InvalidData` with the signal count and child list unchanged, and
+/// leaves the creation's own descriptor open.
+fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
     run(id, DEADLINE, move || {
+        let alone = open_descriptors();
         let stalled = control("stall");
         let (other, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
-        let before = (open_descriptors(), signals_sent());
+        let before = (open_descriptors(), signals_sent(), unreaped());
         let this = caller().cast_unsigned();
         let block = u32::try_from(CREATION_BLOCK).unwrap();
-        let mut filter = reporting(&[
-            (
-                libc::SYS_clone3,
-                &[Arg::Low {
-                    index: 1,
-                    word: block,
-                }],
-            ),
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let (creations, sized) = (
+            [Arg::Low {
+                index: 1,
+                word: block,
+            }],
+            [Arg::Low {
+                index: 2,
+                word: size,
+            }],
+        );
+        let requests = [
+            Arg::Low {
+                index: 1,
+                word: NAMES,
+            },
+            Arg::High { index: 1, word: 0 },
+        ];
+        let calls: [Reported<'_>; 5] = [
+            (libc::SYS_clone3, &creations),
             (libc::SYS_rt_sigprocmask, &MASK_WITH_A_FORMER_SET),
-            (
-                libc::SYS_ioctl,
-                &[
-                    Arg::Low {
-                        index: 1,
-                        word: NAMES,
-                    },
-                    Arg::High { index: 1, word: 0 },
-                ],
-            ),
-        ]);
+            (libc::SYS_ioctl, &requests),
+            (libc::SYS_read, &sized),
+            (libc::SYS_write, &sized),
+        ];
+        let closes = identity == Identity::Closed;
+        let mut filter = reporting(if closes { &calls } else { &calls[..3] });
         let rewrites = Arc::new(AtomicBool::new(false));
         let rewriting = Arc::clone(&rewrites);
         let named_by = u64::try_from(held).unwrap();
-        let (mut creation, mut created) = (0_usize, false);
-        let attended = attending(id, listener(&mut filter), move |notice| {
+        let stalled = Arc::new(Mutex::new(Some(stalled)));
+        let killed = Arc::new(Mutex::new(None::<Outcome>));
+        let (supervisor, killing) = (Arc::clone(&stalled), Arc::clone(&killed));
+        let (mut creation, mut created, mut writing) = (0_usize, false, None::<u64>);
+        let serve = move |listener: &OwnedFd, notice: Option<&libc::seccomp_notif>| {
+            let Some(notice) = notice else {
+                return Ok(None);
+            };
+            let armed = rewriting.load(Ordering::SeqCst);
+            let call = libc::c_long::from(notice.data.nr);
             if notice.pid != this {
-                return Ok(continued());
+                let supervised = supervisor.lock().unwrap().is_some();
+                if call == libc::SYS_write && armed && supervised {
+                    writing = Some(notice.id);
+                    return Ok(None);
+                }
+                return Ok(Some(continued()));
             }
-            match libc::c_long::from(notice.data.nr) {
+            match call {
                 libc::SYS_clone3 => (creation, created) = (notice.data.args[0] as usize, true),
                 libc::SYS_rt_sigprocmask => {
                     if std::mem::take(&mut created) && rewriting.load(Ordering::SeqCst) {
@@ -4041,25 +4088,41 @@ fn misnamed_start(id: &'static str, refused_poll: bool) {
                         unsafe { (block.add(1).read() as usize as *mut libc::c_int).write(held) };
                     }
                 }
-                libc::SYS_ioctl if notice.data.args[0] == named_by => {
-                    let named = notice.data.args[2] as usize as *mut u32;
-                    // SAFETY: the case's thread stays in its `ioctl`
-                    // until the answer, and the call's third argument
-                    // addresses the 64 bytes of a `pidfd_info` in its
-                    // frame, whose process ID and thread-group ID are
-                    // the `u32` words 4 and 5.
-                    unsafe {
-                        named.cast::<u64>().write(1);
-                        named.add(4).write(other);
-                        named.add(5).write(other);
+                libc::SYS_ioctl if notice.data.args[0] == named_by => match identity {
+                    Identity::Other => {
+                        let named = notice.data.args[2] as usize as *mut u32;
+                        // SAFETY: the case's thread stays in its `ioctl`
+                        // until the answer, and the call's third argument
+                        // addresses the 64 bytes of a `pidfd_info` in its
+                        // frame, whose process ID and thread-group ID are
+                        // the `u32` words 4 and 5.
+                        unsafe {
+                            named.cast::<u64>().write(1);
+                            named.add(4).write(other);
+                            named.add(5).write(other);
+                        }
+                        return Ok(Some(value(0)));
                     }
-                    return Ok(value(0));
-                }
+                    Identity::Released => return Ok(Some(failure(libc::ESRCH))),
+                    Identity::Closed => {}
+                },
                 libc::SYS_ioctl => {}
+                libc::SYS_read if armed => {
+                    let supervised = supervisor.lock().unwrap().take();
+                    if let Some(supervised) = supervised {
+                        *killing.lock().unwrap() = Some(supervised.kill());
+                    }
+                    if let Some(id) = writing.take() {
+                        let mut released = libc::seccomp_notif_resp { id, ..continued() };
+                        sent(listener, &mut released)?;
+                    }
+                }
+                libc::SYS_read | libc::SYS_write => {}
                 call => return Err(format!("the listener reports call {call}")),
             }
-            Ok(continued())
-        });
+            Ok(Some(continued()))
+        };
+        let attended = serving(id, || listener(&mut filter), serve);
         let unwritten = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")])
             .unwrap_or_else(|error| panic!("a start whose descriptor word stands fails: {error}"))
             .finish(Instant::now() + DEADLINE);
@@ -4091,33 +4154,45 @@ fn misnamed_start(id: &'static str, refused_poll: bool) {
             .and_then(|pid| pid.parse::<libc::pid_t>().ok())
             .unwrap_or_else(|| panic!("the error names no created child: {told}"));
         assert_eq!(
+            (signals_sent(), unreaped()),
+            (before.1, before.2),
+            "the refused start sent a signal or kept a child in the list: {told}"
+        );
+        let names = match identity {
+            Identity::Other => format!("which names process {other} of thread group {other}"),
+            Identity::Released | Identity::Closed => {
+                let errno = if closes { libc::EBADF } else { libc::ESRCH };
+                let unnamed = io::Error::from_raw_os_error(errno);
+                format!("which names no process: {unnamed}")
+            }
+        };
+        assert_eq!(
             (error.kind(), told),
             (
                 io::ErrorKind::InvalidData,
-                format!(
-                    "the creation of child {created} wrote the descriptor {held}, which names \
-                     process {other} of thread group {other}"
-                )
+                format!("the creation of child {created} wrote the descriptor {held}, {names}")
             )
         );
-        assert_eq!(signals_sent(), before.1);
         let after = open_descriptors();
         let left: Vec<RawFd> = after.difference(&before.0).copied().collect();
         let [written] = left[..] else {
             panic!("the refused start left the descriptors {left:?} open");
         };
-        assert!(
-            after.is_superset(&before.0),
-            "the refused start closed a descriptor"
+        let closed: BTreeSet<RawFd> = before.0.difference(&after).copied().collect();
+        let others: BTreeSet<RawFd> = before.0.difference(&alone).copied().collect();
+        assert_eq!(
+            closed,
+            if closes { others } else { BTreeSet::new() },
+            "the refused start closed a descriptor, or the other supervisor kept one"
         );
-        let names = fs::read_link(format!("/proc/thread-self/fd/{written}"));
-        assert!(
-            names
-                .as_ref()
-                .is_ok_and(|names| names.as_os_str() == "anon_inode:[pidfd]"),
-            "{names:?}"
-        );
-        let outcome = stalled.kill();
+        names_process(written, created);
+        let supervised = stalled.lock().unwrap().take();
+        let outcome = match supervised {
+            Some(supervised) => supervised.kill(),
+            None => killed.lock().unwrap().take().unwrap_or_else(|| {
+                panic!("premise: the other supervisor's kill returns its child's end")
+            }),
+        };
         assert!(
             matches!(
                 outcome,
@@ -4152,6 +4227,7 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
     misnamed_start(
         "child::tests::a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one",
         false,
+        Identity::Other,
     );
 }
 
@@ -4160,6 +4236,36 @@ fn a_start_whose_first_poll_is_refused_owns_no_descriptor_that_names_another_chi
     misnamed_start(
         "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_that_names_another_child",
         true,
+        Identity::Other,
+    );
+}
+
+#[test]
+fn a_start_owns_no_descriptor_whose_identity_request_returns_no_such_process() {
+    misnamed_start(
+        "child::tests::a_start_owns_no_descriptor_whose_identity_request_returns_no_such_process",
+        false,
+        Identity::Released,
+    );
+}
+
+#[test]
+fn a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_identity_request_returns_no_such_process()
+ {
+    misnamed_start(
+        "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_whose_identity_request_returns_no_such_process",
+        true,
+        Identity::Released,
+    );
+}
+
+#[test]
+fn a_start_whose_first_poll_is_refused_owns_no_descriptor_that_its_owner_closed_behind_the_creation()
+ {
+    misnamed_start(
+        "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_that_its_owner_closed_behind_the_creation",
+        true,
+        Identity::Closed,
     );
 }
 

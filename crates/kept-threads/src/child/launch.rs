@@ -17,11 +17,17 @@
 //! `clone3` result from its report pipe before it claims the descriptor,
 //! both to confirm the child of a launch that succeeds and to clean up
 //! the child of a launch that fails. [`confirmed`] claims the descriptor
-//! to kill and reap the child when [`filled`] returns [`Filled::Late`]
+//! to kill the child when [`filled`] returns [`Filled::Late`]
 //! with a whole thread ID equal to the `clone3` result, and when
 //! [`filled`] returns an error and [`retold`] then returns that thread
-//! ID. When [`filled`] returns an error and [`retold`] returns another
-//! result, the launch leaves descriptor ownership unchanged. The
+//! ID. The module's list retains the child if the kernel refuses
+//! `SIGKILL` with an error other than `ESRCH`, or if `reaped_by` or
+//! `released` returns `false`.
+//! When [`filled`] returns an error and [`retold`] returns another
+//! result, the launch leaves descriptor ownership unchanged. The launch
+//! also leaves it unchanged when [`named`] returns an error, or a
+//! process ID or thread-group ID that differs from the `clone3` result.
+//! The
 //! report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
 //!
@@ -685,7 +691,8 @@ impl Launch {
     /// `TimedOut` before the creation where the deadline has passed once the
     /// pipes are made. Where `filled` returns `Filled::Late` for a whole
     /// thread ID equal to the creation's result, `confirmed` returns
-    /// `InvalidData` if `named` reports another process, and otherwise owns
+    /// `InvalidData` if `named` reports another process or returns an
+    /// error, and otherwise owns
     /// the creation's descriptor, kills the child through
     /// `Launched::abandoned`, and returns `TimedOut`.
     ///
@@ -694,7 +701,8 @@ impl Launch {
     /// read that fails at or past the deadline, and `retold` reads the
     /// report again. If `retold` returns a thread ID equal to the
     /// creation's result, `confirmed` returns `InvalidData` if `named`
-    /// reports another process, and otherwise owns the creation's
+    /// reports another process or returns an error, and otherwise owns the
+    /// creation's
     /// descriptor and kills the child through `Launched::abandoned`. For
     /// every other `retold` result, the launch leaves descriptor ownership
     /// unchanged, as for an incomplete thread ID.
@@ -715,8 +723,14 @@ impl Launch {
     /// unreaped after the kernel returns `ESRCH` for the kill, a child with
     /// no exit record inside that wait, and a child whose wait failed.
     ///
-    /// Where the kernel or a seccomp policy refuses `PIDFD_GET_INFO`, the
-    /// launch rests on the child's thread ID report alone.
+    /// If `named` returns a process ID or thread-group ID other than the
+    /// creation's result for the creation's descriptor, or fails with
+    /// `ESRCH` or `EBADF` from `PIDFD_GET_INFO`, the launch
+    /// returns `InvalidData` with the descriptor open and unowned: after a
+    /// thread ID that `filled` read before the deadline, after a thread ID
+    /// that `filled` read past the deadline, and after a thread ID that
+    /// `retold` read. For every other error of the request,
+    /// the launch rests on the child's thread ID report alone.
     ///
     /// The child reports a setup error as four bytes on a pipe, fewer than
     /// `PIPE_BUF`, so its write lands whole or not at all, and the launch
@@ -1219,11 +1233,13 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// `confirmed` returns `InvalidData` when the report ends before a whole
 /// thread ID or holds another ID, and `TimedOut` when `until` passes first
 /// or when [`filled`] returns `TimedOut`. For any other error of
-/// [`filled`], `confirmed` preserves the error kind.
+/// [`filled`], `confirmed` preserves the error kind. After a thread ID
+/// read before `until`, `confirmed` returns `InvalidData` if [`named`]
+/// returns a pair other than `(pid, pid)` or an error.
 ///
 /// Where [`filled`] reads a whole thread ID equal to `pid` past `until`,
 /// or fails and [`retold`] then reads that ID from `report`: if [`named`]
-/// returns a pair other than `(pid, pid)`, `confirmed` returns
+/// returns a pair other than `(pid, pid)` or an error, `confirmed` returns
 /// `InvalidData`. Otherwise, `confirmed` takes ownership of `descriptor`
 /// and passes [`Launched::abandoned`] a new error with the read error's
 /// kind or, for the late match, `TimedOut`. Where [`filled`] fails, for
@@ -1247,11 +1263,15 @@ fn confirmed(
     };
     let told = libc::pid_t::from_ne_bytes(thread);
     let misnamed = || {
-        let (process, group) = named(descriptor).filter(|named| *named != (pid, pid))?;
-        Some(refused(
-            io::ErrorKind::InvalidData,
-            format!("which names process {process} of thread group {group}"),
-        ))
+        let named = match named(descriptor) {
+            Ok(Some(named)) if named == (pid, pid) => return None,
+            Ok(Some((process, group))) => {
+                format!("which names process {process} of thread group {group}")
+            }
+            Ok(None) => return None,
+            Err(error) => format!("which names no process: {error}"),
+        };
+        Some(refused(io::ErrorKind::InvalidData, named))
     };
     let abandoned = |failed: io::Error| {
         if let Some(misnamed) = misnamed() {
@@ -1312,8 +1332,9 @@ fn confirmed(
             });
         }
     }
-    // Where the kernel or a seccomp policy refuses the request, `named`
-    // returns `None` and the launch rests on the thread ID report alone.
+    // `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`. For all
+    // remaining request errors, `named`
+    // returns `Ok(None)` and the launch rests on the thread ID report alone.
     if let Some(misnamed) = misnamed() {
         return Err(misnamed);
     }
@@ -1415,12 +1436,16 @@ struct Named {
 const _: () = assert!(size_of::<Named>() == 64);
 
 /// `named` returns the process ID and thread-group ID for the process
-/// `descriptor` names. `named` returns `None` when the request returns a
-/// negative result or when the request succeeds and the record names no
-/// process: bit 0 of `mask` clear, or a process ID of 0.
+/// `descriptor` names.
 /// For `PIDFD_GET_INFO`, Linux returns `ENOTTY` before 6.11 and `EINVAL`
 /// in 6.11 and 6.12.
-fn named(descriptor: RawFd) -> Option<(u32, u32)> {
+///
+/// # Errors
+///
+/// `named` propagates `ESRCH` and `EBADF` from `PIDFD_GET_INFO`: the
+/// kernel's answers for a process it has released and for a number that
+/// names no open file.
+fn named(descriptor: RawFd) -> io::Result<Option<(u32, u32)>> {
     let mut named = Named {
         mask: 0,
         cgroup: 0,
@@ -1443,15 +1468,19 @@ fn named(descriptor: RawFd) -> Option<(u32, u32)> {
             ],
         )
     };
-    if done.is_err() {
-        return None;
+    match done {
+        Ok(_) => {}
+        Err(errno @ (libc::ESRCH | libc::EBADF)) => {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        Err(_) => return Ok(None),
     }
     // SAFETY: `named` is a live, initialized record of this frame. The
     // volatile read checks for a kernel write through the address the
     // call took as an integer.
     let named = unsafe { ptr::read_volatile(&raw const named) };
     let written = named.mask & 1 != 0 && named.process != 0;
-    written.then_some((named.process, named.group))
+    Ok(written.then_some((named.process, named.group)))
 }
 
 /// A child that [`Launch::spawn`] created, with its process descriptor and
