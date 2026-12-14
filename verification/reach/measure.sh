@@ -39,6 +39,8 @@ last=50
 width=5
 restarts=restarts=20
 long=(turns=100000000 records=10000000 bytes=480000000)
+printf -v long_set '%s,' "${long[@]}"
+long_set=${long_set%,}
 if ((last % width != 0)); then
   echo "measure.sh: the last root $last is no multiple of the batch width $width" >&2
   exit 2
@@ -229,7 +231,7 @@ trap 'exit $(($? == 125 ? 125 : 143))' TERM
 "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
   "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
   "$scratch" "$profiles" "$recovery" "$restarts" \
-  "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
+  "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build"
 trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
 
