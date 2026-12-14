@@ -9037,6 +9037,59 @@ fn stalled_native_child(root: &Path) {
     put("ended", &format!("{exit} {behind}"));
 }
 
+/// `expected = None` matches only an absent `cell-unstopped` entry. `marked` returns an error if the entry is a symlink, FIFO, or directory.
+fn marked(state: &Path, expected: Option<&[u8]>) -> std::io::Result<bool> {
+    let held = state::read_bounded(state, "cell-unstopped", state::TEXT_LIMIT)?;
+    Ok(held.as_deref() == expected)
+}
+
+#[test]
+fn the_stalled_case_s_stop_mark_is_a_regular_file_of_the_boot_s_bytes_or_an_absent_name() {
+    use std::os::unix::ffi::OsStrExt;
+    const BOOT: &[u8] = b"7c2b6d0e-boot\n";
+    let scratch = Scratch::new();
+    let row = |name: &str| {
+        let dir = scratch.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    };
+    let read = |dir: std::path::PathBuf| {
+        let (sent, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let both = [Some(BOOT), None].map(|expected| marked(&dir, expected).ok());
+            let _ = sent.send(both);
+        });
+        read.recv_timeout(std::time::Duration::from_secs(5)).ok()
+    };
+    let absent = row("absent");
+    assert_eq!(read(absent), Some([Some(false), Some(true)]), "absent");
+    let rows: [(&str, &[u8]); 4] = [
+        ("boot", BOOT),
+        ("other", b"another-boot\n"),
+        ("longer", b"7c2b6d0e-boot\nx"),
+        ("empty", b""),
+    ];
+    for (name, bytes) in rows {
+        let dir = row(name);
+        std::fs::write(dir.join("cell-unstopped"), bytes).unwrap();
+        let same = Some(bytes == BOOT);
+        assert_eq!(read(dir), Some([same, Some(false)]), "{name}");
+    }
+    let directory = row("directory");
+    std::fs::create_dir(directory.join("cell-unstopped")).unwrap();
+    assert_eq!(read(directory), Some([None, None]), "a directory");
+    let link = row("link");
+    std::fs::write(link.join("target"), BOOT).unwrap();
+    std::os::unix::fs::symlink(link.join("target"), link.join("cell-unstopped")).unwrap();
+    assert_eq!(read(link), Some([None, None]), "a link to the boot's bytes");
+    let fifo = row("fifo");
+    let name = fifo.join("cell-unstopped");
+    let name = std::ffi::CString::new(name.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(read(fifo), Some([None, None]), "a FIFO with no writer");
+}
+
 #[test]
 fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     use std::process::Stdio;
@@ -9104,11 +9157,11 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             let seen = (
                 [read("logged")?, read("parted")?],
                 super::exercise::ending(&state, 1, &base),
-                std::fs::read(state.join("cell-unstopped")).ok() == Some(boot.into_bytes()),
+                marked(&state, mark.then_some(boot.as_bytes()))?,
             );
-            if (seen.0.each_ref().map(String::as_str), &seen.1, seen.2) != (marks, &end, mark) {
+            if (seen.0.each_ref().map(String::as_str), &seen.1, seen.2) != (marks, &end, true) {
                 return Err(std::io::Error::other(format!(
-                    "the tenure's marks, the end record and the stop mark read {seen:?}"
+                    "the tenure's marks, the end record and the stop mark's match read {seen:?}"
                 )));
             }
             Ok(())
