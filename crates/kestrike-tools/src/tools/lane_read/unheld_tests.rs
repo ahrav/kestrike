@@ -312,7 +312,7 @@ mod closing {
 
     use rustix::fs::{CWD, FileType, Mode, inotify, mknodat};
 
-    use super::super::{DESCRIPTORS, kept, kept_within};
+    use super::super::{DESCRIPTORS, kept, kept_within, on_procfs};
     use crate::paths::tests::Scratch;
     use crate::tools::json_field::document::Stop;
 
@@ -321,6 +321,9 @@ mod closing {
 
     /// The SHA-256 of the four bytes `abc` and a line feed.
     const ABC_LINE: &str = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb";
+
+    /// The SHA-256 of the three bytes `xyz`.
+    const XYZ: &str = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
 
     /// The SHA-256 of no bytes.
     const NONE: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -474,7 +477,87 @@ mod closing {
             absent.display()
         );
         assert_eq!(
-            kept_within(&absent, &log, OsStr::new(ABC), 3),
+            kept_within(&absent, on_procfs, &log, OsStr::new(ABC), 3),
+            refused(&log, &reason)
+        );
+    }
+
+    /// `planted` makes a directory in `scratch` that holds, under each descriptor number from 0
+    /// to 1023, a regular file of the three bytes `abc`.
+    fn planted(scratch: &Scratch) -> std::path::PathBuf {
+        let directory = scratch.0.join("planted-fd");
+        fs::create_dir(&directory).expect("the planted directory is made");
+        for number in 0..1024 {
+            fs::write(directory.join(number.to_string()), b"abc").expect("an entry is planted");
+        }
+        directory
+    }
+
+    /// The held descriptor's number stands among the planted names, so the open by name alone
+    /// would read a planted file, whose bytes have the named SHA-256.
+    #[test]
+    fn a_descriptor_directory_off_procfs_is_refused_ahead_of_the_read_of_its_entry() {
+        let scratch = Scratch::new("kept-planted");
+        let log = written(&scratch, "unheld.txt", b"xyz");
+        let directory = planted(&scratch);
+        let reason = format!(
+            "{} is no directory of a procfs, which the read needs",
+            directory.display()
+        );
+        assert_eq!(
+            kept_within(&directory, on_procfs, &log, OsStr::new(ABC), 3),
+            refused(&log, &reason)
+        );
+        let link = scratch.0.join("linked-fd");
+        symlink(DESCRIPTORS, &link).expect("the link to the descriptors' directory is made");
+        let answer = kept_within(&link, on_procfs, &log, OsStr::new(XYZ), 3);
+        let stopped = answer.expect_err("a link at the directory's name is refused");
+        let lead = format!(
+            "{}: {} does not open as a directory (",
+            Path::new(&log).display(),
+            link.display()
+        );
+        assert!(stopped.stderr.starts_with(&lead), "{}", stopped.stderr);
+    }
+
+    /// The stand-in filesystem read reports a procfs for the planted directory, so the entry's
+    /// device and inode numbers alone part the planted file from the held log.
+    #[test]
+    fn an_entry_of_the_descriptor_directory_that_names_another_file_is_refused_unread() {
+        let scratch = Scratch::new("kept-identity");
+        let log = written(&scratch, "unheld.txt", b"xyz");
+        let directory = planted(&scratch);
+        let reason = format!(
+            "the entry of its descriptor in {} names another file",
+            directory.display()
+        );
+        assert_eq!(
+            kept_within(&directory, |_| Ok(true), &log, OsStr::new(ABC), 3),
+            refused(&log, &reason)
+        );
+        assert_eq!(
+            kept_within(
+                Path::new(DESCRIPTORS),
+                |_| Ok(true),
+                &log,
+                OsStr::new(XYZ),
+                3
+            ),
+            Ok(String::new())
+        );
+    }
+
+    #[test]
+    fn a_filesystem_read_that_fails_on_the_descriptor_directory_is_refused_with_its_error() {
+        let scratch = Scratch::new("kept-unprobed");
+        let log = written(&scratch, "unheld.txt", b"abc");
+        let unread = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+        let reason = format!(
+            "{DESCRIPTORS} did not give its filesystem's type ({}), which the read needs",
+            io::Error::from_raw_os_error(libc::EIO)
+        );
+        assert_eq!(
+            kept_within(Path::new(DESCRIPTORS), unread, &log, OsStr::new(ABC), 3),
             refused(&log, &reason)
         );
     }
@@ -484,11 +567,11 @@ mod closing {
         let scratch = Scratch::new("kept-bound");
         let log = written(&scratch, "unheld.txt", b"abc");
         assert_eq!(
-            kept_within(Path::new(DESCRIPTORS), &log, OsStr::new(ABC), 3),
+            kept_within(Path::new(DESCRIPTORS), on_procfs, &log, OsStr::new(ABC), 3),
             Ok(String::new())
         );
         assert_eq!(
-            kept_within(Path::new(DESCRIPTORS), &log, OsStr::new(ABC), 2),
+            kept_within(Path::new(DESCRIPTORS), on_procfs, &log, OsStr::new(ABC), 2),
             refused(&log, "it holds more than 2 bytes")
         );
     }

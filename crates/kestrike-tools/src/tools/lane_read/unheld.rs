@@ -4,7 +4,14 @@
 
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
-use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    ffi::CString,
+    fs::File,
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
@@ -98,11 +105,12 @@ const DESCRIPTORS: &str = "/proc/self/fd";
 /// # Errors
 ///
 /// `kept` returns a `Stop` when `digest` is not 64 lowercase hexadecimal digits, when `file` does
-/// not open or names a link, when [`bounded_read`] returns an error for the file, and when the
-/// bytes have another SHA-256.
+/// not open or names a link, when [`DESCRIPTORS`] does not open as a directory of a procfs, when
+/// the descriptor's entry there names another file than `file`, when [`bounded_read`] returns an
+/// error for the file, and when the bytes have another SHA-256.
 #[cfg(target_os = "linux")]
 pub fn kept(file: &OsStr, digest: &OsStr) -> Result<String, Stop> {
-    kept_within(Path::new(DESCRIPTORS), file, digest, READ_LIMIT)
+    kept_within(Path::new(DESCRIPTORS), on_procfs, file, digest, READ_LIMIT)
 }
 
 /// The read uses `O_PATH` and `/proc/self/fd`, which Linux provides, so on every other system
@@ -116,17 +124,61 @@ pub fn kept(_file: &OsStr, _digest: &OsStr) -> Result<String, Stop> {
     Err(Stop::refused("the word unheld-kept needs Linux"))
 }
 
+/// `on_procfs` reads the filesystem type of the open `directory` with `fstatfs` and compares it
+/// with `PROC_SUPER_MAGIC`.
+///
+/// # Errors
+///
+/// The error of a failed `fstatfs`.
+#[cfg(target_os = "linux")]
+fn on_procfs(directory: &File) -> io::Result<bool> {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of
+    // `directory`.
+    let read = unsafe { libc::fstatfs(directory.as_raw_fd(), found.as_mut_ptr()) };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the zeroed bytes are a valid `statfs`, which the `fstatfs` that returned 0 filled.
+    let found = unsafe { found.assume_init() };
+    Ok(i128::from(found.f_type) == i128::from(libc::PROC_SUPER_MAGIC))
+}
+
+/// `reopened` opens the entry `number` of the open directory `descriptors` for reading, with
+/// `O_NONBLOCK` and `O_NOCTTY`. The name resolves from the held directory, so the open reaches
+/// the directory whose filesystem the caller read.
+///
+/// # Errors
+///
+/// The error of a failed `openat`.
+#[cfg(target_os = "linux")]
+fn reopened(descriptors: &File, number: RawFd) -> io::Result<File> {
+    let name = CString::new(number.to_string()).expect("a decimal number holds no NUL");
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: `name` is NUL-terminated and outlives the call, `descriptors` is open for its
+    // borrow, and the flags open an existing entry, so `openat` takes no mode.
+    let opened = unsafe { libc::openat(descriptors.as_raw_fd(), name.as_ptr(), flags) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(opened) }))
+}
+
 /// `kept_within` validates `digest`, then opens `file` with `O_PATH | O_NOFOLLOW`. The kernel
 /// runs the open of a FIFO, a socket or a device for a read open alone, so this descriptor names
 /// the entry at the final path component, a link included, and leaves the entry as it stands.
 /// `kept_within` reads the entry's type at that descriptor. It refuses a link with `ELOOP`, the
-/// error of a read open under `O_NOFOLLOW`. It opens a regular file for reading through the
-/// descriptor's entry under `descriptors`, with `O_NONBLOCK` and `O_NOCTTY`, so the read open
-/// reaches the inode whose type it read. It passes the held descriptor of an entry of any other
-/// type to [`bounded_read`], which refuses the entry by its type ahead of any read.
+/// error of a read open under `O_NOFOLLOW`. For a regular file it opens `descriptors` as a
+/// directory, requires `procfs` to report a procfs for that open directory, and opens the held
+/// descriptor's entry there for reading through [`reopened`]. It then requires the device and
+/// inode numbers of the reopened file to equal those of the held entry, so the bytes it reads
+/// are those of the inode whose type it read. It passes the held descriptor of an entry of any
+/// other type to [`bounded_read`], which refuses the entry by its type ahead of any read.
 #[cfg(target_os = "linux")]
 fn kept_within(
     descriptors: &Path,
+    procfs: impl Fn(&File) -> io::Result<bool>,
     file: &OsStr,
     digest: &OsStr,
     limit: u64,
@@ -152,17 +204,38 @@ fn kept_within(
         return Err(unopened(&io::Error::from_raw_os_error(libc::ELOOP)));
     }
     let opened = if entry.is_file() {
-        File::options()
+        let needed = |words: String| {
+            Stop::refused(format!(
+                "{shown}: {} {words}, which the read needs",
+                descriptors.display()
+            ))
+        };
+        let directory = File::options()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(descriptors.join(held.as_raw_fd().to_string()))
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(descriptors)
             .map_err(|error| match error.raw_os_error() {
-                Some(libc::ENOENT) if !descriptors.exists() => Stop::refused(format!(
-                    "{shown}: {} does not resolve, which the read needs",
-                    descriptors.display()
-                )),
-                _ => unopened(&error),
-            })?
+                Some(libc::ENOENT) => needed("does not resolve".to_owned()),
+                _ => needed(format!("does not open as a directory ({error})")),
+            })?;
+        match procfs(&directory) {
+            Ok(true) => {}
+            Ok(false) => return Err(needed("is no directory of a procfs".to_owned())),
+            Err(error) => {
+                return Err(needed(format!(
+                    "did not give its filesystem's type ({error})"
+                )));
+            }
+        }
+        let opened = reopened(&directory, held.as_raw_fd()).map_err(|error| unopened(&error))?;
+        let found = opened.metadata().map_err(|error| unopened(&error))?;
+        if (found.dev(), found.ino()) != (entry.dev(), entry.ino()) {
+            return Err(Stop::refused(format!(
+                "{shown}: the entry of its descriptor in {} names another file",
+                descriptors.display()
+            )));
+        }
+        opened
     } else {
         held
     };
