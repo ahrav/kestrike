@@ -2837,11 +2837,16 @@ closure or async block binds and yields as released at that body's end; it
 reads the innermost body around any other call of a path that ends in
 `spawn_quiet`, such as `kept = spawn_quiet();`, as held to that body's end,
 and a guard that a closure captures keeps its record in the body that bound
-it; and it reads each body once, a plain assignment's value ahead of its
-target, the arguments of a call it reads as the spawner's ahead of that call,
-as Rust evaluates them, and everything else in source order, so a call that a
-loop's next pass runs behind a hold set later in the loop's body, or one in a
-compound assignment's target, reads by its place in the text. The
+it; and it reads each body once, in source order apart from these reads: a
+plain assignment's value ahead of its target and the arguments of a call it
+reads as the spawner's ahead of that call, as Rust evaluates them; a `spawn`,
+`output` or `status` method call by its name ahead of its receiver and
+arguments; a statement that names a live guard, all of whose starts it reads
+as behind that naming, so that no guard credits them; and the identifiers the
+walk of the parsed tree leaves unread, as an attribute's arguments, after that walk
+and with no credit. So a call that a loop's next pass runs behind a hold set
+later in the loop's body, or one in a compound assignment's target, reads by
+its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
