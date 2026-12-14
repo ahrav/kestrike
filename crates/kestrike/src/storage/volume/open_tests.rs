@@ -806,7 +806,7 @@ fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
     assert_eq!(
         OpenReason::unloadable(LoadRefusal::Unrestorable, Some(LoadCause::Clock), reason)
             .to_string(),
-        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Segment"
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing"
     );
     for (cause, printed) in [
         (

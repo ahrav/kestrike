@@ -185,7 +185,9 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
-    /// The caller's sink for the one line of a bring-up held on a warm load refused for the clock ([`clock_line`]).
+    /// The caller's sink for the one line of a bring-up held on a warm load refused for the clock. The write runs on
+    /// the bring-up's thread ahead of the hand-over, so the caller passes a sink that never blocks; a sink that
+    /// blocks delays the hand-over and the teardown by that write.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -275,8 +277,8 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
 /// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
-/// refused with cause [`LoadCause::Clock`] attempts one [`clock_line`] write to `held.sink` before the hand-over
-/// when the owner's recovery report holds the load's `ClockReason`, and discards the write's result.
+/// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
+/// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -341,13 +343,13 @@ where
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
-    if let (Exit::Held { recovery: tenure }, Some(refused)) = (&unbrought.exit, load)
+    if let (Exit::Held { recovery: target }, Some(refused)) = (&unbrought.exit, load)
         && refused.cause == Some(LoadCause::Clock)
         && let Custody::Owner(owner) = &unbrought.custody
         && let Some(reason) = owner.recovery_report().warm.reason
     {
-        let line = clock_line(&held, *tenure, refused.refusal, reason);
-        let _ = contain(|| held.sink.write_all(line.as_bytes()));
+        let line = clock_line(&held, *target, refused.refusal, reason);
+        let _ = contain(|| held.sink.write(line.as_bytes()));
     }
     let last = held_load_status(
         (&held.holder, held.shard, held.run),
@@ -1089,17 +1091,14 @@ fn clock_line(
     refusal: LoadRefusal,
     reason: ClockReason,
 ) -> String {
-    let (pid, incarnation) = held.run;
+    let (pid, incarnation) = (held.run.0, held.run.1.get());
+    let (shard, volume) = (held.shard.get(), held.holder.volume.as_str());
+    let (generation, owner, attempts) =
+        (tenure.generation.get(), tenure.owner.get(), tenure.attempts);
+    let cause = LoadCause::Clock;
     format!(
-        "line=held-load shard={} volume={} generation={} owner={} attempts={} pid={pid} incarnation={} \
-         refusal={refusal:?} cause={:?} {reason}\n",
-        held.shard.get(),
-        held.holder.volume.as_str(),
-        tenure.generation.get(),
-        tenure.owner.get(),
-        tenure.attempts,
-        incarnation.get(),
-        LoadCause::Clock,
+        "line=held-load shard={shard} volume={volume} generation={generation} owner={owner} attempts={attempts} \
+         pid={pid} incarnation={incarnation} refusal={refusal:?} cause={cause:?} {reason}\n"
     )
 }
 

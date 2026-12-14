@@ -1,5 +1,5 @@
 use super::clock::{Reading, Trust, Untrusted};
-use super::reason::{ClockBound, ClockInput, ClockOther, ClockReason};
+use super::reason::{ClockBound, ClockInput, ClockOther, ClockReason, ProviderCause};
 use super::recovery::Withheld;
 
 const TRUSTED: Reading = Reading {
@@ -32,7 +32,9 @@ fn an_untrusted_reading_s_cause_decides_the_reason() {
             Untrusted::Missing => ClockReason::MissingInput(ClockInput::Segment),
             Untrusted::MarkerUnavailable => ClockReason::MissingInput(ClockInput::Marker),
             Untrusted::UnorderedWriter => ClockReason::WriterOrder,
-            cause => ClockReason::Other(ClockOther::Provider(cause)),
+            cause => ClockReason::Other(ClockOther::Provider(
+                ProviderCause::new(cause).expect("a cause of no class of its own"),
+            )),
         };
         let reading = Reading::untrusted(cause);
         assert_eq!(
@@ -85,15 +87,15 @@ fn a_reason_prints_its_class_and_its_sub_reason() {
     let rows = [
         (
             ClockReason::MissingInput(ClockInput::Segment),
-            "reason=MissingInput sub_reason=Segment",
+            "reason=MissingInput sub_reason=Missing",
         ),
         (
             ClockReason::MissingInput(ClockInput::Marker),
-            "reason=MissingInput sub_reason=Marker",
+            "reason=MissingInput sub_reason=MarkerUnavailable",
         ),
         (
             ClockReason::MissingInput(ClockInput::Sample),
-            "reason=MissingInput sub_reason=Sample",
+            "reason=MissingInput sub_reason=MissingSample",
         ),
         (
             ClockReason::WriterOrder,
@@ -108,7 +110,9 @@ fn a_reason_prints_its_class_and_its_sub_reason() {
             "reason=Contract sub_reason=ContractMismatch",
         ),
         (
-            ClockReason::Other(ClockOther::Provider(Untrusted::NoSnapshot)),
+            ClockReason::Other(ClockOther::Provider(
+                ProviderCause::new(Untrusted::NoSnapshot).expect("a provider cause"),
+            )),
             "reason=Other sub_reason=NoSnapshot",
         ),
         (
@@ -122,5 +126,43 @@ fn a_reason_prints_its_class_and_its_sub_reason() {
     ];
     for (reason, printed) in rows {
         assert_eq!(reason.to_string(), printed, "{reason:?}");
+    }
+}
+
+fn position(cause: Untrusted) -> usize {
+    match cause {
+        Untrusted::Unknown => 0,
+        Untrusted::Disrupted => 1,
+        Untrusted::Stale => 2,
+        Untrusted::Unsupported => 3,
+        Untrusted::Malformed => 4,
+        Untrusted::Missing => 5,
+        Untrusted::DisruptionSupportOff => 6,
+        Untrusted::MarkerUnavailable => 7,
+        Untrusted::MarkerMismatch => 8,
+        Untrusted::Suspended => 9,
+        Untrusted::NoSnapshot => 10,
+        Untrusted::NoWriterUpdate => 11,
+        Untrusted::UnboundedBracket => 12,
+        Untrusted::UnorderedWriter => 13,
+    }
+}
+
+#[test]
+fn the_table_lists_every_provider_cause_once_in_its_declared_order() {
+    for (at, cause) in CAUSES.iter().enumerate() {
+        assert_eq!(position(*cause), at, "{cause:?}");
+    }
+}
+
+#[test]
+fn a_provider_cause_holds_no_cause_of_a_class_of_its_own() {
+    for cause in CAUSES {
+        let classed = matches!(
+            cause,
+            Untrusted::Missing | Untrusted::MarkerUnavailable | Untrusted::UnorderedWriter
+        );
+        let held = ProviderCause::new(cause).map(ProviderCause::cause);
+        assert_eq!(held, (!classed).then_some(cause), "{cause:?}");
     }
 }

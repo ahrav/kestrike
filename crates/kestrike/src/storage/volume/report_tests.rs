@@ -409,6 +409,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         (Some(LoadCause::Saved), false, None),
         (Some(LoadCause::Limit), true, None),
         (Some(LoadCause::Clock), false, Some(clocked)),
+        (Some(LoadCause::Saved), true, None),
     ] {
         recorder.warm_caused(cause);
         if let Some(reason) = reason {

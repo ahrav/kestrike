@@ -4305,9 +4305,11 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
             let name = format!("{name}, clock untrusted: {untrusted}");
             let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
-            let clocked = (cause == Some(Clock)).then_some(ClockReason::Other(
-                ClockOther::Provider(Untrusted::NoSnapshot),
-            ));
+            let clocked =
+                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                        .expect("a provider cause"),
+                )));
             assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
             assert_eq!(recorded, (cause, clocked), "{name}");
             assert_eq!(open, shown(refusal, cause, clocked), "{name}");
@@ -4328,7 +4330,7 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
             trust: Trust::Trusted,
         }
     }
-    let cases: [(&str, Reads, Option<u64>, ClockReason); 9] = [
+    let cases: [(&str, Reads, Option<u64>, ClockReason); 10] = [
         (
             "an absent segment",
             |_| Reading::untrusted(Untrusted::Missing),
@@ -4371,6 +4373,17 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
             ClockReason::Contract(ClockBound::WidthExceeded),
         ),
         (
+            "a reading wider than the contract with no sample",
+            |contract| {
+                trusted(
+                    TEST_EARLIEST,
+                    TEST_EARLIEST + contract.max_uncertainty_ns + 1,
+                )
+            },
+            None,
+            ClockReason::MissingInput(ClockInput::Sample),
+        ),
+        (
             "a reading with reversed bounds",
             |_| trusted(TEST_EARLIEST + 1, TEST_EARLIEST),
             Some(1),
@@ -4380,13 +4393,19 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
             "another cause",
             |_| Reading::untrusted(Untrusted::Stale),
             Some(1),
-            ClockReason::Other(ClockOther::Provider(Untrusted::Stale)),
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::Stale)
+                    .expect("a provider cause"),
+            )),
         ),
         (
             "another cause with no sample",
             |_| Reading::untrusted(Untrusted::NoSnapshot),
             None,
-            ClockReason::Other(ClockOther::Provider(Untrusted::NoSnapshot)),
+            ClockReason::Other(ClockOther::Provider(
+                crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                    .expect("a provider cause"),
+            )),
         ),
     ];
     let refusal = LoadRefusal::Unrestorable;
@@ -4394,7 +4413,8 @@ fn a_stage_refused_for_the_clock_records_the_reason_of_its_reading_and_sample() 
         let (store, entries, _) = written(2);
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let (clock, script) = ScriptedClock::with_script();
-            script.queue(&[reads(&storage.clock)]);
+            let later = Reading::untrusted(Untrusted::UnboundedBracket);
+            script.queue(&[reads(&storage.clock), later]);
             volume.clock = super::super::clock::Clock::new(clock);
             storage.platform.ticks(&[sample]);
             settle(volume, control);

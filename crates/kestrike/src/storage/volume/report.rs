@@ -284,6 +284,7 @@ impl Recorder {
     pub(super) fn warm_caused(&mut self, cause: Option<LoadCause>) {
         if self.warm_loaded {
             self.report.cause = cause;
+            self.report.reason = (self.report.reason).filter(|_| cause == Some(LoadCause::Clock));
         }
     }
 

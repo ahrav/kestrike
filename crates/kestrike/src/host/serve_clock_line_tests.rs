@@ -12,6 +12,7 @@ use crate::failover::restart::tests::{host as a_host, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::holder_of;
 use crate::host::fallback::Verdict;
+use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::recover_tests::own_holds;
 use crate::host::{Exit, HostGate};
@@ -19,7 +20,7 @@ use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, arena_with};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::portable::{
-    ClockInput, ClockOther, ClockReason, PhysicalClock, Reading, Untrusted,
+    ClockInput, ClockOther, ClockReason, PhysicalClock, ProviderCause, Reading, Trust, Untrusted,
 };
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::shard;
@@ -28,6 +29,20 @@ use crate::storage::{EngineBudget, LoadCause, LoadRefusal};
 
 const CHILD: &str = "KESTRIKE_CLOCK_LINE_CHILD";
 const IN_CHILD: &str = "host::serve::clock_line_tests::a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_behind_the_child_s_exit";
+const KEYS: [&str; 12] = [
+    "line",
+    "shard",
+    "volume",
+    "generation",
+    "owner",
+    "attempts",
+    "pid",
+    "incarnation",
+    "refusal",
+    "cause",
+    "reason",
+    "sub_reason",
+];
 
 #[derive(Debug, PartialEq)]
 struct Ended {
@@ -43,18 +58,45 @@ struct Ended {
     renewed: Target,
 }
 
+type World = (Shared, Control, Media);
+
+fn world(damaged: bool) -> World {
+    let (store, media, _) = warm_volume_with(damaged);
+    (store, own_holds(), media)
+}
+
 fn untrusted(cause: Untrusted) -> Box<dyn PhysicalClock> {
+    reads(Reading::untrusted(cause))
+}
+
+fn reads(reading: Reading) -> Box<dyn PhysicalClock> {
     let (clock, script) = ScriptedClock::with_script();
-    script.queue(&[Reading::untrusted(cause)]);
+    script.queue(&[reading]);
     clock
+}
+
+fn provider(cause: Untrusted) -> ClockReason {
+    ClockReason::Other(ClockOther::Provider(
+        ProviderCause::new(cause).expect("a provider cause"),
+    ))
 }
 
 /// `incarnation` releases the restarted host's owner before returning.
 fn incarnation(
+    (store, registry, media): &World,
+    physical: Box<dyn PhysicalClock>,
+    run: Run,
+    sink: &mut dyn Write,
+) -> Ended {
+    incarnation_taken((store, registry, media), physical, run, sink, false)
+}
+
+fn incarnation_taken(
     (store, registry, media): (&Shared, &Control, &Media),
     physical: Box<dyn PhysicalClock>,
     run: Run,
     sink: &mut dyn Write,
+    taken: bool,
 ) -> Ended {
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
@@ -75,6 +117,7 @@ fn incarnation(
         tries: 8,
         sink,
     };
+    let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
         bring_up(
             &HostGate::qualified(),
@@ -90,32 +133,19 @@ fn incarnation(
             held,
         )
     });
+    drop(taking);
     let last = *link.status.hold();
-    match brought {
-        Ok(owner) => {
-            let warm = owner.recovery_report().warm;
-            let open = owner.open_reason().to_string();
-            drop(release(Custody::Owner(Box::new(owner)), &control));
-            Ended {
-                exit: None,
-                load: None,
-                reason: warm.reason,
-                installed: warm.installed,
-                open,
-                last,
-                unpublished: None,
-                withheld: None,
-                verdict: None,
-                renewed,
-            }
-        }
+    let (exit, load, verdict, unpublished, withheld, owner) = match brought {
+        Ok(owner) => (
+            None,
+            None,
+            None,
+            None,
+            None,
+            Custody::Owner(Box::new(owner)),
+        ),
         Err(unbrought) => {
             let load = unbrought.refused_load();
-            let Custody::Owner(owner) = &unbrought.custody else {
-                panic!("the bring-up returns its owner");
-            };
-            let warm = owner.recovery_report().warm;
-            let open = owner.open_reason().to_string();
             let verdict = unbrought.verdict();
             let Unbrought {
                 exit,
@@ -124,34 +154,58 @@ fn incarnation(
                 withheld,
                 ..
             } = *unbrought;
-            drop(release(custody, &control));
-            Ended {
-                exit: Some(exit),
-                load,
-                reason: warm.reason,
-                installed: warm.installed,
-                open,
-                last,
-                unpublished: unpublished.map(|status| *status),
-                withheld: withheld.map(|status| *status),
-                verdict,
-                renewed,
-            }
+            let (unpublished, withheld) = (unpublished.map(|s| *s), withheld.map(|s| *s));
+            (Some(exit), load, verdict, unpublished, withheld, custody)
         }
+    };
+    let Custody::Owner(kept) = &owner else {
+        panic!("the bring-up returns its owner");
+    };
+    let (warm, open) = (kept.recovery_report().warm, kept.open_reason().to_string());
+    drop(release(owner, &control));
+    Ended {
+        exit,
+        load,
+        reason: warm.reason,
+        installed: warm.installed,
+        open,
+        last,
+        unpublished,
+        withheld,
+        verdict,
+        renewed,
     }
 }
 
 fn line(tenure: Target, (pid, incarnation): Run, reason: ClockReason) -> String {
-    format!(
-        "line=held-load shard={} volume={} generation={} owner={} attempts={} pid={pid} incarnation={} \
-         refusal=Unrestorable cause=Clock {reason}\n",
-        shard().get(),
-        volume_id().as_str(),
-        tenure.generation.get(),
-        tenure.owner.get(),
-        tenure.attempts,
-        incarnation.get(),
-    )
+    let values = [
+        "held-load".to_owned(),
+        shard().get().to_string(),
+        volume_id().as_str().to_owned(),
+        tenure.generation.get().to_string(),
+        tenure.owner.get().to_string(),
+        tenure.attempts.to_string(),
+        pid.to_string(),
+        incarnation.get().to_string(),
+        "Unrestorable".to_owned(),
+        "Clock".to_owned(),
+    ];
+    let fields = KEYS
+        .iter()
+        .zip(values)
+        .map(|(key, value)| format!("{key}={value}"));
+    format!("{} {reason}\n", fields.collect::<Vec<_>>().join(" "))
+}
+
+fn keys_in_order(written: &str) {
+    let fields: Vec<(&str, &str)> = (written.trim_end_matches('\n').split(' '))
+        .map(|field| field.split_once('=').expect("a key=value field"))
+        .collect();
+    let keys: Vec<&str> = fields.iter().map(|(key, _)| *key).collect();
+    assert_eq!(keys, KEYS, "{written}");
+    for (key, value) in fields {
+        assert!(!value.is_empty() && !value.contains('='), "{key}={value}");
+    }
 }
 
 fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
@@ -171,10 +225,8 @@ fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
         ended.open,
         format!("LoadRefusal::Unrestorable cause=Clock {reason}")
     );
-    assert_eq!(ended.unpublished, None, "the hand-over took the status");
-    let entry = (ended.last)
-        .and_then(|status| status.entry)
-        .expect("the handed-over final status's entry");
+    let status = ended.last.or(ended.unpublished);
+    let entry = (status.and_then(|status| status.entry)).expect("the final status's entry");
     assert_eq!(
         (entry.load_refusal, entry.load_cause),
         (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock))
@@ -185,33 +237,64 @@ fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
 #[test]
 fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_sink_behind_the_teardown()
  {
+    let past = Reading {
+        earliest: 1_000_000_000,
+        latest: 1_002_000_000,
+        trust: Trust::Trusted,
+    };
     let rows = [
         (
-            Untrusted::Missing,
+            untrusted(Untrusted::Missing),
             ClockReason::MissingInput(ClockInput::Segment),
         ),
-        (Untrusted::UnorderedWriter, ClockReason::WriterOrder),
         (
-            Untrusted::NoSnapshot,
-            ClockReason::Other(ClockOther::Provider(Untrusted::NoSnapshot)),
+            untrusted(Untrusted::UnorderedWriter),
+            ClockReason::WriterOrder,
         ),
+        (
+            untrusted(Untrusted::NoSnapshot),
+            provider(Untrusted::NoSnapshot),
+        ),
+        (reads(past), ClockReason::Other(ClockOther::BackwardStep)),
     ];
-    for (cause, reason) in rows {
-        let (store, media, _) = warm_volume_with(false);
-        let registry = own_holds();
-        let run = crate::host::link::tests::run(2);
+    for (physical, reason) in rows {
+        let world = world(false);
+        let run = run(2);
         let mut sink = Vec::new();
-        let ended = incarnation(
-            (&store, &registry, &media),
-            untrusted(cause),
-            run,
-            &mut sink,
-        );
+        let ended = incarnation(&world, physical, run, &mut sink);
         held_for_the_clock(&ended, reason);
+        assert_eq!(
+            ended.unpublished, None,
+            "{reason}: the hand-over took the status"
+        );
         let written = String::from_utf8(sink).expect("the line is text");
-        assert_eq!(written, line(ended.renewed, run, reason), "{cause:?}");
-        assert_eq!(written.matches('\n').count(), 1, "{cause:?}: one line");
+        assert_eq!(written, line(ended.renewed, run, reason), "{reason}");
+        assert_eq!(written.matches('\n').count(), 1, "{reason}: one line");
+        keys_in_order(&written);
     }
+}
+
+#[test]
+fn a_bring_up_whose_hand_over_fails_writes_its_one_line_ahead_of_the_tries() {
+    let reason = ClockReason::MissingInput(ClockInput::Segment);
+    let (store, registry, media) = world(false);
+    let run = run(2);
+    let mut sink = Vec::new();
+    let ended = incarnation_taken(
+        (&store, &registry, &media),
+        untrusted(Untrusted::Missing),
+        run,
+        &mut sink,
+        true,
+    );
+    held_for_the_clock(&ended, reason);
+    assert_eq!(ended.last, None, "every try of the hand-over was refused");
+    assert!(
+        ended.unpublished.is_some(),
+        "the status comes back unpublished"
+    );
+    let written = String::from_utf8(sink).expect("text");
+    assert_eq!(written, line(ended.renewed, run, reason));
 }
 
 #[test]
@@ -220,11 +303,14 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
     let numbered = Incarnation::new(9).expect("a valid incarnation");
     let reason = ClockReason::MissingInput(ClockInput::Segment);
     if std::env::var_os(CHILD).is_some() {
-        let (store, media, _) = warm_volume_with(false);
-        let registry = own_holds();
         let run = (std::process::id(), numbered);
-        let world = (&store, &registry, &media);
-        let ended = incarnation(world, untrusted(Untrusted::Missing), run, &mut io::stderr());
+        let world = world(false);
+        let ended = incarnation(
+            &world,
+            untrusted(Untrusted::Missing),
+            run,
+            &mut io::stderr(),
+        );
         held_for_the_clock(&ended, reason);
         return;
     }
@@ -239,17 +325,6 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
         .expect("the child starts");
     drop(spawning);
     let run = (child.id(), numbered);
-    let (store, media, _) = warm_volume_with(false);
-    let registry = own_holds();
-    let mut here = Vec::new();
-    let ended = incarnation(
-        (&store, &registry, &media),
-        untrusted(Untrusted::Missing),
-        run,
-        &mut here,
-    );
-    let expected = line(ended.renewed, run, reason);
-    assert_eq!(String::from_utf8(here).expect("text"), expected);
     let output = child.wait_with_output().expect("the child's exit");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{:?}: {stdout}", output.status);
@@ -261,7 +336,13 @@ fn a_held_bring_up_in_a_child_process_leaves_its_line_in_the_parent_s_capture_be
     let lines: Vec<&str> = (stderr.split_inclusive('\n'))
         .filter(|line| line.starts_with("line=held-load "))
         .collect();
-    assert_eq!(lines, [expected.as_str()], "{stderr}");
+    let world = world(false);
+    let ended = incarnation(&world, untrusted(Untrusted::Missing), run, &mut Vec::new());
+    assert_eq!(
+        lines,
+        [line(ended.renewed, run, reason).as_str()],
+        "{stderr}"
+    );
 }
 
 struct Refusing(usize);
@@ -277,10 +358,27 @@ impl Write for Refusing {
     }
 }
 
-struct Short(Vec<u8>);
+struct Interrupting(usize);
+
+impl Write for Interrupting {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
+        if self.0 > 64 {
+            std::panic::resume_unwind(Box::new("the sink was called past its bound"));
+        }
+        Err(io::ErrorKind::Interrupted.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Short(Vec<u8>, usize);
 
 impl Write for Short {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.1 += 1;
         if !self.0.is_empty() {
             return Err(io::Error::other("the sink is full"));
         }
@@ -309,12 +407,10 @@ impl Write for Unwinding {
 #[test]
 fn a_failing_sink_leaves_the_same_held_status_and_hand_over() {
     let reason = ClockReason::MissingInput(ClockInput::Segment);
-    let run = crate::host::link::tests::run(2);
+    let run = run(2);
     let held = |sink: &mut dyn Write| {
-        let (store, media, _) = warm_volume_with(false);
-        let registry = own_holds();
-        let world = (&store, &registry, &media);
-        incarnation(world, untrusted(Untrusted::Missing), run, sink)
+        let world = world(false);
+        incarnation(&world, untrusted(Untrusted::Missing), run, sink)
     };
     let mut kept = Vec::new();
     let expected = held(&mut kept);
@@ -324,22 +420,27 @@ fn a_failing_sink_leaves_the_same_held_status_and_hand_over() {
     let mut refusing = Refusing(0);
     assert_eq!(held(&mut refusing), expected, "a refusing sink");
     assert_eq!(refusing.0, 1, "one write, not tried again");
-    let mut short = Short(Vec::new());
+    let mut interrupting = Interrupting(0);
+    assert_eq!(held(&mut interrupting), expected, "an interrupted sink");
+    assert_eq!(interrupting.0, 1, "an interrupted write is not tried again");
+    let mut short = Short(Vec::new(), 0);
     assert_eq!(
         held(&mut short),
         expected,
         "a sink that takes part of the line"
     );
-    assert_eq!(short.0, whole.as_bytes()[..7], "the part it took");
+    assert_eq!(
+        (short.0.as_slice(), short.1),
+        (&whole.as_bytes()[..7], 1),
+        "the part it took, and no write for the rest"
+    );
     assert_eq!(held(&mut Unwinding), expected, "a sink that unwinds");
 }
 
 #[test]
 fn each_fresh_attach_records_its_own_reason_alone_and_a_clean_attach_writes_no_line() {
-    let (store, media, _) = warm_volume_with(false);
-    let registry = own_holds();
-    let world = (&store, &registry, &media);
-    let run = crate::host::link::tests::run(2);
+    let world = world(false);
+    let run = run(2);
     let rows = [
         (
             Some(Untrusted::Missing),
@@ -354,7 +455,7 @@ fn each_fresh_attach_records_its_own_reason_alone_and_a_clean_attach_writes_no_l
     for (cause, reason) in rows {
         let physical = cause.map_or_else(ScriptedClock::trusted, untrusted);
         let mut sink = Vec::new();
-        let ended = incarnation(world, physical, run, &mut sink);
+        let ended = incarnation(&world, physical, run, &mut sink);
         let written = String::from_utf8(sink).expect("text");
         match reason {
             Some(reason) => {
@@ -376,12 +477,9 @@ fn each_fresh_attach_records_its_own_reason_alone_and_a_clean_attach_writes_no_l
 #[test]
 fn an_earlier_refusal_of_another_cause_under_an_untrusted_clock_records_no_reason_and_writes_no_line()
  {
-    let (store, media, _) = warm_volume_with(true);
-    let registry = own_holds();
+    let world = world(true);
     let mut sink = Vec::new();
-    let run = crate::host::link::tests::run(2);
-    let world = (&store, &registry, &media);
-    let ended = incarnation(world, untrusted(Untrusted::Missing), run, &mut sink);
+    let ended = incarnation(&world, untrusted(Untrusted::Missing), run(2), &mut sink);
     assert_eq!(
         ended.exit,
         Some(Exit::Held {
@@ -403,23 +501,17 @@ fn an_earlier_refusal_of_another_cause_under_an_untrusted_clock_records_no_reaso
 #[test]
 fn both_rows_fire_once_on_a_clock_refusal_s_held_entry_and_the_clock_row_stays_silent_for_another_cause()
  {
-    let world = |damaged| {
-        let (store, media, _) = warm_volume_with(damaged);
-        (store, own_holds(), media)
-    };
-    let run = crate::host::link::tests::run(2);
-    let (store, registry, media) = world(false);
+    let run = run(2);
     let reason = ClockReason::MissingInput(ClockInput::Segment);
     let clocked = incarnation(
-        (&store, &registry, &media),
+        &world(false),
         untrusted(Untrusted::Missing),
         run,
         &mut Vec::new(),
     );
     let fault = held_for_the_clock(&clocked, reason);
-    let (store, registry, media) = world(true);
     let saved = incarnation(
-        (&store, &registry, &media),
+        &world(true),
         untrusted(Untrusted::Missing),
         run,
         &mut Vec::new(),

@@ -1,7 +1,6 @@
 //! A refused warm load records its clock reason beside `LoadCause::Clock`.
 //!
-//! For `Withheld::Untrusted`, recovery uses the provider's cause when the reading is untrusted and reports
-//! `ClockInput::Sample` when the reading is trusted.
+//! For `Withheld::Untrusted`, a trusted reading indicates that recovery lacks a preceding monotonic sample.
 
 use std::fmt;
 
@@ -10,8 +9,8 @@ use super::recovery::Withheld;
 
 /// `ClockReason` classifies warm-load refusals reported as [`LoadCause::Clock`](crate::storage::LoadCause::Clock).
 ///
-/// `Display` writes `reason=<class> sub_reason=<sub-reason>`: [`Self::WriterOrder`] writes the sub-reason
-/// `UnorderedWriter`, and [`ClockOther::Provider`] the provider's cause.
+/// `Display` writes `reason=<class> sub_reason=<sub-reason>`. `WriterOrder` uses `UnorderedWriter` as its
+/// sub-reason; `ClockOther::Provider` uses the provider's cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockReason {
     /// Recovery lacks a usable segment, a readable disruption marker, or a monotonic sample preceding a trusted
@@ -46,11 +45,29 @@ pub enum ClockBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockOther {
     /// `Provider` preserves the original `Untrusted` cause as the sub-reason.
-    Provider(Untrusted),
+    Provider(ProviderCause),
     /// The reading's latest bound lies below the pair's earliest bound.
     BackwardStep,
     /// The pair's local deadline, or the sample's whole second, reaches the `u32::MAX` clamp.
     Overflow,
+}
+
+/// `ProviderCause` carries an `Untrusted` cause that [`ClockReason::of`] classifies as [`ClockOther::Provider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProviderCause(Untrusted);
+
+impl ProviderCause {
+    pub fn cause(self) -> Untrusted {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(cause: Untrusted) -> Option<Self> {
+        match ClockReason::of(Withheld::Untrusted, &Reading::untrusted(cause)) {
+            Some(ClockReason::Other(ClockOther::Provider(provider))) => Some(provider),
+            _ => None,
+        }
+    }
 }
 
 impl ClockReason {
@@ -61,12 +78,7 @@ impl ClockReason {
             Withheld::ContractMismatch => Self::Contract(ClockBound::ContractMismatch),
             Withheld::WidthExceeded => Self::Contract(ClockBound::WidthExceeded),
             Withheld::Untrusted => match reading.trust {
-                Trust::Untrusted(Untrusted::Missing) => Self::MissingInput(ClockInput::Segment),
-                Trust::Untrusted(Untrusted::MarkerUnavailable) => {
-                    Self::MissingInput(ClockInput::Marker)
-                }
-                Trust::Untrusted(Untrusted::UnorderedWriter) => Self::WriterOrder,
-                Trust::Untrusted(cause) => Self::Other(ClockOther::Provider(cause)),
+                Trust::Untrusted(cause) => Self::provided(cause),
                 Trust::Trusted => Self::MissingInput(ClockInput::Sample),
             },
             Withheld::BackwardStep => Self::Other(ClockOther::BackwardStep),
@@ -74,17 +86,48 @@ impl ClockReason {
             Withheld::Malformed | Withheld::Expired => return None,
         })
     }
+
+    fn provided(cause: Untrusted) -> Self {
+        match cause {
+            Untrusted::Missing => Self::MissingInput(ClockInput::Segment),
+            Untrusted::MarkerUnavailable => Self::MissingInput(ClockInput::Marker),
+            Untrusted::UnorderedWriter => Self::WriterOrder,
+            Untrusted::Unknown
+            | Untrusted::Disrupted
+            | Untrusted::Stale
+            | Untrusted::Unsupported
+            | Untrusted::Malformed
+            | Untrusted::DisruptionSupportOff
+            | Untrusted::MarkerMismatch
+            | Untrusted::Suspended
+            | Untrusted::NoSnapshot
+            | Untrusted::NoWriterUpdate
+            | Untrusted::UnboundedBracket => {
+                Self::Other(ClockOther::Provider(ProviderCause(cause)))
+            }
+        }
+    }
 }
 
 impl fmt::Display for ClockReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (class, sub): (&str, &dyn fmt::Debug) = match self {
-            Self::MissingInput(input) => ("MissingInput", input),
-            Self::WriterOrder => ("WriterOrder", &Untrusted::UnorderedWriter),
-            Self::Contract(bound) => ("Contract", bound),
-            Self::Other(ClockOther::Provider(cause)) => ("Other", cause),
-            Self::Other(other) => ("Other", other),
+        let class = match self {
+            Self::MissingInput(_) => "MissingInput",
+            Self::WriterOrder => "WriterOrder",
+            Self::Contract(_) => "Contract",
+            Self::Other(_) => "Other",
         };
-        write!(f, "reason={class} sub_reason={sub:?}")
+        write!(f, "reason={class} sub_reason=")?;
+        match self {
+            Self::MissingInput(ClockInput::Segment) => write!(f, "{:?}", Untrusted::Missing),
+            Self::MissingInput(ClockInput::Marker) => {
+                write!(f, "{:?}", Untrusted::MarkerUnavailable)
+            }
+            Self::MissingInput(ClockInput::Sample) => f.write_str("MissingSample"),
+            Self::WriterOrder => write!(f, "{:?}", Untrusted::UnorderedWriter),
+            Self::Contract(bound) => write!(f, "{bound:?}"),
+            Self::Other(ClockOther::Provider(provider)) => write!(f, "{:?}", provider.cause()),
+            Self::Other(other) => write!(f, "{other:?}"),
+        }
     }
 }
