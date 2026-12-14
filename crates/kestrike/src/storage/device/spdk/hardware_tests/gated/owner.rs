@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use super::super::super::disk::SpdkDisk;
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
-use super::super::cell::commands;
+use super::super::cell::commands::{self, Put};
 use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
@@ -216,7 +216,7 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 }
 
 /// Like `state::publish`, a `Publisher` writes a named record in the supplied directory.
-pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
+pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
 pub(crate) fn boot_ticks() -> Option<u64> {
@@ -260,8 +260,10 @@ pub(crate) struct Tenured {
 pub(crate) enum Recorded {
     /// The line that matches `Tenured::open` stands.
     Written,
-    /// When `state::lodged` tries to link the refused line, it preserves any existing entry at the record name. A
-    /// link error can leave the refused line linked but unconfirmed.
+    /// The refused line is unconfirmed at the record name. The name may hold another writer's entry, or this
+    /// writer's accepted line if byte-checked removal fails. In that case, the record can read `cold` or `warm`
+    /// beside `Opened::Refused`. A failed directory sync behind the link can leave the refused line there unsynced.
+    /// An accepted open reads `Unresolved` where the record name holds other bytes at the tenure's return.
     Unresolved,
 }
 
@@ -399,13 +401,13 @@ struct Scope<'d> {
 }
 
 impl Scope<'_> {
-    fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fn written(&self, name: &str, bytes: &[u8], form: Put) -> io::Result<()> {
         let start = name == self.start_name();
         let kept = &self.kept[usize::from(start)];
         if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let publish = || (self.publish)(self.dir, name, bytes);
+        let publish = || (self.publish)(self.dir, name, bytes, form);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
         if written.is_err() && state::staged(self.dir, name) {
@@ -450,7 +452,7 @@ impl Scope<'_> {
             "first_publish": first,
         });
         let name = self.start_name();
-        (self.written(&name, format!("{value}\n").as_bytes()))
+        (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
     }
 
@@ -487,7 +489,8 @@ impl Scope<'_> {
         let line = self.line(open, code, Some(session), None);
         let spare = self.line(Opened::Refused, "record", None, None);
         let (line, spare) = self.offered.get_or_init(|| (line, spare));
-        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
+        let mut publish =
+            |_: &Path, name: &str, bytes: &[u8], form: Put| self.written(name, bytes, form);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
         commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
@@ -517,9 +520,22 @@ impl Scope<'_> {
             _ => stays.clone(),
         };
         match state::lodged(self.dir, &name, line.as_bytes()) {
-            Ok(true) => (Recorded::Written, None),
+            Ok(true) => self.stands(&line),
             Ok(false) => (Recorded::Unresolved, Some(stands)),
             Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays)),
+            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
+        }
+    }
+
+    fn stands(&self, line: &str) -> (Recorded, Option<String>) {
+        let name = self.name();
+        match state::read_bounded(self.dir, &name, state::TEXT_LIMIT) {
+            Ok(Some(bytes)) if bytes == line.as_bytes() => (Recorded::Written, None),
+            Ok(Some(_)) => {
+                let stays = format!("{name} holds another writer's entry, which stays");
+                (Recorded::Unresolved, Some(stays))
+            }
+            Ok(None) => (Recorded::Unresolved, Some(format!("{name} is absent"))),
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
@@ -623,7 +639,14 @@ where
         offered: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
-        Ok(tenured) => tenured,
+        Ok(mut tenured) => {
+            if let Some((accepted, _)) = scope.offered.get() {
+                let (record, note) = scope.stands(accepted);
+                tenured.record = record;
+                tenured.ended = joined(tenured.ended, note);
+            }
+            tenured
+        }
         Err(ending) => {
             let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {

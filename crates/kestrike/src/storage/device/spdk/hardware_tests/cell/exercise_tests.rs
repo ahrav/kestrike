@@ -1685,6 +1685,10 @@ fn a_removal_s_aside_name_beside_the_open_records_is_passed_over_by_the_ordinal_
     std::fs::write(dir.join(&aside), "").unwrap();
     assert_eq!(ordinals(dir, "open").unwrap(), [2], "{aside}");
     std::fs::remove_file(dir.join(&aside)).unwrap();
+    let widest = format!("cell-open.1.{}.aside", u32::MAX);
+    std::fs::write(dir.join(&widest), "").unwrap();
+    assert_eq!(ordinals(dir, "open").unwrap(), [2], "{widest}");
+    std::fs::remove_file(dir.join(&widest)).unwrap();
     for name in [
         "cell-open.1.aside",
         "cell-open.1..aside",

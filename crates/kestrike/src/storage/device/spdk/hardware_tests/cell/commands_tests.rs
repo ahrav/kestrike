@@ -13,11 +13,11 @@ use super::binding_tests::{
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
+    CHECKED, Hand, LIFECYCLE, Put, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
     announced, answering, blank, ceased, ceasing, check_as, checked, chosen, custody_exit,
     custody_held, end_published, end_published_by, entered, exit_told, fill_as, filled,
     held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
-    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
+    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, put, readied,
     refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
     settle_step, settled_by, start_as, state_held, still_last, stop_run, stopped, taken, unit_env,
     untaken, unwound, within, within_state, yielded,
@@ -1152,9 +1152,9 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let unsynced = || Err(std::io::Error::other("the directory's sync"));
     let mut calls = 0;
-    let mut once = |dir: &Path, name: &str, bytes: &[u8]| {
+    let mut once = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
         calls += 1;
-        state::publish(dir, name, bytes)?;
+        put(dir, name, bytes, form)?;
         if calls == 1 { unsynced() } else { Ok(()) }
     };
     tenured(dir, &base, 1);
@@ -1169,8 +1169,8 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         Ok(1),
         "stop credits no clean stop behind the failed publication"
     );
-    let mut always = |dir: &Path, name: &str, bytes: &[u8]| {
-        state::publish(dir, name, bytes)?;
+    let mut always = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
         unsynced()
     };
     tenured(dir, &base, 2);
@@ -1178,23 +1178,27 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
     // The pending text stays at the name behind its refused publication, and reads as status 1.
     assert_eq!(end_status(dir, 2, &base), Ok(Some(1)));
     let warm = opened(Opened::Warm);
-    state::REFUSED.set(Some(libc::ENOSPC));
-    assert!(!open_published(&base, 2, &warm, &mut always));
+    let mut refusing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
+        state::REFUSED.set(Some(libc::ENOSPC));
+        unsynced()
+    };
+    assert!(!open_published(&base, 2, &warm, &mut refusing));
     assert_eq!(state::REFUSED.take(), None, "the spare's link was reached");
     assert_eq!(super::exercise::opening(dir, 2, &base), Ok(None));
     let mut calls = 0;
-    let mut once = |dir: &Path, name: &str, bytes: &[u8]| {
+    let mut once = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
         calls += 1;
-        state::publish(dir, name, bytes)?;
+        put(dir, name, bytes, form)?;
         if calls == 1 { unsynced() } else { Ok(()) }
     };
-    assert!(!open_published(&base, 1, &warm, &mut once));
-    let (opening, _) = super::exercise::opening(dir, 1, &base).unwrap().unwrap();
+    assert!(!open_published(&base, 4, &warm, &mut once));
+    let (opening, _) = super::exercise::opening(dir, 4, &base).unwrap().unwrap();
     assert_eq!(
         (opening.open, opening.reason_code.as_str()),
         (Opened::Refused, "publication")
     );
-    assert!(open_published(&base, 3, &warm, &mut state::publish));
+    assert!(open_published(&base, 3, &warm, &mut put));
     let (opening, _) = super::exercise::opening(dir, 3, &base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm);
 
@@ -1288,10 +1292,10 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), super::exercise_tests::base(scratch.path()));
         let (mut calls, mut left) = (0, None);
-        let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut failing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls == 1 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             effect(&dir.join(name));
             left = Some(tree(scratch.path()));
@@ -1336,10 +1340,10 @@ fn a_clean_end_whose_confirmation_fails_over_another_entry_leaves_that_entry_wha
         tenured(dir, &base, 2);
         let name = record_name("end", 2);
         let (mut calls, mut planted_tree) = (0, None);
-        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls == 1 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
@@ -1390,10 +1394,10 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
         tenured(dir, &base, 1);
         let name = record_name("end", 1);
         let mut calls = 0;
-        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls != 2 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             let (target, staging) = (dir.join(name), dir.join(format!("{name}.tmp")));
             let observe = Box::new(move |step| {
@@ -1485,10 +1489,10 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let name = record_name("end", 1);
         let mut calls = 0;
-        let mut removing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut removing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls != 2 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             if row == Unrecorded::Refused {
@@ -1582,12 +1586,12 @@ fn a_clean_end_whose_pending_record_is_disturbed_reaches_its_clean_line_and_its_
         tenured(dir, &base, 1);
         let name = record_name("end", 1);
         let mut calls = 0;
-        let mut disturbing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut disturbing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls == 2 && refused {
                 return Err(std::io::Error::other("the clean line"));
             }
-            state::publish(dir, name, bytes)?;
+            put(dir, name, bytes, form)?;
             if calls != 1 {
                 return Ok(());
             }
@@ -1667,13 +1671,13 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             }) as Box<dyn FnOnce()>
         };
         let mut calls = 0;
-        let mut publish = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls > 1 {
                 if let Some(arrive) = state::PLACING.take() {
                     arrive();
                 }
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             match row {
                 Row::FirstReplaced => {
@@ -1685,7 +1689,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     Err(std::io::Error::other("behind the rename"))
                 }
                 Row::OwnLineBehindPlainError => {
-                    state::publish(dir, name, bytes)?;
+                    put(dir, name, bytes, form)?;
                     Err(std::io::Error::other("behind the rename"))
                 }
                 Row::OverLimitBehindPlainError => {
@@ -1696,7 +1700,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     Err(std::io::Error::other("behind the rename"))
                 }
                 Row::ArrivalAtNameInsideRecovery | Row::ArrivalAtStagingInsideRecovery => {
-                    state::publish(dir, name, bytes)?;
+                    put(dir, name, bytes, form)?;
                     let at = match row {
                         Row::ArrivalAtNameInsideRecovery => dir.join(name),
                         _ => staging.clone(),
@@ -1782,6 +1786,54 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     }
 }
 
+#[test]
+fn the_open_record_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_returns_its_refusal()
+{
+    use std::os::unix::fs::MetadataExt;
+    const OTHER: &[u8] = b"another writer's staging file\n";
+    let plant = |dir: &Path| {
+        let staging = dir.join(format!("{}.tmp", record_name("open", 1)));
+        super::owner_tests::put(&staging, OTHER).unwrap();
+        let meta = std::fs::symlink_metadata(&staging).unwrap();
+        (staging, (meta.dev(), meta.ino()))
+    };
+    let stands = |(staging, planted): &(std::path::PathBuf, (u64, u64)), what: &str| {
+        let meta = std::fs::symlink_metadata(staging).unwrap();
+        assert_eq!((meta.dev(), meta.ino()), *planted, "{what}: by its inode");
+        assert_eq!(std::fs::read(staging).unwrap(), OTHER, "{what}: its bytes");
+    };
+    let name = record_name("open", 1);
+    let kept = format!("{name}'s staging name holds another writer's entry, which stays");
+
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let planted = plant(dir);
+    let line = open_record(&base, 1, &opened(Opened::Warm));
+    let spare = open_record(&base, 1, &super::commands::refusal("publication"));
+    let mut notes = Vec::new();
+    let lines = (line.as_str(), spare.as_str());
+    let published = super::commands::published(dir, &name, lines, &mut put, &mut notes);
+    let error = published.expect_err("published: the first write is refused");
+    assert!(state::foreign_staging(&error), "published: {error}");
+    assert_eq!(notes, std::slice::from_ref(&kept), "published");
+    assert!(!dir.join(&name).exists(), "published: no entry at the name");
+    stands(&planted, "published");
+
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let planted = plant(dir);
+    let announced = announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+    let refused =
+        super::commands::Deferred(vec![kept, "the open record: AlreadyExists".to_owned()]);
+    assert_eq!(announced, Err(refused), "announced");
+    assert!(!dir.join(&name).exists(), "announced: no entry at the name");
+    assert!(
+        !dir.join("cell-ready.1").exists(),
+        "announced: no ready record"
+    );
+    stands(&planted, "announced");
+}
+
 /// A clean end whose final publication fails on another file at the end name takes no text of that file as its confirmation. The file stays by its inode and its bytes, the clean line's own bytes included, and the owner's end reads 1. A publication that fails with an error that names no file leaves the writer of the entry unknown, and the end reads 1 too.
 #[test]
 fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation() {
@@ -1798,10 +1850,10 @@ fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation(
         };
         let planted = std::cell::Cell::new(None);
         let mut calls = 0;
-        let mut replaced = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut replaced = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls != 2 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             let side = dir.join("side");
             super::owner_tests::put(&side, bytes).unwrap();
@@ -1863,7 +1915,7 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
             std::os::unix::fs::symlink("cell-tenure.1", dir.join(&name)).unwrap();
         }
         let mut calls = 0;
-        let mut refusing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut refusing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             match (row, calls) {
                 (Row::PendingOverAnother, 1) => {
@@ -1876,7 +1928,7 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
                     Err(std::io::Error::other("the pending line"))
                 }
                 (Row::PendingRefusedOverNone, 1) => Err(std::io::Error::other("the pending line")),
-                _ => state::publish(dir, name, bytes),
+                _ => put(dir, name, bytes, form),
             }
         };
         let ended = match row {
@@ -1955,10 +2007,10 @@ fn a_clean_end_is_confirmed_by_the_file_its_publication_wrote_and_by_no_other_fi
         let name = record_name("end", 1);
         let planted = std::cell::Cell::new(None);
         let mut calls = 0;
-        let mut foreign = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut foreign = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls != 2 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             let side = dir.join("side");
             super::owner_tests::put(&side, bytes).unwrap();
@@ -2006,9 +2058,9 @@ fn a_clean_end_whose_tenure_record_does_not_read_back_is_refused_ahead_of_any_pu
         }
         let before = tree(dir);
         let mut calls = 0;
-        let mut publishing = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut publishing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
-            state::publish(dir, name, bytes)
+            put(dir, name, bytes, form)
         };
         let ended = end_published_by(&base, 1, Ended::Clean, &mut publishing);
         assert_eq!((ended, calls), (1, 0), "{what}");
@@ -2047,10 +2099,10 @@ fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic()
         let base = super::exercise_tests::base(&dir);
         tenured(&dir, &base, 1);
         let mut calls = 0;
-        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             if calls != 2 {
-                return state::publish(dir, name, bytes);
+                return put(dir, name, bytes, form);
             }
             std::fs::remove_file(dir.join(name)).unwrap();
             if !arrives {
@@ -2286,12 +2338,7 @@ fn the_owner_s_launch_on_low_cpus() {
         let exit = owner_as(&var, caller, |exercise, ordinal, (_, loaded), _| {
             served += 1;
             let cold = opened(Opened::Cold);
-            assert!(open_published(
-                &exercise.base,
-                ordinal,
-                &cold,
-                &mut state::publish
-            ));
+            assert!(open_published(&exercise.base, ordinal, &cold, &mut put));
             readied(&exercise.base, ordinal, loaded).unwrap();
             0
         });
@@ -5383,7 +5430,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         assert!(!yielded(dir, custody, unproven, lock, |_| Ok(()), hold));
         let base = base(dir);
         let unpublished = || Err(std::io::Error::other("a publication"));
-        let mut refusing = |_: &Path, _: &str, _: &[u8]| unpublished();
+        let mut refusing = |_: &Path, _: &str, _: &[u8], _: Put| unpublished();
         // Each end has an ordinal of its own: an end leaves its line at the name, and a later end of that
         // ordinal would find the entry and publish nothing.
         for (ordinal, ended) in [(1, Ended::Failed), (2, Ended::Clean)] {
@@ -5392,10 +5439,10 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         }
         tenured(dir, &base, 3);
         let mut calls = 0;
-        let mut unconfirmed = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut unconfirmed = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             match calls {
-                1 => state::publish(dir, name, bytes),
+                1 => put(dir, name, bytes, form),
                 _ => unpublished(),
             }
         };
@@ -6875,10 +6922,10 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
         };
         let what = format!("a torn ledger {torn}, the end name holds {planted:?}");
         let mut calls = 0;
-        let mut planting = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut planting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             match calls {
-                1 => return state::publish(dir, name, bytes),
+                1 => return put(dir, name, bytes, form),
                 2 => {
                     std::fs::remove_file(dir.join(name)).unwrap();
                     super::owner_tests::put(&dir.join(name), planted.as_bytes()).unwrap();
@@ -7868,8 +7915,8 @@ fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready
     let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
     assert_eq!(
         renames.count(),
-        2,
-        "the open record and the pending ready record: {reached:?}"
+        1,
+        "the pending ready record, beside the linked open record: {reached:?}"
     );
     let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm, "the open record stands");
@@ -7918,7 +7965,7 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             }
             RecordStep::Rename => {
                 renames += 1;
-                renames == 3
+                renames == 2
             }
             _ => false,
         };
@@ -8044,7 +8091,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         );
     }
     for (outcomes, serves) in [
-        (vec![pass(rename), pass(rename), fail(rename)], false),
+        (vec![pass(rename), fail(rename)], false),
         (vec![pass(sync), pass(sync), fail(sync)], true),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
@@ -8129,14 +8176,14 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             (std::rc::Rc::clone(&left), (dir.to_owned(), base.clone()), 0);
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == RecordStep::Rename);
-            if renames == 3 && step == RecordStep::Rename {
+            if renames == 2 && step == RecordStep::Rename {
                 let ready = at.0.join("cell-ready.1");
                 std::fs::remove_file(&ready).unwrap();
                 plant(&ready, &at.1);
                 *taken.borrow_mut() = Some(settled(&at.0));
             }
         });
-        let outcomes = vec![pass(rename), pass(rename), fail(rename)];
+        let outcomes = vec![pass(rename), fail(rename)];
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
         assert!(!announced, "{what}: {reached:?}");
@@ -8256,13 +8303,13 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let (ready, rename, mut renames) = (dir.join("cell-ready.1"), RecordStep::Rename, 0);
     let observe = Box::new(move |step: RecordStep| {
         renames += usize::from(step == rename);
-        if renames == 3 && step == rename {
+        if renames == 2 && step == rename {
             std::fs::remove_file(&ready).unwrap();
             std::os::unix::fs::symlink("cell-open.1", &ready).unwrap();
         }
     });
     let pass = (rename, Scripted::Pass);
-    let outcomes = vec![pass, pass, (rename, Scripted::Errno(libc::EIO))];
+    let outcomes = vec![pass, (rename, Scripted::Errno(libc::EIO))];
     let announce = || announced(base, 1, &record, &loaded_digest());
     let (noted, reached) = super::owner_tests::scripted(outcomes, observe, announce);
     // The refusal carries its diagnostic as data: the confirmation's failure and the unread name.
@@ -8277,7 +8324,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let failed = (rename, Some(Scripted::Errno(libc::EIO)));
     assert_eq!(reached.last(), Some(&failed), "{reached:?}");
     let renames = reached.iter().filter(|(at, _)| *at == rename);
-    assert_eq!(renames.count(), 3, "{reached:?}");
+    assert_eq!(renames.count(), 2, "{reached:?}");
     let unread = state::read(dir, "cell-ready.1").err();
     let unread = unread.and_then(|error| error.raw_os_error());
     assert_eq!(unread, Some(libc::ELOOP), "the read of the planted link");
@@ -8413,7 +8460,7 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
         );
         let observe = Box::new(move |step: RecordStep| {
             renames += usize::from(step == rename);
-            if renames == 3 && step == rename {
+            if renames == 2 && step == rename {
                 let ready = at.join("cell-ready.1");
                 std::fs::remove_file(&ready).unwrap();
                 super::owner_tests::put(&ready, text.as_bytes()).unwrap();
@@ -8421,7 +8468,6 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
             }
         });
         let mut outcomes = vec![
-            (rename, Scripted::Pass),
             (rename, Scripted::Pass),
             (rename, Scripted::Errno(libc::EIO)),
         ];
@@ -8501,8 +8547,8 @@ fn a_ready_owner_whose_open_record_does_not_read_back_is_refused_ahead_of_its_pe
     let count = |step| reached.iter().filter(|(at, _)| *at == step).count();
     assert_eq!(
         (count(RecordStep::Rename), count(RecordStep::Unlink)),
-        (1, 0),
-        "the open record's rename alone, and no removal: {reached:?}"
+        (0, 0),
+        "no rename, since the open record is linked, and no removal: {reached:?}"
     );
     let ready = state::read(dir, "cell-ready.1").unwrap();
     assert_eq!(ready, None, "no ready name");
@@ -8541,7 +8587,7 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
     use super::binding::{RecordStep, Scripted};
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
     let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
-    let refused = vec![(rename, pass), (rename, pass), (rename, fail)];
+    let refused = vec![(rename, pass), (rename, fail)];
     let unsynced = vec![(sync, pass), (sync, fail)];
     for (what, rebind, outcomes, own, serves, at_sync) in [
         (
@@ -8614,15 +8660,15 @@ fn a_ready_record_s_cleanup_behind_a_rebound_state_path_acts_in_the_held_directo
             syncs += usize::from(step == sync);
             let ready = at.join("cell-ready.1");
             let plants = matches!(rebind, Rebind::ReadBack | Rebind::Cleanup);
-            if plants && renames == 3 && step == rename {
+            if plants && renames == 2 && step == rename {
                 std::fs::remove_file(&ready).unwrap();
                 super::owner_tests::put(&ready, another.as_bytes()).unwrap();
             }
             let due = match rebind {
-                Rebind::Pending => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::Pending => stagings == 1 && step == RecordStep::TemporaryUnlink,
                 Rebind::Removal => syncs == 2 && step == sync,
-                Rebind::Publication => stagings == 3 && step == RecordStep::TemporaryUnlink,
-                Rebind::ReadBack => renames == 3 && step == rename,
+                Rebind::Publication => stagings == 2 && step == RecordStep::TemporaryUnlink,
+                Rebind::ReadBack => renames == 2 && step == rename,
                 Rebind::Cleanup => step == RecordStep::Unlink,
             };
             if due && !rebound {
@@ -8721,7 +8767,7 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
         let (at, to) = (dir.clone(), held_at.clone());
         let first = std::cell::RefCell::new(None);
         let mut calls = 0;
-        let mut rebinding = |dir: &Path, name: &str, bytes: &[u8]| {
+        let mut rebinding = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             calls += 1;
             let rebound = || {
                 std::fs::rename(&at, &to).unwrap();
@@ -8746,7 +8792,7 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
                 }
                 _ => {}
             }
-            let published = state::publish(dir, name, bytes);
+            let published = put(dir, name, bytes, form);
             if calls == 1 {
                 let stands = if rebind == Rebind::Pending { &to } else { &at };
                 first.replace(state::read(stands, name).unwrap());
@@ -8925,7 +8971,7 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_READY";
     let (rename, sync) = (RecordStep::Rename, RecordStep::DirectorySync);
     let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
-    let refused = vec![(rename, pass), (rename, pass), (rename, fail)];
+    let refused = vec![(rename, pass), (rename, fail)];
     let mut unsynced = refused.clone();
     unsynced.extend([
         (sync, pass),
@@ -8969,12 +9015,12 @@ fn a_ready_record_s_removal_behind_a_failed_publish_precedes_a_stalled_diagnosti
             );
             unlinked |= step == RecordStep::Unlink;
             let ready = dir.join("cell-ready.1");
-            if !pending && renames == 3 && step == rename {
+            if !pending && renames == 2 && step == rename {
                 std::fs::remove_file(&ready).unwrap();
                 super::owner_tests::put(&ready, another.as_bytes()).unwrap();
             }
             let occupied = (pending && syncs == 2 && step == sync)
-                || (!pending && renames == 3 && step == rename);
+                || (!pending && renames == 2 && step == rename);
             if occupied {
                 super::owner_tests::put(&marker, b"").unwrap();
             }
@@ -9047,7 +9093,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     let arms = [
         (
             "open",
-            vec![refused],
+            Vec::new(),
             "cell: the open record: PermissionDenied\n",
         ),
         (
@@ -9057,12 +9103,12 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         ),
         (
             "pending",
-            vec![passed, refused],
+            vec![refused],
             "cell: the ready record: PermissionDenied\n",
         ),
         (
             "confirmation",
-            vec![passed, passed, refused],
+            vec![passed, refused],
             "cell: cell-ready.1's confirmation: PermissionDenied; cell-ready.1 held Pending\n",
         ),
     ];
@@ -9098,6 +9144,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
         let storages = super::owner::Storages::default();
         let (record, tenure) = super::owner_tests::opened(&mut rig, &owner, &storages);
         let (open, mut syncs) = (state.join(record_name("open", 1)), 0);
+        let refusing = arm == "open";
         let observe = Box::new(move |step: RecordStep| {
             syncs += usize::from(step == RecordStep::DirectorySync);
             if arm == "hold" && syncs == 1 && step == RecordStep::DirectorySync {
@@ -9105,6 +9152,9 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
             }
         });
         super::owner_tests::put(&root.join("held"), b"").unwrap();
+        if refusing {
+            state::REFUSED.set(Some(libc::EACCES));
+        }
         let announce = || announced(&base, 1, &record, &loaded_digest());
         let (noted, _) = super::owner_tests::scripted(script, observe, announce);
         let attached = rig.attached();
@@ -13902,7 +13952,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             std::fs::create_dir(state.join(record_name("took", 1))).unwrap();
             let refused = taken(state, 1, boot, false).unwrap_err();
             told(format_args!("{}", refused.why()));
-            let noted = open_published(&base, 1, &refusal("custody"), &mut state::publish);
+            let noted = open_published(&base, 1, &refusal("custody"), &mut super::commands::put);
             assert!(noted, "the open record's refusal");
             let unbound = Err(UNBOUND.to_owned());
             assert!(relinquished(state, (1, boot, false), &refused, unbound));

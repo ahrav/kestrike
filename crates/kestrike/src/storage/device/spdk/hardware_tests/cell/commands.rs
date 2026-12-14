@@ -62,7 +62,21 @@ const PASSED: [&str; 10] = [
 ];
 
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
-pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
+pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Put {
+    /// The write renames the record into place, as `state::publish` does.
+    Replacing,
+    First,
+}
+
+pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
+    match form {
+        Put::Replacing => state::publish(dir, name, bytes),
+        Put::First => state::lodged_first(dir, name, bytes),
+    }
+}
 
 fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
@@ -966,9 +980,7 @@ impl Hand<'_> {
         bound: Result<(OwnerLock, E), Untenured>,
         binding: &Recorded,
     ) -> Option<(OwnerLock, E)> {
-        let noted = |code: &str| {
-            open_published(self.base, self.ordinal, &refusal(code), &mut state::publish)
-        };
+        let noted = |code: &str| open_published(self.base, self.ordinal, &refusal(code), &mut put);
         let untenured = match bound {
             Ok(bound) => return Some(bound),
             Err(untenured) => untenured,
@@ -1123,7 +1135,7 @@ pub(crate) fn held_last<E>(
     let Err((refused, reason)) = roomy else {
         return Some((lock, env));
     };
-    open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
+    open_published(base, ordinal, &refusal(&refused.code), &mut put);
     if let Err(unfinished) = teardown(env) {
         told(format_args!("{unfinished}"));
     }
@@ -1238,7 +1250,7 @@ fn confirmed(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> Held {
-    let Err(error) = publish(dir, name, line.as_bytes()) else {
+    let Err(error) = publish(dir, name, line.as_bytes(), Put::Replacing) else {
         return Held::Confirmed;
     };
     let read = match held(dir, name, (pending, line)) {
@@ -1285,7 +1297,7 @@ pub(crate) fn published(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> std::io::Result<()> {
-    let Err(error) = publish(dir, name, line.as_bytes()) else {
+    let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
         return Ok(());
     };
     if state::replaced(&error) {
@@ -1374,7 +1386,7 @@ fn tenure(
     binder: &dyn Owner,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
+    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut put);
     let hand = Hand {
         base,
         ordinal,
@@ -1606,7 +1618,7 @@ fn served(
 /// steps, and the clean line replaces the pending line by a rename: an entry that another writer puts at the name
 /// between a check and its rename is replaced, and the publication then succeeds over it.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
-    end_published_by(base, ordinal, ended, &mut state::publish)
+    end_published_by(base, ordinal, ended, &mut put)
 }
 
 pub(crate) fn end_published_by(
@@ -1643,7 +1655,7 @@ pub(crate) fn end_published_by(
             return 1;
         }
     }
-    if let Err(error) = publish(&within, &name, pending.as_bytes()) {
+    if let Err(error) = publish(&within, &name, pending.as_bytes(), Put::Replacing) {
         told(format_args!("the end record: {:?}", error.kind()));
         failed_lodged(&within, &name, &spare);
         return 1;
@@ -2400,7 +2412,7 @@ pub(crate) fn announced(
     workload_sha256: &str,
 ) -> Result<Deferred, Deferred> {
     let mut notes = Vec::new();
-    if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
+    if !open_noted(base, ordinal, record, &mut put, &mut notes) {
         return Err(Deferred(notes));
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
@@ -2421,7 +2433,7 @@ pub(crate) fn announced(
     }
     let line = ready_record(base, ordinal, workload_sha256);
     let lines = (pending.as_str(), line.as_str(), None);
-    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
+    let read = confirmed(&within, &name, lines, &mut put, &mut notes);
     match read {
         Held::Confirmed => Ok(Deferred(notes)),
         Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),

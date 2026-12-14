@@ -543,6 +543,8 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     Ok(Some(ordinal))
 }
 
+/// `rest` is the file name behind the record prefix. An aside name's pid is bounded by `u32`, the type of
+/// `std::process::id`.
 fn is_aside(rest: &[u8]) -> bool {
     let Some(rest) = rest.strip_suffix(b".aside") else {
         return false;

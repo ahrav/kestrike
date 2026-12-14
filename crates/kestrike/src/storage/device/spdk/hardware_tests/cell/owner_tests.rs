@@ -1682,7 +1682,11 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
     let mut notes = Vec::new();
     let (published, _) = scripted(vec![], observe, || {
         let lines = ("two\n", "spare\n");
-        super::commands::published(dir, "record", lines, &mut state::publish, &mut notes)
+        let mut refused =
+            |dir: &std::path::Path, name: &str, bytes: &[u8], _: super::commands::Put| {
+                state::publish(dir, name, bytes)
+            };
+        super::commands::published(dir, "record", lines, &mut refused, &mut notes)
     });
     assert!(state::foreign_staging(&published.unwrap_err()));
     assert_eq!(

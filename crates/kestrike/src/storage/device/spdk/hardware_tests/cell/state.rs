@@ -61,9 +61,9 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     installed(&target, &written)
 }
 
-/// `foreign_staging` returns true for the refusal of a publish whose staging name linked another file than the
-/// one it wrote. That file stands at the staging name, and a further publish under the same name would begin by
-/// unlinking it.
+/// `foreign_staging` returns true for either staging-name conflict: a publish whose staging name linked another
+/// file than the one it wrote, or a [`lodged_first`] that found an entry there ahead of its install. That entry
+/// stands at the staging name, and a further publish under the same name would begin by unlinking it.
 pub(crate) fn foreign_staging(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
 }
@@ -166,6 +166,24 @@ pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
     match linked(dir, name, bytes)? {
         Some(file) => settled(dir, name, &file).map(|()| true),
         None => sync_directory(dir).map(|()| false),
+    }
+}
+
+/// `lodged_first` installs a record's first write and preserves existing entries. If `<name>.tmp` exists,
+/// `lodged_first` returns an error recognized by [`foreign_staging`] before writing.
+pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let staging = dir.join(format!("{name}.tmp"));
+    if entry(&staging)?.is_some() {
+        let held = format!("{} holds another writer's entry", staging.display());
+        let held = io::Error::new(io::ErrorKind::AlreadyExists, held);
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            ForeignStaging(held),
+        ));
+    }
+    match lodged(dir, name, bytes)? {
+        true => Ok(()),
+        false => Err(another(dir, name)),
     }
 }
 
