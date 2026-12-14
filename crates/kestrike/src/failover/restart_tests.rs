@@ -999,6 +999,10 @@ fn bump_rows() -> Vec<Case> {
         ),
         bump("CAS unavailable", Arm::Unavailable, false),
         Case {
+            check: Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+            ..bump("CAS not sent", Arm::Unsent, false)
+        },
+        Case {
             hook: Hook::FailLog,
             flip: Flip::None,
             recovery: Flip::Bumped,

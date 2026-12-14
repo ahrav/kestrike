@@ -4,7 +4,9 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::store::sim::{Arm, AsReconciler, Counting, MemLog, Requests, Shared};
-use super::super::super::store::{Client, Key, Outcome, Refusal, Store, StoreError, Write};
+use super::super::super::store::{
+    Client, Key, Outcome, RecordClass, Refusal, Store, StoreError, Tallied, Write,
+};
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::{
     Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
@@ -180,11 +182,18 @@ fn fence_write_that_returns_unsent_leaves_the_page_unfenced_and_the_next_pass_fe
     store.schedule(Arm::Pass);
     store.schedule(Arm::Unsent);
     assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Unresolved));
+    assert_eq!(page_tally(&client), (1, 0), "the write took the arm");
     assert!(fencing.known(1).is_none());
     assert_eq!(commits(&store, 1), before, "the page holds no fence write");
     assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Done));
     assert_eq!(commits(&store, 1), before + 1);
     assert_eq!(page(&store, 1).fence, later().get());
+}
+
+fn page_tally(client: &Client<Shared, MemLog>) -> (u64, u64) {
+    let tally = client.outcomes();
+    let count = |outcome| tally.get(RecordClass::Page, outcome);
+    (count(Tallied::Refused), count(Tallied::Unknown))
 }
 
 #[test]
@@ -196,10 +205,10 @@ fn fence_coverage_write_that_returns_unsent_keeps_its_basis_and_its_repeat_commi
     let basis = fencing.known(1).unwrap().version();
     let before = commits(&store, 1);
     store.schedule(Arm::Unsent);
-    assert_eq!(
-        fencing.cover_page(&mut client, &[held]),
-        Ok(Progress::Unresolved)
-    );
+    let request = fencing.cover_begin(&[held]).unwrap().unwrap();
+    let ended = fencing.cover_end(request.run(&mut client));
+    assert!(matches!(ended, Ok(Cover::Unresolved)), "{ended:?}");
+    assert_eq!(page_tally(&client), (1, 0), "the write took the arm");
     assert_eq!(fencing.known(1).unwrap().version(), basis);
     assert_eq!(commits(&store, 1), before, "the page holds no entry");
     assert!(covers(&fencing, held), "the entry stays in the coverage");

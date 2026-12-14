@@ -311,8 +311,8 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     denied principal and a write the client did not send (`Refusal` in `storage/store/contract.rs`), and the
     report does not say which. A lost exact-version race needs no outage: the next rerun reads the record again,
     and its bump settles it. A write the client did not send ended at the host's credential refresh or at its
-    connect to the store, before its first request byte (`Refusal::Unsent`): the rerun's bump is a first attempt
-    on the record it reads. A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
+    connect to the store, before its first request byte (`Refusal::Unsent`): that write did not commit, and the
+    rerun reads the record again before its bump. A hold that recurs with `refused` on the rerun, while the shard record's `ver` stands
     still between two reads ([reading a store record](README.md#reading-a-store-record)), is a rejected or denied
     write, or one that still ends before it is sent: check the table as
     [RB-store-degraded](RB-store-degraded.md) step 1 does, the writer principal's permission, and the host's path

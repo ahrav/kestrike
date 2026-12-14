@@ -1768,7 +1768,7 @@ fn a_put_item_that_ends_at_connect_reads_not_sent_and_one_lost_in_the_exchange_r
     assert_eq!(
         settled(&lost),
         Ok(()),
-        "a connect-stage fault sends no request"
+        "each row's connections and complete request heads"
     );
 }
 

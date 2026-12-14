@@ -21,9 +21,9 @@
 ## What the code does during an outage
 
 - Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`) and makes no retry.
-  A failed read returns `Unavailable`; a write that times out is `Unknown`, since it may still commit
-  (`storage/store/dynamo.rs`, `storage/store/contract.rs`). `Unknown` means that a request byte of the write may
-  have reached the service. A write whose call ended before its first request byte, at the refresh of the
+  A failed read returns `Unavailable`; a write that times out with a request byte possibly written is
+  `Unknown`, since it may still commit (`storage/store/dynamo.rs`, `storage/store/contract.rs`). `Unknown`
+  means that a request byte of the write may have reached the service. A write whose call ended before its first request byte, at the refresh of the
   instance role's credentials or at the connect, did not commit: the store class refuses it as `Unsent`
   (`Fault::Unsent` in `storage/store/dynamo.rs`, from the call's stage in `crates/kestrike-aws/src/dynamo.rs`),
   and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
@@ -56,8 +56,11 @@
   with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
   whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
-  `entries.store.unavailable`, `entries.invalidations`, `entries.withheld` and `entries.watermark`
-  ([reading a host report](README.md#reading-a-host-report)). Check the table's health with the provider:
+  `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
+  `entries.watermark` ([reading a host report](README.md#reading-a-host-report)). Compare each counter across
+  reports of one tenure, as step 3 does. A rise of `entries.store.refused` shows refused writes of any kind: a
+  write that was not sent shares the counter with a condition that did not hold, a rejected request and a
+  denied principal. Check the table's health with the provider:
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.

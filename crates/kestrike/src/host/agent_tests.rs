@@ -4914,6 +4914,16 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         None,
         "an attempt another refusal ended"
     );
+    let unsent = RecoveryRefusal::from(&Refused {
+        check: Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+        flip: None,
+        recovery: Some(target),
+    });
+    assert_eq!(
+        built(&held, refused(running, unsent)),
+        None,
+        "a bump that returned Unsent"
+    );
     assert_eq!(built(&held, running), None, "an attempt that still runs");
     let mut completed = running;
     completed.complete();
