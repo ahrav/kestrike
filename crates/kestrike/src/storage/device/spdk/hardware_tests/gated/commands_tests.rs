@@ -1341,6 +1341,67 @@ fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience
 }
 
 #[test]
+fn a_writer_withdrawn_inside_its_pending_write_refuses_where_another_file_holds_the_confirmed_line()
+{
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
+    let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (own, other, seen) = (pending.clone(), confirmed.clone(), Arc::clone(&inodes));
+    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        state::publish(dir, name, bytes)?;
+        let inode =
+            |dir: &std::path::Path| std::fs::metadata(dir.join(name)).map(|meta| meta.ino());
+        seen.lock().unwrap().push((bytes.to_vec(), inode(dir)?));
+        if bytes == own.as_bytes() {
+            let _ = enter.lock().unwrap().send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            state::publish(dir, name, other.as_bytes())?;
+            seen.lock()
+                .unwrap()
+                .push((other.as_bytes().to_vec(), inode(dir)?));
+        }
+        Ok(())
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("another file's confirmed line confirms no record of a withdrawn writer");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert_eq!(
+        notes,
+        ["the ready record's writer was withdrawn behind its pending publication"]
+    );
+    let inodes = inodes.lock().unwrap();
+    let lines: Vec<&[u8]> = inodes.iter().map(|(line, _)| line.as_slice()).collect();
+    assert_eq!(
+        lines,
+        [pending.as_bytes(), confirmed.as_bytes()],
+        "the writer published its pending line alone, and the other file took the name"
+    );
+    assert_ne!(
+        inodes[0].1, inodes[1].1,
+        "a second inode holds the confirmed line"
+    );
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
 fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
     use super::super::cell::exercise::{composing, composition};
     let earlier = Composition::Cache { named: true };

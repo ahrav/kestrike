@@ -487,8 +487,12 @@ impl Readying {
                     }
                     publish(dir, name, bytes)
                 };
-                let write =
-                    || commands::ready_confirmed(&within, published, &mut guarded, &mut notes);
+                let mut admission = || !withdrawn.load(Ordering::Acquire);
+                let write = || {
+                    let writer: (commands::Publish<'_>, commands::Admission<'_>) =
+                        (&mut guarded, &mut admission);
+                    commands::ready_confirmed(&within, published, writer, &mut notes)
+                };
                 let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
                 match written {
                     Ok(true) => readied.store(true, Ordering::Release),

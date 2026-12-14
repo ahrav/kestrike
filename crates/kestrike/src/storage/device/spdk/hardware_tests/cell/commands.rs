@@ -2402,16 +2402,23 @@ pub(crate) fn announced(
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
     let published = (base, ordinal, workload_sha256);
-    match ready_confirmed(&within, published, &mut state::publish, &mut notes) {
+    let writer: (Publish<'_>, Admission<'_>) = (&mut state::publish, &mut || true);
+    match ready_confirmed(&within, published, writer, &mut notes) {
         true => Ok(Deferred(notes)),
         false => Err(Deferred(notes)),
     }
 }
 
+/// `Admission` returns `true` while the ready record's writer may confirm its record.
+pub(crate) type Admission<'a> = &'a mut dyn FnMut() -> bool;
+
+pub(crate) const WITHDRAWN: &str =
+    "the ready record's writer was withdrawn behind its pending publication";
+
 pub(crate) fn ready_confirmed(
     within: &Path,
     (base, ordinal, workload_sha256): (&Base, u64, &str),
-    publish: Publish<'_>,
+    (publish, admitted): (Publish<'_>, Admission<'_>),
     notes: &mut Vec<String>,
 ) -> bool {
     let name = ready_name(ordinal);
@@ -2426,6 +2433,10 @@ pub(crate) fn ready_confirmed(
         if let Err(kept) = removed {
             notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
+        return false;
+    }
+    if !admitted() {
+        notes.push(WITHDRAWN.to_owned());
         return false;
     }
     let lines = (pending.as_str(), line.as_str(), None);
