@@ -205,18 +205,16 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
             "post" => match arena.post(KIND) {
                 Ok(posting) => {
                     // The posting names no index; it is the one posted buffer the replay keeps no posting for.
-                    let index = pools
-                        .snapshot(KIND)
+                    let census = pools.snapshot(KIND);
+                    let index = census
                         .iter()
                         .enumerate()
                         .position(|(index, (class, _))| {
                             CLASSES[*class] == "Posted" && kept.posted[index].is_none()
                         })
                         .ok_or(format!("post at {i}: no new posting"))?;
-                    named = Some((index as i64, pools.snapshot(KIND)[index].1));
-                    if kept.posted[index].replace(posting).is_some() {
-                        return Err(format!("post at {i}: buffer {index} has a posting"));
-                    }
+                    named = Some((index as i64, census[index].1));
+                    kept.posted[index] = Some(posting);
                     String::new()
                 }
                 Err(_) => "Exhausted".into(),
@@ -264,10 +262,11 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                 // For `b` in `0..2`, `nic_return` targets the record the reference check reads. Indices `2..=u32::MAX` remain outside the pool.
                 let index = u32::try_from(b)
                     .map_err(|_| format!("ret at {i}: buffer {b} does not fit a pool index"))?;
-                let sent = if driver == Driver::StaleNamesCurrent && res == "Mismatched" && at < 2 {
-                    pools.snapshot(KIND)[at].1
-                } else {
-                    incarnation
+                let sent = match before {
+                    Some(current) if driver == Driver::StaleNamesCurrent && res == "Mismatched" => {
+                        current
+                    }
+                    _ => incarnation,
                 };
                 if before == Some(sent) {
                     pools.device_counts_into(KIND, &mut counts);
