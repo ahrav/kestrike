@@ -664,7 +664,8 @@ impl<'ast> Visit<'ast> for Scan {
                 body.2 = outer;
             }
             if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
-                let own = body.1[base..].iter_mut();
+                let mut own = body.1[base..].iter_mut();
+                let mut kept = false;
                 if let Stmt::Local(local) = stmt {
                     let mut bound = Bindings::default();
                     bound.visit_pat(&local.pat);
@@ -672,7 +673,6 @@ impl<'ast> Visit<'ast> for Scan {
                     let named = |guard: &&mut (String, bool, bool)| {
                         sure.holds(&guard.0) || opaque.holds(&guard.0)
                     };
-                    let mut kept = false;
                     for guard in own.filter(named) {
                         if !gated(&local.attrs) && sure.holds(&guard.0) {
                             guard.0.clear();
@@ -680,13 +680,17 @@ impl<'ast> Visit<'ast> for Scan {
                             kept |= guard.2;
                         }
                     }
-                    let hold = (String::new(), false, true);
-                    if kept && !body.1[base..].contains(&hold) {
-                        body.1.push(hold);
-                    }
+                } else if let Stmt::Macro(mac) = stmt {
+                    let mut named = Names::default();
+                    named.visit_token_stream(&mac.mac.tokens);
+                    kept = own.any(|guard| guard.2 && named.holds(&guard.0));
                 } else if let Some(dropped) = dropped(stmt, self.dropping || self.globbed) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
+                }
+                let hold = (String::new(), false, true);
+                if kept && !body.1[base..].contains(&hold) {
+                    body.1.push(hold);
                 }
             }
             if let Stmt::Local(local) = stmt

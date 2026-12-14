@@ -2820,7 +2820,9 @@ names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail; one under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
 attribute, or one with a macro pattern that holds the name, keeps the guard
-held to the block's end. A pass is no proof that a
+held to the block's end, and so does a statement macro of the block whose
+tokens name the guard while it is held, since the macro's expansion may bind
+that name again. A pass is no proof that a
 caller holds no guard. The scan reads a guard where a path that ends in
 `spawn_quiet` is called, so a guard taken through a function of another name
 is unread; it reads a closure where the closure is defined, whatever is held
