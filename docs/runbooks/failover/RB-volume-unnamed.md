@@ -21,7 +21,8 @@
 ## What the code does
 
 The loop retires each displaced volume right after the flip it committed, keeps the volume in its process memory,
-and repeats a failed retirement on each later actuation, in its write turn (RETIRE-DISPLACED in
+and schedules a retry of a failed retirement on each later actuation: the retry writes where a write is left at
+its turn and the shard record names another active volume (RETIRE-DISPLACED in
 `failover/zone_loop/replace.rs`). A restarted loop starts with empty memory, so a displaced volume whose
 retirement the earlier process did not finish stays recorded active and named by no shard. While it lists impaired
 or lost it counts beside every loss of the zone (CORRELATED-HOLD): from the next loss in the zone, that loss reads

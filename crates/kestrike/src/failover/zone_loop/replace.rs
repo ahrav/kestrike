@@ -127,12 +127,7 @@
 //! - RETIRE-DISPLACED: `retire` of the displaced volume follows a flip this step committed, which named the shard
 //!   on that volume's record and left the record at or past active, so the retirement's check of that name holds
 //!   and it reads no receipt. It writes the volume's
-//!   retired state and the settling shard write; the volume stays attached. This loop keeps each displaced volume in
-//!   memory, across later flips of the same shard, and repeats a failed retirement at the end of each later
-//!   actuation while the shard record names another active volume, also after the directory omits the shard, when
-//!   the retry reads the shard record itself. That retry runs outside the plan, within the tick's remaining writes,
-//!   under the operator hold and the zone host hold too, and returns no `Outcome`; its errors reach the status
-//!   events. A rejection's retry runs only inside a planned step, so it waits while the directory omits its shard.
+//!   retired state and the settling shard write; the volume stays attached.
 //! - SUPERSEDED-RECEIPT: a receipt of an earlier request that still reads `Issued`, or records a created volume the
 //!   shard names in no role and whose record is short of retired, refuses the start of a later replacement with a
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored

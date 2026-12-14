@@ -342,6 +342,33 @@ fn create_attempt_reports_a_store_write_on_each_path_that_makes_one() {
 }
 
 #[test]
+fn create_attempt_reports_a_receipt_write_that_timed_out_with_no_commit() {
+    let gate = StandbyGate::qualified();
+    let key = Key::Replacement(shard(1));
+    let mut rows = Vec::new();
+    for latches in [true, false] {
+        let (mut cell, lost) = lost_zone();
+        let layout = cell.bounds.config().replacement;
+        let held = open_with(&mut cell, &lost, layout, !latches);
+        fail_next_write_to(&cell, key, None);
+        let from = cell.fixture.world.events().len();
+        let admitted = (held.request, held.attempt);
+        let others = usize::from(latches);
+        let world = &mut cell.fixture.world;
+        let reconciler = &mut cell.zone.reconciler;
+        let (created, wrote) = reconciler.create_attempt(&gate, admitted, others, world);
+        let events = cell.fixture.world.events();
+        let attempted = events[from..].contains(&Event::Write(key));
+        let unchanged = receipt(&cell, 1) == Some(held);
+        let provider = &cell.fixture.world.provider;
+        let sent = provider.calls + provider.reads;
+        rows.push((latches, created.is_err(), wrote, attempted, unchanged, sent));
+    }
+    let wanted = [true, false].map(|latches| (latches, true, true, true, true, 0));
+    assert_eq!(rows, wanted);
+}
+
+#[test]
 fn a_create_step_that_meets_a_hold_latched_since_its_survey_is_charged_no_write() {
     let (mut cell, lost) = lost_zone();
     let layout = cell.bounds.config().replacement;

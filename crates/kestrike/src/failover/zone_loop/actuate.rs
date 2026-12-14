@@ -19,14 +19,9 @@
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
 //!   spends one write and one call before its provider call. A create step whose layout or attempt alarm comes
 //!   ahead of that spend spends neither (CREATE-AFTER-ISSUE in `zone_loop::replace`). An attachment listing read
-//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick. After the planned
-//!   steps of the view's shards `actuate` repeats the unfinished retirement of each volume a flip of this loop
-//!   displaced (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under
-//!   either zone hold and with no `Outcome`.
-//!   The release the plan gives a census entry outside the view (DIRECTORY-SCOPE in `zone_loop::plan`) runs after
-//!   those retirements, so it takes a write only when the view's shards and the retirements leave one, and waits
-//!   with `Budget` otherwise. The census keeps some of these entries for good, and their release then waits on
-//!   every tick.
+//!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick.
+//!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
+//!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
 //!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
 //!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
@@ -424,7 +419,7 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
 
 /// Whether `shard`'s pending, unheld receipt records a created volume whose survey row shows a mismatch that
 /// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
-/// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
+/// spent; the retirement's write checks the write budget itself.
 fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
     let unheld = |held: &&ShardRecords| pending(held).is_some_and(|receipt| !receipt.held);
     let held = records(view, shard).filter(unheld);
@@ -635,7 +630,7 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
-    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, the
+    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded`, `hold` and `kept` are equal, the
     /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
     fn stands(&self, read: &Self) -> bool {
         let records = (self.receipt, self.recorded, self.hold, self.kept)
@@ -1117,7 +1112,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
     /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
     /// places. The release of a census entry outside `view` is no write step of this count.
-    /// Each volume in `self.displaced` counts as one write toward `writes_per_tick` when determining contention.
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<Turn> {
         let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
