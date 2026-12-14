@@ -892,6 +892,8 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
 fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_preflight_s_bytes() {
     use std::os::unix::fs::DirBuilderExt;
     let outer = Scratch::new();
+    let sentinel = outer.path().join("a");
+    std::fs::write(&sentinel, "the sentinel").unwrap();
     let parent = outer.path().join("a b'c");
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -956,8 +958,11 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
     assert_eq!(words.lines().count(), 2);
     assert!(words.lines().all(|line| line.ends_with(&word)));
     let names = std::fs::read_dir(outer.path()).unwrap();
-    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(names, ["a b'c"]);
+    let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["a", "a b'c"]);
+    let kept = std::fs::read_to_string(&sentinel).unwrap();
+    assert_eq!(kept, "the sentinel");
 }
 
 #[test]
