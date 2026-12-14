@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects",
+  "kind": "contract-change",
+  "changed": "The invariants of five fleet records change, and the tests of a sixth. fleet-serving-duties-retry-an-unknown-store-result-in-place-and-withdraw-on-a-regressed-read credits a deposition's duty exit only on the records observed on the duties turn that named it (a Deposed whose shard record then named a later tenure; a Rerun(RecordedHolder) whose reservation another pair then held, with a later record at the close), so a write after the exit's turn excuses nothing; a crash drops and counts every rerun queued for its host; an ended tenure on a paused host is torn down after the resume; the run's end counts each rerun still queued (HostLog::rerun_pending), and a queued rerun a later one replaced fails the run (RERUN_DISPLACED). fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule lists every standby period's exit the fleet does not model in ShardReport::unmodeled_waits, and a host scenario fails on any entry (WAIT_UNMODELED). fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses gains eight scenarios whose expected sets hold unknown-recovery-write, hold-device, volume-lost, replacement-held, report-forged, enumeration-foreign, store-instance-change, store-instance-change-reconciler and store-regression-reconciler, each with a planted control that removes the row's input (plant codes 100 to 104 and 110). fleet-alarm-sets-match-on-root-1-of-every-scenario counts 121 sets, 115 of them main's, and fleet-alarm-rows-no-judged-scenario-expects lists the thirty-four rows left. fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks names the plant-code test under its new code range.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses",
+    "reason": "Each new expected set and its planted control are named in the alarm-oracle record's invariant, tests and controls; the deposition and rerun rules in the serving-duties record's, and the standby-exit rule in the host-driver record's."
+  }
+}

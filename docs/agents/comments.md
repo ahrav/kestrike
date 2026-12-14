@@ -1,8 +1,9 @@
 # Comments
 
 Read this before changing source comments, as `AGENTS.md` directs.
-`scripts/forbid-comment-markers.sh` rejects comment-lint override markers; the
-rules below need judgment.
+`scripts/forbid-comment-markers.sh` rejects comment-lint override markers and
+the tool `tracker-references` rejects tracker references; the other rules
+below need judgment.
 
 ## A comment describes the code and nothing else
 
@@ -15,7 +16,7 @@ Never write these:
 | Category | Example |
 | --- | --- |
 | Tracking IDs | `// F-011: BatchValidation error variant` |
-| PR or review references | `// PR blotter pull request 124`, `// per review feedback` |
+| PR or review references | `// the add-counting-filter-tally change`, `// per review feedback` |
 | Provenance | a file, class, method, or parameter name from the implementation this code was ported from |
 | Parity justification | `// matches the original`, `// same as the reference codec` |
 | Test justification | `// Added to cover finding F7` |
@@ -39,6 +40,69 @@ body under [the issue workflow](issue-tracker.md).
 // BAD (test): decodes the same way as the reference codec
 // GOOD (test): 'W' decodes to nibble 0, so an all-'W' tail yields eight zero bytes.
 ```
+
+## Tracker references
+
+No tracked file names a tracker item or a code review: code, comments,
+documents, records and test fixtures alike. A reference is a number behind `#`,
+a number behind the words issue, ticket, pull request or PR, a link to an
+issue or a pull request, or a record member that holds such a number. A
+reference tells a reader nothing without the tracker, and it goes stale when
+the item closes or the tracker moves.
+
+State the fact the reference stood for. Where a record names the work that
+owns a gap or delivers an input, name that work by what it delivers, in
+lowercase words joined by hyphens, as `store-qualification` or
+`failover-completion`. A tool compares such a name as text and reads no
+tracker.
+
+`bash scripts/tool.sh tracker-references --commit HEAD` reads every file of
+the head's tree, and `--staged` reads each file that the index changes against
+`HEAD`, whole and from the index. The tool exits 1 and lists each reference by
+file and line, and exits 2 where Git fails. The pre-commit hook runs the
+staged form and the `tracker-references` workflow the other. A file that
+already holds a reference therefore fails the hook on its next change, until
+the reference is gone.
+
+The tool's help, `-h`, lists the forms it reports and the uses of `#` before a
+number that it passes. The rule stands in
+`crates/kestrike-tools/src/tools/tracker_references/rule.rs` with its cases.
+It reads text and cannot tell every count from every citation, so it holds to
+these readings:
+
+- A number behind a tracker word is a reference, also behind the word's
+  plural and also where the number starts the next line. Reword a count that
+  follows such a word.
+- A member named `issue` or `pull_request` whose value starts with a number
+  is a reference. Name the member otherwise where it holds text.
+- An AArch64 immediate passes in the instruction forms the rule names: a
+  memory operand, a shift or an extend, a trap mnemonic or `msr` where an
+  instruction may start, and the operand list of a mnemonic of its list. The
+  list covers the instructions the tree uses; add a mnemonic to it with a
+  case when an instruction needs one.
+- The number of a protocol Report passes with one or two digits, and
+  `Report` and its number may stand on two adjacent lines. A barrier's option
+  and a checker's count pass with one or two digits as well.
+- A frame of a Rust backtrace, a sanitizer's or a debugger's frame and a line
+  of the fuzzer's log pass by their form. A quoted frame of one symbol passes;
+  the same words outside quotes are reported.
+
+The check passes two sets of files, which stand as they are until the chaos
+contract changes with its owner:
+
+- the chaos tree `chaos/`, the paths the chaos contract freezes outside it
+  (`frozen_paths` of `chaos/project.yaml`), and the chaos tools' recorded
+  cases (`crates/kestrike-tools/tests/chaos_recorded/` and
+  `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
+  ledger row and its evidence by digest, so a changed word there stales the
+  receipt, and only a campaign run makes another. A push that changes any
+  path under `chaos/` runs the contract check and the receipt replay, so the
+  campaign's interview, survey and loop records change with a chaos change.
+- the `issue` member of the campaign supervisor's known-findings rows
+  (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
+  cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
+  status prints it and a frozen chaos judge reads it. Every other reference in
+  those files is reported.
 
 ## What to document
 

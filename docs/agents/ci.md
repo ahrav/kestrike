@@ -1117,7 +1117,7 @@ when the step's test selection or the nightly pin changes.
   64-core arm64 development host under Quint 0.33.0 and Apalache 0.62.1 with
   that host's Node.js and JDK, the 216 standbys cases, with the attach end in
   their scheduler, 215 of which took 3,222 case-seconds at eight workers
-  (issue blotter issue 1805 assumed 20 minutes and about 75 cases) on a 16-vCPU Graviton4 host
+  (the model-host-headroom-loop plan assumed 20 minutes and about 75 cases) on a 16-vCPU Graviton4 host
   with nothing else running, under Quint 0.33.0 and Apalache 0.62.1 with
   that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3, the
   230 tenure cases with the admitted-set poll and the reclaim schedule,
@@ -1126,17 +1126,17 @@ when the step's test selection or the nightly pin changes.
   1,399 of them in the 85 cases of the reclaim schedule, the 30 tenure cases
   that an audit of that model's checks added, which took 264 case-seconds
   there, the 312 tenure
-  cases with the restart's lineage arm and #263's poll withdrawal, whose
+  cases with the restart's lineage arm and model-attachment-authority-ended's poll withdrawal, whose
   280 cases before that withdrawal took 12,613 case-seconds on that host
   under those builds, the 49 free-scheduler cases at seven workers two at a
   time and the rest at three workers five at a time, 489 of them in the 20
   arm cases then registered and measured, before the arm's later merges
   and review registered more, and 132 of whose 134 cases from
   `reclaimInit` took 2,409
-  case-seconds after #263's review fixes at three workers four at a time
+  case-seconds after model-attachment-authority-ended's review fixes at three workers four at a time
   on that host under those builds with Node.js v24.22.3,
   the 384 tenure cases with the handoff schedule, whose 365 cases before
-  #263's review fixes took 14,481 case-seconds on that host under those
+  model-attachment-authority-ended's review fixes took 14,481 case-seconds on that host under those
   builds with Node.js v24.22.3, the 48 free-scheduler cases at seven
   workers two at a time and the rest at three workers, and whose 325 cases
   outside the free scheduler took 9,219 case-seconds after those fixes,
@@ -1145,14 +1145,14 @@ when the step's test selection or the nightly pin changes.
   whose five cases of a transfer to a target whose attach ended took
   30 to 31 case-seconds in each of three runs, one case at a time, on such
   a host under those builds, and whose six cases that the review fixes of
-  #263 and blotter pull request 2012 added took 40 case-seconds there, one case at a time
+  model-attachment-authority-ended and the activate-record-named-owner change added took 40 case-seconds there, one case at a time
   beside other checks,
   the 98 suffix cases with the planned exit, which took 1,185 case-seconds
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
   the 225 standbys
-  cases with the planned transfer, #263's storm instance and its review
+  cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
   4,324 case-seconds at seven workers two at a time on that host under
   those builds with Node.js v24.22.3, `standbys-cross-safety` 322 seconds
@@ -2901,7 +2901,7 @@ answered `ENOTDIR`, as where the automount daemon ended the mount request
 with that error, is refused: the push ends with exit 1 and
 `pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
 The walk's directory-first open of an automount point waits on the
-automount daemon with no bound of the tool's own (Refs #557). The walk
+automount daemon with no bound of the tool's own. The walk
 reads an entry's mount id, and the listing where the mount is new to it,
 ahead of the entry's status, and the open itself reads no status: for a
 mount that the listing refuses, the tool makes no status read of its own
@@ -3034,7 +3034,7 @@ reports no mount id for an entry, as on a kernel before 5.8 and where the
 kernel or a sandbox's filter answers the call with `ENOSYS`, the walk makes
 neither mount test for that entry, the ID-mapped one or the FUSE one below,
 and goes on by the reported owner: a missing mount id is no evidence that
-the entry stands on no FUSE mount (Refs #557). Two
+the entry stands on no FUSE mount. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a
 filesystem whose server chooses the owners it reports is read as it
@@ -3798,7 +3798,7 @@ require:
   it opened; that takes the right to mount in the pusher's mount namespace.
   On a system that is not Linux the row compares the reported ids. The
   row reads no mount's options, so an ID-mapped mount is the scratch
-  check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
+  check's test alone. A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
   above the worktree is judged too, by the full test: the pushing user owns
   it, and it has no group or other write bit. An entry that is a link, its
@@ -4818,12 +4818,16 @@ pull request that cites a mutation report, follow
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference. The recipe opens with
+  first-failure reference. The row's `ticket` member names the work that owns
+  the flaky test by what it delivers, in lowercase words joined by hyphens,
+  and holds no tracker number or link; the pull request names the ticket.
+  Review holds the row to that form and the pull request to that citation;
+  the validator checks neither. The recipe opens with
   `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
   quarantine lane's three words
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
-  a reviewed registry edit citing the
+  a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
   report a gap without blocking the pull request. The quarantine lane checks
@@ -4897,6 +4901,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An escape holds `class` (`safety bug` or `correctness bug`), `property`
   (nonblank `text` and `pointer`, and a `place`: `obligation`, `rule`,
   `spec`, `documentation`, `model` or `pull-request`), `site` and `fix`.
+  The pointer of a `pull-request` place names the merged change by what it
+  delivers, in lowercase words joined by hyphens, and holds no number or
+  link; review reads that form, and `admit` resolves no such pointer.
   `admit` resolves three places: an `obligation` pointer is a record id of
   `verification/obligations.json`, a `rule` property's `text` is a rule text
   (a string literal of an array that `scoped` in `narrate/rules.rs` lists),
@@ -4910,8 +4917,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   method. A second site in another file goes in `note` with its own path, and
   a planted control's row names its control. While `fix` is
   `not-delivered`, `site.path` names a file of the repository.
-- `fix` holds `state` `merged` with its `pull_request` number, or
-  `not-delivered`, and optionally `fix.regression`: a `path`, a Rust file
+- `fix` holds `state`, `merged` or `not-delivered`, and optionally
+  `fix.regression`: a `path`, a Rust file
   under the `src/` or `tests/` of a crate (a directory of `crates/` that
   holds its `Cargo.toml`), and a nonempty `tests` list of test IDs without
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
@@ -4990,15 +4997,15 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
   `action` `none` with a `reason`. A disagreement holds two distinct
-  `sources`, and `holds` (the owner's answer) with `corrected` (the pull
-  request number that corrected the other text) once the owner answers.
+  `sources`, and once the owner answers, `holds` (the owner's answer) with
+  `corrected`, which reads `true` once the other text is corrected. An open
+  disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
   the path and the command that show the gap. A cause without that evidence
   is unverified; report it as unverified.
 - A pull request that fixes an escape, changing the code its row's `site`
-  names, sets that row's `fix` (state `merged`, its pull request, its
-  regression) and, where the row holds `catch`, replaces `catch.tally`, and
+  names, sets that row's `fix` (state `merged` and its regression) and, where the row holds `catch`, replaces `catch.tally`, and
   each tally under `catch.also`, with the tally of the run on the fixed code.
   Every `missed` count is 0 there as
   well: a history that still expects its violation and passes on the fixed
@@ -5147,7 +5154,10 @@ records with `"outcome": "timeout"`, without a class:
 ## Runner roles
 
 - GitHub-hosted `ubuntu-24.04`: comment policy, lane scripts, rustfmt and the
-  Rust gate on every event, and reviews, one fresh machine per job.
+  Rust gate on every event, and reviews, one fresh machine per job. The
+  workflow `tracker-references` runs its one job there on pull requests and on
+  pushes to `main`, outside the lanes' order: it installs the pinned stable
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new

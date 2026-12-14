@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::declarations::python_declarations;
 use super::gates::{Stopped, stopped_gates};
 use super::lister::rust_declarations;
-use super::patterns::{DECLARATION, TICKET, VARIANT};
+use super::patterns::{DECLARATION, OWNER, VARIANT};
 use super::records::spelled_path;
 use super::repository::{Sources, test_code};
 use super::spelled::components;
@@ -346,11 +346,11 @@ pub fn source_problem(sources: &mut Sources, source: &Value) -> Result<Option<Te
         }
     };
     if *kind == "ticket" {
-        let shaped = keyed(members, &["kind", "owner", "draft"]) && TICKET.fullmatch(owner);
+        let shaped = keyed(members, &["kind", "owner", "draft"]) && OWNER.fullmatch(owner);
         return if shaped {
             Ok(None)
         } else {
-            problem("a ticket source names other keys or an owner that is not a #number")
+            problem("a ticket source names other keys or an owner that is not a name")
         };
     }
     if !keyed(members, &["kind", "owner", "draft", "labels"]) || *owner != HANDOFF {

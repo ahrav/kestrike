@@ -1179,8 +1179,8 @@ fn refuses_every_row(
 }
 
 /// Each row's check refuses with its flip and recovery hint and no later device command. A Report with nobody
-/// holding beside the own pair and recorded pairs, the rtype-0, unregistered and own-not-holding rows at Report #1 and
-/// #2, refuses `Unheld` with no flip and the Report's tenure as the hint (NO-HOLDER-HOLD): such a Report shows a
+/// holding beside the own pair and recorded pairs, the rtype-0, unregistered and own-not-holding rows at Report #1 and Report #2,
+/// refuses `Unheld` with no flip and the Report's tenure as the hint (NO-HOLDER-HOLD): such a Report shows a
 /// registration that ended without a preempt, which host loss leaves and which is no evidence of volume loss. Every
 /// driver, device-step, unreadable-Report and bump row holds the same way (DEVICE-FAILURE-HOLD): a missing
 /// completion, a status, unparseable bytes or a store fault shows no volume loss. Only the rows on observed evidence
@@ -2682,10 +2682,10 @@ fn the_reread_volume_record_passes_step_one_again() {
         assert_eq!(
             (&refused.check, refused.flip),
             (&check, flip),
-            "#2 {check:?}"
+            "Report 2 {check:?}"
         );
-        assert_eq!(card.log, FULL, "#2 {check:?}");
-        assert_eq!(shard_now(&store).attempts, 5, "#2 {check:?}");
+        assert_eq!(card.log, FULL, "Report 2 {check:?}");
+        assert_eq!(shard_now(&store).attempts, 5, "Report 2 {check:?}");
     }
 }
 

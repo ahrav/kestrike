@@ -1,9 +1,9 @@
 {
  "record": "policy",
- "version": 5,
+ "version": 6,
  "frame": {
-  "version": 5,
-  "sha256": "c85936c32935109c0fabcc8a8b5c93bf078548610ed0c65e318989ba26a964c7"
+  "version": 6,
+  "sha256": "c8d0e69ff71b8ce170b02435d6e6dc307f9366a5aee698a2d99bb8a719b873be"
  },
  "statistics": {
   "version": 2,
@@ -175,9 +175,9 @@
   }
  },
  "counted_by": [
-  "#139",
-  "#140",
-  "#142"
+  "takeover-comparison",
+  "reset-and-reboot-packages",
+  "warm-recovery-acceptance"
  ],
  "foreground_reservation": null,
  "campaign_authority": null

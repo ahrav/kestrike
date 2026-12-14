@@ -460,9 +460,7 @@ fn vocabulary_values() -> Vec<(&'static str, Value)> {
     let optional = |value: Option<&str>| value.map_or(Value::Null, text);
     vec![
         ("KEYS", texts(&KEYS)),
-        ("PARENT_KEYS", texts(&PARENT_KEYS)),
         ("KINDS", texts(&KINDS)),
-        ("PLAN_KEYS", texts(&PLAN_KEYS)),
         ("GATE_KEYS", texts(&GATE_KEYS)),
         ("GATES", texts(&GATES)),
         (
@@ -569,7 +567,7 @@ fn vocabulary_values() -> Vec<(&'static str, Value)> {
 fn each_name_of_the_vocabulary_holds_the_recorded_value() {
     let values = vocabulary_values();
     let recorded = vocabulary();
-    assert_eq!(values.len(), 56);
+    assert_eq!(values.len(), 54);
     assert_eq!(recorded.len(), values.len());
     for ((name, value), (recorded_name, recorded_value)) in values.iter().zip(recorded.iter()) {
         assert_eq!(

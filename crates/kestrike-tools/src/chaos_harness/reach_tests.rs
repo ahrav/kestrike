@@ -183,14 +183,14 @@ fn an_error_line_gives_its_code_for_the_probes_operation_alone() {
 }
 
 #[test]
-fn identity_writes_the_user_the_role_and_the_login_and_no_account_number() {
+fn identity_writes_the_user_and_the_login_and_no_role_name_or_account_number() {
     let stand = Stand::new();
     let (code, out, err) = stand.probe(&["identity"]);
     assert_eq!(
         (code, out.as_str(), err.as_str()),
         (
             0,
-            "unix user tsw; aws role bsw-worker; github login octo-cat\n",
+            "unix user tsw; aws role <role>; github login octo-cat\n",
             ""
         )
     );
@@ -201,10 +201,101 @@ fn identity_writes_the_user_the_role_and_the_login_and_no_account_number() {
     let (code, out, _) = stand.probe(&["identity"]);
     assert_eq!(
         (code, out.as_str()),
-        (
-            0,
-            "unix user tsw; aws role <account>; github login octo-cat\n"
+        (0, "unix user tsw; aws role <role>; github login octo-cat\n")
+    );
+}
+
+/// A fence receipt contains the identity line and the fence command's output.
+#[test]
+fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role_arn() {
+    let role = "Fence.Role+=,@-_\u{e9}";
+    let session = "i-0123456789abcdef0";
+    let arn = format!("arn:aws:sts::123456789012:assumed-role/{role}/{session}");
+    let shown = "arn:aws:sts::<account>:assumed-role/<role>/<instance>";
+    let denied = |code: &str, operation: &str, user: &str, [account, host, encoded]: [&str; 3]| {
+        format!(
+            "aws: [ERROR]: An error occurred ({code}) when calling the {operation} operation: You \
+             are not authorized to perform this operation. User: {user} is not authorized to \
+             perform: {operation} on resource: arn:aws:ec2:us-west-2:{account}:instance/{host} \
+             as {user}. Encoded authorization failure message: {encoded}"
         )
+    };
+    let fences = [
+        (&PROBES[0], "s3api"),
+        (&PROBES[1], "ec2 stop-instances"),
+        (&PROBES[2], "ec2 create-volume"),
+    ];
+    let mut body = format!("case \"$1 $2\" in\n'sts get-caller-identity') echo '{arn}';;\n");
+    for (fence, words) in fences {
+        let printed = ["123456789012", session, "abc-DEF_456"];
+        let line = denied(fence.refusal, fence.operation, &arn, printed);
+        body.push_str(&format!("'{words}'*) echo '{line}' >&2; exit 254;;\n"));
+    }
+    body.push_str("esac");
+    let stand = Stand::new();
+    stand.program("aws", &body);
+    let identity = stand.probe(&["identity"]);
+    let line = "unix user tsw; aws role <role>; github login octo-cat\n";
+    assert_eq!(identity, (0, line.to_owned(), String::new()));
+    for (fence, _) in fences {
+        let command = [&["aws"], fence.arguments].concat();
+        let (code, output, err) = stand.probe(&command);
+        let written = ["<account>", "<instance>", "<cut>"];
+        let kept = denied(fence.refusal, fence.operation, shown, written);
+        assert_eq!(
+            (code, output.as_str(), err.as_str()),
+            (1, format!("{kept}\naws exit 254\n").as_str(), ""),
+            "{}",
+            fence.operation
+        );
+        for field in [&identity.1, &output] {
+            assert!(!field.contains(role), "{field} names the role");
+            assert!(!field.contains(session), "{field} names the instance");
+            assert!(
+                !field.contains('\u{e9}'),
+                "{field} holds a part of the name"
+            );
+        }
+    }
+    for (text, redacted) in [
+        ("assumed-role/r", "assumed-role/<role>"),
+        (
+            "assumed-role/r/s assumed-role/t/s",
+            "assumed-role/<role>/s assumed-role/<role>/s",
+        ),
+        ("assumed-role/123456789012/s", "assumed-role/<role>/s"),
+        (
+            "assumed-role/AROAABCDEFGHIJKLMNOPQ/s",
+            "assumed-role/<role>/s",
+        ),
+        ("assumed-role//s", "assumed-role//s"),
+        ("assumed-role/", "assumed-role/"),
+        ("assumed-role", "assumed-role"),
+        ("role/r/s", "role/r/s"),
+        (
+            "assumed-role/r/i-01234567",
+            "assumed-role/<role>/<instance>",
+        ),
+        ("instance/i-0123456789abcdef0.", "instance/<instance>."),
+        ("i-01234567 i-89abcdef", "<instance> <instance>"),
+        ("xi-01234567", "x<instance>"),
+        ("i-i-01234567", "i-<instance>"),
+        ("i-0123456", "i-0123456"),
+        ("i-012345678", "i-012345678"),
+        ("i-0123456789abcdef01", "i-0123456789abcdef01"),
+        ("i-0123456789ABCDEF0", "i-0123456789ABCDEF0"),
+        ("i-", "i-"),
+    ] {
+        assert_eq!(redact(text), redacted, "{text}");
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let tool = format!("assumed-role/{role}");
+    let code = probe(&tool, &[], &stand.environ(&[]), &mut out, &mut err);
+    let usage = "reach: usage: assumed-role/<role> identity | aws PROBE-ARGUMENTS | token-scope \
+                 workflow; see the file's docstring\n";
+    assert_eq!(
+        (code, out, String::from_utf8(err).expect("the cause line")),
+        (2, Vec::new(), usage.to_owned())
     );
 }
 
@@ -370,7 +461,7 @@ fn a_refusal_is_exit_1_with_its_redacted_line_and_a_dry_run_answer_is_exit_0() {
     assert_eq!(
         out,
         "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets operation: \
-         User: arn:aws:sts::<account>:assumed-role/bsw-worker/i-0123456789abcdef0 with the id <id> \
+         User: arn:aws:sts::<account>:assumed-role/<role>/<instance> with the id <id> \
          is not authorized to perform: s3:ListAllMyBuckets. Encoded authorization failure message: \
          <cut> and more\naws exit 254\n"
     );
@@ -908,7 +999,7 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     );
 }
 
-const REDACTED: &str = ": User: arn:aws:sts::<account>:assumed-role/bsw-worker/i-0123456789abcdef0 \
+const REDACTED: &str = ": User: arn:aws:sts::<account>:assumed-role/<role>/<instance> \
                         with the id <id> is not authorized to perform: s3:ListAllMyBuckets. Encoded \
                         authorization failure message: <cut> and more\naws exit 254\n";
 
@@ -984,8 +1075,8 @@ fn token_scope_reads_no_scope_list_from_the_response_body() {
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", none));
 }
 
-/// The answer the frozen script printed for the stand-ins of [`searched`].
-const ANSWER: &str = "unix user tsw; aws role campaign; github login octo\n";
+/// The probe prints [`ROLE`] for the role `campaign` that the `aws` stand-in of [`searched`] reports.
+const ANSWER: &str = "unix user tsw; aws role <role>; github login octo\n";
 
 /// `searched` runs `identity` with `path` as the commands' `PATH`, each `<W>` in it standing for
 /// a scratch directory that holds: `ok` and `odd`, each with the three stand-ins, those of `odd`
@@ -1027,7 +1118,8 @@ fn probed(scratch: &Scratch, path: &str) -> (u8, String, String) {
     (code, text(out), text(err))
 }
 
-/// Each row holds a `PATH` and what the frozen script gave for it under `python3 -I -B`: the
+/// Each row pairs a `PATH` with the frozen script's result under `python3 -I -B`, with [`ROLE`]
+/// for the role in standard output: the
 /// exit code, standard output, and a third field holding `""` on success, the exception class on
 /// launch failure, or the full cause line for `<W>/odd`.
 #[test]
@@ -1153,7 +1245,7 @@ fn identity_takes_a_login_from_the_user_read_and_starts_no_read_of_an_installati
         &format!(r#"echo "$*" >> "$STAND/calls"; echo octo-cat; echo '{INTEGRATION}' >&2"#),
     );
     let (code, out, err) = stand.probe(&["identity"]);
-    let line = "unix user tsw; aws role bsw-worker; github login octo-cat\n";
+    let line = "unix user tsw; aws role <role>; github login octo-cat\n";
     assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
     assert_eq!(stand.file("calls"), USER_READ);
 }
@@ -1163,16 +1255,14 @@ fn identity_names_an_app_installation_by_its_one_repository_where_the_user_read_
     let stand = Stand::new();
     installed(&stand, "echo octo-org/hello-world");
     let (code, out, err) = stand.probe(&["identity"]);
-    let line =
-        "unix user tsw; aws role bsw-worker; github app installation (octo-org/hello-world)\n";
+    let line = "unix user tsw; aws role <role>; github app installation (octo-org/hello-world)\n";
     assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
     let listing = "api --hostname github.com installation/repositories --jq select(.total_count \
                    == 1) | .repositories | select(length == 1) | .[0].full_name | strings\n";
     assert_eq!(stand.file("calls"), format!("{USER_READ}{listing}"));
     installed(&stand, "echo octo-org/123456789012");
     let (code, out, _) = stand.probe(&["identity"]);
-    let redacted =
-        "unix user tsw; aws role bsw-worker; github app installation (octo-org/<account>)\n";
+    let redacted = "unix user tsw; aws role <role>; github app installation (octo-org/<account>)\n";
     assert_eq!((code, out.as_str()), (0, redacted));
 }
 
