@@ -2507,8 +2507,8 @@ bash scripts/tool.sh cargo-config record --directory DIR --output FILE [--toolch
 bash scripts/tool.sh cargo-config check --directory DIR [--toolchain NAME] [--assigned NAME]...
 ```
 
-The Kani, GenMC and `quint` lanes read Cargo's merged configuration through this tool, so no lane
-writes what `cargo config get` prints. Both words start
+The Kani, GenMC, `quint`, Miri and sweep lanes read Cargo's merged configuration through this tool, so
+no lane writes what `cargo config get` prints. Both words start
 `cargo [+NAME] -Zunstable-options config get --format json` in `DIR`, with `RUSTC_BOOTSTRAP=1` set for
 that child and the null device as its standard error, and read its standard output in the tool's own
 process: `printed` of `crates/kestrike-tools/src/tools/cargo_config/merged.rs` gives Cargo 60 seconds to
@@ -2527,7 +2527,8 @@ system it exits 2 with `cargo-config: error: the run needs Linux`.
 prints nothing at exit 0. The projection is `projected` of
 `crates/kestrike-tools/src/genmc/configuration.rs`: the members and keys that the lanes' rules read,
 each with `null` in the place of its value, and the repository's aarch64 LSE `target` table where the
-configuration holds exactly that table. `shaping` of that file names the same entries for a
+configuration holds exactly that table. Of `alias` it keeps the names `kani` and `miri`, each an alias
+that Cargo runs in place of a subcommand a lane starts. `shaping` of that file names the same entries for a
 configuration and for its projection, so `judge-genmc config`, the GenMC and Kani judgments and the
 receipt verifier read `cargo-config.json` by the rule they held. `FILE` is written through
 `hit_gate::write_receipt`: an entry at `FILE` that is no regular file, a link included, ends the tool
@@ -2536,20 +2537,26 @@ and stays as it is.
 `check` writes nothing. It exits 1 with one line, `cargo-config: the environment sets <names>, ...`, for
 each variable of its environment that `shapes_as_variable` of the same file matches and no `--assigned`
 names, and starts no Cargo then. Otherwise it exits 1 with `cargo-config: the cargo configuration sets
-<entries>` for each entry `shaping` names in the projection and for every other `[env]` name, and 0 with
-nothing printed where it finds neither. A name that holds a quote, a backslash or a nonprintable code
+<entries>` for each entry `shaping` names in the projection, for every other `[env]` name and for
+`alias.miri`, and 0 with nothing printed where it finds none of them. A name that holds a quote, a backslash or a nonprintable code
 point stands in either line as Python's `repr` writes it. `--assigned NAME` names a variable the caller assigned itself
 ahead of the start; a name that `shapes_as_variable` does not match is a usage fault. The `quint` lane
-names its two profile variables and `CARGO_TARGET_DIR`. A command line of another form exits 2 with the
+names its two profile variables and `CARGO_TARGET_DIR`. The Miri and sweep lanes start `check` in the
+checkout's top with `--toolchain` as the pinned nightly, ahead of `cargo miri setup`, and name
+`CARGO_ENCODED_RUSTFLAGS` and `CARGO_TARGET_DIR`, the two shaping variables they export: a configuration
+file that sets a target's runner, `alias.miri` or an `[env]` name such as `MIRIFLAGS` ends either lane
+before the interpreter is set up. A command line of another form exits 2 with the
 usage.
 
 The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
 two cases over the host's Cargo with a configuration file above the directory and a scratch
 `CARGO_HOME`, and one case the tool's `answer` under a limit of 2 seconds over a stand-in that stalls.
 The cases of `crates/kestrike-tools/src/tools/cargo_config/merged_tests.rs` hold the read to its limit
-and to the grace behind SIGKILL, over a scripted child and over a child of the host. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
+and to the grace behind SIGKILL, over a scripted child and over a child of the host. The lane's cases hold the lanes to the tool: the stand-in `cargo` of
 `crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
-`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. The cases of
+`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. One case of
+`crates/kestrike-tools/tests/rust_lane_miri.rs` gives the Miri lane's `check` the host's Cargo over a
+configuration file alone in a scratch `CARGO_HOME`. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
 projection and to a refusal with none of Cargo's output.
 

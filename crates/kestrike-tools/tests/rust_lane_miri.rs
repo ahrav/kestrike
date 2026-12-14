@@ -11,9 +11,10 @@ use kestrike_tools::json::{Value, parse};
 use kestrike_tools::selector::load_registry;
 use regex::Regex;
 
+use crate::plant_runner::roots::pinned_cargo;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane::{Lane, STUB_CARGO, cancelled_workflow_pins};
 use crate::suite_with_selection::{member, texts};
 
 const HEADER: &str =
@@ -354,6 +355,80 @@ fn miri_calls(lane: &Lane) -> Vec<String> {
         .filter(|line| line.split(' ').any(|word| word == "miri"))
         .map(str::to_owned)
         .collect()
+}
+
+/// The lane's `cargo` gives a `config get` call to the host's Cargo, without the toolchain word
+/// that rustup's `cargo` takes, and every other call to the stand-in. The host's Cargo merges the
+/// one file under the scratch `CARGO_HOME` with the files above the lane's directory. Each of
+/// the first three files changes what `cargo miri` runs and sets no variable of the lane's
+/// environment; the fourth defines an alias for a built-in command, and the lane goes on to
+/// `miri setup` and the corpus.
+#[test]
+fn a_configuration_file_in_the_cargo_home_that_shapes_the_run_ends_the_miri_lane_ahead_of_setup() {
+    let rows = [
+        (
+            "[target.'cfg(all())']\nrunner = \"/elsewhere/run\"\n",
+            Some("target"),
+        ),
+        ("[alias]\nmiri = \"test\"\n", Some("alias.miri")),
+        (
+            "[env]\nMIRIFLAGS = { value = \"-Zmiri-disable-stacked-borrows\", force = true }\n",
+            Some("env.MIRIFLAGS"),
+        ),
+        ("[alias]\nb = \"build\"\n", None),
+    ];
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (text, entry) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        let stand_in = lane.bin().join("cargo-stand-in");
+        executable(&stand_in, STUB_CARGO);
+        fs::remove_file(lane.bin().join("cargo")).expect("the stand-in at cargo is removed");
+        executable(
+            &lane.bin().join("cargo"),
+            &format!(
+                "#!/usr/bin/env bash\ncase \" $* \" in\n  *\" config get \"*)\n    \
+                 [[ $1 != +* ]] || shift\n    exec {} \"$@\" ;;\nesac\nexec {} \"$@\"\n",
+                shell_word(&pinned_cargo()),
+                shell_word(&stand_in)
+            ),
+        );
+        let (home, name) = lane
+            .tree()
+            .parent(Path::new("cargo-home/config.toml"), true)
+            .unwrap();
+        home.create(&name, text.as_bytes()).unwrap();
+        let mut command = step(&lane, "miri");
+        command.env("CARGO_HOME", lane.path("cargo-home"));
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        command.env("STUB_RUN_EXIT", "101");
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        let setups = miri_calls(&lane)
+            .iter()
+            .filter(|call| call.ends_with(" miri setup"))
+            .count();
+        let failure = lane.read("evidence/failure.txt");
+        match entry {
+            Some(entry) => {
+                ended.push((text, got.code, failure, miri_calls(&lane).len(), setups));
+                let refusal = format!(
+                    "bash scripts/tool.sh cargo-config check --directory . --toolchain \
+                     nightly-2026-07-27 --assigned CARGO_ENCODED_RUSTFLAGS --assigned \
+                     CARGO_TARGET_DIR refused: cargo-config: the cargo configuration sets \
+                     {entry}\n"
+                );
+                expected.push((text, Some(1), refusal, 0, 0));
+            }
+            None => {
+                ended.push((text, got.code, String::new(), 0, setups));
+                expected.push((text, Some(1), String::new(), 0, 1));
+                assert!(failure.contains("failed"), "{text}: {failure}");
+            }
+        }
+    }
+    assert_eq!(ended, expected);
 }
 
 #[test]

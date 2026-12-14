@@ -1385,7 +1385,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors
+  local version survivors inputs
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1409,6 +1409,10 @@ interpreter() {
     || fail "the lane could not read miri-env.txt back for the check of the variables that survive clearing"
   [ "$survivors" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
     || fail "ambient Miri, rustc flag, profile, target, alias, host, unstable or lock file variables survived clearing"
+  # Cargo's merged configuration files can define a target runner, a `miri` alias and a forced `[env]` value
+  # such as MIRIFLAGS.
+  judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$NIGHTLY" \
+    --assigned CARGO_ENCODED_RUSTFLAGS --assigned CARGO_TARGET_DIR
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
