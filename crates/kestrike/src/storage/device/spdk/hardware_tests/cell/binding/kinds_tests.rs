@@ -2238,7 +2238,7 @@ fn the_restore_behind_a_refused_override_waits_for_a_controller_that_lists_late(
     }
 }
 
-/// A release's wait behind its own bind ends with the time its caller had left when the wait opened. With 200 ms left and a controller that is listed at none of those polls, the release polls four times, refuses with the 200 ms named and keeps its record. The caller's time is read once. The next release finishes once the controller is listed.
+/// A release's wait behind its own bind ends with the time its caller had left when the wait opened. With 200 ms left and a controller that is listed at none of those polls, the release polls four times, refuses with the 200 ms named and the 210 ms its stand-in kernel's settles took, at 10 ms over each, and keeps its record. The caller's time is read once. The next release finishes once the controller is listed.
 #[test]
 fn a_release_refuses_at_its_caller_s_deadline_behind_its_own_bind() {
     use super::super::super::commands::parting_end;
