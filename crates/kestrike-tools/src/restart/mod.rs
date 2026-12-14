@@ -110,12 +110,20 @@ fn claimed_line(variable: &str) -> String {
 }
 
 /// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
-/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+/// value of `module_path!()`, and the ID starts with the module path following the crate name:
+/// a test of the crate's root has its name as its ID.
 pub(crate) fn case_id(module: &str, name: &str) -> String {
-    let (_, path) = module
-        .split_once("::")
-        .expect("a test module lies under the crate");
-    format!("{path}::{name}")
+    match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
+#[test]
+fn a_case_id_holds_the_modules_below_the_crate_and_the_name() {
+    let nested = case_id("kestrike_tools::tools::lane_summary::tests", "probe");
+    assert_eq!(nested, "tools::lane_summary::tests::probe");
+    assert_eq!(case_id("kestrike_tools", "root_probe"), "root_probe");
 }
 
 #[test]
@@ -195,6 +203,69 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     assert!(
         !moved.unclaimed() && !moved.taken(),
         "another directory at the path, with a token of its own, is neither state of the start"
+    );
+}
+
+/// The child needs owner-read permission to read and claim the token. The thread sets the mask
+/// in a file system context of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_has_mode_0600_and_is_claimed_under_a_umask_that_clears_the_owner_s_read_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = Scratch::new("token-mode");
+    let claimed = std::thread::scope(|scope| {
+        let masked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0o400) };
+            expect_child(&place.0);
+            let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+            let mode = token.expect("the token stands").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o600, "the token's mode is {mode:o}");
+            token::claimed_by(place.0.clone().into_os_string(), std::process::id())
+        };
+        let ended = scope.spawn(masked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(claimed, Some(place.0.clone()));
+}
+
+/// A process keeps an open descriptor through a later mode change, so the open that creates the
+/// token requests mode 0600. With umask 0, the token's initial mode equals the requested mode.
+/// `unshare(CLONE_FS)` preserves the umask of other test threads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_is_created_with_mode_0600_under_a_umask_of_0() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = Scratch::new("token-created");
+    let created = std::thread::scope(|scope| {
+        let unmasked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0) };
+            let created = std::cell::Cell::new(None);
+            token::expect_child_behind(&place.0, &|| {
+                let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+                let mode = token.expect("the token stands").permissions().mode();
+                created.set(Some(mode & 0o7777));
+            });
+            created.get()
+        };
+        let ended = scope.spawn(unmasked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(
+        created.map(|mode| format!("{mode:o}")).as_deref(),
+        Some("600"),
+        "the token's mode at its creation"
     );
 }
 

@@ -296,3 +296,37 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         "library check: crates/kestrike/src/lib.rs\n"
     );
 }
+
+#[test]
+fn a_verus_run_that_exits_125_129_or_137_fails_the_lane_ahead_of_its_judgment() {
+    let unread = "the exit of the Verus run was not read, or its stop did not complete (125)";
+    let stopped = "a stop by SIGHUP (129) or SIGKILL (137)";
+    for (code, said) in [
+        (125, unread.to_owned()),
+        (129, format!("the Verus run ended with 129, {stopped}")),
+        (137, format!("the Verus run ended with 137, {stopped}")),
+    ] {
+        let verus = Verus::new();
+        verus.cached();
+        let step = verus.run(&[
+            ("STUB_DECL_EXIT", "0"),
+            ("STUB_DECL_OUTPUT", &format!("sh\n-c\nexit {code}\n")),
+            ("STUB_DECL_ERROR", ""),
+            ("STUB_IDENTITY_EXIT", "0"),
+        ]);
+        assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+        assert_eq!(
+            verus.failure(),
+            format!("{said}; the lane judges no run behind it; see verus.txt\n")
+        );
+        assert_eq!(verus.lane.read("evidence/verus.exit"), format!("{code}\n"));
+        assert_eq!(verus.lane.read("evidence/exit.txt"), format!("{code}\n"));
+        for behind in ["check.txt", "report.json", "receipt.json"] {
+            let path = verus.lane.path(&format!("evidence/{behind}"));
+            assert!(
+                !path.exists(),
+                "{code}: {behind} stands behind the refused run"
+            );
+        }
+    }
+}
