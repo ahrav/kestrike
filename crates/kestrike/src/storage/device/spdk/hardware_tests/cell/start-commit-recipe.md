@@ -535,9 +535,9 @@ else
   seeded="$(mktemp "$kind/start-form.XXXXXX")"
   closure="$(mktemp "$kind/closure.XXXXXX")"
   exec 7< "$seeded"
-  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }
+  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 && test "$(stat -L -c %h:%s /dev/fd/7)" = 1:0 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }
   exec 8< "$closure"
-  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
+  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 && test "$(stat -L -c %h:%s /dev/fd/8)" = 1:0 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
   cp Cargo.lock /dev/fd/7
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
@@ -906,12 +906,13 @@ the start tree, and the listing's output, hashed from the one stream that it sta
 through descriptors: it opens the lock's staging file on descriptor 7 and the listing's on descriptor 8,
 each once and for reading, since an open for reading neither creates nor truncates the entry at that name;
 it ends with a message where either staging name is then a symbolic link or names another file than its
-open one; behind both checks it has `cp` write the lock's copy to `/dev/fd/7` and `tee` write the listing
-to `/dev/fd/8`, each of which on Linux opens the file of that descriptor again, for writing, whatever entry
-the staging name then holds; and it sets both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8`
-ahead of its close of the two descriptors. The copy, the listing and both modes therefore go to the files
-the checks passed, and the target of a link put at either staging name behind its check keeps its bytes
-and its mode. Behind both renames of
+open one, or where that file has a second name or holds a byte, as a hard link planted at the name ahead
+of the open gives it, since `mktemp` made it empty with one name; behind both checks it has `cp` write
+the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
+the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
+both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
+The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
+link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
 `bash scripts/tool.sh kind-receipt seed <kind> <commit> <lock's SHA-256> <listing's SHA-256>` of the
 checkout whose recipe runs. The tool writes the three lines into a file with no name in the directory
@@ -1309,9 +1310,9 @@ as no pair.
   waiting, and holds it to its end, so one run stages into a kind at a time and a second run ends with a
   message. It stages
   the adapted file and the listing of the executable's packages under fresh names in `$kind`, holds each
-  on a descriptor that it checks against the file's name, writes each and sets its mode through that
-  descriptor, then renames
-  the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
+  on a descriptor that it checks against the file's name, writes each and sets its mode through the
+  descriptor's name under `/dev/fd`, then renames the entry at the listing's staging name to
+  `$kind/closure.txt` and the one at the lock file's last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
   holds the whole listing. A block that ends between its staging and the lock file's rename removes what it

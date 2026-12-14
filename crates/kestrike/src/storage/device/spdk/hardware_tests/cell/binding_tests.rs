@@ -1972,9 +1972,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  seeded="$(mktemp "$kind/start-form.XXXXXX")""#,
             r#"  closure="$(mktemp "$kind/closure.XXXXXX")""#,
             r#"  exec 7< "$seeded""#,
-            r#"  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }"#,
+            r#"  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 && test "$(stat -L -c %h:%s /dev/fd/7)" = 1:0 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }"#,
             r#"  exec 8< "$closure""#,
-            r#"  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }"#,
+            r#"  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 && test "$(stat -L -c %h:%s /dev/fd/8)" = 1:0 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }"#,
             "  cp Cargo.lock /dev/fd/7",
             r#"  whole="$(sha256sum < Cargo.lock)""#,
             r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
@@ -2692,8 +2692,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  test ! -L \"$seeded\" && test \"$seeded\" -ef /dev/fd/7 || ",
+            "  test ! -L \"$seeded\" && test \"$seeded\" -ef /dev/fd/7 && test \"$(stat -L -c %h:%s /dev/fd/7)\" = 1:0 || ",
             "  : || ",
+            key,
+        ),
+        (
+            first,
+            true,
+            " -ef /dev/fd/7 && test \"$(stat -L -c %h:%s /dev/fd/7)\" = 1:0 || ",
+            " -ef /dev/fd/7 || ",
             key,
         ),
         (
@@ -2720,8 +2727,15 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  test ! -L \"$closure\" && test \"$closure\" -ef /dev/fd/8 || ",
+            "  test ! -L \"$closure\" && test \"$closure\" -ef /dev/fd/8 && test \"$(stat -L -c %h:%s /dev/fd/8)\" = 1:0 || ",
             "  : || ",
+            key,
+        ),
+        (
+            first,
+            true,
+            " -ef /dev/fd/8 && test \"$(stat -L -c %h:%s /dev/fd/8)\" = 1:0 || ",
+            " -ef /dev/fd/8 || ",
             key,
         ),
         (first, true, "\nshopt -u nocasematch\n", "\n", key),
@@ -9427,8 +9441,8 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "the kind holds the lock and the listing"
     );
     let mode_of = |path: &std::path::Path| {
-        let held = std::fs::symlink_metadata(path);
-        held.map(|held| held.permissions().mode() & 0o7777).ok()
+        let meta = std::fs::symlink_metadata(path).ok();
+        meta.map(|meta| meta.permissions().mode() & 0o7777)
     };
     assert_eq!(
         ["closure.txt", "start-form.lock"].map(|name| mode_of(&kind.join(name))),
@@ -9523,35 +9537,69 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     let untouched = (Some("victim\n".to_owned()), Some(0o600));
     assert_eq!(stands(), untouched, "the victim of mode 0600");
     let fenced = ("VICTIM", victim.as_os_str());
+    let swapped = concat!(
+        "test() {\n  if [ \"$1\" = ! ] && [ \"$2\" = -L ] && [ -L \"$3\" ]; then\n",
+        "    rm -f -- \"$3\" && : > \"$3\" || return 1\n  fi\n  command test \"$@\"\n}\n",
+    );
+    let shapes = [
+        ("a link", "", "ln -s", "linked"),
+        (
+            "a link swapped for a file at `test ! -L`",
+            swapped,
+            "ln -s",
+            "swapped",
+        ),
+        ("a hard link", "", "ln", "hard"),
+    ];
+    let absent = dir.join("absent");
     for (staged, pattern) in [("the listing's", "closure"), ("the lock's", "start-form")] {
-        let relinked = [
-            "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n",
-            &format!("  case \"$made\" in */{pattern}.*) rm -f -- \"$made\" && "),
-            "ln -s \"$VICTIM\" \"$made\" || return 1 ;; esac\n  printf '%s\\n' \"$made\"\n}\n",
-        ]
-        .concat();
-        let planted = beside(&format!("relinked-{pattern}"));
-        let given = [("KIND", planted.as_os_str()), set[1], rooted, fenced];
-        let (code, output) = ran(&tree, &[relinked, seeding("")].concat(), &given);
-        assert_eq!(
-            stands(),
-            untouched,
-            "a link at {staged} staging name leaves its target's bytes and mode: {output}"
-        );
-        let at = format!("{}/{pattern}.", planted.display());
-        let refused = |line: &str| {
-            line.starts_with(&at) && line.ends_with(" is not the file this block staged")
+        let relinked = |ln: &str| {
+            format!(
+                "mktemp() {{\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
+                 case \"$made\" in */{pattern}.*) rm -f -- \"$made\" && {ln} \"$VICTIM\" \"$made\" \
+                 || return 1 ;; esac\n  printf '%s\\n' \"$made\"\n}}\n"
+            )
         };
+        for (how, swap, ln, name) in shapes {
+            let planted = beside(&format!("{name}-{pattern}"));
+            let given = [("KIND", planted.as_os_str()), set[1], rooted, fenced];
+            let script = [swap, relinked(ln).as_str(), seeding("").as_str()].concat();
+            let (code, output) = ran(&tree, &script, &given);
+            assert_eq!(
+                stands(),
+                untouched,
+                "{how} at {staged} staging name leaves its target's bytes and mode: {output}"
+            );
+            let at = format!("{}/{pattern}.", planted.display());
+            let refused = |line: &str| {
+                line.starts_with(&at) && line.ends_with(" is not the file this block staged")
+            };
+            assert!(
+                code == Some(1) && output.lines().any(refused) && !output.contains(&said),
+                "{how} at {staged} staging name: {output}"
+            );
+            assert_eq!(
+                (held_by(&planted), calls(dir)),
+                (Vec::new(), Vec::<String>::new()),
+                "{how} at {staged} staging name: the seeding leaves no staged file and no kept \
+                 file, and starts no tool: {output}"
+            );
+        }
+        let dangling = beside(&format!("dangling-{pattern}"));
+        let nowhere = ("VICTIM", absent.as_os_str());
+        let given = [("KIND", dangling.as_os_str()), set[1], rooted, nowhere];
+        let script = [relinked("ln -s"), seeding("")].concat();
+        let (code, output) = ran(&tree, &script, &given);
         assert!(
-            code == Some(1) && output.lines().any(refused) && !output.contains(&said),
-            "a link at {staged} staging name: {output}"
-        );
-        assert!(
-            held_by(&planted).is_empty() && calls(dir).is_empty(),
-            "that seeding leaves no staged file and no kept file, and starts no tool"
+            code == Some(1)
+                && std::fs::symlink_metadata(&absent).is_err()
+                && held_by(&dangling).is_empty()
+                && calls(dir).is_empty(),
+            "a link at {staged} staging name to no file ends the seeding, which creates none: \
+             {output}"
         );
     }
-    for stub in ["tee", "cp"] {
+    for stub in ["cp", "tee", "chmod"] {
         let late = beside(&format!("relinked-at-{stub}"));
         let behind_the_checks = format!(
             "{stub}() {{\n  rm -f -- \"$seeded\" \"$closure\" || return 1\n  \
