@@ -104,6 +104,33 @@ fn the_parent_is_the_directory_above_the_held_one_where_it_stands_and_the_root_i
 }
 
 #[test]
+fn a_place_is_the_directory_s_device_and_inode_with_the_id_of_its_mount() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("place");
+    fs::create_dir(dir.join("held")).unwrap();
+    let held = HeldDirectory::open(&dir.join("held")).unwrap();
+    let (place, above) = (
+        held.place().unwrap(),
+        held.parent().unwrap().place().unwrap(),
+    );
+    let meta = fs::metadata(dir.join("held")).unwrap();
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let own = root.parent().unwrap().place().unwrap() == root.place().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (
+            (place.dev, place.ino),
+            place.mount == above.mount,
+            place == above,
+            own
+        ),
+        ((meta.dev(), meta.ino()), true, false, true),
+        "((the place's device and inode), it shares its parent's mount ID, it equals its parent's place, \
+         the root's place equals its parent's)"
+    );
+}
+
+#[test]
 fn a_path_that_continues_past_its_last_name_or_has_none_holds_no_directory() {
     let dir = scratch("containing");
     fs::write(dir.join("record"), b"kept").unwrap();

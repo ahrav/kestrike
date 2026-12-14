@@ -232,25 +232,27 @@ pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
 ///
 /// The scan reads each directory above through `..` from the descriptor below it, so it follows the held
 /// directory's own ancestry whatever directory a path names. `..` at the root of a mount leads to the directory
-/// above the mount point, and the scan ends at the directory whose `..` is itself. Each `..` lookup observes the
-/// parent at the time of that lookup.
+/// above the mount point. The scan returns `Ok(false)` when the directory and its `..` have equal
+/// [`place`](HeldDirectory::place) values. When a directory is bind-mounted over its own child, the mount root
+/// and its `..` share a device and inode across mounts. Each `..` lookup observes the parent at the time of that
+/// lookup.
 pub(super) fn held_volatile(directory: &HeldDirectory) -> std::io::Result<bool> {
     held_within(directory, DEEPEST)
 }
 
 pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::Result<bool> {
     let identities = over_roots(identities)?;
-    let mut meta = directory.metadata()?;
+    let mut place = directory.place()?;
     let mut above = directory.parent()?;
     for _ in 0..levels {
-        if identities.contains(&(meta.dev(), meta.ino())) {
+        if identities.contains(&(place.dev, place.ino)) {
             return Ok(true);
         }
-        let up = above.metadata()?;
-        if (up.dev(), up.ino()) == (meta.dev(), meta.ino()) {
+        let up = above.place()?;
+        if up == place {
             return Ok(false);
         }
-        meta = up;
+        place = up;
         above = above.parent()?;
     }
     Err(std::io::Error::from_raw_os_error(libc::ENAMETOOLONG))
@@ -450,7 +452,7 @@ impl OwnerLock {
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
     /// directory's ancestry even when the saved path names a different directory. Each reading describes the
-    /// names and directories at its own lookups. If any lookup fails, the check returns `StateDirectory`.
+    /// names and directories at its own lookups.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;

@@ -4986,6 +4986,9 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
     let bounded = held_within(&held, 2).map_err(|error| error.raw_os_error());
     let whole = held_volatile(&held).map_err(|error| error.kind());
     fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+    let searched = fs::symlink_metadata(state.join("absent"))
+        .map(drop)
+        .map_err(|error| error.kind());
     let sealed = held_volatile(&held).map_err(|error| error.kind());
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
     drop(roots);
@@ -4996,9 +4999,13 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
          place read to the root)"
     );
     assert_eq!(
-        sealed,
-        Err(io::ErrorKind::PermissionDenied),
-        "the place of a held directory whose mode withholds its search permission"
+        (searched, sealed),
+        (
+            Err(io::ErrorKind::PermissionDenied),
+            Err(io::ErrorKind::PermissionDenied)
+        ),
+        "a held directory of mode 000: (the premise, this process's lookup of a name in it, the held \
+         directory's place)"
     );
 }
 

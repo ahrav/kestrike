@@ -19,6 +19,14 @@ use super::walk::{Directory, RECORDS};
 #[derive(Debug)]
 pub(crate) struct HeldDirectory(File);
 
+/// A directory's mount ID, device and inode, read by one `statx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) mount: u64,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+}
+
 /// # Errors
 ///
 /// `InvalidInput` for an empty name, `.`, `..`, and a name that holds `/` or a NUL byte.
@@ -158,6 +166,40 @@ impl HeldDirectory {
     pub(crate) fn parent(&self) -> io::Result<Self> {
         self.openat(c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
             .map(Self)
+    }
+
+    /// # Errors
+    ///
+    /// `place` returns the `statx` error, and `Unsupported` when the kernel's answer omits the mount ID or the
+    /// inode.
+    pub(crate) fn place(&self) -> io::Result<Place> {
+        let mask = libc::STATX_MNT_ID | libc::STATX_INO;
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
+        // itself. The borrow of `self` keeps the descriptor open through the call, and `found` is writable for
+        // one `statx` record.
+        let result = unsafe {
+            libc::statx(
+                self.0.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                mask,
+                found.as_mut_ptr(),
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
+        let found = unsafe { found.assume_init() };
+        if found.stx_mask & mask != mask {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Place {
+            mount: found.stx_mnt_id,
+            dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+            ino: found.stx_ino,
+        })
     }
 
     /// # Errors
