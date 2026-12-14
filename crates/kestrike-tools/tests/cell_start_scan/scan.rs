@@ -7,6 +7,7 @@ use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{Expr, Local, Pat, Stmt};
+use unicode_normalization::UnicodeNormalization;
 
 const CALLS: &str = "fork vfork forkpty posix_spawn posix_spawnp unshare close_range popen syscall \
     SYS_clone SYS_clone3 SYS_fork SYS_vfork SYS_unshare SYS_close_range kept_threads wordexp";
@@ -71,7 +72,11 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
     let mut scan = Scan::default();
     scan.level(tokens.clone(), false, false);
-    scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
+    let file = syn::parse2(tokens).map_err(refused)?;
+    let mut dropping = Dropping::default();
+    dropping.visit_file(&file);
+    scan.dropping = dropping.0;
+    scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
     left.iter().for_each(|ident| scan.visit_ident(ident));
@@ -80,15 +85,22 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 
 /// Each guard holds its name, whether it credits a start and whether its function still holds it.
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
-/// `PATH(NAME)` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
-/// block that binds its name again clears the name, so the hold lasts to the scope's end.
+/// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`, or that block's tail
+/// `PATH(NAME)` if [`dropped`] accepts `PATH` in tail position. A `let` of the guard's own block
+/// whose pattern binds its name again clears the name, so the hold lasts to the scope's end; a
+/// `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
+/// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
+/// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
+/// the innermost body (a function's, a closure's or an async block's) as held through its end.
 type Guards = Vec<(String, bool, bool)>;
 fn at(ident: &Ident) -> LineColumn {
     ident.span().start()
 }
 
+/// `name` returns the unrawed identifier in NFC, the form in which Rust compares identifiers. NFC
+/// maps the Kelvin sign to `K`.
 fn name(ident: &Ident) -> String {
-    ident.unraw().to_string().replace('\u{212A}', "K")
+    ident.unraw().to_string().nfc().collect()
 }
 
 pub fn idents(tokens: TokenStream, found: &mut Vec<Ident>) {
@@ -165,6 +177,17 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
         && (matches!(named, "Command" | "libc" | "include") && word(1) == "as" || renamed)
     {
         format!("{named} as")
+    } else if strict && named == SPAWNER[1] && (word(1) == "as" || colons(1) && word(3) == "*") {
+        let imported = if word(1) == "as" { " as" } else { "::*" };
+        format!("{named}{imported}")
+    } else if strict
+        && named == "self"
+        && colons(-2)
+        && word(-3) == SPAWNER[1]
+        && (word(1) == "as" || colons(1) && word(3) == "*")
+    {
+        let imported = if word(1) == "as" { " as" } else { "::*" };
+        format!("{}{imported}", SPAWNER[1])
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
     } else if strict && named == "link_name" {
@@ -241,22 +264,45 @@ fn held(local: &Local) -> Option<String> {
     (plain && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
-fn dropped(stmt: &Stmt) -> Option<String> {
-    let Stmt::Expr(Expr::Call(call), _) = stmt else {
+/// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
+/// A tail call with no semicolon yields the callee's value, so in tail position `dropped` accepts
+/// `drop`, `mem::drop`, `std::mem::drop` and `core::mem::drop`, a leading `::` on the `std` and
+/// `core` paths and any generic arguments. Where `bound` holds, the file binds the name `drop`, and
+/// `dropped` returns `None` for a tail `drop(NAME)`.
+fn dropped(stmt: &Stmt, bound: bool) -> Option<String> {
+    let Stmt::Expr(Expr::Call(call), semi) = stmt else {
         return None;
     };
     let (Expr::Path(called), Some(Expr::Path(dropped))) = (&*call.func, call.args.first()) else {
         return None;
     };
+    let steps = called.path.segments.iter().map(|step| name(&step.ident));
+    let steps: Vec<String> = steps.collect();
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let rooted = called.path.leading_colon.is_some();
+    let prelude = called.qself.is_none()
+        && match steps.as_slice() {
+            ["std" | "core", "mem", "drop"] => true,
+            ["drop"] => !rooted && !bound,
+            ["mem", "drop"] => !rooted,
+            _ => false,
+        };
     let whole = call.args.len() == 1 && call.attrs.is_empty() && dropped.attrs.is_empty();
+    let discarded = semi.is_some() || prelude;
     let named = dropped.path.get_ident().filter(|_| dropped.qself.is_none());
     named
-        .filter(|_| whole && ends(called, &["drop"], false))
+        .filter(|_| whole && discarded && ends(called, &["drop"], false))
         .map(name)
 }
 
 #[derive(Default)]
 struct Names(Vec<Ident>);
+
+impl Names {
+    fn holds(&self, named: &str) -> bool {
+        self.0.iter().any(|ident| name(ident) == named)
+    }
+}
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_ident(&mut self, ident: &'ast Ident) {
@@ -265,6 +311,91 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
         idents(tokens.clone(), &mut self.0);
+    }
+}
+
+/// `Bindings` holds the identifiers a `let` pattern binds and, apart, the identifiers that a field
+/// under a `cfg` or `cfg_attr` attribute binds and those of the pattern's macro and verbatim parts.
+#[derive(Default)]
+struct Bindings(Names, Names);
+
+fn gated(attrs: &[syn::Attribute]) -> bool {
+    let gate = |attr: &syn::Attribute| {
+        let named = attr.path().get_ident().map(name);
+        matches!(named.as_deref(), Some("cfg" | "cfg_attr"))
+    };
+    attrs.iter().any(gate)
+}
+
+impl<'ast> Visit<'ast> for Bindings {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.0.push(pat.ident.clone());
+        if let Some((_, pat)) = &pat.subpat {
+            self.visit_pat(pat);
+        }
+    }
+
+    fn visit_expr_macro(&mut self, mac: &'ast syn::ExprMacro) {
+        self.1.visit_expr_macro(mac);
+    }
+
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        self.1.visit_token_stream(tokens);
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        let mut inner = Bindings::default();
+        inner.visit_pat(&field.pat);
+        let Bindings(sure, opaque) = inner;
+        let bound = if gated(&field.attrs) {
+            &mut self.1
+        } else {
+            &mut self.0
+        };
+        bound.0.extend(sure.0);
+        self.1.0.extend(opaque.0);
+    }
+
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_block(&mut self, _: &'ast syn::Block) {}
+
+    fn visit_expr(&mut self, _: &'ast Expr) {}
+
+    fn visit_member(&mut self, _: &'ast syn::Member) {}
+
+    fn visit_path(&mut self, _: &'ast syn::Path) {}
+
+    fn visit_type(&mut self, _: &'ast syn::Type) {}
+}
+
+/// `Dropping` holds whether a function item, a foreign function, an imported leaf or a pattern of
+/// the file binds the name `drop`.
+#[derive(Default)]
+struct Dropping(bool);
+
+impl<'ast> Visit<'ast> for Dropping {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.0 |= name(&item.sig.ident) == "drop";
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_foreign_item_fn(&mut self, item: &'ast syn::ForeignItemFn) {
+        self.0 |= name(&item.sig.ident) == "drop";
+        visit::visit_foreign_item_fn(self, item);
+    }
+
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        self.0 |= name(&leaf.ident) == "drop";
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        self.0 |= name(&leaf.rename) == "drop";
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0 |= name(&pat.ident) == "drop";
+        visit::visit_pat_ident(self, pat);
     }
 }
 
@@ -290,6 +421,8 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
+    /// `dropping` holds where [`Dropping`] finds a binding of the name `drop` in the file.
+    dropping: bool,
 }
 
 impl Scan {
@@ -455,7 +588,7 @@ impl<'ast> Visit<'ast> for Scan {
             let outer = self.bodies.last_mut().map(|(_, guards, hushed, _)| {
                 let outer = *hushed;
                 for (guard, alive, _) in guards {
-                    let named = *alive && names.0.iter().any(|ident| name(ident) == *guard);
+                    let named = *alive && names.holds(guard);
                     (*alive, *hushed) = (*alive && !named, *hushed || named);
                 }
                 outer
@@ -467,13 +600,23 @@ impl<'ast> Visit<'ast> for Scan {
             if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
                 let own = body.1[base..].iter_mut();
                 if let Stmt::Local(local) = stmt {
-                    let mut bound = Names::default();
+                    let mut bound = Bindings::default();
                     bound.visit_pat(&local.pat);
-                    let again = |guard: &&mut (String, bool, bool)| {
-                        bound.0.iter().any(|ident| name(ident) == guard.0)
+                    let Bindings(sure, opaque) = bound;
+                    let named = |guard: &&mut (String, bool, bool)| {
+                        sure.holds(&guard.0) || opaque.holds(&guard.0)
                     };
-                    own.filter(again).for_each(|guard| guard.0.clear());
-                } else if let Some(dropped) = dropped(stmt) {
+                    let mut kept = 0;
+                    for guard in own.filter(named) {
+                        if !gated(&local.attrs) && sure.holds(&guard.0) {
+                            guard.0.clear();
+                        } else {
+                            kept += usize::from(guard.2);
+                        }
+                    }
+                    let hold = (String::new(), false, true);
+                    body.1.extend(std::iter::repeat_n(hold, kept));
+                } else if let Some(dropped) = dropped(stmt, self.dropping || self.globbed) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
                 }
@@ -486,6 +629,17 @@ impl<'ast> Visit<'ast> for Scan {
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
+            let tail = block.stmts.last().filter(|tail| match tail {
+                Stmt::Expr(_, semi) => semi.is_none(),
+                Stmt::Macro(tail) => tail.semi_token.is_none(),
+                Stmt::Local(_) | Stmt::Item(_) => false,
+            });
+            if let Some(tail) = tail {
+                let mut named = Names::default();
+                named.visit_stmt(tail);
+                let yielded = |guard: &(String, bool, bool)| guard.2 && named.holds(&guard.0);
+                body.3 |= body.1[base..].iter().any(yielded);
+            }
             body.1.truncate(base);
         }
         self.blocks -= 1;
@@ -550,6 +704,16 @@ impl<'ast> Visit<'ast> for Scan {
         }
         self.value = false;
         visit::visit_expr_path(self, path);
+    }
+
+    /// The scan visits the attributes first, then the value and target in Rust's operand
+    /// evaluation order.
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        for attr in &assign.attrs {
+            self.visit_attribute(attr);
+        }
+        self.visit_expr(&assign.right);
+        self.visit_expr(&assign.left);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {

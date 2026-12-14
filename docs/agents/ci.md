@@ -2791,15 +2791,50 @@ holds none: the scan credits a call expression written
 with no outer attribute on an argument, where it reads no spawn guard as held
 in the calling function or in a body around it. It fails under a held guard on
 a call that names the spawner's type with either method or whose path ends in
-`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
-that imports `run` from `exact_child`, renames that module or imports its
-every name. A pass is no proof that a caller holds no guard. The scan reads a
-guard where a path that ends in `spawn_quiet` is called, so a guard taken
-through a function of another name is unread; it reads a closure where the
-closure is defined, whatever is held where it is called; it reads a direct alias of
-the spawner's type in the file that declares it alone; and it leaves unread an
-import of `run` in a `use` item the parser keeps unparsed or among a macro's
-tokens. The cases read
+`exact_child::run`, and on such a call among a macro's tokens whether or not a
+guard is held, except a `spawn` written after `thread::`, which the token rule
+reads as a thread's start even where `thread` aliases the spawner's type. It
+fails on a `use` item, parsed or not, or a macro's tokens that import `run`
+from `exact_child` by its path, rename that module (`exact_child as ec`,
+`exact_child::self as ec`) or import its every name (`exact_child::*`,
+`exact_child::self::*`). Where the tail of a block
+(its last expression, or a macro, with no semicolon) names one of the block's
+own guards while that guard is held, an escape in that tail included, the scan
+reads the innermost function, closure or async block around the block as held
+to its end, and a later drop of the binding that takes the block's value
+leaves that hold in place. A statement `PATH(NAME);` with `PATH` ending in
+`drop` ends the hold of the guard `NAME` of its block, and so does that
+block's tail call `PATH(NAME)` with `PATH` spelled `drop`, `mem::drop`,
+`std::mem::drop` or `core::mem::drop`; the scan reads a callee by its spelling
+and resolves no path, so it reads a bare tail `drop` as the prelude's unless
+the file holds a glob import or a function, an import or a pattern that binds
+the name `drop`. It compares
+names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
+guard's name hides the guard from that block's tail; one under a `cfg` or
+`cfg_attr` attribute, one that binds the name in a field under such an
+attribute, or one with a macro pattern that holds the name, keeps the guard
+held to the block's end. A pass is no proof that a
+caller holds no guard. The scan reads a guard where a path that ends in
+`spawn_quiet` is called, so a guard taken through a function of another name
+is unread; it reads a closure where the closure is defined, whatever is held
+where it is called; it reads a direct alias of the spawner's type in the file
+that declares it alone; it leaves unread an import of `run`, a rename through
+`self` and a glob inside a brace group after `exact_child`
+(`exact_child::{run}`, `exact_child::{self as ec}`, `exact_child::{*}`) in a
+`use` item the parser keeps unparsed or among a macro's tokens; it reads a
+guard that a `let` of a block binds to one name (`let g = spawn_quiet();`) and
+whose value leaves that block in a statement other than the block's tail, as
+by `break`, `return`, an assignment to an outer binding, a move into another
+binding or a call, as released at the block's end; it reads a guard that a
+closure or async block binds and yields as released at that body's end; it
+reads the innermost body around any other call of a path that ends in
+`spawn_quiet`, such as `kept = spawn_quiet();`, as held to that body's end,
+and a guard that a closure captures keeps its record in the body that bound
+it; and it reads each body once, a plain assignment's value ahead of its
+target and everything else in source order, so a call that a loop's next pass
+runs behind a hold set later in the loop's body, or one in a compound
+assignment's target, reads by its place in the text. The
+cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
