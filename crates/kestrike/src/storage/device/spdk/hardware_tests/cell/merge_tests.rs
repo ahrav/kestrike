@@ -3888,10 +3888,11 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
             changed.push((format!("units beside a null {key}"), record));
         }
     }
+    let pair = Pair::golden();
     for (name, record) in changed {
         assert_eq!(keys_of(&record), keys_of(&unitless), "{name}");
         let text = format!("{record}\n");
-        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", &name);
+        refused_keeping(&pair, &text, b"earlier samples\n", &name);
     }
 }
 
@@ -4025,13 +4026,15 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
             begun_at(record, 4, figure(record, 3, "end_us") - 1);
         }),
     ];
+    let pair = Pair::golden();
     for (name, change) in refused {
         let mut record = merged.clone();
         change(&mut record);
         assert_ne!(record, merged, "{name}");
         let text = format!("{record}\n");
-        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
     }
+    drop(pair);
     let admitted: [(&str, Change); 4] = [
         ("a restart's command_us at its begin_us", |record| {
             record["phases"][3]["command_us"] = figure(record, 3, "begin_us").into();
@@ -4096,10 +4099,12 @@ fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes
         ),
         ("a null shape beside unit 1's shape digest", unstated),
     ];
+    let pair = Pair::golden();
     for (name, record) in rows {
         let text = format!("{record}\n");
-        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
     }
+    drop(pair);
     cleared_over(&shaped, "a stated shape beside unit 1's shape digest");
     let mut differed = unshaped;
     differed["units"][1]["shape_sha256"] = "b".repeat(64).into();
@@ -4231,11 +4236,13 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         changed.push((name.to_owned(), record));
     }
     changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
+    let pair = Pair::golden();
     for (name, record) in changed {
         assert_ne!(record, merged, "{name}");
         let text = format!("{record}\n");
-        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", &name);
+        refused_keeping(&pair, &text, b"earlier samples\n", &name);
     }
+    drop(pair);
     let mut edges = vec![("64 units".to_owned(), unit_listing(&merged, 64))];
     let texts: [(&str, Value); 2] = [
         ("seed", ((1u64 << 24) - 1).into()),
