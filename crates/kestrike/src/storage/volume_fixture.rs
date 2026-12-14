@@ -669,17 +669,26 @@ pub(crate) fn root_of_unit(
     generation: u64,
     slot: super::recovery::Slot,
 ) -> Vec<u8> {
-    let layout = super::recovery::Layout {
-        unit,
-        metadata_units: 96,
-    };
     let root = super::recovery::Root::reset(
         generation,
         crate::storage::TEST_CLOCK.encode(),
         crate::storage::TEST_FEED.encode(),
     );
+    root_block(unit, format, &root, slot)
+}
+
+pub(crate) fn root_block(
+    unit: u32,
+    format: super::recovery::FormatId,
+    root: &super::recovery::Root,
+    slot: super::recovery::Slot,
+) -> Vec<u8> {
+    let layout = super::recovery::Layout {
+        unit,
+        metadata_units: 96,
+    };
     let mut block = vec![0; unit as usize];
-    super::recovery::encode(Crc32c::detect(), layout, format, &root, slot, &mut block);
+    super::recovery::encode(Crc32c::detect(), layout, format, root, slot, &mut block);
     block
 }
 

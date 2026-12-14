@@ -4090,7 +4090,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 15] = [
+    let cases: [Case; 19] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -4106,6 +4106,55 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             LoadRefusal::Entries,
             Some(Limit),
             (0, 0, 0),
+        ),
+        (
+            "a final-set limit verdict beside a failed read",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
+        ),
+        (
+            "a final-set limit verdict beside a suffix past its region",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.overlong) = (vec![4], 1);
+            },
+            false,
+            LoadRefusal::Entries,
+            Some(Limit),
+            (1, 0, 1),
+        ),
+        (
+            "a final-set units verdict beside a failed read and a suffix past its region",
+            |load| {
+                (load.verdict, load.cause) = (Err(LoadRefusal::Units), Some(Limit));
+                load.mark_final_set();
+                (load.suffix.unread, load.suffix.missed) = (vec![4, 2], 1);
+                load.suffix.overlong = 1;
+            },
+            false,
+            LoadRefusal::Unreadable,
+            Some(Saved),
+            (2, 1, 1),
+        ),
+        (
+            "a replaced verdict that keeps a final-set mark beside a failed read",
+            |load| {
+                load.mark_final_set();
+                (load.verdict, load.cause) = (Err(LoadRefusal::StaleWrite), None);
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::StaleWrite,
+            None,
+            (1, 1, 0),
         ),
         (
             "a failed read",
