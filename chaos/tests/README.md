@@ -4,9 +4,14 @@ This directory holds recorded runs under `runs/`, their receipts under `receipts
 fixtures' own ledger, `ledger.json`. The runs were made with the Python harness and judged
 with the Python judges that stood under `chaos/harness/` and `chaos/judges/` until the chaos
 tools moved to `crates/kestrike-tools`; each `run.json` and each receipt names those files and
-their digests, and stays as the record of those runs. The Python self-tests that judged these
-runs left with those judges; the unit cases under `crates/kestrike-tools/src/chaos_judges/`
-hold their rules, and no check judges these runs again.
+their digests, and stays as the record of those runs. The import of this repository rewrote the
+prefix `ic-` of the `scenario` value of each run's `run.json` to `ks-` and changed no digest in
+the receipts, so the digest each receipt here records for `run.json` is the SHA-256 of that file
+with the prefix set back to `ic-`, and each digest a receipt here records for another evidence
+file equals that file
+as committed (`chaos/loop/findings/retired-evidence-digests.md`, "The cause"). The Python
+self-tests that judged these runs left with those judges; the unit cases under
+`crates/kestrike-tools/src/chaos_judges/` hold their rules, and no check judges these runs again.
 
 `ledger.json` here is the fixtures' own ledger. It holds the scenario `ks-h1-get-stale-declared`,
 one sweep of the scripted history `h1-get-stale`, and the history invariant
