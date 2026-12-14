@@ -1246,6 +1246,13 @@ fn confirmed(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
+    if over.is_none() && (state::replaced(&error) || state::foreign_staging(&error)) {
+        notes.push(format!(
+            "{name}'s confirmation: {:?}; {name} holds another file than the one written, which stays",
+            error.kind()
+        ));
+        return Held::Other;
+    }
     let read = match held(dir, name, (pending, line)) {
         // Behind a failed publication the writer of the entry at the end name is unknown, so the end's line read
         // there confirms nothing and is taken as another writer's.

@@ -7686,6 +7686,85 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
 }
 
 #[test]
+fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_that_file() {
+    use super::binding::RecordStep;
+    use std::os::unix::fs::MetadataExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's writer carries no typed cause of a replaced install");
+        return;
+    }
+    let rows = [
+        (
+            "the install renames another file",
+            RecordStep::Rename,
+            3,
+            "Other",
+        ),
+        (
+            "the staging name links another file",
+            RecordStep::FileSync,
+            2,
+            "InvalidData",
+        ),
+    ];
+    for (row, step, renamed, kind) in rows {
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        let (staged, name) = (dir.join("cell-ready.1.tmp"), dir.join("cell-ready.1"));
+        let confirmed = ready_record(base, 1, &loaded_digest());
+        let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, line, at_name, mut reached_staged) = (
+            std::rc::Rc::clone(&planted),
+            confirmed.clone(),
+            name.clone(),
+            0,
+        );
+        let observe = Box::new(move |at| {
+            if at != step || !staged.exists() {
+                return;
+            }
+            reached_staged += 1;
+            if reached_staged != 2 {
+                return;
+            }
+            std::fs::remove_file(&staged).unwrap();
+            let other = match step {
+                RecordStep::Rename => &staged,
+                _ => {
+                    std::fs::write(&staged, b"another writer's file").unwrap();
+                    std::fs::remove_file(&at_name).unwrap();
+                    &at_name
+                }
+            };
+            super::owner_tests::put(other, line.as_bytes()).unwrap();
+            seen.set(Some(std::fs::metadata(other).unwrap().ino()));
+        });
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
+        let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
+        assert_eq!(renames.count(), renamed, "{row}: {reached:?}");
+        let planted = planted.get().expect("premise: the other file was planted");
+        let notes = match announced {
+            Ok(_) => panic!("{row}: another file's confirmed line confirmed the ready record"),
+            Err(refused) => refused.0,
+        };
+        let stands = (
+            std::fs::read_to_string(&name).ok(),
+            std::fs::metadata(&name).ok().map(|meta| meta.ino()),
+        );
+        assert_eq!(
+            stands,
+            (Some(confirmed), Some(planted)),
+            "{row}: the other file stays at the ready name: {notes:?}"
+        );
+        let note = format!(
+            "cell-ready.1's confirmation: {kind}; cell-ready.1 holds another file than the one written, which stays"
+        );
+        assert_eq!(notes, [note], "{row}");
+    }
+}
+
+#[test]
 fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready_owner() {
     use super::binding::RecordStep;
     let cell = Cell::new(Opened::Warm).unannounced();
