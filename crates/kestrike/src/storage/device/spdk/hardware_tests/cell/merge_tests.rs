@@ -200,7 +200,10 @@ impl Pair {
     }
 
     fn merged(&self, bound: Option<&str>) -> (i32, Value) {
-        let _quiet = self.quiet.is_none().then(super::binding::spawn_quiet);
+        let _quiet = match self.quiet {
+            Some(_) => None,
+            None => Some(super::binding::spawn_quiet()),
+        };
         let units = [self.units[0].path(), self.units[1].path()];
         merging(self.run.path(), &units, bound)
     }
