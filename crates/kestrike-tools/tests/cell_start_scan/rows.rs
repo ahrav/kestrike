@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 77] = [
+pub const KINDS: [(&str, &str); 82] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -641,6 +641,26 @@ pub const KINDS: [(&str, &str); 77] = [
             "fn moved_other() {\n    let kept = {\n        let g = spawn_quiet();\n        let h = g;\n        h\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
         "7|run, 13|run|crate::exact_child, 21|run|crate::exact_child",
+    ),
+    (
+        "fn subpattern() {\n    let kept = {\n        let g = spawn_quiet();\n        let whole @ Data { g } = input;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run|crate::exact_child",
+    ),
+    (
+        "fn ligature() {\n    let fi = spawn_quiet();\n    drop(\u{fb01});\n    c.status();\n}\n",
+        "4|.status()|fi",
+    ),
+    (
+        "fn field_macro() {\n    let kept = {\n        let g = spawn_quiet();\n        let Data { f: pat!(g) } = input;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        "fn two_arguments() {\n    let g = spawn_quiet();\n    drop(g, other);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "4|run",
+    ),
+    (
+        "fn borrowed() {\n    let g = spawn_quiet();\n    let ref g = g;\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "5|run",
     ),
 ];
 
