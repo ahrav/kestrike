@@ -18,7 +18,7 @@ use super::device::{
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
-use super::owner::{Cpus, Shape, cpus, recover_store, startable};
+use super::owner::{Cpus, Shape, cpus, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
@@ -1109,7 +1109,13 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    if let Err(cut) = recover_store(lock.0.state_dir()) {
+    // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
+    let held = binding::held_state(&lock);
+    let recovered = match held == lock.0.state_dir() {
+        true => recover_store(&held),
+        false => recover_held_store(&held),
+    };
+    if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {

@@ -1,4 +1,4 @@
-//! `driven` recovers a kept soak store in the directory its owner lock holds, whatever state path its caller hands it.
+//! `driven` recovers a kept soak store in the directory its owner lock holds, whatever state path its caller hands it and, in the binding file's head form, whatever directory the lock's saved path names by then.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -30,15 +30,52 @@ fn standing(dir: &Path) -> (Vec<String>, Option<String>, Option<String>) {
     (names, watermark(crate::soak::STORE_DIR), watermark(KEPT))
 }
 
+fn private(dir: &Path) {
+    std::fs::create_dir(dir).unwrap();
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+}
+
+fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce()) {
+    let mappings = Record::sample();
+    mappings.write(locked);
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&root.join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let began = freed(|| {
+        let read = |_: &Path, _: &str| Ok(());
+        let start = |_: &Recorded| Ok(Environment::detached());
+        match unmarked(&host, (given, boot), &held, read, start) {
+            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+            began => Ok(began),
+        }
+    });
+    let (lock, env) = began.unwrap().unwrap();
+    env.registered();
+    rebound();
+
+    let shape = shape();
+    let binder = Binder::new(host, given.to_owned());
+    let of = Tenures {
+        binder: &binder,
+        state: given,
+        binding: &held,
+        shape: &shape,
+        scope: (super::super::sim::RUN, super::super::sim::CYCLE),
+        limit_us: u64::MAX,
+        boot,
+    };
+    let (mut io, mut custody) = (None, None);
+    let (lock, _) = driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
+    assert!(lock.is_some());
+}
+
 #[test]
 fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_holds() {
     let _quiet = spawn_quiet();
     let (ours, other, links) = (Scratch::new(), Scratch::new(), Scratch::new());
     let (locked, elsewhere) = (ours.path().join("state"), other.path().join("state"));
-    for dir in [&locked, &elsewhere] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
-    }
+    private(&locked);
+    private(&elsewhere);
     stored(&locked, "the locked run\n");
     assert_eq!(keep_store(&locked), Ok(()));
     stored(&elsewhere, "the other volume\n");
@@ -51,42 +88,50 @@ fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_hol
     let alias = links.path().join("alias");
     std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
     let given = alias.join("state");
-    let mappings = Record::sample();
-    mappings.write(&locked);
-    let (instance, boot) = mappings.pair();
-    let host = made_host(&ours.path().join("now"), instance, boot);
-    let (held, _) = mappings.standing(Check::Current).unwrap();
-    let began = freed(|| {
-        let read = |_: &Path, _: &str| Ok(());
-        let start = |_: &Recorded| Ok(Environment::detached());
-        match unmarked(&host, (&given, boot), &held, read, start) {
-            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
-            began => Ok(began),
-        }
+    driven_behind(ours.path(), &locked, &given, || {
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+        let through = std::fs::canonicalize(&given).unwrap();
+        assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
     });
-    let (lock, env) = began.unwrap().unwrap();
-    env.registered();
-    std::fs::remove_file(&alias).unwrap();
-    std::os::unix::fs::symlink(other.path(), &alias).unwrap();
-    let through = std::fs::canonicalize(&given).unwrap();
-    assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
-
-    let shape = shape();
-    let binder = Binder::new(host, given.clone());
-    let of = Tenures {
-        binder: &binder,
-        state: &given,
-        binding: &held,
-        shape: &shape,
-        scope: (super::super::sim::RUN, super::super::sim::CYCLE),
-        limit_us: u64::MAX,
-        boot,
-    };
-    let (mut io, mut custody) = (None, None);
-    let (lock, _) = driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
-    assert!(lock.is_some());
 
     let (_, live, kept) = standing(&locked);
     assert_eq!((live.as_deref(), kept), (Some("the locked run\n"), None));
     assert_eq!(standing(&elsewhere), before);
+}
+
+#[test]
+fn a_directory_that_takes_the_lock_s_saved_path_keeps_its_stores_while_the_held_directory_is_recovered()
+ {
+    if include_str!("../binding.rs") == include_str!("../binding_start.rs") {
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let ours = Scratch::new();
+    let root = ours.path();
+    let (locked, elsewhere, moved) = (root.join("state"), root.join("other"), root.join("moved"));
+    private(&locked);
+    private(&elsewhere);
+    stored(&locked, "the locked run\n");
+    assert_eq!(keep_store(&locked), Ok(()));
+    stored(&elsewhere, "the other volume\n");
+    assert_eq!(keep_store(&elsewhere), Ok(()));
+    stored(&elsewhere, "the other run\n");
+    let before = standing(&elsewhere);
+    let marks = (before.1.as_deref(), before.2.as_deref());
+    assert_eq!(marks, (Some("the other run\n"), Some("the other volume\n")));
+
+    driven_behind(root, &locked, &locked, || {
+        std::fs::rename(&locked, &moved).unwrap();
+        std::fs::rename(&elsewhere, &locked).unwrap();
+    });
+
+    let (_, live, kept) = standing(&moved);
+    let held = "the directory the lock holds";
+    assert_eq!(
+        (live.as_deref(), kept),
+        (Some("the locked run\n"), None),
+        "{held}"
+    );
+    assert_eq!(standing(&locked), before, "the directory at the saved path");
 }

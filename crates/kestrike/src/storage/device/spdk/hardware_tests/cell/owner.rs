@@ -2365,14 +2365,27 @@ pub(crate) fn recover_store(dir: &Path) -> Result<(), Cut> {
     recover_store_with(dir, &mount_root)
 }
 
+/// The caller supplies `held` as the path to an open descriptor for the state directory.
+pub(crate) fn recover_held_store(held: &Path) -> Result<(), Cut> {
+    recover_store_by(held, &mount_root, state_private)
+}
+
 /// `recover_store_with` puts the store at the kept name back at the live name and removes the keep marker. The live entry passes [`store_admitted`] and the kept entry [`kept_admitted`] before either changes, so a refusal of the admission leaves every entry as it stood. The install calls [`identified`] on the kept name before its rename and on the live name after it, each against the kept store the admission opened; a mismatch returns a `Cut` before the install's sync, with the keep marker and the replaced store's records in place. The records of the store it replaces, the live store or with none standing the store an earlier call staged, stand until the kept store stands at the live name and the state directory is synced. An I/O failure behind the admission leaves the kept store at the kept or the live name and the replaced store at the live or the staging name, where it holds every record and the keep marker stands until the install's sync has returned. A call that finds the keep marker with no entry at the kept name finishes the staged retirement behind a sync of the state directory and removes the marker. When [`kept_admitted`] sets `superseded` to `true`, the call retires the entry at `KEPT` and then removes the keep marker. A kept store that the keep marker's second line or the retirement marker names is retired in place of the install, with the live entry unchanged; where the retirement marker names the live store beside such a kept store, `recover_store_with` returns `Ok` with every entry as it stood.
 pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+    recover_store_by(dir, mounted, state_owner)
+}
+
+fn recover_store_by(
+    dir: &Path,
+    mounted: Mounted<'_>,
+    owner: fn(&Path) -> Result<u32, Cut>,
+) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
     if !present(&kept)? && !present(&dir.join(KEEPING))? {
         return Ok(());
     }
-    let owner = state_owner(dir)?;
+    let owner = owner(dir)?;
     let (staged, live, marker) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
     let (found, superseded) = kept_admitted(dir, mounted, owner)?;
     // The entry at `KEPT` is retired and never installed in two states: the keep marker's second line identifies it as the previous kept store, which the cut keep was retiring, or the retirement marker names it, which a retirement of the kept store published ahead of the rename it did not reach.
