@@ -9540,6 +9540,12 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
     }
 }
 
+const EXCHANGED: &str = concat!(
+    "stat() {\n  local name=\"${!#}\"\n",
+    "  if [ -L \"$name\" ] && [ \"${name#/dev/}\" = \"$name\" ]; then\n",
+    "    rm -f -- \"$name\" && : > \"$name\" || return 1\n  fi\n  command stat \"$@\"\n}\n",
+);
+
 #[test]
 fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_publishing_name() {
     let blocks = blocks();
@@ -9589,6 +9595,9 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                 "mkfifo -m 0600 \"$made\" && { timeout 20 bash -c 'exec 3>\"$0\"; sleep 1' \"$made\" \
                  </dev/null >/dev/null 2>&1 & }",
             );
+            let exchanged = [made("ln -s \"$VICTIM\" \"$made\"").as_str(), EXCHANGED].concat();
+            let hard = made("ln \"$VICTIM\" \"$made\"");
+            let written = made("echo held > \"$made\"");
             for (row, how, stub) in [
                 (
                     "linked",
@@ -9596,6 +9605,13 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     linked,
                 ),
                 ("piped", "a FIFO with a writer", piped),
+                (
+                    "exchanged",
+                    "a link to an empty file, exchanged for an empty file at the check's read of the name",
+                    exchanged,
+                ),
+                ("hard", "a second name of an empty file", hard),
+                ("written", "a file of one name that holds a byte", written),
             ] {
                 let kind = dir.join(format!("kind-{at}-{name}-{row}"));
                 std::fs::create_dir(&kind).unwrap();
@@ -9629,6 +9645,9 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
                     (Some(1), true, piped),
                     "block {at}, {how} at `${name}`: the FIFO keeps its mode 0600: {output}"
                 );
+                if row == "hard" {
+                    std::fs::remove_dir_all(&kind).unwrap();
+                }
             }
         }
     }
@@ -9721,6 +9740,12 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 "staged= paired=\"$KIND/bind.held\" earlier=\"$KIND/measure.kept\"\n",
                 Some("earlier\n"),
             ),
+            (
+                "unset",
+                "no staging name set",
+                "staged= paired= earlier=\n",
+                Some("standing\n"),
+            ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
             std::fs::create_dir(&kind).unwrap();
@@ -9741,7 +9766,52 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 .collect();
             assert_eq!(
                 (ended, copy.as_deref(), left.len()),
-                (Some(0), kept, 0),
+                (Some(0), kept, usize::from(row == "unset")),
+                "block {at}, {how}: {output}"
+            );
+        }
+        let renames: Vec<&str> = (block.lines())
+            .filter(|line| {
+                line.starts_with("mv -f -T \"$staged\" ")
+                    || line.starts_with("mv -f -T \"$paired\" ")
+            })
+            .collect();
+        assert_eq!(renames.len(), 2, "block {at}: the two renames");
+        let refused =
+            "mv() {\n  case \"${!#}\" in */bind-t-h) return 1 ;; esac\n  command mv \"$@\"\n}\n";
+        for (row, how, cut, held) in [
+            (
+                "between",
+                "the block's own renames, cut at the second",
+                refused,
+                [None, None],
+            ),
+            (
+                "behind",
+                "the block's own renames, cut behind both",
+                "",
+                [Some("staged\n"), Some("binder\n")],
+            ),
+        ] {
+            let kind = dir.join(format!("kind-{at}-{row}"));
+            std::fs::create_dir(&kind).unwrap();
+            std::fs::write(kind.join("measure.held"), "staged\n").unwrap();
+            std::fs::write(kind.join("bind.held"), "binder\n").unwrap();
+            let set = [("KIND", kind.as_os_str())];
+            let named = "copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" earlier= summed= counted=\n\
+                         staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\"\ntrap undo EXIT\n";
+            let lines = [renames[0], "\n", renames[1], "\nfalse\n"].concat();
+            let script = [options, undo, cut, named, &lines].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let read = |name: &str| std::fs::read_to_string(kind.join(name)).ok();
+            let entries = std::fs::read_dir(&kind).unwrap().count();
+            assert_eq!(
+                (ended, [read("measure-t-h"), read("bind-t-h")], entries),
+                (
+                    Some(1),
+                    held.map(|text| text.map(str::to_owned)),
+                    held.iter().flatten().count()
+                ),
                 "block {at}, {how}: {output}"
             );
         }
@@ -9911,15 +9981,11 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     let untouched = (Some("victim\n".to_owned()), Some(0o600));
     assert_eq!(stands(), untouched, "the victim of mode 0600");
     let fenced = ("VICTIM", victim.as_os_str());
-    let swapped = concat!(
-        "test() {\n  if [ \"$1\" = ! ] && [ \"$2\" = -L ] && [ -L \"$3\" ]; then\n",
-        "    rm -f -- \"$3\" && : > \"$3\" || return 1\n  fi\n  command test \"$@\"\n}\n",
-    );
     let shapes = [
         ("a link", "", "ln -s", "linked"),
         (
-            "a link swapped for a file at `test ! -L`",
-            swapped,
+            "a link exchanged for an empty file at the check's read of the name",
+            EXCHANGED,
             "ln -s",
             "swapped",
         ),
