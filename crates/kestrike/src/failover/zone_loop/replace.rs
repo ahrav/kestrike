@@ -165,7 +165,7 @@ use crate::failover::zone_loop::plan::{
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, the
 /// count of the request's calls that raised the attempt, a failed create or a settling read of zero volumes,
@@ -269,7 +269,7 @@ impl<P: Provider> Provider for Sent<'_, P> {
 }
 
 /// `may_hold` treats `Ok` as a recorded attach and `StoreError::Unknown`, `Log` and `Regression` as a write that
-/// may have committed. A failed read, a conflict and a refused write leave the attach state unchanged.
+/// may have committed. Each of those answers starts the volume's debt on the write's host.
 fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
     let open = |error: &StoreError| {
         matches!(
@@ -282,6 +282,15 @@ fn may_hold<T>(written: &Result<T, ReconcileError>) -> bool {
         Err(ReconcileError::Store(error)) => open(error),
         Err(_) => false,
     }
+}
+
+/// `changed` identifies errors that show a mismatch with the attach write's expected volume record: `Conflict`
+/// and the store's refusal of the exact-version condition.
+fn changed(error: &ReconcileError) -> bool {
+    matches!(
+        error,
+        ReconcileError::Conflict | ReconcileError::Store(StoreError::Refused(Refusal::Condition))
+    )
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -623,6 +632,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
     /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
     /// A write error also starts the host's debt if `may_hold` indicates the attach may have committed.
+    /// A write error that `may_hold` or `changed` admits keeps the volume due (`Memory::unread`): the volume
+    /// record may contain a committed attach event.
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -662,7 +673,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
             Err(error) => {
-                if held {
+                if held || changed(&error) {
                     self.survey.unread.insert(volume);
                 }
                 (self.failed(error), None)

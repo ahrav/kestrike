@@ -4445,6 +4445,76 @@ fn an_attach_record_write_that_sends_nothing_leaves_the_debt_on_the_host_a_parke
     }
 }
 
+/// A write whose answer leaves an earlier write's commit open keeps its volume due until a survey reads the
+/// record. The owner's pending attach write for shard 1 commits after a restart, and the new loop's write for
+/// the peer answers `Conflict` or a refused condition. With shard 1 omitted and the volume's layout tag gone,
+/// the next survey reads the record by the due mark and charges the owner, so shard 3 waits for the owner's slot.
+#[test]
+fn a_restarted_loop_s_attach_record_write_that_meets_an_earlier_commit_keeps_its_volume_due() {
+    for landing in ["ahead of the read", "ahead of the write"] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+        let peer = hosts.find(|host| *host != owner).unwrap();
+        cell.fixture.headroom.attachments = gauge(61);
+        let mut roomy = cell.survey();
+        let plan = &mut roomy.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        cell.fault_next(Arm::Hold);
+        let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+        assert_eq!(replace_step(&cell.actuate(&roomy), 1), unknown);
+        assert_eq!(
+            attachers(&cell, first),
+            [],
+            "{landing}: the write is parked"
+        );
+        cell.restart();
+        activate(&mut cell, peer);
+        cell.drain(owner);
+        let mut moved = first_planned(&mut cell);
+        assert_eq!(charged_hosts(&cell), [], "{landing}: a new loop's debts");
+        assert_eq!(replace_host_of(&moved, 1), Some(peer), "{landing}");
+        let plan = &mut moved.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        let store = cell.store().clone();
+        let release: Box<dyn FnOnce()> = Box::new(move || drop(store.release()));
+        match landing {
+            "ahead of the read" => {
+                cell.faults.borrow_mut().before = Some((Key::Shard(shard(1)), release));
+            }
+            _ => *cell.hook.borrow_mut() = Some((Key::Volume(first), release)),
+        }
+        let sent = cell.fixture.world.events().len();
+        let moved_on = (Some(peer), Verdict::Wait(Reason::Moved), None);
+        assert_eq!(
+            replace_step(&cell.actuate(&moved), 1),
+            moved_on,
+            "{landing}"
+        );
+        let refused = usize::from(landing == "ahead of the write");
+        assert_eq!(cell.writes_since(sent), refused, "{landing}: its writes");
+        assert_eq!(attachers(&cell, first), [owner], "{landing}: it committed");
+        assert_eq!(charged_hosts(&cell), [], "{landing}: the answer's debts");
+        cell.now_us += TICK;
+        activate(&mut cell, owner);
+        cell.drain(peer);
+        list_shard_1(&mut cell, false);
+        cell.fixture.world.shape(first, UNITS, None);
+        cell.fixture.headroom.attachments = gauge(62);
+        let (omitted, reads) = survey_reads(&mut cell);
+        assert!(reads.contains(&Key::Volume(first)), "{landing}: {reads:?}");
+        assert_eq!(charged_hosts(&cell), [(owner, 1)], "{landing}");
+        assert_eq!(replace_hosts(&omitted), [(3, None)], "{landing}");
+        cell.fixture.headroom.attachments = gauge(61);
+        let roomier = cell.survey();
+        assert_eq!(replace_hosts(&roomier), [(3, Some(owner))], "{landing}");
+    }
+}
+
 /// While the restart read is owed, both replacements wait for a host, the retry of the volume whose debt charges
 /// the owner included. When the survey reads the tagged volume's record at attachment gauge 62, the plan assigns
 /// the owner's slot to that retry.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -446,9 +446,18 @@ For the shard of each role, the named host:
    `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
    clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
    check shows the run that published both documents and nothing later, so the read of the list right before
-   the edit repeats it. The check also asks that the reconciler still runs: its unit reads `active`
-   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`), or the later document reads an
-   `observed_at_us` later than the check's first read. For a shard that every survey of the last
+   the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
+   the first document's read record the unit's `InvocationID`
+   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`), as this item's hold records
+   it at its first document. Behind the later document read the `InvocationID` again with the unit's state
+   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`). The two documents count only while the
+   unit reads `active` and its `InvocationID` equals the one recorded at the first document: one invocation of
+   the unit then ran from ahead of the first document's read to behind the later one's, so it published the
+   later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
+   documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
+   documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
+   restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
+   the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to

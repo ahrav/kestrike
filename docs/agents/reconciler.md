@@ -96,10 +96,19 @@ does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
 and a volume whose attach record write by the loop returned an error
-behind which it can still commit. The loop's attach record write starts
-the volume's debt on its host at the write where it returns `Ok` or such
-an error, so a write that commits behind a later read stays charged until
-the debt's evidence or its bound ends it. A write that sent nothing or
+behind which it can still commit, or met a record that an earlier write
+can have changed: a record that conflicts with the write, at the write's
+own read of it, or a version condition that the store refused. Behind
+either of those two answers the volume stays due and the loop starts no
+debt: the answer can be the commit of an attach record write that an
+earlier run of the service left pending, of which the new run holds no
+debt, and the restart read then reads the record again and charges the
+host its attach event names, by the rule it applies to every due volume.
+The loop's attach record write starts
+the volume's debt on its host at the write where it returns `Ok` or an
+error behind which it can still commit, so a write that commits behind a
+later read stays charged until the debt's evidence or its bound ends it.
+A write that sent nothing or
 that the store refused, behind a failed read of the record or a record
 that conflicts, leaves the debts as they stand. The
 plan leaves that debt out where it places the same volume again, on the
