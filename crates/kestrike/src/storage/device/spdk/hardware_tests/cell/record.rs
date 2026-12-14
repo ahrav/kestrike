@@ -121,7 +121,6 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// Exit 0 with the judge's lines requires an `Ok` run with no open phase and no cut, a `provenance.generator` object, a clean teardown, a proven stop, a successful release, a run below the limit, and an `Ok` result from `judge`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
