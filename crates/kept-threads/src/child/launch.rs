@@ -1047,7 +1047,7 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Fil
         let left = until.saturating_duration_since(Instant::now());
         let ready = match polled(report.as_raw_fd(), left) {
             Ok(ready) => ready,
-            Err(_) if left.is_zero() => return Ok(Filled::Late(count)),
+            Err(_) if left.is_zero() || Instant::now() >= until => return Ok(Filled::Late(count)),
             Err(error) => return Err(error),
         };
         let late = left.is_zero() || Instant::now() >= until;
