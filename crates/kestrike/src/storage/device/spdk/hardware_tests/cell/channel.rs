@@ -403,10 +403,13 @@ impl Drop for Server {
 }
 
 #[cfg(test)]
+type Retiring = Box<dyn FnMut(bool)>;
+
+#[cfg(test)]
 thread_local! {
     /// `RETIRING` runs in `retired`: with `false` between the first check of the entry at the socket's name and
     /// the rename of that entry, and with `true` between that rename and the check of the moved entry.
-    pub(crate) static RETIRING: std::cell::RefCell<Option<Box<dyn FnMut(bool)>>> =
+    pub(crate) static RETIRING: std::cell::RefCell<Option<Retiring>> =
         const { std::cell::RefCell::new(None) };
 }
 
