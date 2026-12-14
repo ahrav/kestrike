@@ -1527,7 +1527,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn close(&mut self) -> QuiesceProgress {
         let armed = self.armed.replace(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        self.lost |= armed || self.table.lost();
+        self.lost = self.lost || armed || self.table.lost();
         withdrawal.returned();
         self.armed.set(armed);
         if self.lost {

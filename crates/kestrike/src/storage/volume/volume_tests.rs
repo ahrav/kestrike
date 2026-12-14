@@ -1513,6 +1513,101 @@ fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_vo
     }
 }
 
+/// A serving clock whose next reading unwinds once its flag is set, and reads zero otherwise.
+struct UnwindingClock(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl crate::storage::ServingClock for UnwindingClock {
+    fn now_us(&self) -> Option<u64> {
+        if self.0.take() {
+            std::panic::resume_unwind(Box::new("the serving clock unwinds"));
+        }
+        Some(0)
+    }
+}
+
+/// Both tick entries arm the volume ahead of their deadline sample, so a serving clock whose reading unwinds there
+/// leaves the volume lost and its readiness withdrawn on a live device.
+#[test]
+fn a_deadline_sample_that_unwinds_at_the_start_of_a_tick_leaves_the_volume_lost() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        Terminals,
+        Storage,
+    }
+    for entry in [Entry::Terminals, Entry::Storage] {
+        for unwinds in [true, false] {
+            let row = format!("{entry:?}, unwinds {unwinds}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let scripted = std::rc::Rc::new(std::cell::Cell::new(false));
+            volume.authority.clock = Box::new(UnwindingClock(std::rc::Rc::clone(&scripted)));
+            let ready = volume.readiness();
+            let mut out = Vec::with_capacity(8);
+            scripted.set(unwinds);
+            let call = std::panic::AssertUnwindSafe(|| match entry {
+                Entry::Terminals => volume.poll_terminals(0, &out),
+                Entry::Storage => _ = volume.poll_storage(0, &mut out),
+            });
+            let unwound = std::panic::catch_unwind(call).is_err();
+            assert_eq!(
+                (unwound, scripted.get(), control.gone()),
+                (unwinds, false, false),
+                "premise: {row}: the call's deadline sample unwound where scripted, on a live device"
+            );
+            assert_eq!(
+                volume.readiness() == ready,
+                !unwinds,
+                "{row}: the unwound call withdraws readiness"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the call that unwound in its deadline sample leaves the volume lost"
+            );
+        }
+    }
+}
+
+/// The close of a volume that already reads lost asks the driver for no loss ahead of closing admission: its one
+/// query is the quiesce's pick. The close of a live volume asks once more, ahead of its quiesce.
+#[test]
+fn a_close_of_a_lost_volume_asks_the_driver_for_no_loss_ahead_of_its_quiesce() {
+    for lost in [true, false] {
+        let storage = storage(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let scripted = std::rc::Rc::new(std::cell::Cell::new(false));
+        volume.authority.clock = Box::new(UnwindingClock(std::rc::Rc::clone(&scripted)));
+        let mut out = Vec::with_capacity(8);
+        if lost {
+            scripted.set(true);
+            let tick = std::panic::AssertUnwindSafe(|| volume.poll_terminals(0, &out));
+            assert!(
+                std::panic::catch_unwind(tick).is_err(),
+                "premise: the tick unwound at its deadline sample"
+            );
+            let _ = volume.poll_storage(0, &mut out);
+        }
+        assert_eq!(
+            (volume.lost, volume.table_report().admission, control.gone()),
+            (lost, crate::storage::Admission::Open, false),
+            "premise: lost {lost}: a later tick consumed the unwound one as a loss, with the table open and the device live"
+        );
+        let queries = control.loss_queries();
+        let progress = volume.close();
+        assert!(
+            matches!(progress, QuiesceProgress::Quiesced(_)) && volume.is_closed(),
+            "premise: lost {lost}: the close proves its quiesce with nothing outstanding: {progress:?}"
+        );
+        assert_eq!(
+            control.loss_queries() - queries,
+            1 + usize::from(!lost),
+            "lost {lost}: the quiesce's pick asks once, and the close of a live volume once ahead of it"
+        );
+    }
+}
+
 #[test]
 fn a_loss_latched_inside_a_turn_s_pick_ends_the_read_lost_with_no_chunk() {
     for latched in [true, false] {

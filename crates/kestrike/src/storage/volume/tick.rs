@@ -116,14 +116,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         sample: bool,
     ) -> TickReport {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         if sample {
             self.authority_deadlines();
         }
         self.authority_ready();
         self.recovery.tick_at(now);
         self.observe_transition();
-        let armed = self.armed.replace(true);
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
         if armed || self.lost_at_turn(out) {
             self.lost = true;
