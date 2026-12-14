@@ -1743,25 +1743,38 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
  {
     let setup = owner_setup();
     let path = setup.state.as_path();
-    let (done, vacant) = (AtomicBool::new(false), AtomicU32::new(0));
-    let held = std::thread::scope(|threads| {
-        threads.spawn(|| {
-            let started = Instant::now();
+    let done = AtomicBool::new(false);
+    let (read, first) = std::sync::mpsc::channel();
+    let (held, (reads, vacant)) = std::thread::scope(|threads| {
+        let watcher = threads.spawn(|| {
+            let read = read;
+            let (started, mut reads, mut vacant) = (Instant::now(), 0_u64, 0_u64);
             while !done.load(Ordering::Acquire) && started.elapsed() < WATCHDOG {
-                if std::fs::symlink_metadata(path).is_err() {
-                    vacant.fetch_add(1, Ordering::AcqRel);
+                vacant += u64::from(std::fs::symlink_metadata(path).is_err());
+                reads += 1;
+                if reads == 1 {
+                    read.send(()).expect("the case holds the receiver");
                 }
             }
+            (reads, vacant)
         });
-        let _done = Done(&done);
-        (0..256).all(|_| StandIn::new(path).holds(&setup.lock))
+        let held = {
+            let _done = Done(&done);
+            let first = first.recv_timeout(WATCHDOG);
+            first.expect("the watcher's first read ahead of the placements");
+            (0..256).all(|_| StandIn::new(path).holds(&setup.lock))
+        };
+        (held, watcher.join().expect("the watcher"))
     });
     assert!(
         held,
         "each stand-in's reserved name holds the locked directory"
     );
-    let vacant = vacant.load(Ordering::Acquire);
-    assert_eq!(vacant, 0, "reads that found no entry at the state path");
+    assert!(reads > 0, "the watcher's reads of the state path");
+    assert_eq!(
+        vacant, 0,
+        "of {reads} reads, those that found no entry at the state path"
+    );
     let held = std::fs::metadata(path).unwrap();
     assert!(setup.lock.directory().is(&held).unwrap());
 
