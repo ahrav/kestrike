@@ -1059,8 +1059,6 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
     in_child(
         "soak::receipt::tests::a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_its_bytes",
         || {
-            // SAFETY: `SIG_IGN` installs no handler; the lease break's `SIGIO` would otherwise end this child.
-            let ignored = unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
             let state = state("receipt-leased");
             let receipt = state.join("receipt");
             fs::write(&receipt, b"a leased receipt").unwrap();
@@ -1068,12 +1066,28 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             // SAFETY: `leased` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease
             // type.
             let lease = unsafe { libc::fcntl(leased.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) };
+            let leasing = std::io::Error::last_os_error();
+            if lease != 0 && leasing.raw_os_error() == Some(libc::EINVAL) {
+                drop(leased);
+                remove(&state);
+                let _written = writeln!(
+                    std::io::stderr(),
+                    "not run: the file system grants no read lease: {leasing}"
+                );
+                return;
+            }
+            // SAFETY: `leased` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner, and
+            // owner 0 disables delivery of the lease break's `SIGIO`, which would otherwise terminate the child.
+            let unowned = unsafe { libc::fcntl(leased.as_raw_fd(), libc::F_SETOWN, 0) };
             let refusal = open(&receipt, &state).err();
             let kept = fs::read(&receipt).unwrap();
             drop(leased);
             remove(&state);
-            assert_ne!(ignored, libc::SIG_ERR, "the child ignores SIGIO");
-            assert_eq!(lease, 0, "the premise: the child holds a read lease");
+            assert_eq!(
+                lease, 0,
+                "the premise: the child holds a read lease: {leasing}"
+            );
+            assert_eq!(unowned, 0, "the lease break's signal is disabled");
             let busy = std::io::Error::from_raw_os_error(libc::EWOULDBLOCK);
             assert_eq!(
                 refusal,

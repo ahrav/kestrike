@@ -10,9 +10,10 @@
 //!   the receipt path changes.
 //! - FIRST-OPEN-NONBLOCKING: `open_receipt` uses `O_NONBLOCK` for its first open of an existing receipt. A
 //!   write-only `O_NONBLOCK` open returns `ENXIO` for a FIFO with no reader or a socket, and `open_receipt` returns
-//!   the `NO_READER` text when the entry is one of those kinds. The same open returns `EWOULDBLOCK` for a file
-//!   under a lease that it would break, and `open_receipt` returns that error with the path. On success it clears
-//!   the flag, so the receipt's writes use blocking I/O.
+//!   the `NO_READER` text when the entry is a FIFO or a socket. For a file under a conflicting lease, the open
+//!   starts the lease break, which signals the lease holder, and fails at once with `EWOULDBLOCK`; `open_receipt`
+//!   returns that error with the path. On success, `open_receipt` clears `O_NONBLOCK` so receipt writes use
+//!   blocking I/O.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
