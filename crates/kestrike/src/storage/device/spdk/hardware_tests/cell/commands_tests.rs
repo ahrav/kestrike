@@ -594,6 +594,58 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
     assert_eq!(bound.overrides(), restored);
 }
 
+/// A fresh bind that returns `Err(Unbound { unrestored: true, .. })` or `Ok(None)` leaves the command with
+/// `Standing::Unrestored`. A record of the same serial that another command writes behind that bind keeps its bytes
+/// and its driver override through the unwind, and `unwound` returns `Err(UNHELD_BIND.to_owned())`.
+#[test]
+fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacement_of_its_serial() {
+    use super::binding::{Unbound, mappings_path};
+    use super::measure::{UNHELD_BIND, bind, clock_us, device, unwound};
+    type Bind = dyn Fn() -> Result<Option<Recorded>, Unbound>;
+    let _quiet = super::binding::spawn_quiet();
+    let refused = || {
+        Err(Unbound {
+            why: "the rollback did not finish".to_owned(),
+            unrestored: true,
+            manifest: false,
+        })
+    };
+    let unrecorded = || Ok(None);
+    let binds: [(&str, &Bind); 2] = [
+        ("bind: the rollback did not finish", &refused),
+        ("bind: no volume recorded", &unrecorded),
+    ];
+    for (why, returned) in binds {
+        let bound = Bound::on("nvme");
+        std::fs::remove_file(mappings_path(&bound.state)).unwrap();
+        let base = base(&bound.state);
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seams = Seams {
+            bind: Some(returned),
+            ..Seams::default()
+        };
+        let binder = Told(bound.binder(), Ok(None), steps.clone(), seams);
+        let lock = locked(&bound.state);
+        let device = device(&base, &binder, &lock).unwrap();
+        assert_eq!(device.step, Binding::Bind, "{why}");
+        let manifest = bound.mappings.manifest();
+        let mut now = counting();
+        let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+        let refusal = bind(&device, &manifest, &binder, lock, limit, &base).unwrap_err();
+        assert_eq!(refusal, (why.to_owned(), Standing::Unrestored));
+        let replacement = replaced(&bound);
+        steps.borrow_mut().clear();
+        let limit_us = clock_us().unwrap() + 2_000_000;
+        let released = unwound(&device, refusal.1, &binder, limit_us);
+        let released_by: Vec<&str> = (steps.borrow().iter().copied())
+            .filter(|step| step.starts_with("release"))
+            .collect();
+        assert_eq!(released_by, Vec::<&str>::new(), "{why}");
+        replacement_stands(&bound, replacement);
+        assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}");
+    }
+}
+
 #[test]
 fn a_parting_clears_the_took_record_of_the_locked_directory_behind_a_re_pointed_state_path() {
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
@@ -5329,7 +5381,6 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
-/// `ran_as_a_child` runs `child` under `CHILD_LIMIT_S` seconds, which `ran_since_the_spawn` measures from the first `base` reading after the child spawns.
 pub(super) fn ran_as_a_child(
     name: &str,
     child: std::process::Command,
