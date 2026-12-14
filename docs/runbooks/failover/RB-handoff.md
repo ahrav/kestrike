@@ -123,7 +123,7 @@
   again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
   included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
-  host, fresh or stale, lists such a volume, and the zone's volume listing shows the owner host's instance or the
+  host, fresh or stale, a retired host's included, lists such a volume, and the zone's volume listing shows the owner host's instance or the
   target's attached to that volume, or cannot show that volume's attachments. Record the decision, release
   `{directory_lock}`, read the reports and the attachment listings and escalate as [RB-wave](RB-wave.md) step 4
   states for `inventory`, and once no such entry stands, or that step's three reads show the end of the

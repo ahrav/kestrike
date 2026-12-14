@@ -29,7 +29,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   neither retired nor deleted, or that the host has not read (`Gate::check`). A host whose own fresh report lists
   no such volume is judged on a second source, the zone's volume listing as the tick's survey read it. For each
   volume that the report the loop holds of any zone host, fresh or stale, lists under a shard the directory omits
-  in such a state, the gate refuses `inventory` where the listing shows the host's instance attached to that
+  in such a state, a host the directory retired included while the loop's evidence does not show it down, the
+  gate refuses `inventory` where the listing shows the host's instance attached to that
   volume, in any attachment state, and where the listing cannot show that volume's attachments: it holds no row
   of the volume, or a row of it names an attachment that is no instance ID. An attachment that neither source
   can read counts as attached. A listing that failed, or whose rows of one volume differ, holds the gate
@@ -38,7 +39,14 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   no store read for this check: the survey reads the listing once a tick and the gate reads that copy. The
   residual: the reports alone tell the gate which volumes belong to a shard the directory omits, so a volume of
   such a shard that no report the loop holds lists is outside both sources, and the gate admits the restart of a
-  host attached to it, and a handoff onto that host, beside the shard's owner in flight.
+  host attached to it, and a handoff onto that host, beside the shard's owner in flight. The gate keeps no name
+  across ticks: a volume is named only while a held report lists it, so once the owner's next accepted report
+  lacks the entry, as the report of a restarted owner process can, the gate reads no listing for the volume and
+  admits the standby again. A stale entry, and a retired host's, stops naming a volume once a fresh report reads
+  the same shard's volume retired or deleted. The gate also holds no evidence of a device's reach for such a
+  shard: the zone listing never holds an instance-store device, so while a report lists the device of an omitted
+  shard of `Instance` reach in such a state, the gate refuses `inventory` every restart and handoff of the zone,
+  until the directory lists the shard again or a report reads the device retired or deleted.
 - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or an `Abandon`; elapsed time frees
   nothing. The slot stays held until then.
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
@@ -635,12 +643,17 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   handoff's target, attached to that volume, or cannot show that volume's attachments (it holds no row of the
   volume, or a row of it names an attachment that is no instance ID), which counts as an attachment of every
   host. A host whose own fresh report lists that volume with every entry `retired` or `deleted` is outside the
-  second cause. Read the report the loop holds of each of the zone's hosts, fresh or stale, for an entry whose
+  second cause. Read the report the loop holds of each of the zone's hosts, fresh or stale, a host the directory
+  retired included, for an entry whose
   `entries.shard` the directory's shard list lacks and whose `entries.volume_state` reads neither `retired` nor
   `deleted`, and read the attachments of each volume such an entry names
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`): each
   instance that an `Attachments` record names, in any `State`, is a host the gate refuses, and where the read
-  returns no such volume the gate refuses every host; the readback of the refused candidate is
+  returns no such volume the gate refuses every host, as it does for the instance-store device of an omitted
+  shard of `Instance` reach, which no listing holds: such a hold ends only when the directory lists the shard
+  again, a report reads the volume retired or deleted, or the report that names the volume gives way to a later
+  accepted report of its host without the entry; a volume that only a report which no longer advances names
+  stays named, so name that host in the escalation. The readback of the refused candidate is
   `TBD - BLOCKS EXECUTION` (`gate` holds `state` and `reason` alone). This step only reads
   and escalates, at once for `inventory`, whose input clears by no act of the gate: the way on is
   `{escalation_owner}`'s, by a procedure of its own, either a directory change that
