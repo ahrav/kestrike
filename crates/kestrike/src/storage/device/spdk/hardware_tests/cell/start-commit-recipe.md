@@ -1514,7 +1514,10 @@ as no pair.
   `$kind` or to the created file lacks write or read, as a default ACL on `$kind` can leave it, ends the
   block at the first open it is refused, ahead of the next write. The open waits where the staging name
   holds a FIFO with no reader, ahead of `fresh` and with the kind's lock held, until a reader opens it or
-  the operator ends the block. The function `fresh` then ends the block with
+  a signal ends the block's shell, the `bash` process that runs the block's lines. A `TERM` sent to that
+  shell's process id interrupts the open, and the shell runs its `EXIT` trap, which removes the entry at
+  each staging name the block has recorded, the FIFO included, and ends with status 143, which closes
+  descriptor 9 and so releases the kind's lock; the final names stand as they stood. The function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   which a FIFO or a device the open admitted is, where the staging name, read once without following a
   link, names another entry than the descriptor's file, or where that file has a second name or a byte,
@@ -1531,8 +1534,10 @@ as no pair.
   digests read the files the block wrote whatever entry the staging names then hold. The count file and
   the pair file each close their descriptor ahead of the next file; a first build checks the lock file and
   the listing ahead of either write and closes both descriptors together behind both modes, as the
-  section "The kind's receipt" states. A link planted at a staging name therefore leaves its target as it
-  stood. The renames move the entries at the staging names, and behind them the block holds the four final
+  section "The kind's receipt" states. A link planted at a staging name therefore takes no byte and no
+  mode change at its target: the open ends the block at a link to a regular file, to a directory or to no
+  entry, and opens the target of a link to a FIFO or a device for writing, which `fresh` then refuses
+  ahead of every write. The renames move the entries at the staging names, and behind them the block holds the four final
   names to the bytes it wrote, as the bullets below state.
 - Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
   path its `--no-run` build named, and the measure copy as `/dev/fd/7` behind its mode change and ahead of its

@@ -1674,7 +1674,7 @@ const LISTING: &str = concat!(
     "  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list\n",
 );
 
-const PLACED: [&str; 6] = [
+const PLACED: [&str; 8] = [
     concat!(
         "The start form uses the start commit's source with the cell harness, built at one codegen unit rather than ",
         "its own manifest's default of sixteen; the head form also uses one unit, and both measured executables are ",
@@ -1700,6 +1700,17 @@ const PLACED: [&str; 6] = [
         "coordinates cooperating readers and publishers on one stable inode and not a writer that replaces the ",
         "name; recorded exclusive administration of the kind's directory and its parents covers it for a credited ",
         "run.",
+    ),
+    concat!(
+        "until a reader opens it or a signal ends the block's shell, the `bash` process that runs the block's lines. ",
+        "A `TERM` sent to that shell's process id interrupts the open, and the shell runs its `EXIT` trap, which ",
+        "removes the entry at each staging name the block has recorded, the FIFO included, and ends with status ",
+        "143, which closes descriptor 9 and so releases the kind's lock; the final names stand as they stood.",
+    ),
+    concat!(
+        "A link planted at a staging name therefore takes no byte and no mode change at its target: the open ends ",
+        "the block at a link to a regular file, to a directory or to no entry, and opens the target of a link to a ",
+        "FIFO or a device for writing, which `fresh` then refuses ahead of every write.",
     ),
 ];
 
