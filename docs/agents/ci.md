@@ -2797,7 +2797,8 @@ reads as a thread's start even where `thread` aliases the spawner's type. It
 fails on a `use` item, parsed or not, or a macro's tokens that import `run`
 from `exact_child` by its path, rename that module (`exact_child as ec`,
 `exact_child::self as ec`) or import its every name (`exact_child::*`,
-`exact_child::self::*`). Where the tail of a block
+`exact_child::self::*`); a parsed `use` item reads a brace group after
+`exact_child` or `exact_child::self` as its members. Where the tail of a block
 (its last expression, or a macro, with no semicolon, or such a statement that
 statements under a `cfg` or `cfg_attr` attribute alone follow, since a false
 `cfg` removes them) names one of the block's
@@ -2825,8 +2826,9 @@ caller holds no guard. The scan reads a guard where a path that ends in
 is unread; it reads a closure where the closure is defined, whatever is held
 where it is called; it reads a direct alias of the spawner's type in the file
 that declares it alone; it leaves unread an import of `run`, a rename through
-`self` and a glob inside a brace group after `exact_child`
-(`exact_child::{run}`, `exact_child::{self as ec}`, `exact_child::{*}`) in a
+`self` and a glob inside a brace group after `exact_child` or
+`exact_child::self` (`exact_child::{run}`, `exact_child::{self as ec}`,
+`exact_child::{*}`) in a
 `use` item the parser keeps unparsed or among a macro's tokens; it reads a
 guard that a `let` of a block binds to one name (`let g = spawn_quiet();`) and
 whose value leaves that block in a statement other than the block's tail, as

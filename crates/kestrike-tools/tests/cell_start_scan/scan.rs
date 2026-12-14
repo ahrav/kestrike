@@ -565,6 +565,9 @@ impl Scan {
                 let items = group.items.iter();
                 items.for_each(|item| self.entries(module, item));
             }
+            syn::UseTree::Path(path) if name(&path.ident) == "self" => {
+                self.entries(&path.ident, &path.tree);
+            }
             syn::UseTree::Path(_) => {}
         }
     }
