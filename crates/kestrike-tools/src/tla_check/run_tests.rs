@@ -1466,11 +1466,12 @@ fn eio() -> io::Error {
 type Spawn = fn(&mut Command) -> io::Result<Child>;
 
 /// `Started` guards the child from spawn until the fixture takes ownership with `kept`.
-/// If setup unwinds before `kept`, the guard calls `end` with [`REAP`] unless [`process::held`]
-/// reports the child's id as `Gone`.
+/// If setup unwinds before `kept`, the guard makes one [`process::answered`] call for the child's
+/// id and calls `end` with [`REAP`] unless that call reports `Gone`.
+/// On any probe error, including `EINTR`, the guard calls `end` with [`REAP`].
 /// Cleanup by id relies on the fixture remaining the child's sole waiter until `kept`, as
-/// [`sole_waiter`] states. [`process::held`] probes by id, so an id that another child of this
-/// process took still reads as held.
+/// [`sole_waiter`] states. If another child of this process reuses the id, [`process::answered`]
+/// can report that child as held.
 struct Started {
     child: Option<Child>,
     end: fn(&mut Child, Duration) -> io::Result<()>,
@@ -1498,7 +1499,8 @@ impl Drop for Started {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        if !matches!(process::held(child.id()), Ok(process::Held::Gone)) {
+        let probed = process::answered(libc::P_PID, child.id(), libc::WNOHANG);
+        if !matches!(probed, Ok(process::Held::Gone)) {
             let _ = (self.end)(&mut child, REAP);
         }
     }
@@ -1708,6 +1710,46 @@ fn a_guard_ends_a_child_that_runs_and_calls_no_cleanup_for_one_the_kernel_report
         Ok(process::Held::Gone),
         "the guard's own cleanup kills and reaps the sleeper"
     );
+}
+
+const INTERRUPTED_PROBE: &str = "KESTRIKE_TLC_GUARD_INTERRUPTED_PROBE";
+
+/// The filter answers each `waitid` of the dropping thread with `EINTR`, so the guard's probe of
+/// the child's id returns `EINTR`. The filter permits `waitpid` so cleanup can reap the child.
+#[test]
+fn a_guard_whose_probe_is_interrupted_on_every_call_takes_its_bounded_cleanup() {
+    const NAME: &str = "a_guard_whose_probe_is_interrupted_on_every_call_takes_its_bounded_cleanup";
+    const SLACK: Duration = Duration::from_secs(10);
+    if crate::restart::started_again(INTERRUPTED_PROBE).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            NAME,
+            INTERRUPTED_PROBE,
+        );
+        return;
+    }
+    let guard = Started::of(sleeper(Command::spawn));
+    let pin = Pinned::child(guard.held());
+    let (tell, told) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        crate::process_support::call_answered(libc::SYS_waitid, libc::EINTR);
+        let probed = process::answered(libc::P_PID, guard.held().id(), libc::WNOHANG);
+        drop(guard);
+        let _ = tell.send(probed.map_err(|error| error.raw_os_error()));
+    });
+    let probed = told.recv_timeout(SLACK);
+    assert_eq!(
+        probed,
+        Ok(Err(Some(libc::EINTR))),
+        "the premise of an interrupted probe, and a drop that returns within {SLACK:?}"
+    );
+    dropper.join().expect("the dropping thread ends");
+    assert!(
+        pin.reaped(),
+        "the guard's cleanup kills and reaps the sleeper"
+    );
+    pin.released();
 }
 
 #[test]
