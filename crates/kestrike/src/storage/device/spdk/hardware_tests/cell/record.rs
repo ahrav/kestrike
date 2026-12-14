@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
 use super::ops::Drained;
-use super::owner::{Cpus, FORM};
+use super::owner::{Cpus, Cut, FORM};
 use super::phases::{PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
@@ -104,7 +104,7 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
-/// Exit 0 with the judge's lines needs every phase run, a clean teardown, a release, an unreached limit and a judge that returned `Ok`.
+/// Exit 0 with the judge's lines requires an `Ok` run with no open phase and no cut, a `provenance.generator` object, a clean teardown, a proven stop, a successful release, a run below the limit, and an `Ok` result from `judge`.
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
@@ -112,9 +112,12 @@ pub(crate) fn ended(
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
 ) -> Ended {
+    let ungenerated = |ran: &Ran| ran.samples.whole() && !provenance.generator.is_object();
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
-        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit())).map(|cut| cut.what),
+        Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
+            .or_else(|| ungenerated(ran).then(|| Cut::new("generator")))
+            .map(|cut| cut.what),
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());
