@@ -329,7 +329,10 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"/proc/self/fd/$log\") || {\n";
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
     assert!(behind < at(read));
-    assert!(at("\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\")\n") < at(read));
+    assert!(
+        at("\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") \\\n    || fail \"")
+            < at(read)
+    );
     assert!(at(read) < at("\n  [ \"$code\" -eq 0 ] || {\n"));
 }
 
@@ -580,6 +583,37 @@ fn replacement(scratch: &Path) {
 
 fn failing_tail(scratch: &Path) {
     stand_in(scratch, "tail", "#!/bin/sh\nexit 1\n");
+}
+
+/// The stand-in exits with status 1 for the opened log's argument-free digest call and delegates
+/// calls with arguments to `sha256sum`.
+fn failing_digest(scratch: &Path) {
+    stand_in(
+        scratch,
+        "sha256sum",
+        "#!/bin/bash\n[ \"$#\" -ne 0 ] || exit 1\nPATH=${PATH#*:} exec sha256sum \"$@\"\n",
+    );
+}
+
+#[test]
+fn a_digest_read_that_fails_on_the_opened_log_ends_the_lane_with_the_run_s_exit() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    for exit in [0, 101] {
+        let plan = Plan {
+            exit,
+            before: Some(&failing_digest),
+            ..Plan::printing(green.clone())
+        };
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        let reason = format!(
+            "the lane could not take the digest of unheld.txt, in a run that exited {exit}; see \
+             unheld.txt in the evidence"
+        );
+        assert_fails_ahead_of_the_suite(&lane, &reason, "");
+        assert_eq!(lane.read("evidence/unheld.txt"), Some(green.clone()));
+    }
 }
 
 #[test]
