@@ -6202,7 +6202,7 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         std::fs::write(kind.join(PAIR), pair_rows).unwrap();
         std::fs::write(&count_file, count).unwrap();
     };
-    let traced = "cp() { echo a copy starts >&2; command cp \"$@\"; }\n";
+    let traced = "cat() { echo a copy starts >&2; command cat \"$@\"; }\n";
     let asked = |receipt: &std::path::Path, script: &str| {
         let _ = std::fs::remove_dir_all(&into);
         std::fs::create_dir(&into).unwrap();
