@@ -1675,6 +1675,10 @@ mod communicate {
         "a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable";
     #[cfg(target_os = "linux")]
     const UNCAPTURED: &str = "KESTRIKE_GIT_STOP_BESIDE_UNCAPTURED";
+    #[cfg(target_os = "linux")]
+    const NOCAPTURE: &str = "the_beside_case_passes_where_rust_test_nocapture_is_set";
+    #[cfg(target_os = "linux")]
+    const EQUALS: &str = "KESTRIKE_GIT_STOP_BESIDE_EQUALS";
 
     const STOPS: [&str; 2] = [
         "a_refused_reservation_kills_and_reaps_the_child",
@@ -2093,11 +2097,28 @@ mod communicate {
     #[test]
     #[cfg(target_os = "linux")]
     fn the_beside_case_passes_where_rust_test_nocapture_is_set() {
-        let mut uncaptured = Command::new("/usr/bin/env");
-        uncaptured
-            .arg("RUST_TEST_NOCAPTURE=1")
-            .arg(std::env::current_exe().expect("the test executable"));
+        let own = std::env::current_exe().expect("the test executable");
+        if crate::restart::started_again(EQUALS).is_some() {
+            let named = own.to_string_lossy();
+            assert!(named.contains('='), "{named} holds an equals sign");
+        }
+        let mut uncaptured = Command::new(own);
+        uncaptured.env("RUST_TEST_NOCAPTURE", "1");
         crate::restart::rerun(uncaptured, module_path!(), BESIDE, UNCAPTURED);
+    }
+
+    /// `Scratch` puts its label into the directory's name, so the path of the linked test
+    /// executable holds `=`.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_nocapture_case_passes_from_an_executable_whose_path_holds_an_equals_sign() {
+        let scratch = crate::paths::tests::Scratch::new("a=b");
+        let linked = scratch.0.join("tests");
+        let own = std::env::current_exe().expect("the test executable");
+        if std::fs::hard_link(&own, &linked).is_err() {
+            std::fs::copy(&own, &linked).expect("the test executable is copied");
+        }
+        crate::restart::rerun(Command::new(&linked), module_path!(), NOCAPTURE, EQUALS);
     }
 
     /// The case reaps the child itself first. On Linux the open of `identified` then finds no
