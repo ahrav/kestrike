@@ -933,6 +933,7 @@ pub struct Gate {
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     carried: BTreeSet<Shard>,
+    restored: BTreeSet<Shard>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
@@ -967,6 +968,7 @@ impl Gate {
             held_us: None,
             owners: BTreeMap::new(),
             carried: BTreeSet::new(),
+            restored: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
         }
@@ -1015,6 +1017,8 @@ impl Gate {
                 }
                 for (shard, before) in restored {
                     self.owners.insert(shard, before);
+                    self.carried.insert(shard);
+                    self.restored.insert(shard);
                 }
                 for (host, id) in moves {
                     self.moves.insert(host, Move { id, read_us: None });
@@ -1209,15 +1213,18 @@ impl Gate {
         let mut admitted = Vec::new();
         self.read_moves(observation);
         self.grade_all(observation);
-        self.latch(observation);
+        let mut raised = self.latch(observation);
         let commanded = !commands.is_empty();
         let decisions = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .collect();
-        if commanded {
-            self.latch(observation);
+        if commanded && self.halt.is_none() {
+            raised = self.latch(observation);
         }
         let (state, reason) = self.advance(observation, &mut admitted);
+        if let Some(shard) = raised {
+            self.consume(shard);
+        }
         self.remember(observation);
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
@@ -1295,7 +1302,7 @@ impl Gate {
 
     fn expire(&mut self, observation: &Observation<'_>, keeps: bool) {
         let mut omitted = 0_usize;
-        let carried = &mut self.carried;
+        let (carried, restored) = (&mut self.carried, &self.restored);
         (self.owners).retain(|shard, _| {
             let listed = observation.shard(*shard);
             let kept = match listed {
@@ -1305,6 +1312,7 @@ impl Gate {
                     keeps && omitted <= MAX_SLOTS
                 }
             };
+            let kept = kept || restored.contains(shard);
             match (kept, listed) {
                 (true, None) => {
                     carried.insert(*shard);
@@ -1368,10 +1376,11 @@ impl Gate {
 
     /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action, and
     /// removes from `carried` each shard whose record the scan compared. With every wave finished and every action
-    /// released, the scan compares only the shards in `carried` ([`Gate::returned`]).
-    fn latch(&mut self, observation: &Observation<'_>) {
+    /// released, the scan compares only the shards in `carried` ([`Gate::returned`]). A shard removed from `carried`
+    /// uses the record's `(owner, generation, attempts)` tuple as its baseline in `owners`.
+    fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
         if !self.rebuilt || self.halt.is_some() {
-            return;
+            return None;
         }
         let (compared, reason) = match self.engaged() {
             true => match self.action_halt(observation) {
@@ -1381,11 +1390,23 @@ impl Gate {
             false => self.returned(observation),
         };
         self.halt = reason;
-        for fact in &observation.shards[..compared] {
-            if fact.record.is_some() {
-                self.carried.remove(&fact.shard);
+        let taken = reason == Some(Reason::Takeover);
+        let consumed = compared.saturating_sub(usize::from(taken));
+        for fact in &observation.shards[..consumed] {
+            if let Some(record) = fact.record
+                && self.consume(fact.shard)
+            {
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(fact.shard, tenure);
             }
         }
+        let raised = observation.shards.get(consumed).filter(|_| taken);
+        raised.map(|fact| fact.shard)
+    }
+
+    fn consume(&mut self, shard: Shard) -> bool {
+        self.restored.remove(&shard);
+        self.carried.remove(&shard)
     }
 
     fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
@@ -1840,15 +1861,20 @@ impl Gate {
             }
             done.push(color);
         }
+        let replaced = (self.wave.as_ref()).is_some_and(|started| {
+            (started.release.id, started.authorization.wave) != (release.id, wave)
+        });
+        let unread =
+            |shard: &Shard| (observation.shard(*shard)).is_some_and(|fact| fact.record.is_none());
+        if replaced && !rollback && self.carried.iter().any(unread) {
+            return Decision::Refused(Reason::Store);
+        }
         if rollback {
             self.halt = None;
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
-        let replaced = (self.wave.as_ref()).is_some_and(|started| {
-            (started.release.id, started.authorization.wave) != (release.id, wave)
-        });
         if replaced {
             self.expire(observation, false);
         }
@@ -2772,10 +2798,12 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
             exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
         })
     };
-    match record {
-        Some(record) => entry_of(report, record).is_some_and(reads),
-        None if target(action).is_some() => admitted_entries(report, action).any(reads),
-        None => false,
+    match (target(action), record) {
+        (Some(_), record) => admitted_entries(report, action)
+            .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
+            .any(reads),
+        (None, Some(record)) => entry_of(report, record).is_some_and(reads),
+        (None, None) => false,
     }
 }
 

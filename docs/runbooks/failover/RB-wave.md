@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -37,7 +37,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   unfinished wave, one whose release's last color has not read done, or an unreleased action, up to an install
   that replaces the installed wave with another release id or another color (a renewed authorization of the
   installed wave keeps it, and so does the first wave a gate installs), and for the 4,096 lowest-numbered
-  omitted shards (`MAX_SLOTS`). The tick that lists the shard again inside that bound compares its owner with the recorded
+  omitted shards (`MAX_SLOTS`). A gate opened anew during an omission holds the recorded owner of the shards of
+  the rows its rebuild restores alone, each at the tenure its row was admitted at (`Gate::rebuild`), and keeps
+  a restored one until a tick compares it. The tick that lists the shard again inside that bound compares its owner with the recorded
   one and halts `takeover` on a change, as it does for a listed shard. Past that bound the gate takes the
   listed owner as a first reading and compares nothing, so a takeover during the omission halts nothing. The
   comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever
@@ -695,7 +697,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   on each tick from the tick that takes the `Resume`. The
   gate keeps that owner for one wave at most. Where another release id or another color replaced the installed
   wave while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
-  color with no action unreleased, or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares
+  color with no action unreleased, where a gate opened anew during the omission restored no row of the shard,
+  or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares
   no owner for the shard and `gate.reason` shows no takeover of the omission: name the shard in the
   escalation's record as one the gate did not compare. A halt defers the comparison only where it prevents it
   (BASELINE, What the code does): where a halt stands on the tick that lists the shard again, or that tick
@@ -703,7 +706,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `takeover` in its turn. Where that tick reads its halt behind the shard, the gate compared the shard on that
   tick and no comparison waits. Where a `Start` of another color or of another release id reaches the gate on
   the tick that takes the `Resume`, the gate installs it and makes the comparison on that tick: on a change it
-  reads `Halted` with `takeover` under the new wave and admits nothing until a further `Resume`. The input of `roll` is
+  reads `Halted` with `takeover` under the new wave and admits nothing until a further `Resume`. A `Rollback`
+  that replaces the wave on such a tick is installed the same way, also over a standing halt, which it clears:
+  the gate makes the comparison behind the install, and on a change the rollback wave reads `Halted` with
+  `takeover` and admits nothing until a `Resume`. Where the tick of a `Start` of another color or of another
+  release id lists the shard with its record unread, the gate refuses that `Start` `store` and changes
+  nothing: send it again once the record reads. A `Rollback` on such a tick is installed, and the gate then
+  compares no owner for the shard. The input of `roll` is
   the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
   `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only

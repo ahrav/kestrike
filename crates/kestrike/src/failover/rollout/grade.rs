@@ -203,17 +203,13 @@ pub(crate) fn entry_of<'a>(
     })
 }
 
-/// `action` supplies the reference tenure for matching owner entries in `report`.
 pub(crate) fn admitted_entries<'a>(
     report: &'a HostReport,
     action: &'a Action,
 ) -> impl Iterator<Item = &'a VolumeEntry> {
     let (shard, generation, attempts) = action.shard;
-    (report.entries.iter()).filter(move |entry| {
-        entry.shard == shard
-            && matches!(entry.role, None | Some(RecordedRole::Owner))
-            && at_tenure(entry, generation, attempts)
-    })
+    (report.entries.iter())
+        .filter(move |entry| entry.shard == shard && at_tenure(entry, generation, attempts))
 }
 
 /// The report's owner entry of the record's shard and active volume at the record's tenure.
