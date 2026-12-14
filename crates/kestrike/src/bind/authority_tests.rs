@@ -5061,24 +5061,32 @@ fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
         "a directory three or more directories below the root: (its place read over two directories, its \
          place read to the root)"
     );
-    let searched = sealed.map(|(searched, _)| searched);
     // SAFETY: `geteuid` has no caller-side safety preconditions.
-    if unsafe { libc::geteuid() } == 0 && searched == [Err(io::ErrorKind::NotFound); 2] {
-        let _written = writeln!(
-            io::stderr(),
-            "not run: root searches a directory of mode 0o000, so no lookup from the held directory fails"
-        );
-        return;
-    }
+    let root = unsafe { libc::geteuid() } == 0;
     let denied = (
         Err(io::ErrorKind::PermissionDenied),
         Err(io::ErrorKind::PermissionDenied),
     );
-    assert_eq!(
-        sealed, [denied; 2],
-        "with (the held directory, the directory above it) at mode 000: (the premise, this process's lookup \
-         of a name in that directory, the held directory's place)"
-    );
+    let mut skipped = false;
+    for (row, read) in ["the held directory", "the directory above it"]
+        .into_iter()
+        .zip(sealed)
+    {
+        if root && read.0 == Err(io::ErrorKind::NotFound) {
+            skipped = true;
+            continue;
+        }
+        assert_eq!(
+            read, denied,
+            "with {row} at mode 000: (the premise, this process's lookup of a name in that directory, the \
+             held directory's place)"
+        );
+    }
+    if skipped {
+        super::fixture::not_run(
+            "root searches a directory of mode 0o000, so no lookup from the held directory fails",
+        );
+    }
 }
 
 #[test]
