@@ -76,6 +76,7 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
+state that is an absolute path with no .. component and no other unit's path, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
 count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
@@ -227,13 +228,20 @@ pub(crate) fn given(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Given, Str
     given_by(var, &placed)
 }
 
+fn plain(path: &Path) -> bool {
+    !path.components().any(|part| part == Component::ParentDir)
+}
+
+fn unit_path(path: &Path) -> bool {
+    path.is_absolute() && plain(path)
+}
+
 /// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns `Err("KESTRIKE_CELL_UNITS")`. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
 pub(crate) fn given_by(
     var: &dyn Fn(&str) -> Option<OsString>,
     placed: Placed<'_>,
 ) -> Result<Given, String> {
     let reader = Reader(var);
-    let plain = |path: &PathBuf| !path.components().any(|part| part == Component::ParentDir);
     let state = match reader.state(placed)? {
         (state, None) => state,
         (_, Some(kind)) => return Err(format!("device-directory view {kind:?}")),
@@ -246,9 +254,7 @@ pub(crate) fn given_by(
         .collect();
     let mut seen = HashSet::new();
     let apart = |unit: &PathBuf| matches!(placed(unit), Overlap::Apart | Overlap::StateUnread(_));
-    let once = |unit: &PathBuf| {
-        unit.is_absolute() && plain(unit) && seen.insert(unit.clone()) && apart(unit)
-    };
+    let once = |unit: &PathBuf| unit_path(unit) && seen.insert(unit.clone()) && apart(unit);
     let listed = (1..=UNITS_MAX).contains(&units.len()) && units.iter().all(once);
     Reader::held("UNITS", listed)?;
     let bound_ppm = match reader.set("GENERATOR_PPM")? {
@@ -680,10 +686,6 @@ struct Identity {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "the members the merge reads no value of are decoded for their JSON type alone"
-)]
 struct MergedUnit {
     state: String,
     serial: String,
@@ -769,7 +771,10 @@ impl Merged {
         let listed = !self.units.is_empty();
         let stated = self.refusal.as_deref() != Some("");
         let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm);
-        let units = self.units.len() <= UNITS_MAX && self.units.iter().all(copied);
+        let mut paths = HashSet::new();
+        let units = self.units.len() <= UNITS_MAX
+            && self.units.iter().all(copied)
+            && (self.units.iter()).all(|Keyed(unit)| paths.insert(Path::new(&unit.state)));
         let phased = match self.phases.len() {
             0 => exit == 1,
             _ => listed && self.phased(),
@@ -863,7 +868,13 @@ impl MergedUnit {
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
         let generated = generator.admitted(bound_ppm).is_ok();
-        hex(&self.samples_sha256, 64) && shaped && cpus.admitted() && device && generated && pages
+        unit_path(Path::new(&self.state))
+            && hex(&self.samples_sha256, 64)
+            && shaped
+            && cpus.admitted()
+            && device
+            && generated
+            && pages
     }
 }
 

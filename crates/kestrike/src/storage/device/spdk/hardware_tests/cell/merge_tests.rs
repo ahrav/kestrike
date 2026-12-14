@@ -4207,7 +4207,8 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
     });
     let pages =
         |share: u64, arena: u64, free: u64| json!({"share": share, "arena": arena, "free": free});
-    let refused: [(&str, usize, &str, Value); 11] = [
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let refused: [(&str, usize, &str, Value); 15] = [
         ("unit 1's serial of nothing", 0, "serial", "".into()),
         ("unit 2's serial of a /b", 1, "serial", "a /b".into()),
         ("unit 1's namespace of nothing", 0, "namespace", "".into()),
@@ -4258,8 +4259,17 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
             "hugepages",
             pages(4, 5, 8),
         ),
+        ("unit 1's state of x", 0, "state", "x".into()),
+        ("unit 2's state of /a/../b", 1, "state", "/a/../b".into()),
+        ("unit 2's state of unit 1's path", 1, "state", state.into()),
+        (
+            "unit 2's state of unit 1's path with a trailing /",
+            1,
+            "state",
+            format!("{state}/").into(),
+        ),
     ];
-    let admitted: [(&str, usize, &str, Value); 4] = [
+    let admitted: [(&str, usize, &str, Value); 5] = [
         (
             "unit 2's serial of 20 characters",
             1,
@@ -4284,6 +4294,7 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
             "hugepages",
             pages(4, 4, 4),
         ),
+        ("unit 2's state of /a/./b", 1, "state", "/a/./b".into()),
     ];
     let rows = |rows: &[(&str, usize, &str, Value)]| {
         let each = rows.iter().map(|(name, at, key, value)| {
