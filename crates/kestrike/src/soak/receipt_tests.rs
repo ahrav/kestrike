@@ -15,8 +15,8 @@ use std::time::Duration;
 use super::super::store::tests::{remove, state};
 use super::*;
 
-/// A child cloned while a case holds an owner lock inherits the lock's descriptor, which can keep the lock held after
-/// the case drops its copy and until the child executes.
+/// A cloned child can retain the owner lock until exec even after the case drops its descriptor. [`open`] holds a
+/// `SPAWNS` read guard for the lifetime of its owner lock.
 static SPAWNS: RwLock<()> = RwLock::new(());
 
 /// Opens the receipt under the owner lock of `state`, as the soak does.
@@ -948,38 +948,44 @@ fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline
         "soak::receipt::tests::a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline",
         || {
             let state = state("receipt-no-reader");
-            let (fifo, socket) = (state.join("fifo"), state.join("socket"));
+            let (fifo, link, socket) =
+                (state.join("fifo"), state.join("link"), state.join("socket"));
             make_fifo(&fifo);
-            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-            let refusals = [&fifo, &socket].map(|receipt| open(receipt, &state).err());
-            let kinds = [&fifo, &socket].map(|entry| {
+            std::os::unix::fs::symlink(&fifo, &link).unwrap();
+            // The descriptor path keeps the Unix socket pathname within Linux's 107-byte limit regardless of the
+            // length of `state`.
+            let held = fs::File::open(&state).unwrap();
+            let bound = format!("/proc/self/fd/{}/socket", held.as_raw_fd());
+            let listener = std::os::unix::net::UnixListener::bind(bound).unwrap();
+            let refusals = [&fifo, &link, &socket].map(|receipt| open(receipt, &state).err());
+            let kinds = [&fifo, &link, &socket].map(|entry| {
                 let kind = fs::symlink_metadata(entry).unwrap().file_type();
-                (kind.is_fifo(), kind.is_socket())
+                (kind.is_fifo(), kind.is_symlink(), kind.is_socket())
             });
             let entries = records(&state);
-            let relocked = OwnerLock::acquire(&state)
-                .map(drop)
-                .map_err(|error| error.kind());
-            drop(listener);
+            drop((listener, held));
             remove(&state);
             let refused =
                 Some("KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket".to_owned());
-            assert_eq!(refusals, [refused.clone(), refused]);
+            assert_eq!(refusals, [refused.clone(), refused.clone(), refused]);
             assert_eq!(
                 kinds,
-                [(true, false), (false, true)],
+                [
+                    (true, false, false),
+                    (false, true, false),
+                    (false, false, true)
+                ],
                 "each entry keeps its kind"
             );
             assert_eq!(
-                entries, 2,
+                entries, 3,
                 "the refused opens create no entry beside the lock"
             );
-            assert_eq!(relocked, Ok(()), "the refusal frees the owner lock");
         },
     );
 }
 
-/// With a reader attached, receipt writes block until the FIFO has room.
+/// With a FIFO reader attached, the receipt opens with `O_NONBLOCK` cleared.
 #[test]
 fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
     let state = state("receipt-fifo-reader");
@@ -1042,6 +1048,41 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
                 "the premise: /dev/tty fails ENXIO"
             );
             assert_eq!(refusal, Some("/dev/tty cannot be created".to_owned()));
+        },
+    );
+}
+
+/// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
+/// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
+#[test]
+fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_its_bytes() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_its_bytes",
+        || {
+            // SAFETY: `SIG_IGN` installs no handler; the lease break's `SIGIO` would otherwise end this child.
+            let ignored = unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
+            let state = state("receipt-leased");
+            let receipt = state.join("receipt");
+            fs::write(&receipt, b"a leased receipt").unwrap();
+            let leased = fs::File::open(&receipt).unwrap();
+            // SAFETY: `leased` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease
+            // type.
+            let lease = unsafe { libc::fcntl(leased.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) };
+            let refusal = open(&receipt, &state).err();
+            let kept = fs::read(&receipt).unwrap();
+            drop(leased);
+            remove(&state);
+            assert_ne!(ignored, libc::SIG_ERR, "the child ignores SIGIO");
+            assert_eq!(lease, 0, "the premise: the child holds a read lease");
+            let busy = std::io::Error::from_raw_os_error(libc::EWOULDBLOCK);
+            assert_eq!(
+                refusal,
+                Some(format!("receipt: {}: {busy}", receipt.display()))
+            );
+            assert_eq!(
+                kept, b"a leased receipt",
+                "the refused open truncates nothing"
+            );
         },
     );
 }

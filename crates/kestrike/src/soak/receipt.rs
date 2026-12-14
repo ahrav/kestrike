@@ -10,8 +10,9 @@
 //!   the receipt path changes.
 //! - FIRST-OPEN-NONBLOCKING: `open_receipt` uses `O_NONBLOCK` for its first open of an existing receipt. A
 //!   write-only `O_NONBLOCK` open returns `ENXIO` for a FIFO with no reader or a socket, and `open_receipt` returns
-//!   the `NO_READER` text when the entry is one of those kinds. On success it clears the flag, so the receipt's
-//!   writes use blocking I/O.
+//!   the `NO_READER` text when the entry is one of those kinds. The same open returns `EWOULDBLOCK` for a file
+//!   under a lease that it would break, and `open_receipt` returns that error with the path. On success it clears
+//!   the flag, so the receipt's writes use blocking I/O.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
@@ -38,6 +39,9 @@ use crate::bind::{
 /// created, or aliases a state record, if clearing `O_NONBLOCK`, inspecting metadata or truncating the file
 /// fails, and if the state directory's path names another directory than the held one. State-directory read
 /// errors also propagate. Cleanup failures are appended to the original error.
+///
+/// `open_receipt` uses `O_NONBLOCK` on the first open of an existing receipt, so that open returns `EWOULDBLOCK`
+/// if it would wait for a lease break.
 pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
@@ -68,6 +72,9 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
         }
         Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
             return Err(NO_READER.to_owned());
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            return Err(format!("receipt: {}: {error}", path.display()));
         }
         Err(_) => return Err(cannot()),
     };
@@ -203,17 +210,13 @@ const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a 
 /// `blocking` returns `receipt: <error>` with the `fcntl` error.
 fn blocking(file: File) -> Result<File, String> {
     let fd = file.as_raw_fd();
-    // SAFETY: `file` owns `fd` for the call's duration; `F_GETFL` and `F_SETFL` read and set its status flags and
-    // touch no memory.
-    let set = unsafe {
+    // SAFETY: `file` owns `fd` for the call's duration. `F_GETFL` reads no third argument, and `F_SETFL` reads one
+    // `int`, which `flags & !libc::O_NONBLOCK` is.
+    let cleared = unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 {
-            flags
-        } else {
-            libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK)
-        }
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
     };
-    if set < 0 {
+    if !cleared {
         return Err(format!("receipt: {}", io::Error::last_os_error()));
     }
     Ok(file)
