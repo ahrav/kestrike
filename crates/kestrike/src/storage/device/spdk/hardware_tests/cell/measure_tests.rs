@@ -834,7 +834,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0 or with `hit_bytes` and `compared_bytes` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
+/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0, with `hit_bytes` and `compared_bytes` 0, or with `hit_bytes` above `i64::MAX`. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
 #[test]
 fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
     let scratch = Scratch::new();
@@ -849,7 +849,10 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let idle = generator_of(0, 100_000, 1_000_000);
     let counts = (&idle["hit_bytes"], &idle["compared_bytes"]);
     assert_eq!(counts, (&0.into(), &0.into()));
-    for generator in [stated_generator(), zero, idle] {
+    let mut wide = stated_generator();
+    wide["hit_bytes"] = (u64::MAX - 1).into();
+    assert!(wide["hit_bytes"].as_i64().is_none());
+    for generator in [stated_generator(), zero, idle, wide] {
         let measured = Provenance {
             generator: generator.clone(),
             ..provenance()
@@ -901,6 +904,10 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         }
         generator
     };
+    let mut renamed = member("share_ppm", None);
+    let members = renamed.as_object_mut().unwrap();
+    assert!(members.insert("cost_ppm".to_owned(), serde_json::json!(0)).is_none());
+    assert_eq!(members.len(), 6);
     let shapes = [
         serde_json::json!(false),
         serde_json::json!(0),
@@ -909,8 +916,10 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         serde_json::json!({}),
         member("share_ppm", None),
         member("share_ppm", Some(serde_json::json!(-1))),
+        member("share_ppm", Some(serde_json::json!(0.5))),
         member("pattern_us", Some(serde_json::json!("100000"))),
         member("cost_ppm", Some(serde_json::json!(0))),
+        renamed,
     ];
     for generator in &shapes {
         let unshaped = Provenance {
