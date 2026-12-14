@@ -1032,22 +1032,26 @@ enum Filled {
 /// `filled` reads `report` into `words` until `words` is full or the
 /// report ends, and returns the count of bytes read as [`Filled::Read`].
 /// `filled` calls `polled` even when `left` is zero. A ready result
-/// triggers a read. When `filled` observes `now >= until`, it returns
-/// [`Filled::Late`], also where that poll or read fails. The
-/// [`Filled::Late`] count includes bytes from that
-/// read.
+/// triggers a read. Where a poll gives no readiness, a read succeeds or a
+/// signal interrupts a read, and `filled` observes `now >= until`, it
+/// returns [`Filled::Late`] with the count.
 ///
 /// # Errors
 ///
-/// `filled` returns the error of a failed `poll` or `read`, and repeats a
-/// call that a signal interrupted.
+/// Before `until`, `filled` propagates poll errors and read errors other
+/// than `Interrupted`, and polls again after an interrupted read. If
+/// `filled` observes `now >= until` after a poll error or a read error
+/// other than `Interrupted`, it returns a `TimedOut` error. The `TimedOut`
+/// message names the failed call and includes the original error message.
 fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Filled> {
     let mut count = 0;
     while count < words.len() {
         let left = until.saturating_duration_since(Instant::now());
         let ready = match polled(report.as_raw_fd(), left) {
             Ok(ready) => ready,
-            Err(_) if left.is_zero() || Instant::now() >= until => return Ok(Filled::Late(count)),
+            Err(error) if left.is_zero() || Instant::now() >= until => {
+                return Err(failed_past("poll", &error));
+            }
             Err(error) => return Err(error),
         };
         let late = left.is_zero() || Instant::now() >= until;
@@ -1064,12 +1068,22 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Fil
             Ok(read) if late => return Ok(Filled::Late(count.saturating_add(read))),
             Ok(0) => break,
             Ok(read) => count = count.saturating_add(read),
-            Err(_) if late => return Ok(Filled::Late(count)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && late => {
+                return Ok(Filled::Late(count));
+            }
+            Err(error) if late => return Err(failed_past("read", &error)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
     Ok(Filled::Read(count))
+}
+
+fn failed_past(call: &str, error: &io::Error) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("the report's {call} failed past the deadline: {error}"),
+    )
 }
 
 /// `paused` sleeps for `time` on the monotonic clock and returns `true`
@@ -1169,8 +1183,10 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// # Errors
 ///
 /// `confirmed` returns `InvalidData` when the report ends before a whole
-/// thread ID or holds another ID, `TimedOut` when `until` passes first,
-/// and the error of a failed read.
+/// thread ID or holds another ID, and `TimedOut` when `until` passes first
+/// or when [`filled`] reports a poll error or a read error other than
+/// `Interrupted` at or after `until`. For any other error of [`filled`],
+/// `confirmed` preserves the error kind.
 ///
 /// On a read failure, and on a whole thread ID equal to `pid` that
 /// [`filled`] reads past `until`: if [`named`] returns a pair other than

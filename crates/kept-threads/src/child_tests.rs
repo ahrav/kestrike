@@ -5094,32 +5094,67 @@ fn a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_
     );
 }
 
-/// The child's setup report occupies frame 2 of both the reads of
-/// `size_of::<libc::c_int>()` bytes and the polls of the launching thread,
-/// behind the thread ID's frame.
-const SETUP_FRAME: usize = 2;
+/// `failed_past_the_bound` holds one call of the launching thread past the
+/// launch's bound and then fails it. `frame` counts the launching thread's
+/// polls or its reads of `size_of::<libc::c_int>()` bytes; frame 1 is the
+/// thread ID's and frame 2 the setup report's.
+fn failed_past_the_bound(id: &'static str, call: libc::c_long, frame: usize) {
+    type Failed = (fn() -> libc::seccomp_notif_resp, fn(Duration) -> String);
+    let (answer, late): Failed = if call == libc::SYS_ppoll {
+        (
+            || failure(libc::ENOMEM),
+            |_| {
+                let error = io::Error::from_raw_os_error(libc::ENOMEM);
+                format!("the report's poll failed past the deadline: {error}")
+            },
+        )
+    } else {
+        (
+            || failure(libc::EIO),
+            |_| {
+                let error = io::Error::from_raw_os_error(libc::EIO);
+                format!("the report's read failed past the deadline: {error}")
+            },
+        )
+    };
+    held_past_the_bound(id, call, frame, answer, late);
+}
+
+#[test]
+fn a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed() {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_ppoll,
+        1,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed() {
+    failed_past_the_bound(
+        "child::tests::a_thread_ids_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+    );
+}
 
 #[test]
 fn a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
- {
-    held_past_the_bound(
+{
+    failed_past_the_bound(
         "child::tests::a_setup_reports_poll_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_ppoll,
-        SETUP_FRAME,
-        || failure(libc::ENOMEM),
-        |bound| format!("the child executed no program inside {bound:?}"),
+        2,
     );
 }
 
 #[test]
 fn a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
- {
-    held_past_the_bound(
+{
+    failed_past_the_bound(
         "child::tests::a_setup_reports_read_that_fails_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
         libc::SYS_read,
-        SETUP_FRAME,
-        || failure(libc::EIO),
-        |bound| format!("the child executed no program inside {bound:?}"),
+        2,
     );
 }
 
