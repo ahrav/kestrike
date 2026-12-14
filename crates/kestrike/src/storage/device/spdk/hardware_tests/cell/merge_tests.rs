@@ -3750,6 +3750,15 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         ("seed", 0.into()),
     ];
     let mut changed = Vec::new();
+    let mut unlisted = merged.clone();
+    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+        unlisted[*key] = Value::Null;
+    }
+    unlisted["units"] = json!([]);
+    for phase in unlisted["phases"].as_array_mut().unwrap() {
+        phase["units"] = json!([]);
+    }
+    changed.push(("exit 0 beside no unit".to_owned(), unlisted));
     for (key, value) in rows {
         let mut record = unitless.clone();
         record[key] = value.clone();

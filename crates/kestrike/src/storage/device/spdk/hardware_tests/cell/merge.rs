@@ -175,7 +175,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-const COMPARED: [&str; 11] = [
+pub(crate) const COMPARED: [&str; 11] = [
     "form",
     "run",
     "cycle",
@@ -751,7 +751,7 @@ impl Merged {
     fn written(&self) -> bool {
         let exit = u64::from(self.refusal.is_some());
         let digest = match &self.samples_sha256 {
-            Some(text) => exit == 0 && hex(text, 64),
+            Some(text) => exit == 0 && !self.units.is_empty() && hex(text, 64),
             None => exit == 1,
         };
         let listed = !self.units.is_empty();
