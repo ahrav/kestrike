@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, NvmeBinding, OwnerLock};
+use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -338,15 +338,30 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     };
     #[cfg(test)]
     behind(Admission::Store);
+    let other_mount = || {
+        format!(
+            "soak store: {} stands on another mount than the state directory",
+            lock.state_dir().join(STORE_DIR).display()
+        )
+    };
+    if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
+        return Err(other_mount());
+    }
     let meta = dir.0.metadata().map_err(failed)?;
     if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
     }
-    if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
-        return Err(format!(
-            "soak store: {} stands on another mount than the state directory",
-            lock.state_dir().join(STORE_DIR).display()
-        ));
+    if !lock.directory().shares_mount(&state.0).map_err(failed)? {
+        let seen = HeldDir::open(&state.at(STORE_DIR)).map_err(failed)?;
+        let [above, seen, held] = [&state, &seen, &dir].map(|at| Place::of(&at.0));
+        let (above, seen, held) = (
+            above.map_err(failed)?,
+            seen.map_err(failed)?,
+            held.map_err(failed)?,
+        );
+        if seen.mount != above.mount || (seen.dev, seen.ino) != (held.dev, held.ino) {
+            return Err(other_mount());
+        }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
     Ok((dir, owner))
