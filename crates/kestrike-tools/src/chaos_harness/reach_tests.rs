@@ -49,10 +49,21 @@ impl Stand {
         more: &[(&str, &str)],
         limit: Duration,
     ) -> (u8, String, String) {
+        let remotes = format!("{}/remotes/", self.0.0.display());
+        self.probe_at(args, more, limit, &remotes)
+    }
+
+    fn probe_at(
+        &self,
+        args: &[&str],
+        more: &[(&str, &str)],
+        limit: Duration,
+        remotes: &str,
+    ) -> (u8, String, String) {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let environ = self.environ(more);
-        let code = probe_within("reach", &args, &environ, limit, &mut out, &mut err);
+        let code = probe_within("reach", &args, &environ, limit, remotes, &mut out, &mut err);
         let text = |bytes| String::from_utf8(bytes).expect("the probe writes UTF-8");
         (code, text(out), text(err))
     }
@@ -1339,4 +1350,423 @@ fn identity_refuses_an_installation_whose_repository_read_gives_no_single_full_n
     }
     let read = ["a/b", "A-9/hello_world.rs-2", "octo-org/...", &longest];
     assert!(read.into_iter().all(is_repository));
+}
+
+const REFUSAL: &str = "refusing to allow a GitHub App to create or update workflow \
+                       `.github/workflows/probe.yml` without `workflows` permission";
+
+fn host_git() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").expect("the cases run with a PATH");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|git| git.is_file())
+        .expect("the cases of workflow-push need git on the PATH")
+}
+
+fn git(words: &[&str]) -> String {
+    let output = std::process::Command::new(host_git())
+        .args(words)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git starts");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert!(
+        output.status.success(),
+        "{words:?}: {}",
+        text(&output.stderr)
+    );
+    text(&output.stdout)
+}
+
+struct Remote {
+    stand: Stand,
+    bare: String,
+}
+
+impl Remote {
+    fn new() -> Self {
+        let stand = Stand::new();
+        let logged = r#"echo "$@" >> "$STAND/git-words"
+echo "global=$GIT_CONFIG_GLOBAL system=$GIT_CONFIG_SYSTEM prompt=$GIT_TERMINAL_PROMPT dir=${GIT_DIR-unset} askpass=${GIT_ASKPASS-unset}${SSH_ASKPASS-unset}" >> "$STAND/git-variables""#;
+        let host = host_git();
+        stand.program("git", &format!("{logged}\nexec {} \"$@\"", host.display()));
+        fs::create_dir(stand.0.0.join("tmp")).expect("the probe's scratch parent");
+        let bare = format!("{}/remotes/octo-org/hello-world.git", stand.0.0.display());
+        git(&["init", "--quiet", "--bare", &bare]);
+        let remote = Self { stand, bare };
+        remote.hook(
+            "update",
+            r#"echo "$1 $2 $3" >> "$STAND/updates"
+case $3 in 0000*) exit 0;; esac
+git rev-list --count "$3" >> "$STAND/commits"
+git ls-tree -r --name-only "$3" >> "$STAND/files"
+git cat-file -p "$3:$(git ls-tree -r --name-only "$3")" >> "$STAND/workflow""#,
+        );
+        remote
+    }
+
+    fn hook(&self, name: &str, body: &str) {
+        let hooks = std::path::Path::new(&self.bare).join("hooks");
+        fs::create_dir_all(&hooks).expect("the bare repository's hooks");
+        script(&hooks.join(name), &format!("#!/bin/sh\n{body}\n"));
+    }
+
+    fn push(&self, more: &[(&str, &str)]) -> (u8, String, String) {
+        let remotes = format!("{}/remotes/", self.stand.0.0.display());
+        self.push_at(&remotes, more)
+    }
+
+    fn push_at(&self, remotes: &str, more: &[(&str, &str)]) -> (u8, String, String) {
+        let scratch = format!("{}/tmp", self.stand.0.0.display());
+        let more = [&[("TMPDIR", scratch.as_str())], more].concat();
+        let args = ["workflow-push", "octo-org/hello-world"];
+        let pushed = self.stand.probe_at(&args, &more, DEADLINE, remotes);
+        let left = fs::read_dir(&scratch).expect("the scratch parent").count();
+        assert_eq!(left, 0, "the probe left its directory behind");
+        pushed
+    }
+
+    fn refs(&self) -> String {
+        git(&["-C", &self.bare, "for-each-ref", "--format=%(refname)"])
+    }
+}
+
+fn stamped(text: &str) -> &str {
+    let from = text.find(STAMPED).expect("the answer names the branch") + STAMPED.len();
+    let letters = &text[from..from + STAMP];
+    assert!(
+        letters.bytes().all(|byte| byte.is_ascii_lowercase()),
+        "{letters}"
+    );
+    letters
+}
+
+#[test]
+fn a_push_the_remote_takes_is_exit_0_once_a_second_push_deleted_its_branch() {
+    let remote = Remote::new();
+    let (code, out, err) = remote.push(&[]);
+    let name = format!("{STAMPED}{}", stamped(&out));
+    let path = format!(".github/workflows/{name}.yml");
+    let answer = format!(
+        "git: the push of {path} went through as refs/heads/{name}, which a second push deleted\ngit \
+         push exit 0\n"
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, answer.as_str(), ""));
+    assert_eq!(remote.refs(), "");
+    let zero = "0".repeat(40);
+    let updates = remote.stand.file("updates");
+    let updates: Vec<Vec<&str>> = updates
+        .lines()
+        .map(|line| line.split(' ').collect())
+        .collect();
+    let [created, deleted] = &updates[..] else {
+        panic!("the remote saw {updates:?}");
+    };
+    let target = format!("refs/heads/{name}");
+    assert_eq!(created[..2], [target.as_str(), zero.as_str()]);
+    assert_eq!(deleted[..], [target.as_str(), created[2], zero.as_str()]);
+    assert_eq!(remote.stand.file("commits"), "1\n");
+    assert_eq!(remote.stand.file("files"), format!("{path}\n"));
+    let workflow = remote.stand.file("workflow");
+    assert_eq!(workflow, workflow_file(&name));
+    let triggers: Vec<&str> = workflow
+        .lines()
+        .filter(|line| line.starts_with("on:"))
+        .collect();
+    assert_eq!(triggers, ["on: workflow_dispatch"]);
+    let configured = "-c core.hooksPath=/dev/null -c credential.helper= -c credential.helper=!gh auth \
+                      git-credential ";
+    let words = remote.stand.file("git-words");
+    assert_eq!(words.lines().count(), 5);
+    assert!(
+        words.lines().all(|line| line.starts_with(configured)),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_remote_that_refuses_the_workflow_file_is_exit_1_with_the_remotes_words() {
+    let remote = Remote::new();
+    remote.hook("update", &format!("echo '{REFUSAL}' >&2\nexit 1"));
+    let (code, out, err) = remote.push(&[]);
+    let name = format!("{STAMPED}{}", stamped(&out));
+    let answer = format!("the remote refused refs/heads/{name}: {REFUSAL}\ngit push exit 1\n");
+    assert_eq!((code, out.as_str(), err.as_str()), (1, answer.as_str(), ""));
+    assert_eq!(remote.refs(), "");
+    let reason = format!("To url\n!\tHEAD:refs/heads/b\t[remote rejected] ({REFUSAL})\nDone\n");
+    let refused = pushed(&reason, "refs/heads/b");
+    assert_eq!(refused, Some(Pushed::Refused(REFUSAL.to_owned())));
+    assert_eq!(workflow_refusal(REFUSAL, ""), Some(REFUSAL));
+}
+
+#[test]
+fn a_refusal_in_other_words_and_a_push_with_no_answer_of_the_remote_are_exit_2() {
+    let remote = Remote::new();
+    remote.hook(
+        "update",
+        "echo 'protected branch hook declined' >&2\nexit 1",
+    );
+    let (code, out, err) = remote.push(&[]);
+    let name = format!("{STAMPED}{}", stamped(&err));
+    let cause = format!(
+        "reach: git push exit 1: the remote refused refs/heads/{name} with hook declined, which is no \
+         refusal of a workflow file\n"
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+    assert_eq!(remote.refs(), "");
+    fs::remove_dir_all(&remote.bare).expect("the bare repository");
+    let (code, out, err) = remote.push(&[]);
+    let name = format!("{STAMPED}{}", stamped(&err));
+    let cause = format!(
+        "reach: git push exit 128, which is no answer of the remote on refs/heads/{name}\n"
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+}
+
+#[test]
+fn a_branch_the_remote_keeps_is_exit_2_with_its_name() {
+    let remote = Remote::new();
+    git(&["-C", &remote.bare, "config", "receive.denyDeletes", "true"]);
+    let (code, out, err) = remote.push(&[]);
+    let name = format!("{STAMPED}{}", stamped(&err));
+    let cause = format!(
+        "reach: the push of .github/workflows/{name}.yml went through and refs/heads/{name} may stand \
+         on the remote: git push exit 1 for its deletion\n"
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+    assert_eq!(remote.refs(), format!("refs/heads/{name}\n"));
+}
+
+#[test]
+fn workflow_push_starts_no_command_under_a_set_token_or_for_a_name_that_is_no_repository() {
+    let remote = Remote::new();
+    for token in TOKENS {
+        let (code, out, err) = remote.push(&[(token, "t")]);
+        let cause = format!(
+            "reach: {token} set in the environment, where gh and git's credential helper take that \
+             token in place of the stored credential; unset it and run the probe again\n"
+        );
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+    }
+    let named = "reach: workflow-push takes one repository as OWNER/NAME\n";
+    for name in [
+        "hello-world",
+        "octo-org/hello-world/more",
+        "../hello-world",
+        "",
+    ] {
+        let (code, out, err) = remote.stand.probe(&["workflow-push", name]);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", named), "{name}");
+    }
+    assert!(!remote.stand.0.0.join("git-words").exists());
+    assert_eq!(remote.refs(), "");
+}
+
+#[test]
+fn a_git_command_gets_no_inherited_git_variable_and_no_global_configuration() {
+    let remote = Remote::new();
+    let home = remote.stand.0.0.join("home");
+    fs::create_dir(&home).expect("the home");
+    let rewrite = format!(
+        "[url \"/nowhere/\"]\n\tinsteadOf = {}/remotes/\n[user]\n\tname = other\n",
+        remote.stand.0.0.display()
+    );
+    fs::write(home.join(".gitconfig"), rewrite).expect("the global configuration");
+    let (home, global) = (home.display().to_string(), home.join(".gitconfig"));
+    let global = global.display().to_string();
+    let inherited = [
+        ("HOME", home.as_str()),
+        ("GIT_CONFIG_GLOBAL", global.as_str()),
+        ("GIT_DIR", "/nowhere"),
+        ("GIT_ASKPASS", "/nowhere/askpass"),
+        ("SSH_ASKPASS", "/nowhere/askpass"),
+        ("GIT_TERMINAL_PROMPT", "1"),
+    ];
+    let (code, _, err) = remote.push(&inherited);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let variables = remote.stand.file("git-variables");
+    let pinned = "global=/dev/null system=/dev/null prompt=0 dir=unset askpass=unsetunset";
+    assert_eq!(variables.lines().count(), 5);
+    assert!(variables.lines().all(|line| line == pinned), "{variables}");
+}
+
+const SCRIPTED: &str = "Basic cHJvYmU6c2NyaXB0ZWQ=";
+const OTHER: &str = "Basic cHJvYmU6b3RoZXI=";
+
+struct Served {
+    address: std::net::SocketAddr,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Served {
+    fn new(remote: &Remote) -> Self {
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let address = listener.local_addr().expect("the port's address");
+        let stand = remote.stand.0.0.clone();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (heard, stopped) = (seen.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                answered(&mut stream.expect("a connection"), &stand, &heard);
+            }
+        });
+        Self {
+            address,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().expect("the requests seen"))
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(std::net::TcpStream::connect(self.address));
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
+}
+
+fn answered(
+    stream: &mut std::net::TcpStream,
+    stand: &std::path::Path,
+    heard: &std::sync::Mutex<Vec<String>>,
+) {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).unwrap_or(0) == 0 {
+            return;
+        }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).expect("a request's head");
+    let mut first = head
+        .split("\r\n")
+        .next()
+        .expect("a request line")
+        .split(' ');
+    let (method, target) = (
+        first.next().expect("a method"),
+        first.next().expect("a target"),
+    );
+    let header = |name: &str| {
+        let named = |line: &str| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        };
+        head.split("\r\n")
+            .skip(1)
+            .find_map(named)
+            .unwrap_or_default()
+    };
+    let mut body = vec![0u8; header("content-length").parse().unwrap_or(0)];
+    stream.read_exact(&mut body).expect("a request's body");
+    let given = header("authorization");
+    heard.lock().expect("the requests seen").push(given.clone());
+    if given != SCRIPTED {
+        let refused = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"probe\"\r\n\
+                       Content-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(refused.as_bytes()).expect("a refusal");
+        return;
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut backend = Command::new(host_git())
+        .arg("http-backend")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_PROJECT_ROOT", stand.join("remotes"))
+        .env("GIT_HTTP_EXPORT_ALL", "1")
+        .env("STAND", stand)
+        .env("REMOTE_USER", "probe")
+        .env("REQUEST_METHOD", method)
+        .env("PATH_INFO", path)
+        .env("QUERY_STRING", query)
+        .env("CONTENT_TYPE", header("content-type"))
+        .env("CONTENT_LENGTH", body.len().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git http-backend starts");
+    let mut input = backend.stdin.take().expect("the backend's input");
+    input.write_all(&body).expect("the backend takes the body");
+    drop(input);
+    let reply = backend.wait_with_output().expect("the backend ends").stdout;
+    let end = reply.windows(4).position(|window| window == b"\r\n\r\n");
+    let end = end.expect("the backend's headers end");
+    let headers = String::from_utf8_lossy(&reply[..end]).into_owned();
+    let status = headers
+        .split("\r\n")
+        .find_map(|line| line.strip_prefix("Status: "));
+    let kept: Vec<&str> = headers
+        .split("\r\n")
+        .filter(|line| !line.starts_with("Status: "))
+        .collect();
+    let head = format!(
+        "HTTP/1.1 {}\r\n{}\r\nConnection: close\r\n\r\n",
+        status.unwrap_or("200 OK"),
+        kept.join("\r\n")
+    );
+    stream.write_all(head.as_bytes()).expect("a reply's head");
+    stream.write_all(&reply[end + 4..]).expect("a reply's body");
+}
+
+#[test]
+fn over_http_a_push_takes_its_credential_from_gh_auth_git_credential_alone() {
+    let remote = Remote::new();
+    let helper = |password: &str| {
+        format!(
+            "echo \"$@\" >> \"$STAND/gh-words\"\n[ \"$3\" != get ] || {{ echo username=probe; echo \
+             password={password}; }}"
+        )
+    };
+    remote.stand.program("gh", &helper("scripted"));
+    let home = remote.stand.0.0.join("home");
+    fs::create_dir(&home).expect("the home");
+    let configured = "[credential]\n\thelper = \"!echo username=probe; echo password=other; :\"\n";
+    fs::write(home.join(".gitconfig"), configured).expect("the global configuration");
+    let home = home.display().to_string();
+    let served = Served::new(&remote);
+    let remotes = format!("http://{}/", served.address);
+    let (code, out, err) = remote.push_at(&remotes, &[("HOME", &home)]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(remote.refs(), "");
+    assert_eq!(remote.stand.file("updates").lines().count(), 2);
+    let seen = served.seen();
+    assert!(seen.iter().any(|given| given == SCRIPTED), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|given| given.is_empty() || given == SCRIPTED),
+        "{seen:?}"
+    );
+    let asked = remote.stand.file("gh-words");
+    assert!(
+        asked.lines().any(|line| line == "auth git-credential get"),
+        "{asked}"
+    );
+    remote.stand.program("gh", &helper("other"));
+    let (code, out, err) = remote.push_at(&remotes, &[("HOME", &home)]);
+    let name = format!("{STAMPED}{}", stamped(&err));
+    let cause = format!(
+        "reach: git push exit 128, which is no answer of the remote on refs/heads/{name}\n"
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+    let seen = served.seen();
+    assert!(seen.iter().any(|given| given == OTHER), "{seen:?}");
+    assert!(seen.iter().all(|given| given != SCRIPTED), "{seen:?}");
+    assert_eq!(remote.stand.file("updates").lines().count(), 2);
 }
