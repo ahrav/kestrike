@@ -2774,7 +2774,7 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-/// If retirement stops after `RETIRING` publication, the marked store refuses sessions; draws and recovery preserve the state directory. A draw after zeroing completes retirement and returns the replacement store's first sessions even if the replacement repeats the marked identity. If directory sync fails after the retry republishes `RETIRING`, the marked store retains its live name, the new marker file holds the same identity line, and draws still classify the store as condemned. The next draw completes retirement.
+/// If retirement stops at the directory sync behind the marker's rename, the marked store refuses sessions; draws and recovery preserve the state directory. A draw after zeroing completes retirement and returns the replacement store's first sessions even if the replacement repeats the marked identity. If the directory sync behind the republished marker's rename fails, the marked store retains its live name, the new marker file holds the same identity line, and draws still classify the store as condemned. The next draw completes retirement.
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
