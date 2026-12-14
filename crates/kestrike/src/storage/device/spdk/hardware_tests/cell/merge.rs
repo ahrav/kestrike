@@ -1711,18 +1711,17 @@ pub(crate) fn command(
     };
     let read = ruled.and_then(|()| digest()).map_err(unlisted);
     let read = read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest));
-    let (units, refused, outcome) = match read {
+    let (listed, outcome) = match read {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
             let outcome = checked.and_then(|()| Ok((merged(&units, FILE_LIMIT)?, summed(&units)?)));
             drop(locks);
-            (units, Vec::new(), outcome)
+            let listed = units.into_iter().map(|unit| unit.listed);
+            (listed.collect(), outcome)
         }
-        Err((why, refused)) => (Vec::new(), refused, Err(why)),
+        Err((why, refused)) => (refused, Err(why)),
     };
-    let listed: Vec<&Listed> = (units.iter().map(|unit| &unit.listed))
-        .chain(&refused)
-        .collect();
+    let listed: Vec<&Listed> = listed.iter().collect();
     let mut closing = Closing {
         given: &given,
         state: &held,
