@@ -25,6 +25,10 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 const HANG: Duration = Duration::from_secs(60);
 
+/// The bound on one run of the tool to its end: the tool's grace and reap, and [`HANG`] for the
+/// command's limit and the tool's lines.
+const RUN: Duration = Duration::from_secs(GRACE.as_secs() + REAP.as_secs() + HANG.as_secs());
+
 const LOOK: Duration = Duration::from_millis(10);
 
 struct Case(PathBuf);
@@ -130,8 +134,14 @@ impl Case {
     }
 
     fn ran(&self, args: &[&str]) -> Ran {
+        self.ran_within(args, RUN)
+    }
+
+    /// `ran_within` runs the tool to its end and panics where the run outlasts `limit`: it then
+    /// kills the tool, and the case's drop ends the command the tool left.
+    fn ran_within(&self, args: &[&str], limit: Duration) -> Ran {
         let began = Instant::now();
-        let output = self.tool(args).output().expect("the binary starts");
+        let output = crate::restart::bounded(self.tool(args), limit);
         Ran {
             code: output.status.code(),
             out: String::from_utf8(output.stdout).expect("standard output is UTF-8"),
@@ -194,11 +204,8 @@ fn ended(marker: &str) {
 
 fn quiet(mut command: Command) -> (Option<i32>, Duration) {
     let began = Instant::now();
-    let status = command
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("the binary starts");
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let status = Tool::started(command).ended();
     (status.code(), began.elapsed())
 }
 
@@ -404,7 +411,7 @@ fn an_ignored_sigchld_is_refused_ahead_of_any_start() {
         .env("SCRATCH", &case.0)
         .current_dir(&case.0)
         .stdin(Stdio::null());
-    let output = command.output().expect("env starts");
+    let output = crate::restart::bounded(command, HANG);
     assert_eq!(
         (
             output.status.code(),
@@ -476,12 +483,9 @@ fn a_standard_error_that_takes_no_byte_holds_no_stop() {
     let case = Case::new();
     let (held, taking) = full();
     let began = Instant::now();
-    let status = case
-        .tool(&["0.3", "sleep", "600"])
-        .stdout(Stdio::null())
-        .stderr(taking)
-        .status()
-        .expect("the binary starts");
+    let mut command = case.tool(&["0.3", "sleep", "600"]);
+    command.stdout(Stdio::null()).stderr(taking);
+    let status = Tool::started(command).ended();
     assert_eq!(status.code(), Some(i32::from(TIMED_OUT)));
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
     drop(held);
@@ -663,4 +667,30 @@ fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
     let reaped = format!("{}\n", child.id());
     child.ended();
     assert!(!running(&reaped), "a reaped child reads as running");
+}
+
+/// The run's bound is two seconds and the command's limit ten minutes. The case fails at the
+/// bound with the tool killed, and the case's drop ends the command the tool left.
+#[test]
+fn a_run_of_the_tool_that_outlasts_its_bound_fails_its_case_and_leaves_no_process() {
+    let case = Case::new();
+    let marker = case
+        .0
+        .to_str()
+        .expect("the scratch path is UTF-8")
+        .to_owned();
+    let began = Instant::now();
+    let run = std::panic::AssertUnwindSafe(|| {
+        case.ran_within(&["600", "sleep", "600"], Duration::from_secs(2))
+    });
+    let failed = std::panic::catch_unwind(run).err().expect("the run fails");
+    let said = failed
+        .downcast_ref::<String>()
+        .expect("the failure is a sentence");
+    assert!(said.contains("ran past 2s"), "{said}");
+    assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
+    drop(case);
+    until("a process of the case runs on", || {
+        scanned(&marker).is_ok_and(|carriers| carriers.is_empty())
+    });
 }
