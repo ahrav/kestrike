@@ -1148,8 +1148,9 @@ the binder's, each behind a SHA-256 value and two spaces; empty lines behind the
 below that bound. It copies both files into
 `$into` and takes the SHA-256 of each copy there. It creates each copy once under its name in `$into`, on
 descriptors 7 and 8, by the shell's open for writing under `set -C`, which ends the block at an entry put
-at either name behind its check of `into`, a link included, and opens a FIFO or a device there as it
-finds it; it ends where the file open on either descriptor is no regular file, and it writes each copy
+at either name behind its check of `into`, a link to a regular file or to a directory included; a FIFO or a
+device there, or one that a link there names, it opens as it finds it, and at a FIFO with no reader it
+waits, with the kind's lock held. It ends where the file open on either descriptor is no regular file, and it writes each copy
 with `cat` through its descriptor and sets both modes through `/dev/fd/7` and `/dev/fd/8`, so the target
 of a link put at a copy's name keeps its bytes and its mode. It ends, with both names in `$into` removed,
 where an open, a copy or a mode change fails or
@@ -1377,8 +1378,9 @@ as no pair.
   `$kind/closure.txt` and the one at the lock file's last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
-  holds the whole listing. A block that ends between its staging and the lock file's rename removes what it
-  staged, and the listing where the lock file's rename failed. A block that ends behind both renames
+  holds the whole listing. A block that ends between its staging and the lock file's rename removes the
+  entry at each staging name, the file it staged or an entry that the exclusive open refused there, and the
+  listing where the lock file's rename failed. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -1490,7 +1492,7 @@ as no pair.
   plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
-  a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the file, so a refused
+  a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the entry at the staging name, so a refused
   probe puts no file under the final name, and an earlier copy of that name stays as it stood. Behind a pass
   it takes the SHA-256 of that file through `/dev/fd/7` and, behind the binder's build and the second read, renames the entry at the staging name to
   `$kind/measure-<T>-<H>`, with `<T>` the full commit of the tree built and `<H>` the full commit whose recipe
@@ -1518,7 +1520,8 @@ as no pair.
   writes through the descriptor itself. The
   measure copy stays on descriptor 7 and the binder's copy on descriptor 8 to the block's end: behind its
   mode the block opens each again through `/dev/fd/<N>`, read-only, on the same descriptor, which closes
-  its open for writing, since Linux refuses to execute a file that a descriptor holds open for writing.
+  its open for writing; the measure copy needs that close, since Linux refuses to execute a file that a
+  descriptor holds open for writing.
   Behind `fresh` it records each copy's device and inode from its descriptor, for the rollback; it lists and probes the measure copy as
   `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
   digests read the files the block wrote whatever entry the staging names then hold. The count file and
@@ -1555,7 +1558,8 @@ as no pair.
   trap's disarm it restores the twelve, ahead of the lines that print the digests, so a block held at its
   output ends at a signal. Where the block ends with the measure copy's final name holding the file it
   wrote, by the device and inode it recorded, and the binder's final name holding no file it wrote, as a
-  rename that failed ahead of its effect, a rename that took effect and then reported a failure, or a
+  binder rename that failed ahead of its effect, a measure rename that took effect and then reported a
+  failure, or a
   binder staging name gone ahead of its rename leaves it, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. Where putting it back
@@ -1576,8 +1580,8 @@ as no pair.
   once more and ends, with a message and ahead of its digests and its receipt, where one of them is a link
   or no regular file, where the count file is not the line of the probed digest, where the measure copy's
   or the binder's final name holds other bytes than the SHA-256 the block took through its descriptor, and
-  where the pair file holds other bytes than its two rows. A staging name exchanged for another file
-  between its write and its rename therefore ends the block with no receipt, though the renames have put
+  where the pair file holds other bytes than its two rows. A staging name exchanged for a file of other
+  bytes, or for a link, between its write and its rename therefore ends the block with no receipt, though the renames have put
   that file under its final name; the probes ran the file the block wrote and no other. The compare says
   what the names held at that read alone: a file put under a final name behind it is a reader's to find,
   by the receipt's check of the section "Reading a pair".
