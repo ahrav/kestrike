@@ -4036,6 +4036,54 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
     }
 }
 
+fn shaped_merged() -> Value {
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", shape("a", 0));
+    set(&mut pair, 1, "shape", shape("b", 0));
+    let (exit, merged) = pair.merged(None);
+    assert_eq!((exit, &merged["shape"]), (0, &shape("a", 0)), "{merged}");
+    merged
+}
+
+#[test]
+fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes_nothing() {
+    let shaped = shaped_merged();
+    let unshaped = golden_merged();
+    let digests = [&shaped, &unshaped].map(|record| record["units"][0]["shape_sha256"].clone());
+    assert_eq!(digests, ["a".repeat(64).into(), Value::Null]);
+    assert!(unshaped["shape"].is_null(), "{unshaped}");
+    let (mut nulled, mut other, mut stated_other) =
+        (shaped.clone(), shaped.clone(), shaped.clone());
+    nulled["units"][0]["shape_sha256"] = Value::Null;
+    other["units"][0]["shape_sha256"] = "b".repeat(64).into();
+    stated_other["shape"]["sha256"] = "b".repeat(64).into();
+    let mut unstated = unshaped.clone();
+    unstated["units"][0]["shape_sha256"] = "a".repeat(64).into();
+    let rows = [
+        ("a stated shape beside unit 1's null shape digest", nulled),
+        (
+            "a stated shape beside another shape digest of unit 1",
+            other,
+        ),
+        (
+            "a stated shape of another sha256 than unit 1's",
+            stated_other,
+        ),
+        ("a null shape beside unit 1's shape digest", unstated),
+    ];
+    for (name, record) in rows {
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+    }
+    cleared_over(&shaped, "a stated shape beside unit 1's shape digest");
+    let mut differed = unshaped;
+    differed["units"][1]["shape_sha256"] = "b".repeat(64).into();
+    (differed["phases"], differed["samples_sha256"]) = (json!([]), Value::Null);
+    let refusal = "unit 2 differs from unit 1 in shape";
+    (differed["exit"], differed["refusal"]) = (1.into(), refusal.into());
+    cleared_over(&differed, "a null shape beside unit 2's shape digest");
+}
+
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = format!("{RECORD}.tmp");

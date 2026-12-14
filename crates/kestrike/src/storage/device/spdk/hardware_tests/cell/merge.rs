@@ -70,7 +70,8 @@ that both are regular files or absent. The two files are published one behind th
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
 merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys are each of the type a
-unit's record holds where units lists a unit and null where it lists none (shape may be null beside units), whose
+unit's record holds where units lists a unit and null where it lists none (shape may be null beside units: it is
+null where unit 1's shape_sha256 is null and otherwise a shape whose sha256 is that digest), whose
 units are objects of the eight members the record lists for a unit, of their types, whose phases are none beside
 exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
 each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
@@ -765,8 +766,14 @@ impl Merged {
             self.tools_sha256.is_some(),
             self.workload_sha256.is_some(),
         ];
-        let stated =
-            compared.iter().all(|&stated| stated == listed) && (listed || self.shape.is_none());
+        let paired = self
+            .units
+            .first()
+            .map_or(self.shape.is_none(), |Keyed(first)| {
+                let digest = self.shape.as_ref().map(|Keyed(shape)| &shape.sha256);
+                digest == first.shape_sha256.as_ref()
+            });
+        let stated = compared.iter().all(|&stated| stated == listed) && paired;
         let phased = match self.phases.len() {
             0 => exit == 1,
             _ => listed && self.phased(),
