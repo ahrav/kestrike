@@ -996,6 +996,12 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             Some(125),
         ),
         (
+            "one entry, the shell's, a record that names the shell, a tool that exits 126",
+            one,
+            record("\"$PPID\""),
+            Some(126),
+        ),
+        (
             "one entry, the shell's, a record of another parent with the shell's number in its \
              name and its group",
             one,
@@ -1012,6 +1018,12 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             "two entries, both the shell's, a record of another parent",
             two,
             record("1"),
+            Some(143),
+        ),
+        (
+            "two entries, both the shell's, a record whose open blocks",
+            two,
+            planted(r#"mkfifo -m 600 "$FIX/$$/stat""#),
             Some(143),
         ),
         (
