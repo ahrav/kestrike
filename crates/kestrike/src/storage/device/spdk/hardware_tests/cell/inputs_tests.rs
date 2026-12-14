@@ -1260,6 +1260,47 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     assert_eq!(binders.matches("Reader(var).base()").count(), 0);
 }
 
+/// `Inputs::read` checks state overlap by path component through symlinks: the device directory, its ancestors and descendants, and its staging trees conflict; `/var/lib/kestrike-cells` remains valid.
+#[test]
+fn the_input_reader_refuses_a_state_path_at_inside_or_above_the_fixed_device_directory() {
+    let scratch = Scratch::new();
+    let whole = variables(scratch.path());
+    let read = |state: &Path| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        let read = Inputs::read(&|name| changed.get(name).cloned().map(Into::into));
+        read.map(|inputs| inputs.state)
+    };
+    let device = Path::new(super::device::DEVICE_DIR);
+    assert_eq!(device, Path::new("/var/lib/kestrike-cell"));
+    let holding = device.parent().unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(holding, &link).unwrap();
+    let apart = [
+        scratch.path().join("state"),
+        holding.join("kestrike-cells"),
+        link.join("kestrike-cells"),
+    ];
+    for state in &apart {
+        assert_eq!(read(state).as_ref(), Ok(state), "{state:?}");
+    }
+    let overlapping = [
+        device.to_owned(),
+        device.join("state"),
+        holding.to_owned(),
+        Path::new("/").to_owned(),
+        holding.join(".kestrike-cell.staging.7"),
+        holding.join(".kestrike-cell.staging.7/state"),
+        link.clone(),
+        link.join("kestrike-cell"),
+        link.join("kestrike-cell/state"),
+        link.join(".kestrike-cell.staging.7/state"),
+    ];
+    for state in &overlapping {
+        let refused = Err("KESTRIKE_CELL_STATE".to_owned());
+        assert_eq!(read(state), refused, "{state:?}");
+    }
+}
+
 #[test]
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};

@@ -3392,6 +3392,186 @@ fn a_device_directory_with_no_absolute_parent_or_no_name_is_refused_ahead_of_any
     }
 }
 
+/// If `parent` or `above` has a group or other write bit, `admitted_device_dir` refuses with `parent <path>` for the writable directory before reading any view. Restoring mode 0700 permits admission whether `device` exists or is absent.
+#[test]
+fn a_write_bit_for_group_or_others_above_the_device_directory_refuses_it_by_the_writable_directory_s_path()
+ {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    let scratch = super::commands_tests::private_scratch();
+    let above = scratch.path().join("above");
+    let (parent, device) = (above.join("parent"), above.join("parent/device"));
+    made(&above);
+    made(&parent);
+    let views = Cell::new(0);
+    let same = |path: &Path| {
+        views.set(views.get() + 1);
+        match path.ends_with("device") && !device.is_dir() {
+            true => Err(std::io::ErrorKind::NotFound.into()),
+            false => Ok((7, 11, 1)),
+        }
+    };
+    let mode = |dir: &Path, bits: u32| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    for stands in [false, true] {
+        if stands {
+            made(&device);
+        }
+        for shared in [&parent, &above] {
+            let private = admitted_device_dir(&device, own_uid(), &same);
+            assert_eq!(private.map(Path::to_owned), Ok(device.clone()), "{stands}");
+            for bits in [0o720, 0o702, 0o722] {
+                mode(shared, bits);
+                views.set(0);
+                let admitted = admitted_device_dir(&device, own_uid(), &same);
+                let reason = format!("parent {}", shared.display());
+                assert_eq!(admitted, refusal(&reason), "{bits:o} {stands}");
+                assert_eq!(views.get(), 0, "{bits:o} {stands}: no view is read");
+            }
+            mode(shared, 0o700);
+        }
+        assert_eq!(device.is_dir(), stands, "the admission makes no directory");
+    }
+    let admitted = admitted_device_dir(&device, own_uid(), &same);
+    assert_eq!(admitted.map(Path::to_owned), Ok(device.clone()));
+}
+
+/// `admitted_device_dir` admits matching caller and process 1 views whether `device` exists in both or is absent from both. It returns `mount view` if a device number, inode number or mount ID differs, or if only one view contains `device`. For other read failures, it returns `host view <kind>` for process 1 and `view <kind>` for the caller.
+#[test]
+fn a_view_of_process_one_that_differs_from_the_caller_s_or_cannot_be_read_refuses_the_device_directory()
+ {
+    use super::device::admitted_device_dir;
+    use super::owner_tests::private as made;
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    type View = Result<(u64, u64, u64), std::io::ErrorKind>;
+    let scratch = super::commands_tests::private_scratch();
+    let parent = scratch.path().join("parent");
+    made(&parent);
+    let device = parent.join("device");
+    let hosted = |path: &Path| Path::new("/proc/1/root").join(path.strip_prefix("/").unwrap());
+    let own = (
+        PathBuf::from("/proc/thread-self/ns/mnt"),
+        PathBuf::from("/proc/thread-self/root"),
+    );
+    let host = (
+        PathBuf::from("/proc/1/ns/mnt"),
+        PathBuf::from("/proc/1/root"),
+    );
+    let (host_parent, host_device) = (hosted(&parent), hosted(&device));
+    let agreed = |path: &Path, stands: bool| -> View {
+        let names = |pair: (&Path, &Path)| path == pair.0 || path == pair.1;
+        if names((&own.0, &host.0)) {
+            Ok((4, 1, 3))
+        } else if names((&own.1, &host.1)) {
+            Ok((8, 2, 20))
+        } else if names((&parent, &host_parent)) {
+            Ok((8, 30, 20))
+        } else if names((&device, &host_device)) {
+            stands.then_some((8, 31, 20)).ok_or(NotFound)
+        } else {
+            panic!("an unexpected reading of {path:?}")
+        }
+    };
+    let rows: [(bool, &Path, View, Option<&str>); 18] = [
+        (false, &device, Err(NotFound), None),
+        (true, &device, Ok((8, 31, 20)), None),
+        (false, &host.0, Ok((4, 9, 3)), Some("mount view")),
+        (false, &host.1, Ok((8, 2, 21)), Some("mount view")),
+        (false, &host_parent, Ok((8, 30, 21)), Some("mount view")),
+        (false, &host_parent, Ok((8, 33, 20)), Some("mount view")),
+        (false, &host_parent, Ok((9, 30, 20)), Some("mount view")),
+        (true, &host_device, Ok((8, 31, 21)), Some("mount view")),
+        (true, &host_device, Ok((8, 34, 20)), Some("mount view")),
+        (true, &host_device, Err(NotFound), Some("mount view")),
+        (false, &host_device, Ok((8, 31, 20)), Some("mount view")),
+        (
+            false,
+            &host.0,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &host.1,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &host_parent,
+            Err(NotFound),
+            Some("host view NotFound"),
+        ),
+        (
+            true,
+            &host_device,
+            Err(PermissionDenied),
+            Some("host view PermissionDenied"),
+        ),
+        (
+            false,
+            &own.0,
+            Err(PermissionDenied),
+            Some("view PermissionDenied"),
+        ),
+        (false, &parent, Err(NotFound), Some("view NotFound")),
+        (
+            true,
+            &device,
+            Err(PermissionDenied),
+            Some("view PermissionDenied"),
+        ),
+    ];
+    for (row, (stands, changed, read, reason)) in rows.into_iter().enumerate() {
+        if stands && !device.is_dir() {
+            made(&device);
+        }
+        if !stands && device.is_dir() {
+            std::fs::remove_dir(&device).unwrap();
+        }
+        let viewed = |path: &Path| match path == changed {
+            true => read.map_err(std::io::Error::from),
+            false => agreed(path, stands).map_err(std::io::Error::from),
+        };
+        let admitted = admitted_device_dir(&device, own_uid(), &viewed);
+        match reason {
+            Some(reason) => assert_eq!(admitted, refusal(reason), "row {row}"),
+            None => assert_eq!(admitted, Ok(device.as_path()), "row {row}"),
+        }
+        assert_eq!(device.is_dir(), stands, "row {row}");
+    }
+}
+
+/// `Spdk::device_dir` checks `/var/lib/kestrike-cell` with `admitted_device_dir`, UID 0 and `device::viewed`. The rig returns `/var/lib/kestrike-cell` when `/proc/1/ns/mnt` and `/proc/thread-self/ns/mnt` have matching link text, `mount view` when their text differs, and `host view <kind>` when reading `/proc/1/ns/mnt` fails.
+#[test]
+fn the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_the_real_reader_sees_process_one_s_views()
+ {
+    let fixed = Path::new("/var/lib/kestrike-cell");
+    assert_eq!(Path::new(super::device::DEVICE_DIR), fixed);
+    let held = super::binding::private_state_dir(fixed.parent().unwrap(), 0);
+    assert_eq!(held, Ok(()), "premise: /var/lib passes root's rule");
+
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let admitted = rig.device_dir();
+    let namespace = std::fs::read_link("/proc/thread-self/ns/mnt").unwrap();
+    match std::fs::read_link("/proc/1/ns/mnt") {
+        Ok(host) if host == namespace => assert_eq!(admitted, Ok(fixed)),
+        Ok(_) => assert_eq!(admitted, refusal("mount view")),
+        Err(error) => {
+            let reason = format!("host view {:?}", error.kind());
+            assert_eq!(admitted, refusal(&reason));
+        }
+    }
+    let wired = "admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)";
+    assert_eq!(include_str!("device.rs").matches(wired).count(), 1);
+}
+
 #[test]
 fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_of_its_poll() {
     let latch = "Some(format!(\"{failure:?}\"));\n            let _ = volume.close();\n        }\n";

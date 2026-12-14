@@ -250,6 +250,48 @@ fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_o
     );
 }
 
+/// A new directory inherits its parent's set-group-ID bit even when creation requests mode 0700. `made_private_by` passes a mode-0700 staged directory to the installer so the installed directory satisfies `private_dir`.
+#[test]
+fn a_directory_made_private_below_a_set_group_id_parent_carries_mode_0700_and_no_inherited_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let parent = scratch.path().join("parent");
+    let mut creating = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut creating, 0o700);
+    creating.create(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o2700)).unwrap();
+    assert_eq!(staged_mode(&parent), Some(0o2700), "a set-group-ID parent");
+    let plain = parent.join("plain");
+    creating.create(&plain).unwrap();
+    assert_eq!(
+        staged_mode(&plain),
+        Some(0o2700),
+        "premise: the bit is inherited"
+    );
+    let inherited = private_dir(&plain, own_uid()).unwrap_err();
+    assert_eq!(inherited.kind(), std::io::ErrorKind::InvalidData);
+
+    let device = parent.join("device");
+    let staged_as = std::cell::Cell::new(None);
+    let installing = |staged: &std::path::Path, live: &std::path::Path| {
+        staged_as.set(staged_mode(staged));
+        aside(staged, live)
+    };
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    let made = made_private_by(&device, &installing, &mut unpaused);
+    assert_eq!(made.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(staged_as.get(), Some(0o700), "the staged directory");
+    assert_eq!(staged_mode(&device), Some(0o700));
+    assert_eq!(private_dir(&device, own_uid()).ok(), Some(true));
+    let staged = staging(&device, std::process::id()).unwrap();
+    assert_eq!(staged_mode(&staged), None);
+
+    let other = parent.join("other");
+    let made = made_private(&other);
+    assert_eq!(made.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(staged_mode(&other), Some(0o700));
+}
+
 fn inode(path: &std::path::Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).unwrap();
