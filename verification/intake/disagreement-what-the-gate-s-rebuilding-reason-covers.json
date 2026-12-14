@@ -7,5 +7,5 @@
   ],
   "disagrees": "Source 1 gives the reason two causes. Source 2 gives it a third: a zone host with no accepted report since the loop's start, which holds the gate `Rebuilding` on a rebuilt gate after the loop's own warm-up has ended.",
   "holds": "Source 2 holds, by the factory watch's notice 187: the gate reads `Rebuilding` while the loop has not yet accepted a report of every zone host since its start. Source 1 is corrected to name that cause. failover::zone_loop::tests::deploy::a_host_on_another_report_schema_since_the_loop_s_start_holds_an_accepted_rollback_rebuilding reads the reason on a rebuilt gate with the survey's warm-up hold clear.",
-  "corrected": 2686
+  "corrected": true
 }

@@ -722,8 +722,8 @@ fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest
     let committed = fs::read(hl::manifest_path(&top())).unwrap();
     assert_eq!(
         crate::red_green::tree::blob_id::<sha1::Sha1>(&committed),
-        MANIFEST.1,
-        "the committed manifest is the blob the rows were recorded over"
+        crate::hardware_lane::recorded::REPLAYED,
+        "the committed manifest is the blob the rows replay over"
     );
     let document = manifest(&parsed(r#"{"supported": true}"#));
     let profiles = object(field(&document, "profiles"));

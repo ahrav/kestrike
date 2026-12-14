@@ -9,7 +9,7 @@ const KEYS_WRITTEN: &str = "['cells', 'columns', 'contrasts', 'frozen', 'requali
                             'row_classes', 'sets', 'sizing', 'verdicts']";
 
 const COLUMNS_WRITTEN: &str = "{'hardware': 'Inconclusive: platform row unsupported', 'store': \
-                               'Conditional: #123 records no ST1 to ST8 qualification'}";
+                               'Conditional: no ST1 to ST8 store qualification is recorded'}";
 
 const VERDICTS_WRITTEN: &str = "('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')";
 

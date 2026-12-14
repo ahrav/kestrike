@@ -458,7 +458,7 @@ fn class_row<'a>(
                 "class ",
                 name,
                 " holds neither a failure class FC1 to FC12 with a null requirement nor a null ",
-                "failure class with a requirement R1 to R12 or #120 R1 to R12"
+                "failure class with a requirement R1 to R12 or takeover R1 to R12"
             )
         },
         SUBJECT,

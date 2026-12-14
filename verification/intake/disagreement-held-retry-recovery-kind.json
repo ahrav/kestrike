@@ -7,5 +7,5 @@
   ],
   "disagrees": "A fresh activation that ends after its own bump retries at E = 1, where the role read of host::recover returns the restart role and host::recover runs the restart sequence. Source 1 names that attempt a restart. Source 2 had the fleet model hold it with kind Fresh, and the model's accepted reports sealed kind fresh for it.",
   "holds": "Source 1 holds: the recovery kind is the sequence the attempt ran, so the hold of a retry that read the restart role reports kind Restart. Ruled in the owner's place by the watch's notice 174, under the owner's standing rule that gives code and design rulings to the lead. Source 2 is corrected in the same change: the record says that a hold reports the kind of the sequence its incarnation ran and carries, apart from the kind, the mark that it is an activation's.",
-  "corrected": 2690
+  "corrected": true
 }

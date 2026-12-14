@@ -39,6 +39,11 @@ pub(crate) const MANIFEST: (&str, &str) = (
     "939154371143db0b9a543d999f5b7e5fae65ef62",
 );
 
+/// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
+/// numbers in its `owner` and `excluded` texts replaced by names. The recorded rows read neither
+/// text, so they replay over these bytes.
+pub(crate) const REPLAYED: &str = "b922314db5a23014e5c243d64d05993221945c25";
+
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
     "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12";

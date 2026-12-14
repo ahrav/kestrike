@@ -71,7 +71,7 @@
    "quint/watchdog_check.py": "b759a56f35bc1a810793f0a06845b41ab3742197",
    "quint/watermark_check.py": "28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075",
    "quint/window_check.py": "33773d5af23c384a0954c8fc4727bd5607cfe60a",
-   "verification/quint/expected.json": "5d56e023f22b525c5c9aa3431396ff7d945d72cd"
+   "verification/quint/expected.json": "ba357cd2905c02b64a19e141ae2648803a669b4d"
   }
  },
  "runner": {

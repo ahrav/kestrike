@@ -1,5 +1,5 @@
 Recorded at commit d53aec6deb7cc7561e47ce2677a48df2c5399f05 of main with Python 3.9.25 and cc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-5), under LC_ALL=C.UTF-8 where a row's env names no other environment.
-Recorder: the loop the pull request gives, run in crates/spdk-sys/src/generator_rows: for each row it copies in/ into an empty run directory, starts the Python interpreter on the script beside that directory and the row's args with bare names, and records exit, stderr, the sorted listing of the run directory as left, and each new or changed file under out/.
+Recorder: the loop the change gives, run in crates/spdk-sys/src/generator_rows: for each row it copies in/ into an empty run directory, starts the Python interpreter on the script beside that directory and the row's args with bare names, and records exit, stderr, the sorted listing of the run directory as left, and each new or changed file under out/.
 A row's program/ holds the Rust program's result where a stated difference, named in program/difference, changes it.
 A row's limit file holds the bound on a read that the row's case passes to the program; the script ran with no bound. A row's env file holds the recorder's environment for the script.
 Git blobs:
