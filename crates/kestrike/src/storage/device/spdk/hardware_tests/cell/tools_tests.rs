@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::inputs::Workload;
 use super::measure::published;
-use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
+use super::measure_tests::{WORKLOAD, clock, inputs, provenance, quoted, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::record::{Unjudged, ended};
@@ -55,7 +55,7 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let pid = scratch.path().join("pid");
     let endless = format!(
         "echo $$ > {}; while :; do echo 0123456789; done",
-        pid.display()
+        quoted(&pid)
     );
     let over = Err("cell-out: printed more than 4096 bytes".to_owned());
     assert_eq!(run(&endless, 4096, 100_000), over);
@@ -123,8 +123,8 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
     let (own, go) = (scratch.path().join("pid"), scratch.path().join("go"));
     let body = format!(
         "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out",
-        own.display(),
-        go.display()
+        quoted(&own),
+        quoted(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut held) = (0, None);
@@ -1001,7 +1001,7 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     let pid = scratch.path().join("pid");
     stand_in(
         &inputs,
-        &format!("echo $$ > {}; exec sleep 30", pid.display()),
+        &format!("echo $$ > {}; exec sleep 30", quoted(&pid)),
     );
     // SAFETY: `noted` adds one to an atomic counter and returns, so it is safe to run in a signal's context; the call changes the disposition of `SIGUSR1` alone.
     let installed =
@@ -1285,7 +1285,7 @@ fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
     let go = scratch.path().join("go");
     let body = format!(
         "while [ ! -e {} ]; do sleep 0.01; done; head -c 1000000 /dev/zero",
-        go.display()
+        quoted(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut kept, mut named) = (0, None, Vec::new());
@@ -1822,7 +1822,7 @@ fn a_tool_s_first_output_is_staged_inside_the_clock_reading_that_releases_it() {
     let go = scratch.path().join("go");
     let body = format!(
         "while [ ! -e {} ]; do sleep 0.01; done; printf second",
-        go.display()
+        quoted(&go)
     );
     stand_in(&inputs, &body);
     let (mut turns, mut kept, mut grew) = (0, None, false);
@@ -1861,7 +1861,7 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     let (go, staged) = (scratch.path().join("go"), scratch.path().join("stage"));
     let body = format!(
         "printf first; while [ ! -e {} ]; do sleep 0.01; done; printf second",
-        go.display()
+        quoted(&go)
     );
     let (mut pipe, out) = piped().unwrap();
     let mut stage = File::create_new(&staged).unwrap();
@@ -1965,13 +1965,13 @@ fn a_tool_s_capture_ends_at_its_pipe_s_end_and_no_idle_poll_behind_its_exit_ends
             let _ = std::fs::remove_file(left);
         }
         let until = |file: &std::path::Path| {
-            format!("while [ ! -e {} ]; do sleep 0.01; done", file.display())
+            format!("while [ ! -e {} ]; do sleep 0.01; done", quoted(file))
         };
         let (held, last) = (until(&go), until(&exit));
         let body = format!(
             "echo $$ > {}; ({held}{tail}) & echo $! > {}; echo early; {last}",
-            own.display(),
-            holder.display()
+            quoted(&own),
+            quoted(&holder)
         );
         stand_in(&inputs, &body);
         let mut readings = 0;
@@ -2024,7 +2024,10 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    stand_in(
+        &inputs,
+        &format!("cat {}", quoted(&scratch.path().join("golden"))),
+    );
     let digest = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let rows = workload.tape_rows();
     assert_eq!(rows, [8, 9, 8]);
@@ -2094,7 +2097,7 @@ fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
         lines.next().unwrap(),
     );
     let golden = scratch.path().join("golden");
-    stand_in(&inputs, &format!("cat {}", golden.display()));
+    stand_in(&inputs, &format!("cat {}", quoted(&golden)));
     let run = |width: usize| {
         let wide = format!("[{}]", "0".repeat(width - 2));
         std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
@@ -2122,7 +2125,7 @@ fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cu
     let golden = scratch.path().join("golden");
     let declared = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
     std::fs::write(&golden, declared).unwrap();
-    stand_in(&inputs, &format!("cat {}", golden.display()));
+    stand_in(&inputs, &format!("cat {}", quoted(&golden)));
     let sized = ([rows, 9, rows], 1 << 20);
     let refused = taped(
         (&inputs, &sh()),
@@ -2563,7 +2566,7 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
 
     std::fs::write(&file, std::fs::read("/bin/false").unwrap()).unwrap();
     assert!(held.unchanged((&mut clock(), u64::MAX)).is_err());
-    let path = file.display();
+    let path = quoted(&file);
     let body = format!(
         "sha256sum < /proc/$$/exe; cat /bin/sh > {path}; cat /bin/false > {path}; \
          sha256sum < {path}; sha256sum < /proc/$$/exe; cat /bin/sh > {path}"

@@ -17,7 +17,9 @@ use super::measure::{
     retired, runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step,
     stopped,
 };
-use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{
+    clock, inputs, on_low_cpus, provenance, quoted, released, sh, stand_in, whole,
+};
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -392,9 +394,9 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     let own = scratch.path().join("pid");
     let body = format!(
         "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
-        own.display(),
-        go.display(),
-        marker.display()
+        quoted(&own),
+        quoted(&go),
+        quoted(&marker)
     );
     stand_in(&inputs, &body);
     let exited = |pid: &str| {
@@ -782,7 +784,10 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     std::fs::remove_file(&link).unwrap();
     symlink("/bin/false", &link).unwrap();
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    stand_in(
+        &inputs,
+        &format!("cat {}", quoted(&scratch.path().join("golden"))),
+    );
     let workload = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let tape = taped(
         (&inputs, &held),

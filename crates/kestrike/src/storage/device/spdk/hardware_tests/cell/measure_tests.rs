@@ -161,11 +161,15 @@ pub(crate) fn sh() -> Tools {
     Tools::pinned(Path::new("/bin/sh")).unwrap()
 }
 
+/// `/bin/sh` parses the text `quoted` returns as one literal word equal to `path`, an apostrophe in `path` included.
+pub(crate) fn quoted(path: &Path) -> String {
+    let path = path.to_str().expect("a UTF-8 scratch path");
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
 pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
-    let script = format!(
-        "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
-        inputs.state.display()
-    );
+    let words = quoted(&inputs.state.join("words"));
+    let script = format!("#!/bin/sh\necho \"$@\" >> {words}\n{body}\n");
     std::fs::write(&inputs.top, script).unwrap();
 }
 
@@ -495,7 +499,10 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let scratch = Scratch::new();
     let mut inputs = inputs(scratch.path());
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    stand_in(
+        &inputs,
+        &format!("cat {}", quoted(&scratch.path().join("golden"))),
+    );
     let digest = digest();
     let tape = taped(
         (&inputs, &sh()),
@@ -544,7 +551,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     inputs.seed = 6;
     stand_in(
         &inputs,
-        &format!("cat {}/golden; exit 1", scratch.path().display()),
+        &format!("cat {}; exit 1", quoted(&scratch.path().join("golden"))),
     );
     let refused = taped(
         (&inputs, &sh()),
@@ -556,7 +563,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let pid = scratch.path().join("pid");
     stand_in(
         &inputs,
-        &format!("echo $$ > {}; exec sleep 600", pid.display()),
+        &format!("echo $$ > {}; exec sleep 600", quoted(&pid)),
     );
     let mut polls = 0;
     let mut started = || {
@@ -669,7 +676,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let seen = scratch.path().join("seen");
     let copied = format!(
         "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
-        seen.display()
+        quoted(&seen)
     );
     stand_in(
         &inputs,
@@ -909,7 +916,11 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     };
     let mut renamed = member("share_ppm", None);
     let members = renamed.as_object_mut().unwrap();
-    assert!(members.insert("cost_ppm".to_owned(), serde_json::json!(0)).is_none());
+    assert!(
+        members
+            .insert("cost_ppm".to_owned(), serde_json::json!(0))
+            .is_none()
+    );
     assert_eq!(members.len(), 6);
     let shapes = [
         serde_json::json!(false),
@@ -1143,7 +1154,7 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     let seen = at("seen");
     let copied = format!(
         "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && cat \"$2\" > {}; shift; done",
-        seen.display()
+        quoted(&seen)
     );
     stand_in(&read.inputs, &copied);
     let samples = state.join("cell-samples");
@@ -1476,7 +1487,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         let text = format!("{}\n", line.replacen("origin-load", &name, 1));
         assert_eq!(text.len(), bytes);
         std::fs::write(&output, text).unwrap();
-        let end = judged_by(&format!("cat {}", output.display()));
+        let end = judged_by(&format!("cat {}", quoted(&output)));
         let over = format!("cell-measures: printed more than {MEASURES_BYTES} bytes");
         let (exit, measures, judge) = match bytes == bound {
             true => (0, 1, serde_json::Value::Null),
