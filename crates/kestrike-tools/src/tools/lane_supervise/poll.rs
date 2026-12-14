@@ -16,10 +16,12 @@ const FIRST_PAUSE: Duration = Duration::from_micros(500);
 ///
 /// `paused` returns the error of a call that fails with another error than `EINTR`.
 pub(super) fn paused(time: Duration) -> io::Result<()> {
-    let wait = libc::timespec {
-        tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
-        tv_nsec: libc::c_long::from(time.subsec_nanos()),
-    };
+    // SAFETY: all-zero bytes are a valid `timespec`, whatever fields the target's layout holds.
+    let mut wait: libc::timespec = unsafe { std::mem::zeroed() };
+    wait.tv_sec = libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX);
+    // The subsecond count is below one billion, so it fits `i32` and every width of `tv_nsec`.
+    let nanoseconds = i32::try_from(time.subsec_nanos()).expect("a subsecond count fits i32");
+    wait.tv_nsec = nanoseconds.into();
     // SAFETY: `wait` lives through the call, and the null remainder pointer makes the call store
     // nothing.
     let answer =
