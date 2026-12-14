@@ -217,7 +217,7 @@ pub(crate) fn open_beneath(
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<File> {
-    openat2(dir.as_raw_fd(), name, flags, mode, CONFINED)
+    openat2(Some(dir), name, flags, mode, CONFINED)
 }
 
 /// Sets extended attribute `name` of `file` to `value` when one is given,
@@ -266,15 +266,35 @@ pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
 
 pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    openat2(libc::AT_FDCWD, path, flags, 0, resolve)
+    openat2(None, path, flags, 0, resolve)
 }
 
 type Word = libc::c_long;
 
+// Casting `usize` to `Word` preserves every address bit.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
 /// # Safety
 ///
-/// The caller must satisfy the argument requirements for system call
-/// `number`.
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a descriptor number
+/// the call only queries, a value such as `AT_FDCWD`, 0 for a null pointer
+/// that `number` reads as absent, or an address. Each address the kernel
+/// reads or writes through, whether a word or an integer stored in memory
+/// the call reads, is a pointer's `expose_provenance`, cast to `Word` for a
+/// word. For each address, the caller must permit every read and write the
+/// call performs through the original pointer. That memory, and each range
+/// the kernel reaches through an address stored in it, stays valid for
+/// every access the call starts, including accesses after `raw` returns.
+/// Each byte the call writes, a partial write on an error included, leaves
+/// each live Rust value valid for its type. Where such a write changes a
+/// value that a safety invariant covers, such as a length that unsafe code
+/// trusts, the invariant holds again before any code relies on it.
+/// `number` names a call that either ends the process or returns at most
+/// once, to its caller on the calling thread. A handler, callback or later
+/// kernel action that the call registers must be safe at each time it runs.
+/// The call's effect must leave each descriptor, mapping and thread that
+/// Rust code owns as that code expects.
 unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call uses, and
@@ -283,7 +303,7 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
 }
 
 fn openat2(
-    dir: libc::c_int,
+    dir: Option<&File>,
     name: &CStr,
     flags: libc::c_int,
     mode: libc::mode_t,
@@ -295,14 +315,20 @@ fn openat2(
     how.mode = u64::from(mode);
     how.resolve = resolve;
     let vacant = zero_closed()?;
-    // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
+    // SAFETY: the first word identifies the starting directory for relative
+    // paths: the descriptor of `dir`, which the borrow keeps open across
+    // the call, or `AT_FDCWD` where `dir` is `None`. The
+    // kernel has read-only access to the NUL-terminated path
+    // `name` through the second word and to the `open_how` value `how`
+    // through the third; the fourth word gives `how`'s size in bytes. Both
+    // values outlive the call.
     let fd = unsafe {
         raw(
             libc::SYS_openat2,
             [
-                Word::from(dir),
-                name.as_ptr() as usize as Word,
-                (&raw const how) as usize as Word,
+                Word::from(dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd)),
+                name.as_ptr().expose_provenance() as Word,
+                (&raw const how).expose_provenance() as Word,
                 Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
                 0,
                 0,
@@ -553,19 +579,25 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 
 /// Reads the next entries of the directory `dir` refers to into `buffer`
 /// as kernel `linux_dirent64` records, returning the bytes filled; 0 at
-/// the end. Successive calls on one descriptor continue the listing.
+/// the end. Successive calls on one descriptor continue the listing. If
+/// `buffer.len()` exceeds `c_int::MAX`, `entries` returns an error before
+/// it writes `buffer` or reads.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
+    let count = read_count(buffer.len())?;
     // A reply that names a count and writes nothing then fails the
     // framing check on zeroed bytes.
     buffer.fill(0);
-    // SAFETY: `buffer` is writable for its whole length during the call.
+    // SAFETY: the kernel reads the descriptor, which `dir` keeps open for
+    // the call, and writes at most the third word's count of bytes through
+    // the second, the address of `buffer`, which is writable for that length
+    // during the call.
     let filled = unsafe {
         raw(
             libc::SYS_getdents64,
             [
                 Word::from(dir.as_raw_fd()),
-                buffer.as_mut_ptr() as usize as Word,
-                Word::try_from(buffer.len()).map_err(io::Error::other)?,
+                buffer.as_mut_ptr().expose_provenance() as Word,
+                count,
                 0,
                 0,
                 0,
@@ -589,6 +621,15 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
         ));
     }
     Ok(filled)
+}
+
+/// The count word of a `getdents64` read into `length` bytes. Linux keeps
+/// its remaining count in a signed `int`, so when `length` exceeds
+/// `c_int::MAX`, `read_count` returns an error.
+fn read_count(length: usize) -> io::Result<Word> {
+    libc::c_int::try_from(length)
+        .map(Word::from)
+        .map_err(io::Error::other)
 }
 
 fn framed(records: &[u8]) -> bool {
@@ -2169,6 +2210,59 @@ pub(crate) mod tests {
         );
     }
 
+    /// During panic unwinding, `Held::drop` attempts to terminate and reap
+    /// the child.
+    struct Held(Child);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut killed = None;
+            let left = loop {
+                match self.0.try_wait() {
+                    Ok(None) if Instant::now() < until => {
+                        killed.get_or_insert_with(|| self.0.kill());
+                        std::thread::yield_now();
+                    }
+                    left => break left,
+                }
+            };
+            if matches!(left, Ok(None)) && !std::thread::panicking() {
+                panic!("child {} outlived its kill: {killed:?}", self.0.id());
+            }
+        }
+    }
+
+    /// While the child runs, `reap` returns `Ok(None)`. When `reap` returns
+    /// `Ok(Some(status))`, it consumes the child's exit status, so
+    /// `child.try_wait()` then fails with `ECHILD`. The 5-second deadline
+    /// starts after `spawn` returns. Each poll checks the exit before the
+    /// deadline, and on expiry the case kills and reaps the child and fails.
+    #[test]
+    fn a_process_descriptor_reaps_the_child_it_names() {
+        let _processes = processes();
+        let mut child = Held(quiet("/bin/true").spawn().unwrap());
+        let begun = Instant::now();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        let process = super::Process::open(&proc, &child.0)
+            .unwrap_or_else(|refused| panic!("the descriptor answered {refused:?}"));
+        let status = loop {
+            match process.reap() {
+                Ok(Some(status)) => break status,
+                Ok(None) if begun.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+                unended => panic!("the descriptor answered {unended:?}"),
+            }
+        };
+        assert!(status.success(), "{status:?}");
+        let again = child.0.try_wait().map_err(|error| error.raw_os_error());
+        assert_eq!(
+            again,
+            Err(Some(libc::ECHILD)),
+            "the wait through the descriptor reaped the child"
+        );
+    }
+
     #[test]
     fn a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused() {
         const ID: &str =
@@ -2459,6 +2553,41 @@ pub(crate) mod tests {
         let refused = super::entries(&root, &mut buffer)
             .expect_err("a count past the buffer's length is returned");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_read_count_carries_lengths_through_the_largest_int_and_refuses_longer_ones() {
+        let largest = usize::try_from(libc::c_int::MAX).unwrap();
+        assert_eq!(super::read_count(4096).unwrap(), 4096);
+        assert_eq!(
+            super::read_count(largest).unwrap(),
+            libc::c_long::from(libc::c_int::MAX)
+        );
+        for length in [largest + 1, 1 << 32] {
+            assert!(super::read_count(length).is_err(), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_listing_passes_its_buffer_s_length_as_its_count() {
+        const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let (given, taken) = std::sync::mpsc::channel();
+        answered(libc::SYS_getdents64, move |data| {
+            let _ = given.send(data.args[2]);
+            Some(0)
+        });
+        let mut buffer = [0; 4096];
+        let filled = super::entries(&root, &mut buffer).expect("the listener answers 0");
+        assert_eq!(
+            (filled, taken.try_recv()),
+            (0, Ok(4096)),
+            "the count word of a 4096-byte buffer"
+        );
     }
 
     /// Sets this thread's `errno`, as an earlier failed call leaves it.
