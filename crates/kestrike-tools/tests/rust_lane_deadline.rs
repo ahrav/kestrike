@@ -877,35 +877,58 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
 fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_alone() {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     assert_eq!(bodies.matches("/proc/").count(), 2, "{bodies}");
+    let one = r#"printf "Name:\tbash\nNStgid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let record = |parent: &str| {
+        format!(
+            r#"mkdir -m 700 "$FIX/$$" && printf '%s (bash) S %s 1\n' "$$" {parent} > "$FIX/$$/stat""#
+        )
+    };
     let rows = [
         (
-            "one entry, the shell's",
-            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            "one entry, the shell's, no record of the tool",
+            one,
+            String::new(),
+            false,
+        ),
+        (
+            "one entry, the shell's, a record that names the shell",
+            one,
+            record("\"$PPID\""),
             true,
+        ),
+        (
+            "one entry, the shell's, a record of another parent",
+            one,
+            record("1"),
+            false,
         ),
         (
             "two entries, both the shell's",
             r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
-            false,
+            String::new(),
+            true,
         ),
         (
             "one entry of another number",
             r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#,
-            false,
+            String::new(),
+            true,
         ),
         (
             "no NStgid line",
             r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
-            false,
+            String::new(),
+            true,
         ),
         (
             "a status record whose read fails",
             r#"mkdir -m 700 "$FIX/self/status""#,
-            false,
+            String::new(),
+            true,
         ),
-        ("an absent status record", ":", false),
+        ("an absent status record", ":", String::new(), true),
     ];
-    for (name, status, trusted) in rows {
+    for (name, status, own, termed) in rows {
         let lane = Lane::new();
         let fix = directory(&lane, "proc");
         directory(&lane, "proc/self");
@@ -914,8 +937,8 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let (tool, stopped) = (lane.path("tool"), lane.path("stopped"));
         let launcher = lane.path("launcher.sh");
         let standing = format!(
-            "exec > /dev/null 2>&1\necho $$ > {}\nstop() {{ : > {}; exit 143; }}\ntrap stop TERM\n\
-             kill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n",
+            "exec > /dev/null 2>&1\nFIX={root}\necho $$ > {}\n{own}\nstop() {{ : > {}; exit 143; }}\n\
+             trap stop TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n",
             quoted_path(&tool),
             quoted_path(&stopped)
         );
@@ -931,13 +954,13 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        assert_eq!(stopped.exists(), !trusted, "{name}: the tool got TERM");
-        if trusted {
-            let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
-            assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
-        } else {
+        assert_eq!(stopped.exists(), termed, "{name}: the tool got TERM");
+        if termed {
             await_untracked(&lane, 0);
             assert_eq!(tracked(&lane), Vec::new(), "{name}");
+        } else {
+            let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
+            assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
         }
     }
 }
