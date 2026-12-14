@@ -5329,20 +5329,15 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
-/// Runs `child` through `units::ran` with `CHILD_LIMIT_S` seconds of `base` that count from the child's start.
+/// `ran_as_a_child` runs `child` under `CHILD_LIMIT_S` seconds, which `ran_since_the_spawn` measures from the first `base` reading after the child spawns.
 pub(super) fn ran_as_a_child(
     name: &str,
     child: std::process::Command,
     listing: bool,
     base: impl FnMut() -> Option<u64>,
 ) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
-    let mut clock = super::units_tests::since_the_spawn(base);
-    super::units::ran(
-        name,
-        child,
-        listing,
-        (&mut clock, CHILD_LIMIT_S * 1_000_000),
-    )
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
+    super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
 }
 
 pub(crate) fn child_of(

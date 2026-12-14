@@ -2124,9 +2124,34 @@ pub(crate) fn since_the_spawn(
     }
 }
 
-/// [`since_the_spawn`] on the monotonic clock.
-pub(crate) fn child_clock() -> impl FnMut() -> Option<u64> {
-    since_the_spawn(clock_us)
+/// `ran_since_the_spawn` measures `limit` from the first `base` reading after the child spawns.
+///
+/// # Panics
+///
+/// `ran_since_the_spawn` panics if `limit.as_micros()` exceeds `u64::MAX`.
+pub(crate) fn ran_since_the_spawn(
+    name: &str,
+    command: std::process::Command,
+    listing: bool,
+    (base, limit): (impl FnMut() -> Option<u64>, Duration),
+) -> Result<(ExitStatus, String), Ran> {
+    let limit_us = u64::try_from(limit.as_micros()).unwrap();
+    ran(
+        name,
+        command,
+        listing,
+        (&mut since_the_spawn(base), limit_us),
+    )
+}
+
+/// `ran_within` measures `limit` on the monotonic clock.
+pub(crate) fn ran_within(
+    name: &str,
+    command: std::process::Command,
+    listing: bool,
+    limit: Duration,
+) -> Result<(ExitStatus, String), Ran> {
+    ran_since_the_spawn(name, command, listing, (clock_us, limit))
 }
 
 #[test]
@@ -2228,7 +2253,7 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
     let script = format!("yes & {}", marked(&live, &ended));
-    let (mut since, mut last) = (child_clock(), None);
+    let (mut since, mut last) = (since_the_spawn(clock_us), None);
     let mut clock = || {
         last = since();
         last
@@ -2247,7 +2272,7 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
 #[test]
 fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     let env = system_tool("env").unwrap();
-    let (status, text) = ran("env", env, true, (&mut child_clock(), 10_000_000)).unwrap();
+    let (status, text) = ran_within("env", env, true, Duration::from_secs(10)).unwrap();
     assert!(status.success());
     assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
     let absent = system_tool("no-such-systemd-tool").unwrap_err();
@@ -2256,35 +2281,18 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 
 #[test]
 fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
-    let limit = 10_000_000;
-    let (status, text) = ran(
-        "sh",
-        shell("echo listed; exit 3"),
-        true,
-        (&mut child_clock(), limit),
-    )
-    .unwrap();
+    let limit = Duration::from_secs(10);
+    let (status, text) = ran_within("sh", shell("echo listed; exit 3"), true, limit).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
-    let (status, text) = ran(
-        "sh",
-        shell("echo listed"),
-        false,
-        (&mut child_clock(), limit),
-    )
-    .unwrap();
+    let (status, text) = ran_within("sh", shell("echo listed"), false, limit).unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(0), ""));
     let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
-    let over = ran("sh", shell(&over), true, (&mut child_clock(), limit));
+    let over = ran_within("sh", shell(&over), true, limit);
     assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     let exact = format!("head -c {LISTING_BYTES} /dev/zero");
-    let (_, text) = ran("sh", shell(&exact), true, (&mut child_clock(), limit)).unwrap();
+    let (_, text) = ran_within("sh", shell(&exact), true, limit).unwrap();
     assert_eq!(text.len(), LISTING_BYTES);
-    let invalid = ran(
-        "sh",
-        shell("printf '\\377'"),
-        true,
-        (&mut child_clock(), limit),
-    );
+    let invalid = ran_within("sh", shell("printf '\\377'"), true, limit);
     assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
     let scratch = Scratch::new();
@@ -2322,20 +2330,11 @@ fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
 #[test]
 fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
     let missing = std::process::Command::new("/nonexistent/systemd-run");
-    let unstarted = ran(
-        "systemd-run",
-        missing,
-        false,
-        (&mut child_clock(), 10_000_000),
-    );
+    let limit = Duration::from_secs(10);
+    let unstarted = ran_within("systemd-run", missing, false, limit);
     assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
     assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
-    let refused = ran(
-        "sh",
-        shell("exit 1"),
-        false,
-        (&mut child_clock(), 10_000_000),
-    );
+    let refused = ran_within("sh", shell("exit 1"), false, limit);
     let status = ExitStatus::from_raw(256);
     assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
     assert_eq!(
@@ -2350,12 +2349,7 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
         (&mut || passed.next(), 1),
     );
     assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
-    let started = ran(
-        "sh",
-        shell("exit 0"),
-        false,
-        (&mut child_clock(), 10_000_000),
-    );
+    let started = ran_within("sh", shell("exit 0"), false, limit);
     assert_eq!(launched(started), Ok(()));
 }
 
