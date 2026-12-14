@@ -4705,6 +4705,17 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     assert_eq!(read, (&json!(1), &Value::Null, &named), "{record}");
     assert_eq!(record["units"].as_array().map(Vec::len), Some(2));
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    let phases = record["phases"].as_array().map(Vec::len);
+    assert_eq!(phases, Some(WORDS.len()), "{record}");
+    let (exit, again) = pair.merged(None);
+    let why = "the record of exit 1 that a failed print wrote again is a merge's";
+    assert_eq!(
+        (exit, &again["refusal"]),
+        (0, &Value::Null),
+        "{why}: {again}"
+    );
+    assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+    assert_eq!(again["phases"], record["phases"]);
 }
 
 fn read_file(pair: &Pair, name: &str) -> Option<String> {
