@@ -302,6 +302,19 @@ impl Word {
             }
         }
     }
+
+    /// `withhold_loading` moves a `Loading` word to `Withheld` and returns whether this call made the move.
+    pub(crate) fn withhold_loading(&self) -> bool {
+        let mut current = self.0.load(Ordering::SeqCst);
+        while current & 7 == State::Loading as u64 {
+            let withheld = (current & !7) | State::Withheld as u64;
+            match (self.0).compare_exchange(current, withheld, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(seen) => current = seen,
+            }
+        }
+        false
+    }
 }
 
 /// The authority code before the attach's first `set_authority`. A `Live` word admits fills under this code or `SERVING`.

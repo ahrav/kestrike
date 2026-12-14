@@ -4,6 +4,7 @@
 //! cases.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
@@ -17,6 +18,7 @@ use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped}
 use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
+use crate::sim::chaos_guard_tests::{Function, closing, enclosing, functions, test_only};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -434,6 +436,21 @@ fn an_errno_action_carries_zero_to_4095_and_refuses_every_other_number() {
     }
 }
 
+#[test]
+fn a_match_answer_of_unmatched_is_refused_and_installs_no_filter() {
+    let (before, refused, after) = thread::spawn(|| {
+        let before = thread_filters();
+        let refused = std::panic::catch_unwind(|| {
+            answer_compared_words(libc::SYS_getppid, [None; 6], UNMATCHED);
+        });
+        (before, refused.is_err(), thread_filters())
+    })
+    .join()
+    .expect("the case's thread");
+    assert!(refused, "a match answer of UNMATCHED was accepted");
+    assert_eq!(after, before, "the refusal leaves the thread's filters");
+}
+
 /// Each production call meets an [`answer_words`] filter that tests the
 /// system call number and all six argument words for equality, and its
 /// match answer (errno [`MATCHED`], or 0 for `kcmp`) shows that every
@@ -447,6 +464,7 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
         || {
             let before = thread_filters();
             on_own_thread("six words", six_words_row);
+            on_own_thread("a nonzero word", nonzero_word_row);
             on_own_thread("pidfd_open", pidfd_open_row);
             on_own_thread("pidfd_send_signal", pidfd_send_signal_row);
             on_own_thread("getdents64", getdents64_row);
@@ -462,35 +480,57 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
 
 /// The calling thread's count of seccomp filters, the `Seccomp_filters`
 /// field of `/proc/thread-self/status`.
-fn thread_filters() -> u64 {
+pub(crate) fn thread_filters() -> u64 {
     let status = std::fs::read("/proc/thread-self/status").expect("read the status");
     crate::seccomp::filter_count(&status).expect("the filter count")
 }
 
-/// The error number a caller of [`answer_words`] passes as its match
-/// answer to tell an exact match from [`UNMATCHED`]. The binder's `kcmp`
-/// row passes 0 in its place.
+/// The [`answer_compared_words`] filter reports this errno on a match when
+/// the caller passes it as `matched`, which tells a match from
+/// [`UNMATCHED`]. The binder's `kcmp` row passes 0 instead.
 pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
-/// The error number an [`answer_words`] filter gives a call of its number
-/// with any word that differs.
-const UNMATCHED: libc::c_int = libc::ERANGE;
+/// The [`answer_compared_words`] filter reports this errno for a call of its
+/// number when a `Some` word differs or a `None` slot holds 0.
+pub(crate) const UNMATCHED: libc::c_int = libc::ERANGE;
 
-/// `answer_words` installs on this thread a filter that answers each later
-/// invocation of `call` ahead of its handler. On an exact match of both
-/// 32-bit halves of each of the six argument words with `words`, the filter
-/// reports errno `matched`, where 0 makes the call return 0; on any other
-/// words it reports errno [`UNMATCHED`]. The filter returns
-/// `SECCOMP_RET_ALLOW` for other system call numbers. The install raises
-/// this thread's count of filters by one, or the row fails. The count's
-/// second read of `/proc/thread-self/status` runs under the new filter, so
-/// `call` must be no system call that read makes, `openat` and `read` among
-/// them: the filter would answer it, and the count check would panic.
+/// `answer_words` applies [`answer_compared_words`]'s matching and return
+/// rules to all six argument words.
 ///
 /// # Panics
 ///
-/// As [`errno_action`] for `matched`, before any filter is installed.
+/// As [`answer_compared_words`].
 pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
+    answer_compared_words(call, words.map(Some), matched);
+}
+
+/// `answer_compared_words` installs on this thread a filter that answers
+/// each later invocation of `call` ahead of its handler. On an exact match
+/// of both 32-bit halves of each `Some` argument word of `words`, with a
+/// word other than 0 in each `None` slot, the filter reports errno
+/// `matched`, where 0 makes the call return 0. On any other words it
+/// reports errno [`UNMATCHED`]. The filter returns `SECCOMP_RET_ALLOW` for other system
+/// call numbers. The count check requires this thread's filter count to
+/// rise by exactly one. The second read of `/proc/thread-self/status` runs
+/// under the new filter. If that read invokes `call` (for example, `openat`
+/// or `read`), the filter answers the invocation and the count check
+/// panics.
+///
+/// # Panics
+///
+/// `answer_compared_words` panics before installing its filter if
+/// `matched` equals [`UNMATCHED`] or [`errno_action`] panics for `matched`,
+/// and after installation if the thread's filter count differs from its
+/// pre-installation count plus one.
+pub(crate) fn answer_compared_words(
+    call: libc::c_long,
+    words: [Option<tool::Word>; 6],
+    matched: libc::c_int,
+) {
+    assert_ne!(
+        matched, UNMATCHED,
+        "a filter's match answer differs from its mismatch answer"
+    );
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -498,35 +538,46 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
         k,
     };
     let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    let jump = |distance: usize| u8::try_from(distance).expect("a jump fits 8 bits");
+    let equal = |k: u32| statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k);
     let unless = |k: u32, jf: usize| libc::sock_filter {
-        jf: u8::try_from(jf).expect("a jump fits 8 bits"),
-        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+        jf: jump(jf),
+        ..equal(k)
     };
     let answers = [errno_action(matched), errno_action(UNMATCHED)]
         .map(|action| statement(libc::BPF_RET, action));
-    // The arguments are the six 64-bit fields of `seccomp_data` from byte
-    // 16, and a BPF load reads the 32 bits at its offset in native order.
-    let halves: Vec<(u32, u32)> = (16_u32..)
-        .step_by(8)
-        .zip(words)
-        .flat_map(|(offset, word)| {
-            let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
-            [
-                (offset, u32::from_ne_bytes([a, b, c, d])),
-                (offset + 4, u32::from_ne_bytes([e, f, g, h])),
-            ]
-        })
-        .collect();
-    // Statements 0 and 1 load and compare the number, each half takes a load
-    // and a compare, and the three returns follow: match, mismatch, allow.
-    let unmatched_at = 2 + 2 * halves.len() + 1;
+    // Statements 0 and 1 load and compare the number, each word takes two
+    // loads and two compares, and the three returns follow: match,
+    // mismatch, allow.
+    let unmatched_at = 2 + 4 * words.len() + 1;
     let allowed_at = unmatched_at + 1;
     let number = u32::try_from(call).expect("a system call number");
     let mut statements = vec![load(0), unless(number, allowed_at - 2)];
-    for (offset, half) in halves {
-        statements.push(load(offset));
-        let at = statements.len();
-        statements.push(unless(half, unmatched_at - at - 1));
+    // The arguments are the six 64-bit fields of `seccomp_data` from byte
+    // 16, and a BPF load reads the 32 bits at its offset in native order.
+    for (offset, word) in (16_u32..).step_by(8).zip(words) {
+        let Some(word) = word else {
+            // A nonzero first half skips the second-half test. A zero first
+            // half falls through to the second half, where zero jumps to
+            // the mismatch return.
+            statements.extend([load(offset), unless(0, 2), load(offset + 4)]);
+            let at = statements.len();
+            statements.push(libc::sock_filter {
+                jt: jump(unmatched_at - at - 1),
+                ..equal(0)
+            });
+            continue;
+        };
+        let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
+        let halves = [
+            (offset, u32::from_ne_bytes([a, b, c, d])),
+            (offset + 4, u32::from_ne_bytes([e, f, g, h])),
+        ];
+        for (offset, half) in halves {
+            statements.push(load(offset));
+            let at = statements.len();
+            statements.push(unless(half, unmatched_at - at - 1));
+        }
     }
     statements.extend(answers);
     statements.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
@@ -538,18 +589,24 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
     assert_eq!(
         before.checked_add(1),
         Some(thread_filters()),
-        "premise: answer_words adds one filter to this thread"
+        "premise: the install adds one filter to this thread"
     );
 }
 
 /// Changing only the sixth word tests whether the filter distinguishes
-/// argument mismatches on the same system call number.
+/// argument mismatches on the same system call number. The control holds
+/// where the thread's filter for `call` compares the sixth word against a
+/// value other than 1, its match answer differs from [`UNMATCHED`], and
+/// every other compared word of `words` equals the filter's.
+/// When several filters on the calling thread return `SECCOMP_RET_ERRNO`
+/// for `call`, the kernel returns the errno from the newest of those
+/// filters.
 ///
 /// # Safety
 ///
 /// `call` with `words` and a sixth word of 1 meets [`tool::raw`]'s contract
 /// as if its handler ran.
-unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
+pub(crate) unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     words[5] = 1;
     // SAFETY: the caller's contract covers the call with these words.
     let answer = unsafe { tool::raw(call, words) };
@@ -558,7 +615,7 @@ unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
-fn on_own_thread(name: &str, row: fn()) {
+pub(crate) fn on_own_thread(name: &str, row: fn()) {
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(row)
@@ -611,6 +668,52 @@ fn six_words_row() {
                 "word {slot} with bit {bit} changed"
             );
         }
+    }
+}
+
+/// A `None` slot of an [`answer_compared_words`] filter matches a word with
+/// either half nonzero and returns [`UNMATCHED`] for 0, in the first slot
+/// and in the last. A changed `Some` word behind a matching `None` slot
+/// returns [`UNMATCHED`].
+fn nonzero_word_row() {
+    let fixed: [tool::Word; 4] = [
+        0x0101_0101_0202_0202,
+        0x0303_0303_0404_0404,
+        0x0505_0505_0606_0606,
+        0x0707_0707_0808_0808,
+    ];
+    let [second, third, fourth, fifth] = fixed.map(Some);
+    answer_compared_words(
+        libc::SYS_getppid,
+        [None, second, third, fourth, fifth, None],
+        MATCHED,
+    );
+    let answered = |first: tool::Word, second: tool::Word, sixth: tool::Word| {
+        let words = [first, second, fixed[1], fixed[2], fixed[3], sixth];
+        // SAFETY: `getppid` takes no argument, accesses no user memory and
+        // changes no state for any six words.
+        let answer = unsafe { tool::raw(libc::SYS_getppid, words) };
+        (answer, std::io::Error::last_os_error().raw_os_error())
+    };
+    let (low, high): (tool::Word, tool::Word) = (1, 1 << 32);
+    for (first, sixth) in [(low, high), (high, low)] {
+        assert_eq!(
+            answered(first, fixed[0], sixth),
+            (-1, Some(MATCHED)),
+            "first word {first:#x}, sixth word {sixth:#x}"
+        );
+        assert_eq!(
+            answered(first, fixed[0] ^ 1, sixth),
+            (-1, Some(UNMATCHED)),
+            "first word {first:#x} with the second word changed"
+        );
+    }
+    for (first, sixth) in [(0, low), (0, high), (low, 0), (high, 0)] {
+        assert_eq!(
+            answered(first, fixed[0], sixth),
+            (-1, Some(UNMATCHED)),
+            "first word {first:#x}, sixth word {sixth:#x}"
+        );
     }
 }
 
@@ -761,6 +864,119 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
             ("bind/planted_alias.rs", 1)
         ],
         "a planted call and a planted alias, and no planted text"
+    );
+}
+
+/// `inline_test_modules` returns token ranges for test-only inline
+/// modules, each from its first attribute to its closing brace.
+fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
+    let (gated, _) = test_only(source, tokens);
+    let module = |range: &Range<usize>| {
+        let mut at = range.start;
+        while tokens.get(at) == Some(&"#") {
+            at = closing(tokens, at + 1) + 1;
+        }
+        if tokens.get(at) == Some(&"pub") {
+            at += 1;
+            if tokens.get(at) == Some(&"(") {
+                at = closing(tokens, at) + 1;
+            }
+        }
+        tokens.get(at) == Some(&"mod") && tokens.get(at + 2) == Some(&"{")
+    };
+    gated.into_iter().filter(module).collect()
+}
+
+/// `wrapper_sites` reports the file and qualified enclosing function for
+/// each `syscall` token outside test modules, with `""` for a token
+/// outside every function. A test module is a source [`test_source`]
+/// names or a range of [`inline_test_modules`].
+fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
+    let mut sites = Vec::new();
+    for (path, text) in sources.iter().filter(|(path, _)| !test_source(path)) {
+        let tokens = tokens(text);
+        let skipped = inline_test_modules(text, &tokens);
+        let functions = functions(text, &tokens);
+        for (at, token) in tokens.iter().enumerate() {
+            if *token != "syscall" || skipped.iter().any(|range| range.contains(&at)) {
+                continue;
+            }
+            let holder = enclosing(&functions, at).map_or_else(String::new, Function::qualified);
+            sites.push((path.as_str(), holder));
+        }
+    }
+    sites
+}
+
+/// The cases' seccomp filter installer, whose module `mod.rs` declares
+/// under `cfg(test)`, calls the `syscall` wrapper.
+const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
+
+#[test]
+fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone()
+{
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scanned = Vec::new();
+    sources(&root, &root, &mut scanned);
+    scanned.sort();
+    let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
+    let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
+    assert_eq!(wrapper_sites(&scanned), standing);
+    let (_, tree) = scanned
+        .iter()
+        .find(|(path, _)| path == "mod.rs")
+        .expect("the module tree");
+    let tree_tokens = tokens(tree);
+    let declared = tree_tokens
+        .windows(3)
+        .position(|window| window == ["mod", "seccomp", ";"])
+        .expect("the installer's declaration");
+    let (gated, _) = test_only(tree, &tree_tokens);
+    assert!(
+        gated.iter().any(|range| range.contains(&declared)),
+        "mod.rs declares the installer's module outside `cfg(test)`"
+    );
+    const CALL: &str = "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }";
+    let planted = [
+        ("storage/planted_call.rs", CALL.to_owned(), Some("planted")),
+        ("sim/planted_worker.rs", CALL.to_owned(), Some("planted")),
+        (
+            "storage/planted_alias.rs",
+            "use libc::syscall as wrapper;".to_owned(),
+            Some(""),
+        ),
+        (
+            "storage/planted_gated.rs",
+            format!("#[cfg(test)]\n{CALL}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_live.rs",
+            format!("#[cfg(not(test))]\nmod live {{ {CALL} }}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_inline.rs",
+            format!("#[cfg(all(test, unix))]\npub(crate) mod tests {{ {CALL} }}"),
+            None,
+        ),
+        ("storage/planted_tests.rs", CALL.to_owned(), None),
+        ("storage/planted_tests/case.rs", CALL.to_owned(), None),
+        (
+            "storage/planted_text.rs",
+            "const TEXT: &str = \"syscall\"; // syscall\n/* syscall */ fn syscalls() {}".to_owned(),
+            None,
+        ),
+    ];
+    let mut expected = standing.to_vec();
+    for (path, text, holder) in planted {
+        scanned.push((path.to_owned(), text));
+        expected.extend(holder.map(|holder| (path, holder.to_owned())));
+    }
+    assert_eq!(
+        wrapper_sites(&scanned),
+        expected,
+        "each planted site outside a test module, and none inside one or in text"
     );
 }
 

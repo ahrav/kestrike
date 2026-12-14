@@ -6,14 +6,52 @@
 //! and a receipt that is another file beside one opens.
 
 use std::fs;
+use std::io::{BufRead, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use super::super::store::tests::{remove, state};
 use super::*;
 
+/// A child cloned while a case holds an owner lock keeps the lock's open file description until it executes, and a
+/// competing nonblocking acquisition returns `WouldBlock` while that description holds the lock. [`open`] holds a
+/// `SPAWNS` read guard for the lifetime of its owner lock, and [`in_child`] holds the write guard in the parent from
+/// the child's spawn to its end. The child's body calls [`open`] under the child's own read guard. A receipt case
+/// starts its child through [`in_child`]; the guard orders this module's spawns and opens alone.
+static SPAWNS: RwLock<()> = RwLock::new(());
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
+    let _spawns = SPAWNS.read().unwrap_or_else(PoisonError::into_inner);
     let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
+}
+
+/// Runs `body` as test `id` in a fresh child. After [`ExactChild::spawn`](crate::exact_child::ExactChild::spawn)
+/// returns, `in_child` waits up to ten seconds for the child's result. Once the child passes `id`, `in_child`
+/// writes each line of the child's standard error that begins with `not run` to its own standard error.
+///
+/// # Panics
+///
+/// `in_child` panics if the calling thread's name differs from `id`, the spawn fails, or the child does not pass
+/// `id` alone inside the ten seconds.
+fn in_child(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    assert_eq!(std::thread::current().name(), Some(id), "the case's own ID");
+    if is_child(id) {
+        report(&entered(id));
+        body();
+        return;
+    }
+    let spawns = SPAWNS.write().unwrap_or_else(PoisonError::into_inner);
+    let child = ExactChild::spawn(id, &[]).unwrap_or_else(|error| panic!("spawn {id}: {error}"));
+    let (outcome, stderr) = child.finish_observed(Instant::now() + Duration::from_secs(10));
+    drop(spawns);
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    for line in stderr.iter().filter(|line| line.starts_with("not run")) {
+        let _written = writeln!(std::io::stderr(), "{line}");
+    }
 }
 
 /// The entries of `state` beside the owner lock's file.
@@ -893,7 +931,6 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        use std::io::Write;
         let _written = writeln!(
             std::io::stderr(),
             "not run: root reads a directory of mode 0o300"
@@ -916,4 +953,344 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
         Some(format!("{} cannot be created", receipt.display()))
     );
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
+}
+
+fn make_fifo(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// A blocking write-only open of a FIFO with no reader waits until a reader opens it, and the soak holds the owner
+/// lock across the receipt's open, so the child's deadline bounds how long that open may take.
+#[test]
+fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline",
+        || {
+            let state = state("receipt-no-reader");
+            let (fifo, link, socket) =
+                (state.join("fifo"), state.join("link"), state.join("socket"));
+            make_fifo(&fifo);
+            std::os::unix::fs::symlink(&fifo, &link).unwrap();
+            // The descriptor path keeps the Unix socket pathname within Linux's 107-byte limit regardless of the
+            // length of `state`.
+            let held = fs::File::open(&state).unwrap();
+            let bound = format!("/proc/self/fd/{}/socket", held.as_raw_fd());
+            let listener = std::os::unix::net::UnixListener::bind(bound).unwrap();
+            let refusals = [&fifo, &link, &socket].map(|receipt| open(receipt, &state).err());
+            let kinds = [&fifo, &link, &socket].map(|entry| {
+                let kind = fs::symlink_metadata(entry).unwrap().file_type();
+                (kind.is_fifo(), kind.is_symlink(), kind.is_socket())
+            });
+            let entries = records(&state);
+            drop((listener, held));
+            remove(&state);
+            let refused =
+                Some("KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket".to_owned());
+            assert_eq!(refusals, [refused.clone(), refused.clone(), refused]);
+            assert_eq!(
+                kinds,
+                [
+                    (true, false, false),
+                    (false, true, false),
+                    (false, false, true)
+                ],
+                "each entry keeps its kind"
+            );
+            assert_eq!(
+                entries, 3,
+                "the refused opens create no entry beside the lock"
+            );
+        },
+    );
+}
+
+/// With a reader attached, the receipt at a FIFO opens with `O_NONBLOCK` cleared, and a line written to it reaches
+/// the reader's thread inside the child's ten seconds.
+#[test]
+fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes",
+        || {
+            let state = state("receipt-fifo-reader");
+            let fifo = state.join("fifo");
+            make_fifo(&fifo);
+            let reader = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+                .unwrap();
+            // SAFETY: `reader` keeps the descriptor valid throughout the call; `F_SETFL` takes an integer flags
+            // argument, and zero clears `O_NONBLOCK`.
+            let reading_blocks = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) };
+            let opened = open(&fifo, &state);
+            let reading = std::thread::spawn(move || {
+                let mut line = String::new();
+                let read = std::io::BufReader::new(reader).read_line(&mut line);
+                read.map(|_| line).map_err(|error| error.kind())
+            });
+            let borrowed = || opened.as_ref().map_err(Clone::clone);
+            // SAFETY: the borrowed file owns its descriptor for the call; `F_GETFL` reads its status flags.
+            let flags =
+                borrowed().map(|file| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) });
+            let written = borrowed().map(|mut file| file.write_all(b"a receipt line\n").is_ok());
+            drop(opened);
+            let line = reading.join();
+            remove(&state);
+            let flags = flags.unwrap();
+            assert_eq!(reading_blocks, 0, "the reader's reads block");
+            assert!(flags >= 0, "F_GETFL reads the receipt's flags");
+            assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
+            assert_eq!(written, Ok(true));
+            assert_eq!(
+                line.ok(),
+                Some(Ok("a receipt line\n".to_owned())),
+                "the reader's thread ends with the line"
+            );
+        },
+    );
+}
+
+fn write_only(path: &Path) -> Result<(), Option<i32>> {
+    (fs::OpenOptions::new().write(true))
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map(drop)
+        .map_err(|error| error.raw_os_error())
+}
+
+/// A process with no controlling terminal fails a write-only `O_NONBLOCK` open of `/dev/tty` with `ENXIO`. For a
+/// receipt that links this character device, `open` reports `ENXIO` as `<link> cannot be created`.
+#[test]
+fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text",
+        || {
+            // SAFETY: `setsid` takes no arguments; this child leads no process group, so it starts a session.
+            let session = unsafe { libc::setsid() };
+            assert_ne!(session, -1, "the child starts a session without a terminal");
+            let pinned = match (fs::OpenOptions::new().read(true))
+                .custom_flags(libc::O_PATH)
+                .open("/dev/tty")
+            {
+                Ok(pinned) => pinned,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let _written = writeln!(std::io::stderr(), "not run: the host has no /dev/tty");
+                    return;
+                }
+                Err(error) => panic!("the premise: /dev/tty opens with O_PATH: {error}"),
+            };
+            let device = pinned.metadata().unwrap().file_type().is_char_device();
+            assert!(device, "the premise: /dev/tty is a character device");
+            // The link names the pinned device through its descriptor, so the receipt's opens reach that device
+            // whatever stands at `/dev/tty` later.
+            let tty = std::path::PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()));
+            assert_eq!(
+                write_only(&tty),
+                Err(Some(libc::ENXIO)),
+                "the premise: /dev/tty fails ENXIO"
+            );
+            let state = state("receipt-no-terminal");
+            let receipt = state.join("tty");
+            std::os::unix::fs::symlink(&tty, &receipt).unwrap();
+            let linked = write_only(&receipt);
+            let refusal = (linked == Err(Some(libc::ENXIO))).then(|| open(&receipt, &state).err());
+            remove(&state);
+            drop(pinned);
+            assert_eq!(
+                linked,
+                Err(Some(libc::ENXIO)),
+                "the premise: the link to /dev/tty fails ENXIO"
+            );
+            assert_eq!(
+                refusal,
+                Some(Some(format!("{} cannot be created", receipt.display())))
+            );
+        },
+    );
+}
+
+/// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
+/// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
+/// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
+///
+/// # Errors
+///
+/// `read_lease` propagates `F_SETOWN` errors and `F_SETLEASE` errors other than `EINVAL` and `EAGAIN`. After the
+/// retry window, it also propagates `EAGAIN` on file systems other than NFS and SMB.
+fn read_lease(file: &fs::File) -> std::io::Result<bool> {
+    let begun = Instant::now();
+    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease type.
+    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) } != 0 {
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINVAL) => return Ok(false),
+            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(libc::EAGAIN) => {
+                return if on_a_network_file_system(file)? {
+                    Ok(false)
+                } else {
+                    Err(error)
+                };
+            }
+            _ => return Err(error),
+        }
+    }
+    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
+fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
+    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
+    let (read, kind) = unsafe {
+        let mut status: libc::statfs = std::mem::zeroed();
+        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
+    };
+    if read != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
+}
+
+/// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
+/// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
+#[test]
+fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_its_bytes() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_its_bytes",
+        || {
+            let state = state("receipt-leased");
+            let receipt = state.join("receipt");
+            let mut seeded = (fs::OpenOptions::new().write(true))
+                .create_new(true)
+                .open(&receipt)
+                .unwrap();
+            seeded.write_all(b"a leased receipt").unwrap();
+            drop(seeded);
+            let leased = fs::File::open(&receipt).unwrap();
+            let granted = read_lease(&leased);
+            if !matches!(granted, Ok(true)) {
+                drop(leased);
+                remove(&state);
+                assert!(
+                    granted.is_ok(),
+                    "the premise: the child takes a read lease: {granted:?}"
+                );
+                let _written = writeln!(
+                    std::io::stderr(),
+                    "not run: the file system grants no read lease"
+                );
+                return;
+            }
+            let refusal = open(&receipt, &state).err();
+            let kept = fs::read(&receipt).unwrap();
+            drop(leased);
+            remove(&state);
+            let busy = std::io::Error::from_raw_os_error(libc::EWOULDBLOCK);
+            assert_eq!(
+                refusal,
+                Some(format!("receipt: {}: {busy}", receipt.display()))
+            );
+            assert_eq!(
+                kept, b"a leased receipt",
+                "the refused open truncates nothing"
+            );
+        },
+    );
+}
+
+#[test]
+fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
+    let state = state("receipt-regular");
+    let receipt = state.join("receipt");
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&receipt, &link).unwrap();
+    let seen = [&receipt, &link].map(|named| {
+        fs::write(&receipt, b"the previous run's receipt lines").unwrap();
+        let opened = open(named, &state).map(|mut file| {
+            // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let length = file.metadata().map(|own| own.len()).ok();
+            let written = file.write_all(b"a line\n").is_ok();
+            (flags, length, written)
+        });
+        (opened, fs::read(&receipt).ok())
+    });
+    remove(&state);
+    for (opened, kept) in seen {
+        let (flags, length, written) = opened.unwrap();
+        assert!(flags >= 0, "F_GETFL reads the receipt's flags");
+        assert_eq!(
+            flags & libc::O_ACCMODE,
+            libc::O_WRONLY,
+            "the receipt opens write-only"
+        );
+        assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
+        assert_eq!(length, Some(0), "the open truncates the previous bytes");
+        assert!(written, "the line is written");
+        assert_eq!(kept, Some(b"a line\n".to_vec()));
+    }
+}
+
+/// When a write-only FIFO open fails with `EACCES`, `open` returns `<path> cannot be created`.
+#[test]
+fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = state("receipt-unwritable-fifo");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    fs::set_permissions(&fifo, fs::Permissions::from_mode(0o400)).unwrap();
+    let direct = write_only(&fifo);
+    let refusal = (direct == Err(Some(libc::EACCES))).then(|| open(&fifo, &state).err());
+    remove(&state);
+    // A caller with effective `CAP_DAC_OVERRIDE` bypasses the FIFO's mode 0o400 write restriction.
+    if direct == Err(Some(libc::ENXIO)) {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the caller passes the write check of a FIFO of mode 0o400"
+        );
+        return;
+    }
+    assert_eq!(
+        direct,
+        Err(Some(libc::EACCES)),
+        "the premise: the FIFO refuses a write-only open"
+    );
+    assert_eq!(
+        refusal,
+        Some(Some(format!("{} cannot be created", fifo.display())))
+    );
+}
+
+/// An `O_PATH` descriptor answers `F_GETFL` and refuses `F_SETFL` with `EBADF`, and `blocking` returns that error as
+/// `receipt: <error>`.
+#[test]
+fn blocking_returns_a_failed_flag_clear_with_its_error() {
+    let path = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open("/")
+        .unwrap();
+    let refused = std::io::Error::from_raw_os_error(libc::EBADF);
+    assert_eq!(blocking(path).err(), Some(format!("receipt: {refused}")));
+}
+
+#[test]
+fn fifo_or_socket_answers_false_where_its_lookup_fails() {
+    let state = state("receipt-kind-lookup");
+    let (absent, dangling) = (state.join("absent"), state.join("dangling"));
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    let answers = [&absent, &dangling].map(|named| {
+        let entry = Entry::of(named);
+        entry.map(|entry| entry.fifo_or_socket()).ok()
+    });
+    remove(&state);
+    assert_eq!(answers, [Some(false), Some(false)]);
 }

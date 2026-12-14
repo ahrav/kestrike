@@ -973,10 +973,12 @@ fn removed(parent: &fs::File, name: &CStr) -> io::Result<()> {
     if kind.is_symlink() {
         // `top` holds the link's inode, so an equal identity at the name
         // is this link.
-        return match sys::identity(parent, name) {
-            Err(error) if absent(&error) => Ok(()),
-            Ok(named) if named == (status.dev(), status.ino()) => gone(sys::unlink(parent, name)),
-            Ok(_) => Err(io::Error::other(
+        return match sys::present(parent, name) {
+            Ok(None) => Ok(()),
+            Ok(Some(named)) if named == (status.dev(), status.ino()) => {
+                gone(sys::unlink(parent, name))
+            }
+            Ok(Some(_)) => Err(io::Error::other(
                 "another entry took the name of the symlink at the removal's path",
             )),
             Err(error) => Err(error),
@@ -1095,28 +1097,41 @@ fn emptied(dir: &fs::File, depth: usize) -> io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `unnamed` returns an error of kind `Other` when `listed` is false and
-/// `name` still identifies `dir`.
+/// `unnamed` propagates errors from [`named`] and returns [`unlisted`]
+/// when `listed` is false and `name` still identifies `dir`.
 fn unnamed(parent: &fs::File, name: &CStr, dir: fs::File, listed: bool) -> io::Result<()> {
     let drained = dir.metadata()?;
     // The lookup of the name takes the descriptor number `dir` gives up.
     drop(dir);
-    match sys::identity(parent, name) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Ok(named) if named == (drained.dev(), drained.ino()) => {}
-        Ok(_) => {
-            return Err(io::Error::other(
-                "another entry took the name of a directory the removal emptied",
-            ));
-        }
-        Err(error) => return Err(error),
+    if !named(parent, name, (drained.dev(), drained.ino()))? {
+        return Ok(());
     }
     if !listed {
-        return Err(io::Error::other(
-            "a directory's listing ended with ENOENT while the directory keeps its name",
-        ));
+        return Err(unlisted());
     }
     gone(sys::rmdir(parent, name))
+}
+
+/// `named` returns whether `name` in `parent` identifies the entry whose
+/// device and inode are `emptied`. It returns `false` for a vacant
+/// `name`.
+///
+/// # Errors
+///
+/// `named` returns an error of kind `Other` when `name` identifies
+/// another entry.
+fn named(parent: &fs::File, name: &CStr, emptied: (u64, u64)) -> io::Result<bool> {
+    match sys::present(parent, name)? {
+        None => Ok(false),
+        Some(found) if found == emptied => Ok(true),
+        Some(_) => Err(io::Error::other(
+            "another entry took the name of a directory the removal emptied",
+        )),
+    }
+}
+
+fn unlisted() -> io::Error {
+    io::Error::other("a directory's listing ended with ENOENT while the directory keeps its name")
 }
 
 pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
@@ -1191,6 +1206,10 @@ impl HeldDir {
         };
         let opened = Opened::new(file)?;
         let bytes = capped(&opened.file, bound, 0)?.ok_or(Unreadable::Oversize)?;
+        if bytes.len() as u64 != opened.len() {
+            let reason = format!("{} changed its length behind its open", name.as_str());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason).into());
+        }
         Ok(Some(bytes))
     }
 
@@ -1278,6 +1297,49 @@ impl HeldDir {
             };
             let listed = emptied(&listing, TREE_DEPTH + 1)?;
             unnamed(&self.0, name.as_c_str(), listing, listed)
+        })
+    }
+
+    /// It returns `false` when `name` is vacant at its open, or when the
+    /// listing of `dir` ends with `ENOENT` and `name` is vacant then.
+    ///
+    /// # Errors
+    ///
+    /// When `name` identifies another directory, `empty_dir` leaves that
+    /// directory and its entries in place and returns an error of kind
+    /// `Other`. It returns [`unlisted`] when the listing of `dir` ends
+    /// with `ENOENT` and `name` still identifies `dir`.
+    pub fn empty_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<bool> {
+        step::call(Step::Unlink, || {
+            let Some(listing) = opened_known(&self.0, name.as_c_str(), dir.identity)? else {
+                return Ok(false);
+            };
+            let listed = emptied(&listing, TREE_DEPTH + 1)?;
+            drop(listing);
+            if listed {
+                return Ok(true);
+            }
+            match named(&self.0, name.as_c_str(), dir.identity)? {
+                true => Err(unlisted()),
+                false => Ok(false),
+            }
+        })
+    }
+
+    /// When `name` identifies `dir`, `remove_empty` removes `name` with
+    /// `rmdir`, which succeeds for an empty directory alone.
+    ///
+    /// # Errors
+    ///
+    /// `remove_empty` returns `ENOTEMPTY` when `dir` holds an entry and
+    /// an error of kind `Other` when `name` identifies another entry.
+    /// Both errors leave `name` and the entries behind it in place.
+    pub fn remove_empty(&self, name: &super::Name, dir: &SubDir) -> io::Result<()> {
+        step::call(Step::Unlink, || {
+            match named(&self.0, name.as_c_str(), dir.identity)? {
+                true => gone(sys::rmdir(&self.0, name.as_c_str())),
+                false => Ok(()),
+            }
         })
     }
 }
