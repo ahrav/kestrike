@@ -2215,12 +2215,19 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     assert_eq!(placing.get("seeded"), Some(&unseeded), "{placing}");
     assert!(stand_in.holds(&setup.lock));
     let start = record_in(&stand_in.held, "cell-gated.1");
-    assert!(start["first_publish"].is_null(), "{start}");
-    let seeded = start["seeded"].as_array().map(Vec::len);
-    assert!(seeded.is_some_and(|seeded| seeded > 0), "{start}");
+    let first = start.get("first_publish");
+    assert_eq!(first, Some(&serde_json::Value::Null), "{start}");
+    let reference = owner_setup();
+    seeded_with(&reference, |_, _| {}, (true, true));
+    let reference = store_records(&reference);
+    let mut seeded: Vec<String> =
+        serde_json::from_value(start["seeded"].clone()).expect("the seeded names");
+    seeded.sort();
+    let names: Vec<String> = reference.keys().cloned().collect();
+    assert_eq!(seeded, names, "{start}");
     let refused = record_in(&stand_in.held, "cell-open.1");
     assert_eq!(refused["reason_code"], "Exit::Retire", "{refused}");
-    assert_eq!(store_in(&stand_in.held).len(), seeded.unwrap());
+    assert_eq!(store_in(&stand_in.held), reference, "the store's entries");
     assert_eq!(
         stand_in.names(),
         Vec::<String>::new(),
