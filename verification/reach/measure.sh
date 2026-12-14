@@ -71,7 +71,7 @@ commit=$(git -C "$checkout" rev-parse HEAD)
 
 supervised() {
   bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-    bash "$checkout/scripts/tool.sh" reach-measure "$@"
+    "$BASH" "$checkout/scripts/tool.sh" reach-measure "$@"
 }
 
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)

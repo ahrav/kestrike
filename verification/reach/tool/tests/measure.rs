@@ -131,7 +131,7 @@ impl Host {
             std::env::temp_dir().join(format!("reach-measure-{}-{name}", std::process::id()));
         std::fs::create_dir(&root).expect("a new root");
         let host = Self { root, script: None };
-        for directory in ["repo", "held", "running"] {
+        for directory in ["repo", "held", "running", "tmp"] {
             std::fs::create_dir(host.root.join(directory)).expect("a new directory");
         }
         for (rel, text) in [
@@ -210,6 +210,7 @@ impl Host {
             .env("REACH_FIXTURE", &self.root)
             .env("REACH_MODE", mode)
             .env("REACH_UMASK", "022")
+            .env("TMPDIR", self.root.join("tmp"))
             .env_remove("REACH_RECOVERY")
             .env_remove("REACH_HOST")
             .env_remove("REACH_UNTRACKED")
@@ -229,14 +230,16 @@ impl Host {
     /// checkout's launcher, which it starts at once for every other first
     /// word, the supervisor's among them.
     fn ahead_of(&self, word: &str, ahead: &str) {
+        self.ahead_where(&format!("\"$1 $2\" = 'reach-measure {word}'"), ahead);
+    }
+
+    fn ahead_where(&self, test: &str, ahead: &str) {
         let launcher = self.root.join("repo/scripts/tool.sh");
         let forward = std::fs::read_to_string(&launcher).expect("the launcher");
         let forward = forward
             .strip_prefix("#!/bin/sh\n")
             .expect("a shell launcher");
-        let text = format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = 'reach-measure {word}' ]; then\n{ahead}\nfi\n{forward}"
-        );
+        let text = format!("#!/bin/sh\nif [ {test} ]; then\n{ahead}\nfi\n{forward}");
         std::fs::write(&launcher, text).expect("a launcher");
         self.git(&[
             "commit",
@@ -245,6 +248,14 @@ impl Host {
             "--message",
             "a launcher with lines ahead of a start",
         ]);
+    }
+
+    /// Returns entry names from the script's `TMPDIR`.
+    fn temporary(&self) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(self.root.join("tmp"))
+            .expect("the temporary directory")
+            .map(|entry| entry.expect("a directory entry").file_name())
+            .collect()
     }
 
     fn held(&self) -> Vec<String> {
@@ -1220,11 +1231,13 @@ fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
     let stderr = String::from_utf8_lossy(&unread.stderr);
     assert_eq!(unread.status.code(), Some(125), "{stderr}");
     assert!(
-        stderr.contains("the limit 99999999999999999999 of bash is no count of seconds"),
+        stderr.contains("the limit 99999999999999999999 of ")
+            && stderr.contains("bash is no count of seconds"),
         "{stderr}"
     );
     assert_eq!(host.held().len(), 1, "a start behind a refused bound");
     assert!(!host.root.join("state").exists());
+    assert_eq!(host.temporary(), [] as [&str; 0], "the script's files");
 }
 
 /// The same wait as [`HELD_120`] with a child that sleeps 5 seconds.
@@ -1398,4 +1411,30 @@ fn a_start_that_writes_to_a_terminal_with_tostop_set_ends_with_its_own_status() 
     let text = String::from_utf8_lossy(&written);
     assert_eq!(code, Some(7), "{text}");
     assert!(text.contains(LINE), "{text}");
+}
+
+/// The supervisor gets the running shell's pathname as its command and
+/// searches no `PATH` for it. The search path holds an entry of `PATH_MAX`
+/// bytes between its other entries, and the script still starts both
+/// words of `reach-measure` and ends with 0.
+#[test]
+fn a_search_path_with_an_overlong_entry_ahead_of_its_last_starts_both_words() {
+    let host = Host::new("overlong");
+    let path = std::env::var("PATH").expect("a search path");
+    let overlong = "o".repeat(usize::try_from(libc::PATH_MAX).expect("a positive bound"));
+    let bin = host.root.join("bin");
+    let output = host
+        .measure("count", None)
+        .env(
+            "PATH",
+            format!("{}:{path}:/{overlong}:/usr/bin", bin.display()),
+        )
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("upload: 50 of 50 roots pass"),
+        "{stderr}"
+    );
 }
