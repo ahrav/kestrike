@@ -7,6 +7,9 @@
 # tool `reach-measure`, the launcher's build of the tools included, runs
 # under a bound of TOOL_SECONDS (1800 by default).
 set -euo pipefail
+# Each `lane-supervise` process shares the script's process group and
+# receives signals sent to that group.
+set +m
 
 family=$1
 state=$2
@@ -36,6 +39,8 @@ last=50
 width=5
 restarts=restarts=20
 long=(turns=100000000 records=10000000 bytes=480000000)
+printf -v long_set '%s,' "${long[@]}"
+long_set=${long_set%,}
 if ((last % width != 0)); then
   echo "measure.sh: the last root $last is no multiple of the batch width $width" >&2
   exit 2
@@ -52,6 +57,19 @@ if [[ ! -x "$tools/llvm-profdata" ]]; then
   echo "measure.sh: run \`rustup component add llvm-tools\` first" >&2
   exit 2
 fi
+# The `PATH` lookup makes launcher interpreter selection independent of
+# this shell's `argv[0]`.
+if ! bash=$(builtin set +h; builtin type -P bash) || [[ ! -f "$bash" || ! -x "$bash" ]]; then
+  echo "measure.sh: the search path holds no bash" >&2
+  exit 2
+fi
+if ! here=$(pwd -P && echo .); then
+  echo "measure.sh: the working directory cannot be read" >&2
+  exit 2
+fi
+here=${here%.}
+here=${here%$'\n'}
+case $bash in /*) ;; *) bash="$here/$bash" ;; esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
@@ -61,8 +79,8 @@ clean() {
   fi
 }
 clean
-case $state in /*) ;; *) state="$(pwd -P)/$state" ;; esac
-case $scratch in /*) ;; *) scratch="$(pwd -P)/$scratch" ;; esac
+case $state in /*) ;; *) state="$here/$state" ;; esac
+case $scratch in /*) ;; *) scratch="$here/$scratch" ;; esac
 if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   echo "measure.sh: STATE and SCRATCH must be new directories" >&2
   exit 2
@@ -80,11 +98,38 @@ fi
 # The build uses the workspace lockfile the commit tracks and, under
 # `--locked`, ends with an error where the manifests ask for more than that
 # file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
-# timer for `campaign-executable` starts after the `campaign-supervisor`
-# build finishes.
+# bound of `campaign-executable` starts after the `campaign-supervisor`
+# build finishes. `mktemp` creates the output directory with mode 0700.
+# Bash runs a pending `HUP`, `INT` or `TERM` trap after `lane-supervise`
+# returns, and `$?` in that trap holds the exit status of `lane-supervise`.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
-campaign=$(timeout --kill-after=60 "$tool_seconds" \
-  bash "$checkout/scripts/tool.sh" reach-measure campaign-executable <<< "$messages")
+answer=
+# The `EXIT` trap uses `:` for `HUP`, `INT` and `TERM` to preserve the
+# script's exit status during cleanup. `rm` starts with the three signals
+# at their default action unless the script inherited them as ignored. A
+# failed removal preserves the script's exit status.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'trap : HUP INT TERM; [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
+answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
+trap 'exit $(($? == 125 ? 125 : 129))' HUP
+trap 'exit $(($? == 125 ? 125 : 130))' INT
+trap 'exit $(($? == 125 ? 125 : 143))' TERM
+"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
+  <<< "$messages" > "$answer/campaign"
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
+  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
+  exit 125
+fi
+campaign=${lines[0]}
+rm -rf -- "$answer"
+answer=
+trap - EXIT HUP INT TERM
 
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
@@ -153,8 +198,11 @@ done > "$scratch/batches.list"
 # `timeout --foreground` leaves each worker in that group, so one signal to
 # the group reaches every batch. A worker that outlasts SIGTERM gets SIGKILL
 # from its `timeout` 60 seconds later.
+# `reap` uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
+# status during cleanup.
 pool=
 reap() {
+  trap : HUP INT TERM
   if [[ -n "$pool" ]]; then kill -TERM -- "-$pool" 2> /dev/null || true; fi
 }
 trap reap EXIT
@@ -174,11 +222,13 @@ wait "$pool" || status=$?
 if ((status != 0)); then exit "$status"; fi
 pool=
 
-# The `HUP`, `INT` and `TERM` traps of the batch pool stay set over this
-# start, so one of those signals exits the script once the start has ended.
-timeout --kill-after=60 "$tool_seconds" \
-  bash "$checkout/scripts/tool.sh" reach-measure batches "$scratch" "$profiles" "$recovery" "$restarts" \
-  "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
+trap 'exit $(($? == 125 ? 125 : 129))' HUP
+trap 'exit $(($? == 125 ? 125 : 130))' INT
+trap 'exit $(($? == 125 ? 125 : 143))' TERM
+"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
+  "$scratch" "$profiles" "$recovery" "$restarts" \
+  "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build"
 trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
 
