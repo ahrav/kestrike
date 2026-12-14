@@ -67,6 +67,31 @@ fn create_times(
     sent
 }
 
+/// `second` is attempt 2's open receipt at `raised_us`, after attempt 1's failure counts toward the backoff.
+/// `ZoneLoop::create` passes `failures.saturating_sub(1)` to `backoff_us`. Counts 0 and 1 give attempt 2 the same
+/// wait; attempt 3's longer wait distinguishes count 2 from count 1.
+fn second_failure_doubles_the_wait(cell: &mut Cell, raised_us: u64, second: &Receipt) {
+    let tick_us = 10 * S;
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = None;
+    provider.failed.push(second.token());
+    let sent = create_times(cell, 80, 2, |_| {});
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let failed = (Err(CreateError::Failed), Verdict::Wait(Reason::Settling));
+    assert_eq!((sent[0].1, sent[0].2), failed);
+    let config = cell.bounds.config();
+    let (base, max) = (config.create_backoff_us, config.create_backoff_max_us);
+    assert!(backoff_us(base, max, 1) >= backoff_us(base, max, 0) + tick_us);
+    let gaps = [sent[0].0 - raised_us, sent[1].0 - sent[0].0];
+    for (gap, failures) in gaps.into_iter().zip(0u32..) {
+        let wait = backoff_us(base, max, failures);
+        assert!(
+            (wait..wait + tick_us).contains(&gap),
+            "{failures}: {gap}, {sent:?}"
+        );
+    }
+}
+
 /// CREATE-AFTER-ISSUE at `writes_per_tick = 1` and `replacements_inflight_max = 1`: on the first survey that admits
 /// both losses, the provider refuses shard 1's open receipt, whose step raises the refusal with no write spent and
 /// takes no unit, so shard 2's create takes the tick's one write and the zone's one unit. The loop keeps the refusal
@@ -297,7 +322,6 @@ fn a_raise_that_commits_with_its_reply_lost_doubles_the_next_create_s_backoff() 
 /// 2's by the wait after two failures.
 #[test]
 fn a_confirming_empty_read_whose_raise_loses_its_reply_counts_for_the_next_backoff() {
-    let tick_us = 10 * S;
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
     let issued = issued_at(&mut cell, &lost, held, false);
@@ -318,24 +342,7 @@ fn a_confirming_empty_read_whose_raise_loses_its_reply_counts_for_the_next_backo
         ..issued
     };
     assert_eq!(receipt(&cell, 1), Some(reopened.clone()));
-    let provider = &mut cell.fixture.world.provider;
-    provider.volume_units = None;
-    provider.failed.push(reopened.token());
-    let sent = create_times(&mut cell, 80, 2, |_| {});
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    let failed = (Err(CreateError::Failed), Verdict::Wait(Reason::Settling));
-    assert_eq!((sent[0].1, sent[0].2), failed);
-    let config = cell.bounds.config();
-    let (base, max) = (config.create_backoff_us, config.create_backoff_max_us);
-    assert!(backoff_us(base, max, 1) >= backoff_us(base, max, 0) + tick_us);
-    let gaps = [sent[0].0 - raised_us, sent[1].0 - sent[0].0];
-    for (gap, failures) in gaps.into_iter().zip(0u32..) {
-        let wait = backoff_us(base, max, failures);
-        assert!(
-            (wait..wait + tick_us).contains(&gap),
-            "{failures}: {gap}, {sent:?}"
-        );
-    }
+    second_failure_doubles_the_wait(&mut cell, raised_us, &reopened);
 }
 
 /// CALL-ROTATION at one call a tick keeps no call for an open receipt whose layout the provider refuses, from the
@@ -679,9 +686,10 @@ fn an_unconfirmed_empty_read_adds_no_failure_to_the_next_attempt_s_backoff() {
     assert!((wait..wait + tick_us).contains(&gap), "{gap}, {sent:?}");
 }
 
+/// Attempt 3's backoff distinguishes three outcomes: one failure if the unread settling read cleared attempt 1's
+/// count, two if attempt 1 counted once, and three if both of its confirming reads counted.
 #[test]
 fn an_unread_settling_read_between_two_confirming_reads_of_one_attempt_keeps_one_failure() {
-    let tick_us = 10 * S;
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
     let issued = issued_at(&mut cell, &lost, held, false);
@@ -710,15 +718,8 @@ fn an_unread_settling_read_between_two_confirming_reads_of_one_attempt_keeps_one
         phase: Phase::Open,
         ..issued
     };
-    assert_eq!(receipt(&cell, 1), Some(reopened));
-    cell.fixture.world.provider.volume_units = None;
-    let sent = create_times(&mut cell, 80, 1, |_| {});
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    let config = cell.bounds.config();
-    let (base, max) = (config.create_backoff_us, config.create_backoff_max_us);
-    assert!(backoff_us(base, max, 1) >= backoff_us(base, max, 0) + tick_us);
-    let (wait, gap) = (backoff_us(base, max, 0), sent[0].0 - raised_us);
-    assert!((wait..wait + tick_us).contains(&gap), "{gap}, {sent:?}");
+    assert_eq!(receipt(&cell, 1), Some(reopened.clone()));
+    second_failure_doubles_the_wait(&mut cell, raised_us, &reopened);
 }
 
 fn third_attempt_waits_one_failure(cell: &mut Cell) {
