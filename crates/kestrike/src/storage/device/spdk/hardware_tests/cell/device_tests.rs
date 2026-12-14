@@ -3319,7 +3319,7 @@ fn substituted_retirement(
     let scratch = BuildScratch::new();
     let dir = scratch.path();
     let live = dir.join("soak-store");
-    let (_lock, _) = stored(&scratch);
+    let (mut lock, earlier) = stored(&scratch);
     let marked = identity_of(&live);
     let mut start = live.clone();
     if let Some(cut) = first {
@@ -3372,6 +3372,33 @@ fn substituted_retirement(
     assert_eq!(next, Err(Cut::new(unlisted)), "the next draw: {case}");
     assert_eq!(reached, [], "the next draw reached a record step: {case}");
     assert_eq!(entries(dir), stands, "the next draw: {case}");
+    let admission = admit_store(dir);
+    assert_eq!(admission, Err(Cut::new(unlisted)), "{case}");
+
+    let mut sessions = Sessions::new(&mut lock);
+    let (next, _) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+    assert_eq!(next, Ok(()), "a draw behind no zeroing: {case}");
+    let took = numbers(&sessions.take());
+    assert_eq!(took, &earlier[..2], "a store's first sessions: {case}");
+    let (left, marker): (&[&str], _) = match taken == "soak-store.removed" {
+        true => (&["soak-store", "soak-store.removed"], None),
+        false => (&["soak-store", RETIRING], Some(marked.as_str())),
+    };
+    assert_eq!(leftovers(dir), left, "{case}");
+    let stands = state::read(dir, RETIRING).unwrap();
+    assert_eq!(stands.as_deref(), marker, "{case}");
+    assert_eq!(identity_of(&dir.join(taken)), substitute, "{case}");
+    let held = under(&dir.join(taken));
+    let foreign = (PathBuf::from("left"), Some(b"left\n".to_vec()));
+    assert!(held.contains(&foreign), "{case}: {held:?}");
+    assert_eq!(identity_of(&moved), marked, "{case}");
+    assert_eq!(under(&moved), records, "the marked store's records: {case}");
+    let admission = admit_store(dir);
+    assert_eq!(
+        admission,
+        Err(Cut::new(unlisted)),
+        "behind the draw: {case}"
+    );
 }
 
 #[test]
