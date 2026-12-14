@@ -7699,15 +7699,17 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             RecordStep::Rename,
             3,
             "Other",
+            "cell-ready.1",
         ),
         (
             "the staging name links another file",
             RecordStep::FileSync,
             2,
             "InvalidData",
+            "cell-ready.1.tmp",
         ),
     ];
-    for (row, step, renamed, kind) in rows {
+    for (row, step, renamed, kind, other) in rows {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let (staged, name) = (dir.join("cell-ready.1.tmp"), dir.join("cell-ready.1"));
@@ -7758,10 +7760,86 @@ fn a_final_ready_publish_that_another_file_replaced_confirms_nothing_and_leaves_
             "{row}: the other file stays at the ready name: {notes:?}"
         );
         let note = format!(
-            "cell-ready.1's confirmation: {kind}; cell-ready.1 holds another file than the one written, which stays"
+            "cell-ready.1's confirmation: {kind}; {other} holds another file than the one written, which stays"
         );
         assert_eq!(notes, [note], "{row}");
     }
+}
+
+/// After `Create`, `FileSync` or `Rename` fails during the final ready publication, `announced` returns `Err`
+/// for a matching line on another inode at `cell-ready.1` and preserves that file.
+#[test]
+fn a_final_ready_publish_that_fails_takes_another_file_s_confirmed_line_as_no_confirmation_and_leaves_it()
+ {
+    use super::binding::{RecordStep, Scripted};
+    use std::os::unix::fs::MetadataExt;
+    let rows = [
+        ("the rename fails", RecordStep::Rename, libc::EIO),
+        (
+            "the staging file's sync fails",
+            RecordStep::FileSync,
+            libc::EIO,
+        ),
+        (
+            "the staging file's create finds a full store",
+            RecordStep::Create,
+            libc::ENOSPC,
+        ),
+    ];
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (row, step, errno) in rows {
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        let (name, beside) = (dir.join("cell-ready.1"), dir.join("another-writer"));
+        let confirmed = ready_record(base, 1, &loaded_digest());
+        let inodes = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (planted, line, at_name, mut reached_step) = (
+            std::rc::Rc::clone(&inodes),
+            confirmed.clone(),
+            name.clone(),
+            0,
+        );
+        let observe = Box::new(move |at: RecordStep| {
+            reached_step += usize::from(at == step);
+            if reached_step == 3 && at == step {
+                let own = std::fs::metadata(&at_name).unwrap().ino();
+                super::owner_tests::put(&beside, line.as_bytes()).unwrap();
+                std::fs::rename(&beside, &at_name).unwrap();
+                planted.set(Some((own, std::fs::metadata(&at_name).unwrap().ino())));
+            }
+        });
+        let pass = (step, Scripted::Pass);
+        let failed = (step, Scripted::Errno(errno));
+        let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
+        let (announced, reached) =
+            super::owner_tests::scripted(vec![pass, pass, failed], observe, announce);
+        let (own, planted) = inodes.get().expect("premise: the other file was planted");
+        assert_ne!(own, planted, "premise: {row}: the planted file is another");
+        assert_eq!(
+            reached.last(),
+            Some(&(step, Some(failed.1))),
+            "{row}: the failed step is the last record step: {reached:?}"
+        );
+        let (made, notes) = match announced {
+            Ok(notes) => (true, notes.0),
+            Err(refused) => (false, refused.0),
+        };
+        let stands = (
+            std::fs::read_to_string(&name).ok(),
+            std::fs::metadata(&name).ok().map(|meta| meta.ino()),
+        );
+        seen.push((row, made, stands == (Some(confirmed), Some(planted)), notes));
+        let kind = std::io::Error::from_raw_os_error(errno).kind();
+        let notes = vec![
+            format!("cell-ready.1's confirmation: {kind:?}; cell-ready.1 held Other"),
+            "cell-ready.1 holds an entry of no confirmed publication, which stays".to_owned(),
+        ];
+        expected.push((row, false, true, notes));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, the announcement made, the planted inode and its line at the ready name, the notes)"
+    );
 }
 
 #[test]
@@ -7960,9 +8038,10 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             "{what}: a record's unlink step is reached: {reached:?}"
         );
     }
-    for (outcomes, serves) in [
-        (vec![pass(rename), pass(rename), fail(rename)], false),
-        (vec![pass(sync), pass(sync), fail(sync)], true),
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    for (outcomes, installed, serves) in [
+        (vec![pass(rename), pass(rename), fail(rename)], false, false),
+        (vec![pass(sync), pass(sync), fail(sync)], true, head_form),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
@@ -7971,7 +8050,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
             super::owner_tests::scripted(outcomes, Box::new(|_| {}), announce);
         assert_eq!(announced, serves, "{reached:?}");
         ended_at_the_error("the first table", &reached);
-        let (text, digest) = match serves {
+        let (text, digest) = match installed {
             true => (
                 ready_record(base, 1, &loaded_digest()),
                 Some(loaded_digest()),
@@ -8294,7 +8373,7 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
             unready,
         ),
         (mismatch, Plant::AnotherWorkload, true, another),
-        ("the owner's own final text", Plant::Final, false, None),
+        ("another file's final text", Plant::Final, false, None),
         (
             "the owner's own pending record",
             Plant::Pending,
@@ -8310,8 +8389,7 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
             Plant::Final => ready_record(base, 1, &loaded_digest()),
             Plant::Pending => pending_ready_record(base, 1, &loaded_digest()),
         };
-        let serves = matches!(plant, Plant::Final);
-        let kept = serves || matches!(plant, Plant::Pending) || refused_unlink;
+        let kept = matches!(plant, Plant::Final | Plant::Pending) || refused_unlink;
         let settled = |dir: &Path| -> Tree {
             let skipped = |path: &std::path::PathBuf| {
                 path.extension() == Some("tmp".as_ref()) || path.ends_with("cell-ready.1")
@@ -8347,7 +8425,7 @@ fn a_ready_record_whose_confirmation_fails_over_other_text_attempts_its_removal_
         }
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
         let (announced, reached) = super::owner_tests::scripted(outcomes, observe, announce);
-        assert_eq!(announced, serves, "{what}: {reached:?}");
+        assert!(!announced, "{what}: {reached:?}");
         let failed = reached
             .iter()
             .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))));

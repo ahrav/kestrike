@@ -1078,16 +1078,31 @@ fn readied(
 #[test]
 fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed_and_raises_no_stop()
  {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
     let setup = owner_setup();
     let base = based(&setup.state);
     let confirmed = super::super::cell::units::ready_record(&base, 2, &"ab".repeat(32));
     let line = confirmed.clone();
     let synced = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        state::publish(dir, name, bytes)?;
-        match bytes == line.as_bytes() {
-            true => Err(std::io::ErrorKind::Other.into()),
-            false => Ok(()),
+        if bytes != line.as_bytes() {
+            return state::publish(dir, name, bytes);
         }
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let published = state::publish(dir, name, bytes);
+        let reached = SCRIPT
+            .take()
+            .expect("the script this publisher set")
+            .reached;
+        assert_eq!(
+            reached.last(),
+            Some(&(RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)))),
+            "premise: the confirmed line's directory sync fails"
+        );
+        published
     });
     let (finished, stopped, stands) = readied(&setup, synced);
     let notes = finished.unwrap();
@@ -1107,6 +1122,76 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
     let (finished, stopped, stands) = readied(&setup, refused);
     assert!(finished.is_err() && stopped, "{finished:?}");
     assert_eq!(stands, None);
+}
+
+#[test]
+fn a_confirmed_line_read_behind_an_untyped_publish_error_confirms_nothing_and_stays() {
+    use std::os::unix::fs::MetadataExt;
+    let rows = ["another inode behind a full store", "the writer's own file"];
+    let mut seen = Vec::new();
+    for row in rows {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let name = super::super::cell::units::ready_name(2);
+        let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+        let inodes = Arc::new(std::sync::Mutex::new(None));
+        let (line, planted) = (confirmed.clone(), Arc::clone(&inodes));
+        let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if bytes != line.as_bytes() {
+                return state::publish(dir, name, bytes);
+            }
+            let inode = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino());
+            let (at_name, beside) = (dir.join(name), dir.join("another-writer"));
+            let pending = inode(&at_name)?;
+            let refusal = match row {
+                "the writer's own file" => {
+                    state::publish(dir, name, bytes)?;
+                    std::io::ErrorKind::Other
+                }
+                _ => {
+                    std::fs::write(&beside, bytes)?;
+                    std::fs::rename(&beside, &at_name)?;
+                    std::io::ErrorKind::StorageFull
+                }
+            };
+            *planted.lock().unwrap() = Some((pending, inode(&at_name)?));
+            Err(refusal.into())
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let started =
+            super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+        let begun = std::time::Instant::now();
+        while !stop.load(Ordering::Acquire) && !started.confirmed() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shut = !started.confirmed();
+        let finished = started.finished();
+        let raised = stop.load(Ordering::Acquire);
+        let (pending, planted) = inodes.lock().unwrap().expect("premise: the publisher ran");
+        assert_ne!(pending, planted, "premise: {row}: a second inode");
+        let stands = (
+            state::read(&dir, &name).unwrap(),
+            std::fs::metadata(dir.join(&name)).unwrap().ino(),
+        );
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        let stays = |notes: &Vec<String>| notes.iter().any(|note| note.ends_with("which stays"));
+        let kept = finished.as_ref().is_err_and(stays);
+        seen.push((
+            row,
+            shut,
+            raised,
+            kept,
+            stands == (Some(confirmed), planted),
+        ));
+    }
+    assert_eq!(
+        seen,
+        rows.map(|row| (row, true, true, true, true)),
+        "(the row, the intake shut, stop raised, an `Err` whose note says the entry stays, the entry's line and inode)"
+    );
 }
 
 #[test]

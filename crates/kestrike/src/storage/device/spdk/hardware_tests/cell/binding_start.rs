@@ -527,6 +527,10 @@ pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
 
+pub(crate) fn installed_unsynced(_error: &io::Error) -> bool {
+    false
+}
+
 pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }

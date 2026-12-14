@@ -661,6 +661,10 @@ pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
 
+pub(crate) fn installed_unsynced(error: &io::Error) -> bool {
+    bind::Unsynced::of(error)
+}
+
 pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
     panic.is::<crate::soak::RecordsRefused>()
 }

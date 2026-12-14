@@ -1247,23 +1247,31 @@ fn confirmed(
         return Held::Confirmed;
     };
     if over.is_none() && (state::replaced(&error) || state::foreign_staging(&error)) {
+        let other = match state::foreign_staging(&error) {
+            true => format!("{name}.tmp"),
+            false => name.to_owned(),
+        };
         notes.push(format!(
-            "{name}'s confirmation: {:?}; {name} holds another file than the one written, which stays",
+            "{name}'s confirmation: {:?}; {other} holds another file than the one written, which stays",
             error.kind()
         ));
         return Held::Other;
     }
-    let read = match held(dir, name, (pending, line)) {
-        // Behind a failed publication the writer of the entry at the end name is unknown, so the end's line read
-        // there confirms nothing and is taken as another writer's.
-        Held::Confirmed if over.is_some() => Held::Other,
-        read => read,
+    let held = held(dir, name, (pending, line));
+    // After publication fails, the writer treats a `Held::Confirmed` line at `name` as foreign and preserves it,
+    // with one exception: the ready record behind `installed_unsynced`, where the writer found its own file at
+    // `name` before the directory sync failed.
+    let own = over.is_none() && super::binding::installed_unsynced(&error);
+    let foreign = held == Held::Confirmed && !own;
+    let read = match foreign {
+        true => Held::Other,
+        false => held,
     };
+    let stays = "holds an entry of no confirmed publication, which stays";
     let cleared =
         match (&read, over) {
-            (Held::Other, Some(_)) => Some(Ok(
-                "holds an entry of no confirmed publication, which stays",
-            )),
+            (Held::Other, Some(_)) => Some(Ok(stays)),
+            (Held::Other, None) if foreign => Some(Ok(stays)),
             (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
                 |own| match own {
                     true => "holds the failed record",
