@@ -2797,7 +2797,8 @@ leaves that hold in place. A statement `PATH(NAME);` with `PATH` ending in
 `drop` ends the hold of the guard `NAME` of its block, and so does that
 block's tail call `PATH(NAME)` with `PATH` spelled `drop`, `mem::drop`,
 `std::mem::drop` or `core::mem::drop`; the scan reads a callee by its spelling
-and resolves no path, so it reads a bare `drop` as the prelude's. It compares
+and resolves no path, so it reads a bare tail `drop` as the prelude's unless a
+function, an import or a pattern of the file binds the name `drop`. It compares
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
 guard's name hides the guard from that block's tail; one under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an

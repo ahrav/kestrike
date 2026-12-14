@@ -72,7 +72,11 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
     let mut scan = Scan::default();
     scan.level(tokens.clone(), false, false);
-    scan.visit_file(&syn::parse2(tokens).map_err(refused)?);
+    let file = syn::parse2(tokens).map_err(refused)?;
+    let mut dropping = Dropping::default();
+    dropping.visit_file(&file);
+    scan.dropping = dropping.0;
+    scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
     left.iter().for_each(|ident| scan.visit_ident(ident));
@@ -263,8 +267,9 @@ fn held(local: &Local) -> Option<String> {
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
 /// A tail call with no semicolon yields the callee's value, so in tail position `dropped` accepts
 /// `drop`, `mem::drop`, `std::mem::drop` and `core::mem::drop`, a leading `::` on the `std` and
-/// `core` paths and any generic arguments.
-fn dropped(stmt: &Stmt) -> Option<String> {
+/// `core` paths and any generic arguments. Where `bound` holds, the file binds the name `drop`, and
+/// `dropped` returns `None` for a tail `drop(NAME)`.
+fn dropped(stmt: &Stmt, bound: bool) -> Option<String> {
     let Stmt::Expr(Expr::Call(call), semi) = stmt else {
         return None;
     };
@@ -278,7 +283,8 @@ fn dropped(stmt: &Stmt) -> Option<String> {
     let prelude = called.qself.is_none()
         && match steps.as_slice() {
             ["std" | "core", "mem", "drop"] => true,
-            ["drop"] | ["mem", "drop"] => !rooted,
+            ["drop"] => !rooted && !bound,
+            ["mem", "drop"] => !rooted,
             _ => false,
         };
     let whole = call.args.len() == 1 && call.attrs.is_empty() && dropped.attrs.is_empty();
@@ -361,6 +367,36 @@ impl<'ast> Visit<'ast> for Bindings {
     fn visit_type(&mut self, _: &'ast syn::Type) {}
 }
 
+/// `Dropping` holds whether a function item, a foreign function, an imported leaf or a pattern of
+/// the file binds the name `drop`.
+#[derive(Default)]
+struct Dropping(bool);
+
+impl<'ast> Visit<'ast> for Dropping {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.0 |= name(&item.sig.ident) == "drop";
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_foreign_item_fn(&mut self, item: &'ast syn::ForeignItemFn) {
+        self.0 |= name(&item.sig.ident) == "drop";
+        visit::visit_foreign_item_fn(self, item);
+    }
+
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        self.0 |= name(&leaf.ident) == "drop";
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        self.0 |= name(&leaf.rename) == "drop";
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0 |= name(&pat.ident) == "drop";
+        visit::visit_pat_ident(self, pat);
+    }
+}
+
 #[derive(Default)]
 struct Scan {
     /// The first start recognized at each identifier's position.
@@ -383,6 +419,8 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
+    /// `dropping` holds where [`Dropping`] finds a binding of the name `drop` in the file.
+    dropping: bool,
 }
 
 impl Scan {
@@ -576,7 +614,7 @@ impl<'ast> Visit<'ast> for Scan {
                     }
                     let hold = (String::new(), false, true);
                     body.1.extend(std::iter::repeat_n(hold, kept));
-                } else if let Some(dropped) = dropped(stmt) {
+                } else if let Some(dropped) = dropped(stmt, self.dropping) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
                 }

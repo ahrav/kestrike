@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 53] = [
+pub const KINDS: [(&str, &str); 54] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -507,6 +507,14 @@ pub const KINDS: [(&str, &str); 53] = [
             "fn captured() {\n    let g = spawn_quiet();\n    let kept = (move || g)();\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
         "6|run, 15|run|crate::exact_child, 22|run, 29|run|crate::exact_child, 36|run, 41|run, 43|run|crate::exact_child, 46|run, 49|run|crate::exact_child, 56|run, 61|run",
+    ),
+    (
+        concat!(
+            "fn local_drop() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn drop<T>(value: T) -> T {\n    value\n}\n",
+            "fn std_tail() {\n    let n = {\n        let h = spawn_quiet();\n        std::mem::drop(h)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "6|run, 16|run|crate::exact_child",
     ),
 ];
 
