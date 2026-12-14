@@ -1659,26 +1659,19 @@ fn an_open_record_that_fails_behind_its_rename_leaves_no_accepted_record_beside_
     assert!(tenured.ended.is_some() && opens.load(Ordering::Acquire) >= 3);
 }
 
-/// `StandIn` replaces the directory at `path` with a fresh directory and moves the locked original to `held`. The
-/// drop
-/// restores the original at the path.
+/// `StandIn` moves the locked directory at `path` onto `held`, an empty directory reserved beside it, and puts a
+/// fresh directory at `path`. On drop, `StandIn` attempts to restore the original directory at `path`.
 struct StandIn<'s> {
     path: &'s std::path::Path,
-    aside: std::path::PathBuf,
     held: std::path::PathBuf,
 }
 
 impl<'s> StandIn<'s> {
     fn new(state: &'s std::path::Path) -> Self {
         use std::os::unix::fs::DirBuilderExt;
-        let aside = crate::scratch::own_dir(state.parent().unwrap(), "held", 0o700);
-        let held = aside.join("state");
+        let held = crate::scratch::own_dir(state.parent().unwrap(), "held", 0o700);
         std::fs::rename(state, &held).unwrap();
-        let stand_in = Self {
-            path: state,
-            aside,
-            held,
-        };
+        let stand_in = Self { path: state, held };
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(state)
@@ -1709,7 +1702,7 @@ impl Drop for StandIn<'_> {
             removed => removed,
         };
         let renamed = std::fs::rename(&self.held, self.path);
-        let restored = (removed.and(renamed)).and_then(|()| std::fs::remove_dir(&self.aside));
+        let restored = removed.and(renamed);
         if !std::thread::panicking() {
             restored.unwrap();
         }
