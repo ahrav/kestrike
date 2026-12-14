@@ -9958,58 +9958,103 @@ fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_n
     let blocks = blocks();
     let scratch = Scratch::new();
     let dir = scratch.path();
-    let stub = "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
-                rm -f -- \"$made\" && ln -s \"$OUTSIDE\" \"$made\" || return 1\n  printf '%s\\n' \"$made\"\n}\n";
+    let planted = |put: &str| {
+        format!(
+            "mktemp() {{\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
+             rm -f -- \"$made\" && {put} || return 1\n  printf '%s\\n' \"$made\"\n}}\n"
+        )
+    };
+    let identity = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path).ok().map(|meta| {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.file_type().is_file())
+        })
+    };
     for (at, block) in blocks.into_iter().enumerate() {
         let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
         let keep = block
             .lines()
             .find(|line| line.starts_with("test ! -e \"$copy\" || { earlier="))
             .expect("the keep line");
-        let (kind, outside) = (
-            dir.join(format!("kind-{at}")),
-            dir.join(format!("outside-{at}")),
-        );
-        std::fs::create_dir(&kind).unwrap();
-        std::fs::create_dir(&outside).unwrap();
-        let copy = kind.join("measure-t-h");
-        std::fs::write(&copy, "earlier\n").unwrap();
-        let namesake = outside.join("measure-t-h");
-        std::fs::write(&namesake, "outside\n").unwrap();
-        let inode = |path: &std::path::Path| {
-            std::fs::symlink_metadata(path)
-                .ok()
-                .map(|meta| std::os::unix::fs::MetadataExt::ino(&meta))
-        };
-        let outside_held = (inode(&namesake), "outside\n".to_owned());
-        let set = [("KIND", kind.as_os_str()), ("OUTSIDE", outside.as_os_str())];
-        let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier=\n";
-        let shown = "\nprintf 'earlier=%s\\n' \"$earlier\"\n";
-        let script = [options, stub, named, keep, shown].concat();
-        let (ended, output) = ran(dir, &script, &set);
-        let entered = std::fs::read_dir(&outside).unwrap().count();
-        let stood = (
-            inode(&namesake),
-            std::fs::read_to_string(&namesake).unwrap_or_default(),
-        );
-        assert_eq!(
-            (ended, entered, stood),
-            (Some(0), 1, outside_held),
-            "block {at}: the directory a link names keeps its one entry, its inode and its bytes: \
-             {output}"
-        );
-        let earlier = output
-            .lines()
-            .find_map(|line| line.strip_prefix("earlier="))
-            .expect("the earlier name");
-        let held = std::fs::symlink_metadata(earlier).unwrap();
-        let linked = std::os::unix::fs::MetadataExt::ino(&held)
-            == std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&copy).unwrap());
-        assert_eq!(
-            (held.file_type().is_file(), linked),
-            (true, true),
-            "block {at}: the staging name holds a hard link of the earlier copy: {output}"
-        );
+        for (row, how, put, code) in [
+            (
+                "linked",
+                "a link to a directory at the staging name",
+                "ln -s \"$OUTSIDE\" \"$made\"",
+                0,
+            ),
+            (
+                "directory",
+                "a directory at the staging name",
+                "mkdir \"$made\" && cp -- \"$OUTSIDE/measure-t-h\" \"$made/\"",
+                1,
+            ),
+        ] {
+            let (kind, outside) = (
+                dir.join(format!("kind-{at}-{row}")),
+                dir.join(format!("outside-{at}-{row}")),
+            );
+            std::fs::create_dir(&kind).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            let copy = kind.join("measure-t-h");
+            std::fs::write(&copy, "earlier\n").unwrap();
+            let namesake = outside.join("measure-t-h");
+            std::fs::write(&namesake, "outside\n").unwrap();
+            let outside_held = (identity(&namesake), "outside\n".to_owned(), 1);
+            let set = [("KIND", kind.as_os_str()), ("OUTSIDE", outside.as_os_str())];
+            let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier=\n";
+            let script = [options, &planted(put), named, keep, "\n"].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let stood = (
+                identity(&namesake),
+                std::fs::read_to_string(&namesake).unwrap_or_default(),
+                std::fs::read_dir(&outside).unwrap().count(),
+            );
+            assert_eq!(
+                (ended, stood),
+                (Some(code), outside_held),
+                "block {at}, {how}: the directory a link names keeps its one entry, its inode and \
+                 its bytes: {output}"
+            );
+            let staged: Vec<std::path::PathBuf> = std::fs::read_dir(&kind)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path != &copy)
+                .collect();
+            let [staged] = staged.as_slice() else {
+                panic!(
+                    "block {at}, {how}: the kind holds the copy and one staging entry: {staged:?}"
+                );
+            };
+            let name = staged.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with("measure."), "block {at}, {how}: {name}");
+            match row {
+                "linked" => assert_eq!(
+                    identity(staged),
+                    identity(&copy),
+                    "block {at}, {how}: the staging name holds a hard link of the earlier copy: {output}"
+                ),
+                _ => {
+                    let below: Vec<_> = std::fs::read_dir(staged)
+                        .unwrap()
+                        .map(|entry| identity(&entry.unwrap().path()))
+                        .collect();
+                    assert_eq!(
+                        (
+                            std::fs::symlink_metadata(staged).unwrap().is_dir(),
+                            below.len()
+                        ),
+                        (true, 1),
+                        "block {at}, {how}: the keep ends and the directory keeps its one entry: {output}"
+                    );
+                    assert_ne!(
+                        below[0],
+                        identity(&copy),
+                        "block {at}, {how}: no hard link of the copy stands below the directory: {output}"
+                    );
+                }
+            }
+        }
     }
 }
 
