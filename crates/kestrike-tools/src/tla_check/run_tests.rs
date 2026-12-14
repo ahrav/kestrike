@@ -1465,11 +1465,48 @@ fn eio() -> io::Error {
 /// [`the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn`].
 type Spawn = fn(&mut Command) -> io::Result<Child>;
 
-fn sleeper() -> Child {
-    sleeper_by(Command::spawn)
+/// `Started` guards the child from spawn until the fixture takes ownership with `kept`.
+/// If setup unwinds before `kept`, the guard makes one [`process::answered`] call for the child's
+/// id and calls `end` with [`REAP`] unless that call reports `Gone`.
+/// On any probe error, including `EINTR`, the guard calls `end` with [`REAP`].
+/// Cleanup by id relies on the fixture remaining the child's sole waiter until `kept`, as
+/// [`sole_waiter`] states. If another child of this process reuses the id, [`process::answered`]
+/// can report that child as held.
+struct Started {
+    child: Option<Child>,
+    end: fn(&mut Child, Duration) -> io::Result<()>,
 }
 
-fn sleeper_by(spawn: Spawn) -> Child {
+impl Started {
+    fn of(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            end: ended_by_id,
+        }
+    }
+
+    fn held(&self) -> &Child {
+        self.child.as_ref().expect("the fixture holds its child")
+    }
+
+    fn kept(mut self) -> Child {
+        self.child.take().expect("the fixture holds its child")
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let probed = process::answered(libc::P_PID, child.id(), libc::WNOHANG);
+        if !matches!(probed, Ok(process::Held::Gone)) {
+            let _ = (self.end)(&mut child, REAP);
+        }
+    }
+}
+
+fn sleeper(spawn: Spawn) -> Child {
     sole_waiter();
     let mut command = Command::new("/usr/bin/sleep");
     command
@@ -1480,33 +1517,51 @@ fn sleeper_by(spawn: Spawn) -> Child {
     spawn(&mut command).expect("sleep starts")
 }
 
-/// Under an ignored SIGCHLD the kernel reaps each untraced child as it ends, and the child's id
-/// can then name another process.
+/// Under an ignored SIGCHLD and under `SA_NOCLDWAIT` the kernel reaps each untraced child as it
+/// ends, and the child's id can then name another process.
 #[test]
 fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    const NAME: &str = "the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn";
     const ROLE: &str = "KESTRIKE_TLC_CHILD_FIXTURE_REAP_ROLE";
+    const FLAGGED: &str = "KESTRIKE_TLC_CHILD_FIXTURE_NOCLDWAIT_ROLE";
     const COUNTED: &str = "the case counts the spawn";
     static SPAWNS: AtomicUsize = AtomicUsize::new(0);
     fn counted(_: &mut Command) -> io::Result<Child> {
         SPAWNS.fetch_add(1, Ordering::Relaxed);
         Err(io::Error::other(COUNTED))
     }
+    fn refusal(fixture: fn()) -> Option<String> {
+        let panic = std::panic::catch_unwind(fixture).err();
+        let text = panic.and_then(|panic| panic.downcast::<String>().ok());
+        text.map(|text| *text)
+    }
+    let test = crate::restart::case_id(module_path!(), NAME);
+    let flagged = crate::restart::started_alone(FLAGGED, &test).is_some();
+    if flagged {
+        let set = crate::restart::sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT);
+        let set = set.map_err(|error| error.raw_os_error());
+        assert_eq!(set, Ok((libc::SIG_DFL, true)), "the role sets SA_NOCLDWAIT");
+    }
+    let ignored = !flagged && crate::restart::started_again(ROLE).is_some();
     let fixtures: [(&str, fn()); 3] = [
-        ("sleeper", || drop(sleeper_by(counted))),
-        ("ended_witness", || drop(ended_witness_by(counted))),
-        ("trapped", || drop(trapped_by(counted))),
+        ("sleeper", || drop(sleeper(counted))),
+        ("ended_witness", || drop(ended_witness(counted))),
+        ("trapped", || drop(trapped(counted))),
     ];
     let names = fixtures.map(|(name, _)| name);
     let observed = fixtures.map(|(name, fixture)| {
-        let panic = std::panic::catch_unwind(fixture).err();
-        let text = panic.and_then(|panic| panic.downcast::<String>().ok());
-        let spawns = SPAWNS.swap(0, Ordering::Relaxed);
-        (name, text.map(|text| *text), spawns)
+        let text = refusal(fixture);
+        (name, text, SPAWNS.swap(0, Ordering::Relaxed))
     });
-    if crate::restart::started_again(ROLE).is_some() {
-        let refused = format!("{UNSTARTED}: {}", process::SIGCHLD_IGNORED);
+    if flagged || ignored {
+        let sentence = if flagged {
+            process::SIGCHLD_NOCLDWAIT
+        } else {
+            process::SIGCHLD_IGNORED
+        };
+        let refused = format!("{UNSTARTED}: {sentence}");
         let left = process::answered(libc::P_ALL, 0, libc::WNOHANG);
         assert_eq!(
             (observed, left.map_err(|error| error.raw_os_error())),
@@ -1514,7 +1569,7 @@ fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
                 names.map(|name| (name, Some(refused.clone()), 0)),
                 Ok(process::Held::Gone)
             ),
-            "each fixture's panic and spawn count under the ignored action, and the wait for any child"
+            "each fixture's panic and spawn count, and the wait for any child, under {sentence}"
         );
         return;
     }
@@ -1527,23 +1582,59 @@ fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
         names.map(|name| (name, true, 1)),
         "whether each fixture panicked on the counted spawn, and its count, under the waitable action"
     );
+    let own = || std::env::current_exe().expect("the test executable");
     let mut role = Command::new("/usr/bin/env");
-    role.args(["--ignore-signal=CHLD", "--"])
-        .arg(std::env::current_exe().unwrap());
-    crate::restart::rerun(
-        role,
-        module_path!(),
-        "the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn",
-        ROLE,
+    role.args(["--ignore-signal=CHLD", "--"]).arg(own());
+    crate::restart::rerun(role, module_path!(), NAME, ROLE);
+    crate::restart::rerun(Command::new(own()), module_path!(), NAME, FLAGGED);
+}
+
+thread_local! {
+    static STUBBORN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `stubborn` serves as the fixture's `Spawn` for failed-setup tests. Its untraced sleeper
+/// outlives [`REAP`], so the fixture's setup fails with the child still running.
+fn stubborn(_: &mut Command) -> io::Result<Child> {
+    let mut command = Command::new("/usr/bin/sleep");
+    command
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = command.spawn()?;
+    STUBBORN.set(child.id());
+    Ok(child)
+}
+
+fn assert_reaped_behind_a_failed_setup(fixture: fn()) {
+    let failed = std::panic::catch_unwind(fixture);
+    let id = STUBBORN.take();
+    assert!(failed.is_err() && id != 0, "the setup fails behind a spawn");
+    let left = process::answered(libc::P_PID, id, libc::WNOHANG);
+    assert_eq!(
+        left.map_err(|error| error.raw_os_error()),
+        Ok(process::Held::Gone),
+        "the child {id} of the failed setup"
     );
 }
 
+#[test]
+fn a_witness_that_stays_running_is_killed_and_reaped_as_its_fixture_fails() {
+    assert_reaped_behind_a_failed_setup(|| drop(ended_witness(stubborn)));
+}
+
+#[test]
+fn a_stand_in_that_reaches_no_trap_is_killed_and_reaped_as_its_fixture_fails() {
+    assert_reaped_behind_a_failed_setup(|| drop(trapped(stubborn)));
+}
+
 fn sleeping_java() -> (LaunchedJava, Pinned) {
-    let child = sleeper();
-    let pin = Pinned::child(&child);
-    let descriptor = process::pidfd(child.id()).expect("the child's descriptor opens");
+    let child = Started::of(sleeper(Command::spawn));
+    let pin = Pinned::child(child.held());
+    let descriptor = process::pidfd(child.held().id()).expect("the child's descriptor opens");
     let java = LaunchedJava {
-        child,
+        child: child.kept(),
         descriptor,
         started: Instant::now(),
     };
@@ -1575,9 +1666,95 @@ fn ended_through(pin: &Pinned) -> Option<libc::c_int> {
     process::polled(REAP, process::POLL, &|| false, collect).expect("the collect returns no error")
 }
 
+/// The pidfd lets the case observe the third sleeper while `Started` alone kills and reaps it.
+#[test]
+fn a_guard_ends_a_child_that_runs_and_calls_no_cleanup_for_one_the_kernel_reports_gone() {
+    thread_local! {
+        static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn counted(_: &mut Child, _: Duration) -> io::Result<()> {
+        CLEANUPS.set(CLEANUPS.get() + 1);
+        Ok(())
+    }
+    let gone = sleeper(Command::spawn);
+    let pin = Pinned::child(&gone);
+    assert!(ended_through(&pin).is_some_and(killed));
+    assert!(pin.reaped());
+    pin.released();
+    let guard = Started {
+        child: Some(gone),
+        end: counted,
+    };
+    drop(guard);
+    assert_eq!(CLEANUPS.take(), 0, "a child the case reaped by its id");
+
+    let live = sleeper(Command::spawn);
+    let pin = Pinned::child(&live);
+    let guard = Started {
+        child: Some(live),
+        end: counted,
+    };
+    drop(guard);
+    let cleanups = CLEANUPS.take();
+    assert!(ended_through(&pin).is_some_and(killed));
+    pin.released();
+    assert_eq!(cleanups, 1, "a child that runs");
+
+    let own = sleeper(Command::spawn);
+    let watch = process::pidfd(own.id()).expect("the child's descriptor opens");
+    let id = libc::id_t::try_from(watch.as_raw_fd()).expect("a descriptor fits");
+    drop(Started::of(own));
+    let left = process::answered(libc::P_PIDFD, id, libc::WNOHANG);
+    assert_eq!(
+        left.map_err(|error| error.raw_os_error()),
+        Ok(process::Held::Gone),
+        "the guard's own cleanup kills and reaps the sleeper"
+    );
+}
+
+const INTERRUPTED_PROBE: &str = "KESTRIKE_TLC_GUARD_INTERRUPTED_PROBE";
+
+/// The filter answers each `waitid` of the dropping thread with `EINTR`, so the guard's probe of
+/// the child's id returns `EINTR`. The filter permits `waitpid` so cleanup can reap the child.
+#[test]
+fn a_guard_whose_probe_is_interrupted_on_every_call_takes_its_bounded_cleanup() {
+    const NAME: &str = "a_guard_whose_probe_is_interrupted_on_every_call_takes_its_bounded_cleanup";
+    const SLACK: Duration = Duration::from_secs(10);
+    if crate::restart::started_again(INTERRUPTED_PROBE).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            NAME,
+            INTERRUPTED_PROBE,
+        );
+        return;
+    }
+    let guard = Started::of(sleeper(Command::spawn));
+    let pin = Pinned::child(guard.held());
+    let (tell, told) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        crate::process_support::call_answered(libc::SYS_waitid, libc::EINTR);
+        let probed = process::answered(libc::P_PID, guard.held().id(), libc::WNOHANG);
+        drop(guard);
+        let _ = tell.send(probed.map_err(|error| error.raw_os_error()));
+    });
+    let probed = told.recv_timeout(SLACK);
+    assert_eq!(
+        probed,
+        Ok(Err(Some(libc::EINTR))),
+        "the premise of an interrupted probe, and a drop that returns within {SLACK:?}"
+    );
+    dropper.join().expect("the dropping thread ends");
+    assert!(
+        pin.reaped(),
+        "the guard's cleanup kills and reaps the sleeper"
+    );
+    pin.released();
+}
+
 #[test]
 fn a_cleanup_after_the_childs_reap_makes_no_wait_by_its_id() {
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     ended_by_id(&mut child, REAP).expect("the child is killed and reaped");
     assert_eq!(ended_through(&pin), None);
@@ -1603,18 +1780,15 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
     assert!(text.ends_with(&eio().to_string()), "{text}");
 }
 
-fn ended_witness() -> (Child, Pinned) {
-    ended_witness_by(Command::spawn)
-}
-
-fn ended_witness_by(spawn: Spawn) -> (Child, Pinned) {
+fn ended_witness(spawn: Spawn) -> (Child, Pinned) {
     sole_waiter();
     let witness = spawn(Command::new("/usr/bin/true").stdin(Stdio::null())).expect("true starts");
-    let pin = Pinned::child(&witness);
+    let witness = Started::of(witness);
+    let pin = Pinned::child(witness.held());
     let exited = || Ok(pin.ended().then_some(()));
     let exited = process::polled(REAP, process::POLL, &|| false, exited);
     assert!(matches!(exited, Ok(Some(()))), "premise: the witness ends");
-    (witness, pin)
+    (witness.kept(), pin)
 }
 
 /// The handle names a witness that has ended and stands unreaped, and the descriptor names Java.
@@ -1626,7 +1800,7 @@ fn ended_witness_by(spawn: Spawn) -> (Child, Pinned) {
 fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() {
     for code in [libc::ESRCH, libc::ECHILD] {
         let (_java, pin, descriptor) = sleeper_behind_another_descriptor();
-        let (witness, witness_pin) = ended_witness();
+        let (witness, witness_pin) = ended_witness(Command::spawn);
         let mut java = LaunchedJava {
             child: witness,
             descriptor,
@@ -1676,10 +1850,10 @@ fn a_failed_descriptor_wait_returns_its_error_behind_a_reap_through_the_child() 
 }
 
 fn sleeper_behind_another_descriptor() -> (Child, Pinned, OwnedFd) {
-    let other = sleeper();
-    let pin = Pinned::child(&other);
-    let descriptor = process::pidfd(other.id()).expect("the other child's descriptor opens");
-    (other, pin, descriptor)
+    let other = Started::of(sleeper(Command::spawn));
+    let pin = Pinned::child(other.held());
+    let descriptor = process::pidfd(other.held().id()).expect("the other child's descriptor opens");
+    (other.kept(), pin, descriptor)
 }
 
 /// The descriptor wait and the child-handle poll share one `LIMIT`.
@@ -1688,7 +1862,7 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
     const LIMIT: Duration = REAP;
     const PENDING: Duration = Duration::from_millis(4500);
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-    let child = sleeper();
+    let child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let mut java = LaunchedJava {
         child,
@@ -1728,7 +1902,7 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-    let (child, pin) = trapped();
+    let (child, pin) = trapped(Command::spawn);
     let mut java = LaunchedJava {
         child,
         descriptor,
@@ -1796,7 +1970,7 @@ fn a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id() {
         return;
     }
     let (mut java, pin) = sleeping_java();
-    let mut unpinned = sleeper();
+    let mut unpinned = sleeper(Command::spawn);
     let other = Pinned::child(&unpinned);
     crate::process_support::call_answered(libc::SYS_waitid, libc::ENOSYS);
     let refused = |answer: io::Result<process::Held>| answer.map_err(|error| error.raw_os_error());
@@ -1831,7 +2005,7 @@ fn a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit() {
         return;
     }
     let (mut killed, killed_pin) = sleeping_java();
-    let unsignalled = sleeper();
+    let unsignalled = sleeper(Command::spawn);
     let unsignalled_pin = Pinned::child(&unsignalled);
     let mut unsignalled = LaunchedJava {
         child: unsignalled,
@@ -1890,7 +2064,7 @@ fn a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java() {
         );
         return;
     }
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let answers = answering(libc::SYS_wait4, |index| match index {
         index if index < INTERRUPTS => failure(libc::EINTR),
@@ -1925,7 +2099,7 @@ fn a_wait_that_ends_unreaped_past_the_limit_is_followed_by_one_more_wait() {
         );
         return;
     }
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let answers = answering(libc::SYS_wait4, |index| match index {
         0 => {
@@ -1961,7 +2135,7 @@ fn a_kill_by_id_behind_a_refused_signal_polls_for_the_limit_of_its_caller() {
         );
         return;
     }
-    let child = sleeper();
+    let child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let mut java = LaunchedJava {
         child,
@@ -1993,7 +2167,7 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     ];
     for (limit, bound, code) in rows {
         let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-        let child = sleeper();
+        let child = sleeper(Command::spawn);
         let pin = Pinned::child(&child);
         let mut java = LaunchedJava {
             child,
@@ -2028,11 +2202,7 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     }
 }
 
-fn trapped() -> (Child, Pinned) {
-    trapped_by(Command::spawn)
-}
-
-fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
+fn trapped(spawn: Spawn) -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 
     sole_waiter();
@@ -2041,9 +2211,9 @@ fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    let child = spawn(&mut command).unwrap();
-    let pin = Pinned::child(&child);
-    let id = child.id();
+    let child = Started::of(spawn(&mut command).unwrap());
+    let pin = Pinned::child(child.held());
+    let id = child.held().id();
     process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
         // SAFETY: info provides writable storage for the signal record throughout the waitid call.
         let (found, code) = unsafe {
@@ -2063,12 +2233,12 @@ fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
     })
     .unwrap()
     .expect("exec traps the stand-in before the Java wait");
-    (child, pin)
+    (child.kept(), pin)
 }
 
 #[test]
 fn a_traced_tlc_stop_is_not_a_terminal_status() {
-    let (child, pin) = trapped();
+    let (child, pin) = trapped(Command::spawn);
     let id = child.id();
     let job = Java {
         args: &[],
