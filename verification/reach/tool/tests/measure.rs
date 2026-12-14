@@ -1684,6 +1684,35 @@ fn a_relative_state_and_scratch_take_the_working_directory_s_whole_name() {
 }
 
 #[test]
+fn a_bash_that_is_no_executable_regular_file_ends_the_script_with_2() {
+    let mut host = Host::new("unbash");
+    let found = host.root.join("unbash/bash");
+    std::fs::create_dir(found.parent().expect("a parent")).expect("a new directory");
+    std::fs::write(&found, "#!/bin/sh\nexit 7\n").expect("a file");
+    std::fs::set_permissions(&found, std::fs::Permissions::from_mode(0o644))
+        .expect("a file with no execute bit");
+    let mut command = host.measure_behind(
+        "trap 'if [[ $BASH_COMMAND == *\"type -P bash\"* ]]; then\n  \
+         PATH=$REACH_FIXTURE/unbash\n  \
+         (builtin set +h; builtin type -P bash) > \"$REACH_FIXTURE/shell\"\n\
+         fi' DEBUG",
+    );
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let shell = std::fs::read_to_string(host.root.join("shell")).unwrap_or_default();
+    assert_eq!(
+        shell.trim_end(),
+        found.display().to_string(),
+        "premise: the search finds the file with no execute bit: {stderr}"
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("measure.sh: the search path holds no bash"),
+        "{stderr}"
+    );
+    assert!(!host.root.join("state").exists());
+}
+
+#[test]
 fn the_script_reads_the_answer_of_campaign_executable_with_no_child() {
     let mut host = Host::new("answer-read");
     let path = std::env::var_os("PATH").expect("a search path");
