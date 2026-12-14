@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
 use syn::ext::IdentExt;
+use syn::parse::Parser;
 use syn::visit::{self, Visit};
 use syn::{Expr, Local, Pat, Stmt};
 use unicode_normalization::UnicodeNormalization;
@@ -338,20 +339,31 @@ macro_rules! attributes {
     };
 }
 
-/// `outer` returns a statement's outer attributes, and an empty slice for `Expr::Verbatim` and
-/// `Item::Verbatim`.
-fn outer(stmt: &Stmt) -> &[syn::Attribute] {
+/// A false `cfg` removes a statement under a `cfg` or `cfg_attr` attribute, so `removable` holds
+/// for such a statement. The parser keeps the outer attributes of an `Expr::Verbatim` or an
+/// `Item::Verbatim` among its tokens; `removable` parses those leading `#[...]` tokens and holds
+/// where they fail to parse.
+fn removable(stmt: &Stmt) -> bool {
     use syn::Item;
-    match stmt {
+    let attrs: &[syn::Attribute] = match stmt {
         Stmt::Local(local) => &local.attrs,
         Stmt::Macro(mac) => &mac.attrs,
+        Stmt::Item(Item::Verbatim(tokens)) | Stmt::Expr(Expr::Verbatim(tokens), _) => {
+            let leading = |input: syn::parse::ParseStream| {
+                let attrs = input.call(syn::Attribute::parse_outer)?;
+                input.parse::<TokenStream>().map(|_| attrs)
+            };
+            let attrs = leading.parse2(tokens.clone());
+            return attrs.is_err() || attrs.is_ok_and(|attrs| gated(&attrs));
+        }
         Stmt::Item(item) => attributes!(item, Item: Const Enum ExternCrate Fn ForeignMod Impl
             Macro Mod Static Struct Trait TraitAlias Type Union Use),
         Stmt::Expr(expr, _) => attributes!(expr, Expr: Array Assign Async Await Binary Block
             Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop
             Macro Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try
             TryBlock Tuple Unary Unsafe While Yield),
-    }
+    };
+    gated(attrs)
 }
 
 impl<'ast> Visit<'ast> for Bindings {
@@ -698,7 +710,7 @@ impl<'ast> Visit<'ast> for Scan {
                 if open {
                     named.visit_stmt(tail);
                 }
-                if !gated(outer(tail)) {
+                if !removable(tail) {
                     break;
                 }
             }
