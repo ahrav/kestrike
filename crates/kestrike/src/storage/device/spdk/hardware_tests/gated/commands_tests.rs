@@ -312,7 +312,7 @@ fn raised(open: &Opening) -> Opening {
         reason_code: OPENED_COLD.to_owned(),
         generation: Some(generation),
         session: Some((generation << 32) | (open.session.unwrap() & u64::from(u32::MAX))),
-        composition: Composition::Cache { named: false },
+        composition: Composition::Cache { named: Some(false) },
         ..open.clone()
     }
 }
@@ -398,7 +398,7 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
         (_, planted_cut),
         (_, control),
     ] = results;
-    assert_eq!(open.composition, Composition::Cache { named: true });
+    assert_eq!(open.composition, Composition::Cache { named: Some(true) });
     assert!(plain["ok"].as_bool().unwrap(), "{plain}");
     assert_eq!(reason(&plain), OPENED_WARM, "{plain}");
     assert_eq!(
@@ -544,7 +544,7 @@ fn the_parse_admits_the_gated_words_with_the_cache_s_codes_alone() {
         let parsed = Opening::parse(&gated_line(open, code, plain));
         let parsed = parsed.unwrap_or_else(|| panic!("{open} {code}"));
         assert_eq!((parsed.open, parsed.reason_code.as_str()), (read, code));
-        assert_eq!(parsed.composition, Composition::Cache { named: false });
+        assert_eq!(parsed.composition, Composition::Cache { named: None });
         assert_eq!(parsed.composition.words(), ("gated", "store"));
     }
     let refused = [
@@ -648,7 +648,7 @@ fn warm() -> Opening {
     let line = gated_line("warm", OPENED_WARM, (false, None));
     let line = line.replace(&format!("{}", (1_u64 << 32) | 2), &SESSION.to_string());
     let mut open = Opening::parse(&line.replace("\"generation\":1", "\"generation\":3")).unwrap();
-    open.composition = Composition::Cache { named: true };
+    open.composition = Composition::Cache { named: Some(true) };
     open
 }
 
@@ -827,7 +827,7 @@ fn check_under_the_control_arm_drops_rule_4_and_keeps_the_replace_s_waiver_of_th
         open: Opened::Cold,
         reason_code: OPENED_COLD.to_owned(),
         session: Some(SESSION + 2),
-        composition: Composition::Cache { named: false },
+        composition: Composition::Cache { named: Some(false) },
         ..warm()
     };
     let behind_a_clean_stop = |event: (Event, Arm)| {
@@ -2293,8 +2293,8 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         "a refusal ahead of the record is judged as refused"
     );
     for (named, read) in [
-        (true, Composition::Cache { named: true }),
-        (false, Composition::Cache { named: false }),
+        (true, Composition::Cache { named: Some(true) }),
+        (false, Composition::Cache { named: Some(false) }),
     ] {
         state::publish(
             dir,
@@ -2318,7 +2318,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let judged = composed(dir, 2, warm.clone(), &base).unwrap().composition;
     assert_eq!(
         judged,
-        Composition::Cache { named: false },
+        Composition::Cache { named: Some(false) },
         "the judged ordinal's record"
     );
     state::publish(dir, "cell-gated.2", earlier.as_bytes()).unwrap();

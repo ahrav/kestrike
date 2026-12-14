@@ -14737,7 +14737,7 @@ fn gated_cell(open: Opened) -> (Cell, Mem) {
         owner_file: false,
         ..opened(open)
     };
-    let _words = composing(Composition::Cache { named: false });
+    let _words = composing(Composition::Cache { named: None });
     let line = open_record(&cell.exercise.base, 1, &record);
     state::publish(cell.dir(), &record_name("open", 1), line.as_bytes()).unwrap();
     let mem = Mem {
@@ -15053,4 +15053,55 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         };
         assert_eq!(code, expected, "{open:?}");
     }
+}
+
+/// The parse of a gated open record leaves its checkpoint note unread. `judged_under` refuses a cold open whose
+/// note is unread ahead of its first request, with the ledger as it stood, though the start's record would admit
+/// the open. The same open read through `composed` is judged, with its refills.
+#[test]
+fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request() {
+    use super::exercise::{Scene, composed, judged_under};
+    use super::rules::{Arm, Composition};
+    let (cell, mut mem) = gated_cell(Opened::Cold);
+    gated_noted(&cell, &gated_start(&cell, false));
+    assert_eq!(cell.fill(&mut mem), 0);
+    let filled = mem.held.len();
+    assert!(filled > 0, "the pattern leaves a filled key");
+    mem.held.clear();
+    let line = state::read(cell.dir(), &record_name("open", 1));
+    let parsed = Opening::parse(&line.unwrap().unwrap()).unwrap();
+    assert_eq!(parsed.composition, Composition::Cache { named: None });
+    let (pattern, _) = cell.exercise.loaded().unwrap();
+    let (written, asked) = (ledger_lines(&cell), mem.asked);
+    let mut judged = |open: &Opening, mem: &mut Mem| {
+        let (ledger, mut book) = Book::open(cell.dir(), &cell.exercise.header())
+            .unwrap()
+            .unwrap();
+        let scene = Scene {
+            pattern: &pattern,
+            open,
+            clean: false,
+            event: Event::Plain,
+            peer: None,
+            start_us: None,
+        };
+        let mut call = mem;
+        let mut clock = || Some(3_000_000);
+        let held = (ledger, &mut book);
+        judged_under(&scene, held, Some(&mut call), &mut clock, Arm::Event)
+    };
+    assert_eq!(
+        judged(&parsed, &mut mem),
+        Err("the judged open's gated start's record is unread".to_owned())
+    );
+    assert_eq!((mem.asked, mem.held.len()), (asked, 0), "no request");
+    assert_eq!(ledger_lines(&cell), written, "the ledger as it stood");
+    let read = composed(cell.dir(), 1, parsed, &cell.exercise.base).unwrap();
+    assert_eq!(read.composition, Composition::Cache { named: Some(false) });
+    let (result, missed) = judged(&read, &mut mem).unwrap();
+    assert_eq!((&result["ok"], missed), (&Value::Bool(true), filled as u64));
+    assert_eq!(
+        (mem.held.len(), ledger_lines(&cell)),
+        (filled, written + filled)
+    );
 }

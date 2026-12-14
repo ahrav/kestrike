@@ -1451,7 +1451,7 @@ fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_st
             "storage::device::spdk::hardware_tests::cell::commands::<case>",
         ),
         (
-            Composition::Cache { named: false },
+            Composition::Cache { named: None },
             "the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover, bring-up and serve under the test build's gate over the soak store,",
             "storage::device::spdk::hardware_tests::gated::commands::<case>",
         ),
@@ -1507,12 +1507,12 @@ fn a_composition_s_guard_gives_the_earlier_composition_back_at_its_drop_and_thro
     };
     let (fixture, cache) = (
         words(Composition::Fixture),
-        words(Composition::Cache { named: false }),
+        words(Composition::Cache { named: None }),
     );
     assert_ne!(fixture, cache);
     assert_eq!(written(), fixture, "a thread starts at the fixture's words");
     {
-        let _outer = composing(Composition::Cache { named: false });
+        let _outer = composing(Composition::Cache { named: None });
         assert_eq!(written(), cache);
         {
             let _inner = composing(Composition::Fixture);
@@ -1530,7 +1530,7 @@ fn a_composition_s_guard_gives_the_earlier_composition_back_at_its_drop_and_thro
     }
     assert_eq!(written(), fixture, "the outer guard's drop");
     let unwound = std::panic::catch_unwind(|| {
-        let _guard = composing(Composition::Cache { named: true });
+        let _guard = composing(Composition::Cache { named: Some(true) });
         std::panic::resume_unwind(Box::new("an unwind past the guard"));
     });
     assert!(unwound.is_err());
@@ -1546,7 +1546,7 @@ fn a_clean_stop_is_read_through_a_refused_gated_open_that_carries_the_fall_back_
     use super::rules::{CACHE_FALLBACKS, Composition, OPENED_COLD};
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
-    let _words = composing(Composition::Cache { named: false });
+    let _words = composing(Composition::Cache { named: None });
     let record = |open: Opened, code: &str| super::owner::OpenRecord {
         open,
         reason: None,

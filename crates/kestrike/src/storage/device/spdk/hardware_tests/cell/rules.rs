@@ -49,16 +49,17 @@ pub(crate) const CACHE_FALLBACKS: [&str; 5] =
 pub(crate) enum Composition {
     /// Fixture records use `fixture` for `authority` and `harness` for `coverage`.
     Fixture,
-    /// Cache records use `gated` for `authority` and `store` for `coverage`. `named` is true where the judged start's
-    /// record says the store named a checkpoint as that start began.
-    Cache { named: bool },
+    /// Cache records use `gated` for `authority` and `store` for `coverage`. `named` is the checkpoint note of the
+    /// judged start's record. It is `None` until `exercise::composed` reads that record, and then states whether the
+    /// store named a checkpoint as that start began.
+    Cache { named: Option<bool> },
 }
 
 impl Composition {
     fn of(words: (Option<&str>, Option<&str>)) -> Option<Self> {
         match words {
             (Some("fixture"), Some("harness")) => Some(Self::Fixture),
-            (Some("gated"), Some("store")) => Some(Self::Cache { named: false }),
+            (Some("gated"), Some("store")) => Some(Self::Cache { named: None }),
             _ => None,
         }
     }
@@ -149,6 +150,12 @@ impl Opening {
 
     fn fallback(&self) -> bool {
         self.open == Opened::Cold && self.owner_file
+    }
+
+    /// `unread` is true for a warm or cold open of `Composition::Cache` whose checkpoint note is `None`:
+    /// `exercise::composed` has not read the gated start's record of the open's start.
+    pub(crate) fn unread(&self) -> bool {
+        self.open != Opened::Refused && self.composition == (Composition::Cache { named: None })
     }
 
     /// Parsed and caller-built open records must satisfy the same cross-field invariants.
@@ -384,6 +391,9 @@ pub(crate) enum Six {
     Covered,
 }
 
+/// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
+pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
+
 pub(crate) fn superseded() -> String {
     format!("{:?}", crate::failover::report::RecoveryCheck::Superseded)
 }
@@ -448,12 +458,18 @@ fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
 }
 
 fn warm_owed(open: &Opening, clean: bool, event: Event) -> bool {
-    let named = open.composition == Composition::Cache { named: true };
+    let named = matches!(
+        open.composition,
+        Composition::Cache {
+            named: None | Some(true)
+        }
+    );
     (clean || open.owner_file || named) && event != Event::Replace
 }
 
-/// `admitted` is true for a cold open that rule 3 takes: neither a recorded clean stop, an owner-file note nor a
-/// named checkpoint owes a warm open, or the event is `replace`. `check` refills behind such an open alone.
+/// `admitted` is true for a cold open that rule 3 takes: neither a recorded clean stop, an owner-file note, a
+/// named checkpoint nor an unread checkpoint note owes a warm open, or the event is `replace`. `check` refills
+/// behind such an open alone.
 pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
     open.open == Opened::Cold && !warm_owed(open, clean, event)
 }
@@ -550,6 +566,9 @@ impl Case<'_> {
 
     fn admissible(&self) -> Result<(usize, Option<Act>, Option<Act>), String> {
         let reached = self.histories()?;
+        if self.open.unread() {
+            return Err(UNREAD.to_owned());
+        }
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
             Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,

@@ -11,7 +11,9 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Arm, Case, Composition, Event, Opening, Peer, admitted, unwritten};
+use super::rules::{
+    Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
+};
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
 
@@ -859,7 +861,7 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
             "{name} lacks a member of its form or holds one outside it"
         ));
     };
-    let own = Composition::Cache { named }.words().0;
+    let own = Composition::Cache { named: None }.words().0;
     if owner != own {
         return Err(format!("{name} names another owner than {own}"));
     }
@@ -901,7 +903,7 @@ pub(crate) fn composed(
         None if refused => return Ok(opening),
         None => return Err(format!("{name} stands nowhere")),
     };
-    opening.composition = Composition::Cache { named };
+    opening.composition = Composition::Cache { named: Some(named) };
     Ok(opening)
 }
 
@@ -1325,6 +1327,8 @@ pub(crate) fn judged(
     judged_under(scene, held, call, clock, Arm::Event)
 }
 
+/// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
+/// of `Composition::Cache` whose checkpoint note is unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     (mut ledger, book): (Ledger, &mut Book),
@@ -1333,6 +1337,9 @@ pub(crate) fn judged_under(
     arm: Arm,
 ) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
+    if open.unread() {
+        return Err(UNREAD.to_owned());
+    }
     let history = Case {
         pattern,
         ledger: &ledger,

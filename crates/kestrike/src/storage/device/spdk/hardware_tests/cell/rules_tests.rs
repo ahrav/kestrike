@@ -825,7 +825,7 @@ fn a_cold_open_is_admitted_to_refills_exactly_where_rule_3_takes_it() {
         open,
         reason_code: code.to_owned(),
         owner_file: false,
-        composition: Composition::Cache { named },
+        composition: Composition::Cache { named: Some(named) },
         ..cold.clone()
     };
     let opens = [
@@ -889,6 +889,66 @@ fn a_cold_open_is_admitted_to_refills_exactly_where_rule_3_takes_it() {
             }
         }
     }
+}
+
+/// The parse leaves a gated open's checkpoint note unread, and `exercise::composed` alone reads it. A warm or cold
+/// open whose note is unread owes a warm open to `admitted`, so no refill runs behind it, and gets no verdict. A
+/// refused open is judged with the note unread.
+#[test]
+fn a_gated_open_whose_checkpoint_note_is_unread_gets_no_refill_and_no_verdict() {
+    use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
+    let pattern = pattern();
+    let empty = ledger_of(Vec::new());
+    let misses = misses();
+    let cache = |open, code: &str, named| Opening {
+        open,
+        reason_code: code.to_owned(),
+        owner_file: false,
+        composition: Composition::Cache { named },
+        ..opening(Opened::Cold, session(3, 2))
+    };
+    let judged = |open: &Opening, answers: &[Answer], clean| {
+        let case = Case {
+            pattern: &pattern,
+            ledger: &empty,
+            open,
+            clean,
+            answers,
+            event: Event::Plain,
+            peer: None,
+            boundary: None,
+        };
+        (case.history(), case.verdict(), case.successor().map(drop))
+    };
+    let unread = "the judged open's gated start's record is unread".to_owned();
+    for (open, code) in [(Opened::Cold, OPENED_COLD), (Opened::Warm, OPENED_WARM)] {
+        let parsed = cache(open, code, None);
+        assert!(parsed.consistent() && parsed.unread(), "{open:?}");
+        for clean in [false, true] {
+            assert!(!admitted(&parsed, clean, Event::Plain), "{open:?} {clean}");
+            assert_eq!(
+                judged(&parsed, &misses, clean),
+                (Ok(()), Err(unread.clone()), Err(unread.clone())),
+                "{open:?} {clean}: the history reads and no rule is judged"
+            );
+        }
+        for named in [false, true] {
+            let read = cache(open, code, Some(named));
+            assert!(!read.unread(), "{open:?} {named}");
+            let third = (open == Opened::Cold && named).then_some("3");
+            assert_eq!(
+                judged(&read, &misses, false).1,
+                Ok(third),
+                "{open:?} {named}"
+            );
+        }
+    }
+    let refused = cache(Opened::Refused, "Exit::Stopped", None);
+    assert!(refused.consistent() && !refused.unread());
+    assert_eq!(judged(&refused, &[], false).1, Ok(Some("open")));
+    let fixture = opening(Opened::Cold, session(3, 2));
+    assert!(!fixture.unread());
+    assert_eq!(judged(&fixture, &misses, false).1, Ok(None));
 }
 
 #[test]

@@ -250,7 +250,7 @@ pub(crate) fn served(
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
-    let _composed = composing(Composition::Cache { named: false });
+    let _composed = composing(Composition::Cache { named: None });
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let held = unsafe { HeldLog::begin() };
     let serving = Serving::start(std::time::Duration::MAX);
