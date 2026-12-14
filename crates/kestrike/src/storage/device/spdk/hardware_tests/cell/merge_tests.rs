@@ -4084,6 +4084,153 @@ fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes
     cleared_over(&differed, "a null shape beside unit 2's shape digest");
 }
 
+fn unit_listing(record: &Value, count: usize) -> Value {
+    let mut listing = record.clone();
+    let unit = &listing["units"][0];
+    let state = unit["state"].as_str().unwrap();
+    let units = (0..count).map(|k| {
+        let mut unit = unit.clone();
+        unit["state"] = format!("{state}-{k}").into();
+        unit
+    });
+    listing["units"] = Value::Array(units.collect());
+    (listing["phases"], listing["samples_sha256"]) = (json!([]), Value::Null);
+    let refusal = "units 1 and 2 hold one device";
+    (listing["exit"], listing["refusal"]) = (1.into(), refusal.into());
+    listing
+}
+
+#[test]
+fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
+    let merged = golden_merged();
+    let shaped = shaped_merged();
+    let mut changed: Vec<(String, Value)> = Vec::new();
+    let digests = [
+        "x".repeat(64),
+        "A".repeat(64),
+        "a".repeat(63),
+        "a".repeat(65),
+    ];
+    for key in ["executable_sha256", "tools_sha256", "workload_sha256"] {
+        for digest in &digests {
+            let mut record = merged.clone();
+            record[key] = digest.as_str().into();
+            changed.push((format!("a {key} of {digest}"), record));
+        }
+    }
+    let texts: [(&str, Value); 11] = [
+        ("commit", "a".repeat(41).into()),
+        ("commit", "a".repeat(39).into()),
+        ("commit", "x".repeat(40).into()),
+        ("commit", "A".repeat(40).into()),
+        ("seed", (1u64 << 24).into()),
+        ("class", "other".into()),
+        ("run", "a run".into()),
+        ("run", "".into()),
+        ("run", "r".repeat(65).into()),
+        ("kind", "Ebs".into()),
+        ("kind", "".into()),
+    ];
+    for (key, value) in texts {
+        let mut record = merged.clone();
+        record[key] = value.clone();
+        changed.push((format!("a {key} of {value}"), record));
+    }
+    let mut record = shaped.clone();
+    record["shape"]["sha256"] = "x".repeat(64).into();
+    record["units"][0]["shape_sha256"] = "x".repeat(64).into();
+    changed.push(("a shape and unit 1's digest of 64 x".to_owned(), record));
+    let shapes: [(&str, &[(&str, u64)]); 2] = [
+        ("no shape of the input check", &[("table_depth", 193)]),
+        (
+            "a shape above a byte bound",
+            &[("read_ops", 20_000), ("buffer_bytes", 1 << 21)],
+        ),
+    ];
+    for (name, members) in shapes {
+        let mut record = shaped.clone();
+        for (member, value) in members {
+            record["shape"][*member] = (*value).into();
+        }
+        changed.push((name.to_owned(), record));
+    }
+    let bound = u64::from(spdk_sys::RTE_MAX_LCORE);
+    let most = crate::storage::MAX_CPUS as u64;
+    let units: [(&str, usize, &str, Value); 7] = [
+        (
+            "unit 1's samples digest of 64 x",
+            0,
+            "samples_sha256",
+            "x".repeat(64).into(),
+        ),
+        (
+            "unit 2's samples digest of nothing",
+            1,
+            "samples_sha256",
+            "".into(),
+        ),
+        (
+            "unit 2's samples digest of 63 digits",
+            1,
+            "samples_sha256",
+            "a".repeat(63).into(),
+        ),
+        (
+            "unit 2's shape digest of 64 x",
+            1,
+            "shape_sha256",
+            "x".repeat(64).into(),
+        ),
+        (
+            "unit 1's owner at the driver's bound",
+            0,
+            "cpus",
+            json!({"owner": bound, "recovery": 1}),
+        ),
+        (
+            "unit 2's recovery count of 0",
+            1,
+            "cpus",
+            json!({"owner": 2, "recovery": 0}),
+        ),
+        (
+            "unit 2's recovery count at the set's capacity",
+            1,
+            "cpus",
+            json!({"owner": 2, "recovery": most}),
+        ),
+    ];
+    for (name, at, key, value) in units {
+        let mut record = merged.clone();
+        record["units"][at][key] = value;
+        changed.push((name.to_owned(), record));
+    }
+    changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
+    for (name, record) in changed {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", &name);
+    }
+    let mut edges = vec![("64 units".to_owned(), unit_listing(&merged, 64))];
+    let texts: [(&str, Value); 2] = [
+        ("seed", ((1u64 << 24) - 1).into()),
+        ("commit", "0".repeat(40).into()),
+    ];
+    for (key, value) in texts {
+        let mut record = merged.clone();
+        record[key] = value.clone();
+        edges.push((format!("a {key} of {value}"), record));
+    }
+    let mut record = merged.clone();
+    let cpus = json!({"owner": bound - 1, "recovery": most - 1});
+    record["units"][0]["cpus"] = cpus;
+    edges.push(("unit 1's cpus at each bound".to_owned(), record));
+    for (name, record) in edges {
+        assert_ne!(record, merged, "{name}");
+        cleared_over(&record, &name);
+    }
+}
+
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = format!("{RECORD}.tmp");

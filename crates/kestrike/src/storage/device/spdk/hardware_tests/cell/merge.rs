@@ -69,10 +69,15 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys are each of the type a
-unit's record holds where units lists a unit and null where it lists none (shape may be null beside units: it is
-null where unit 1's shape_sha256 is null and otherwise a shape whose sha256 is that digest), whose
-units are objects of the eight members the record lists for a unit, of their types, whose phases are none beside
+merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form are null
+where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
+run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
+noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
+workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
+shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
+units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
+samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64 and cpus of an owner and a recovery
+count the rules below admit, whose phases are none beside
 exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
 each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
@@ -755,31 +760,71 @@ impl Merged {
             None => exit == 1,
         };
         let listed = !self.units.is_empty();
-        let compared = [
-            self.run.is_some(),
-            self.cycle.is_some(),
-            self.kind.is_some(),
-            self.class.is_some(),
-            self.seed.is_some(),
-            self.commit.is_some(),
-            self.executable_sha256.is_some(),
-            self.tools_sha256.is_some(),
-            self.workload_sha256.is_some(),
-        ];
-        let paired = self
-            .units
-            .first()
-            .map_or(self.shape.is_none(), |Keyed(first)| {
-                let digest = self.shape.as_ref().map(|Keyed(shape)| &shape.sha256);
-                digest == first.shape_sha256.as_ref()
-            });
-        let stated = compared.iter().all(|&stated| stated == listed) && paired;
+        let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied();
+        let units = self.units.len() <= UNITS_MAX && self.units.iter().all(copied);
         let phased = match self.phases.len() {
             0 => exit == 1,
             _ => listed && self.phased(),
         };
         let bounded = (1..=1_000_000).contains(&self.bound_ppm);
-        self.exit == exit && digest && stated && phased && bounded
+        self.exit == exit && digest && self.compared() && units && phased && bounded
+    }
+
+    fn compared(&self) -> bool {
+        let Some(Keyed(first)) = self.units.first() else {
+            let unstated = [
+                self.run.is_none(),
+                self.cycle.is_none(),
+                self.kind.is_none(),
+                self.class.is_none(),
+                self.seed.is_none(),
+                self.commit.is_none(),
+                self.executable_sha256.is_none(),
+                self.tools_sha256.is_none(),
+                self.workload_sha256.is_none(),
+                self.shape.is_none(),
+            ];
+            return unstated.iter().all(|&none| none);
+        };
+        let compared = (
+            &self.run,
+            &self.cycle,
+            &self.kind,
+            &self.class,
+            &self.seed,
+            &self.commit,
+            &self.executable_sha256,
+            &self.tools_sha256,
+            &self.workload_sha256,
+        );
+        let (
+            Some(run),
+            Some(_),
+            Some(kind),
+            Some(class),
+            Some(seed),
+            Some(commit),
+            Some(executable),
+            Some(tools),
+            Some(workload),
+        ) = compared
+        else {
+            return false;
+        };
+        let header = Header {
+            kind: kind.clone(),
+            seed: *seed,
+            workload_sha256: workload.clone(),
+        };
+        let shaped = match (&self.shape, &first.shape_sha256) {
+            (None, None) => true,
+            (Some(Keyed(shape)), Some(digest)) => {
+                shape.sha256 == *digest && shape.stated() && shape.charged().is_ok()
+            }
+            _ => false,
+        };
+        let digests = hex(executable, 64) && hex(tools, 64);
+        admitted_header(run, &header, class, commit) && digests && shaped
     }
 
     fn phased(&self) -> bool {
@@ -790,6 +835,21 @@ impl Merged {
             after && phase.formed(word, self.units.len())
         };
         self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each)
+    }
+}
+
+impl MergedUnit {
+    fn copied(&self) -> bool {
+        let Keyed(cpus) = &self.cpus;
+        let shaped = (self.shape_sha256.as_deref()).is_none_or(|digest| hex(digest, 64));
+        hex(&self.samples_sha256, 64) && shaped && cpus.admitted()
+    }
+}
+
+impl Owned {
+    fn admitted(&self) -> bool {
+        let owner = self.owner < u64::from(spdk_sys::RTE_MAX_LCORE);
+        owner && (1..MAX_CPUS as u64).contains(&self.recovery)
     }
 }
 
@@ -832,6 +892,10 @@ impl Shaped {
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
         }
+    }
+
+    fn stated(&self) -> bool {
+        hex(&self.sha256, 64) && self.formed()
     }
 
     fn formed(&self) -> bool {
@@ -900,19 +964,13 @@ impl Record {
     }
 
     fn header(&self) -> Option<String> {
-        let ruled = Reader(&|_| Some(OsString::from(&self.run))).run().is_ok();
         let digest = |stated: &Option<String>| stated.as_deref().is_some_and(|text| hex(text, 64));
-        let shaped = |Keyed(shape): &Keyed<Shaped>| hex(&shape.sha256, 64) && shape.formed();
         let header = Header {
             kind: self.kind.clone(),
             seed: self.seed,
             workload_sha256: self.workload_sha256.clone(),
         };
-        let held = ruled
-            && header.formed()
-            && self.seed < SEED_LIMIT
-            && CLASSES.contains(&self.class.as_str())
-            && hex(&self.commit, 40)
+        let held = admitted_header(&self.run, &header, &self.class, &self.commit)
             && [
                 &self.samples_sha256,
                 &self.executable_sha256,
@@ -921,9 +979,18 @@ impl Record {
             ]
             .into_iter()
             .all(digest)
-            && self.shape.as_ref().is_none_or(shaped);
+            && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated());
         held.then(|| header_line(&header, &self.run))
     }
+}
+
+fn admitted_header(run: &str, header: &Header, class: &str, commit: &str) -> bool {
+    let ruled = Reader(&|_| Some(OsString::from(run))).run().is_ok();
+    ruled
+        && header.formed()
+        && header.seed < SEED_LIMIT
+        && CLASSES.contains(&class)
+        && hex(commit, 40)
 }
 
 fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
@@ -1006,11 +1073,9 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
             "{IDENTITY} is of another run or cycle than {RECORD}"
         ));
     }
-    let Keyed(Owned { owner, recovery }) = read.cpus;
+    let Keyed(cpus) = read.cpus;
     let device = serial_admitted(&identity.serial) && node_name(&identity.namespace);
-    let owned =
-        owner < u64::from(spdk_sys::RTE_MAX_LCORE) && (1..MAX_CPUS as u64).contains(&recovery);
-    if !(device && owned) {
+    if !(device && cpus.admitted()) {
         return Err(format!(
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
@@ -1023,7 +1088,7 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     };
     let figures = Figures {
         header,
-        owner,
+        owner: cpus.owner,
         bytes: identity.bytes,
         hugepages,
         span_us: generator.span_us,
