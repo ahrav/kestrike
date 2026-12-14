@@ -157,7 +157,7 @@ pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<
     out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
-pub(crate) fn usage(why: &str) -> i32 {
+fn usage(why: &str) -> i32 {
     super::said::said(format_args!("measure: {why}\n{USAGE}"));
     2
 }
@@ -1938,10 +1938,11 @@ pub(crate) fn kind_gate(
     state: &Path,
     word: &str,
     kind: Kind<'_>,
-) -> Result<Box<dyn Steps>, String> {
+) -> Result<Box<dyn Steps>, i32> {
     binding::without_eni(var)
         .and_then(|()| kind(Binder::new(host, state.to_owned())))
         .and_then(|binder| binder.attached(word).map(|()| binder))
+        .map_err(|reason| usage(&reason))
 }
 
 /// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
@@ -1983,7 +1984,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     }
     let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {
         Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
+        Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {

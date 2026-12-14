@@ -3896,7 +3896,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
             "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
             "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
             "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
-            "Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};letmanifest",
+            "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
         ),
         "settled(&inputs.state,0)",
     ];
@@ -3908,6 +3908,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
         "binding::without_eni(var)",
         "kind(Binder::new(host,state.to_owned()))",
         "binder.attached(word)",
+        ".map_err(|reason|usage(&reason))",
     ];
     let gate = body("\npub(crate) fn kind_gate(");
     ordered(&gate, &steps);

@@ -910,7 +910,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
                 "    }\n",
                 "    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {",
             ),
-            "Err(reason) => return usage(&reason),\n    };\n    let manifest",
+            "Err(status) => return status,\n    };\n    let manifest",
             "settled(&inputs.state, 0)",
         ],
     );
@@ -920,6 +920,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         &[
             "kind(Binder::new(host, state.to_owned()))",
             "binder.attached(word)",
+            ".map_err(|reason| usage(&reason))",
         ],
     );
     let gate = &measure[measure.find("\npub(crate) fn kind_gate(").unwrap()..];
@@ -987,7 +988,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
  {
     use super::super::super::commands_tests::{child_of, full_device};
     use super::super::super::inputs::USAGE;
-    use super::super::super::measure::{kind_gate, queued, usage};
+    use super::super::super::measure::{kind_gate, queued};
     use super::super::super::tools_tests::KIND_GATE_ROWS;
     use std::io::{Read, Seek};
     use std::os::unix::fs::MetadataExt;
@@ -1056,14 +1057,14 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
                     super::measuring(&read, binder)
                 };
                 let (gated, steps) = scripted(Vec::new(), Box::new(|_| {}), || {
-                    kind_gate(&read, cell.host.clone(), state, word, &factory)
+                    queued(|| kind_gate(&read, cell.host.clone(), state, word, &factory))
                 });
                 let gated = gated.map(|binder| {
                     let host = binder.host().sys().to_owned();
                     (binder.state_dir().to_owned(), host)
                 });
                 let expected = match refused {
-                    Some(refused) => Err(refused.clone()),
+                    Some(_) => Err(2),
                     None => Ok((state.clone(), cell.host.sys().to_owned())),
                 };
                 let seen = (gated, made.get(), steps);
@@ -1071,9 +1072,6 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
             }
             let absent = std::fs::symlink_metadata(&unmade).map_err(|error| error.kind());
             assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound), "{word}");
-            if let Some(refused) = refused {
-                assert_eq!(queued(|| usage(refused)), 2, "{kind:?}: {word}");
-            }
             assert_eq!(snapshot(), before, "{kind:?}: {word}");
         }
         return;
@@ -1093,7 +1091,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
         .iter()
         .filter_map(|(_, _, _, refused)| refused.as_ref());
     let lines: String = refused
-        .map(|why| format!("measure: {why}\n{USAGE}\n"))
+        .map(|why| format!("measure: {why}\n{USAGE}\n").repeat(2))
         .collect();
     said.rewind().unwrap();
     let mut told = Vec::new();
