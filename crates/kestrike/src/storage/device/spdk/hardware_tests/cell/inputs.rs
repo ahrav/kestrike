@@ -262,9 +262,9 @@ other; a phase with none reads 0 for both. A phase that ran to its end with such
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
 Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside
-the limit with standard output the command takes, where none of the ends of exit 1 below stands. A judge that
-exits 0 with empty standard output ends the command with exit 0, no MEASURE line and a RECORD whose measures
-is 0 and whose verdict is none.
+the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of
+exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no MEASURE line and
+a RECORD whose measures is 0 and whose verdict is none.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
