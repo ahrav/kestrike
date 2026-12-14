@@ -73,7 +73,10 @@ merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose com
 unit's record holds where units lists a unit and null where it lists none (shape may be null beside units), whose
 units are objects of the eight members the record lists for a unit, of their types, whose phases are none beside
 exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
-each unit, whose bound_ppm is 1 to 1000000 and refusal null or text,
+each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
+the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
+entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
+hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text,
 and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a refusal
 and a samples_sha256 of null; with any other cell-record the run's directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
@@ -294,13 +297,17 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
 fn opening(line: &str, phase: &str) -> Option<(u64, Option<u64>)> {
     let head = format!("{{\"phase\":\"{phase}\",\"begin_us\":");
     let rest = line.strip_prefix(head.as_str())?.strip_suffix('}')?;
-    match phase {
-        "restart" | "refill" => {
+    match commanded(phase) {
+        true => {
             let (begin, command) = rest.split_once(",\"command_us\":")?;
             Some((number(begin)?, Some(number(command)?)))
         }
-        _ => Some((number(rest)?, None)),
+        false => Some((number(rest)?, None)),
     }
+}
+
+fn commanded(phase: &str) -> bool {
+    matches!(phase, "restart" | "refill")
 }
 
 fn closing(line: &str, phase: &str) -> Option<u64> {
@@ -679,10 +686,6 @@ struct MergedUnit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "the members the merge reads no value of are decoded for their JSON type alone"
-)]
 struct Spanned {
     begin_us: u64,
     end_us: u64,
@@ -693,10 +696,6 @@ struct Spanned {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "the members the merge reads no value of are decoded for their JSON type alone"
-)]
 struct MergedPhase {
     phase: String,
     begin_us: u64,
@@ -770,16 +769,49 @@ impl Merged {
             compared.iter().all(|&stated| stated == listed) && (listed || self.shape.is_none());
         let phased = match self.phases.len() {
             0 => exit == 1,
-            _ => {
-                let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &&str)| {
-                    phase.phase == *word && phase.units.len() == self.units.len()
-                };
-                let ordered = self.phases.iter().zip(&WORDS).all(each);
-                listed && self.phases.len() == WORDS.len() && ordered
-            }
+            _ => listed && self.phased(),
         };
         let bounded = (1..=1_000_000).contains(&self.bound_ppm);
         self.exit == exit && digest && stated && phased && bounded
+    }
+
+    fn phased(&self) -> bool {
+        let mut ended = 0;
+        let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &str)| {
+            let after = ended <= phase.begin_us;
+            ended = phase.end_us;
+            after && phase.formed(word, self.units.len())
+        };
+        self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each)
+    }
+}
+
+impl MergedPhase {
+    fn formed(&self, word: &str, units: usize) -> bool {
+        let entries = || self.units.iter().map(|Keyed(entry)| entry);
+        let spanned = entries().all(|entry| entry.begin_us <= entry.end_us);
+        let begin_us = entries().map(|entry| entry.begin_us).min();
+        let end_us = entries().map(|entry| entry.end_us).max();
+        let first_end = entries().map(|entry| entry.end_us).min();
+        let command = match self.command_us {
+            Some(at) => {
+                commanded(word) && self.begin_us <= at && first_end.is_some_and(|end| at <= end)
+            }
+            None => !commanded(word),
+        };
+        let sum = |figure: fn(&Spanned) -> u64| entries().map(figure).try_fold(0, u64::checked_add);
+        let sums = [
+            sum(|entry| entry.rows),
+            sum(|entry| entry.hit_bytes),
+            sum(|entry| entry.fill_bytes),
+        ];
+        let stated = [self.rows, self.hit_bytes, self.fill_bytes].map(Some);
+        self.phase == word
+            && self.units.len() == units
+            && spanned
+            && (begin_us, end_us) == (Some(self.begin_us), Some(self.end_us))
+            && command
+            && sums == stated
     }
 }
 

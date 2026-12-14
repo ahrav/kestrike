@@ -3883,6 +3883,159 @@ fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
     }
 }
 
+fn golden_merged() -> Value {
+    let golden = Pair::golden();
+    let (exit, merged) = golden.merged(None);
+    assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+    merged
+}
+
+fn cleared_over(record: &Value, name: &str) {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
+    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    let (exit, merged) = pair.merged(None);
+    let read_back = (exit, &merged["refusal"]);
+    assert_eq!(read_back, (0, &Value::Null), "{name}: {merged}");
+    assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED), "{name}");
+}
+
+fn figure(record: &Value, phase: usize, key: &str) -> u64 {
+    record["phases"][phase][key].as_u64().unwrap()
+}
+
+fn entry_figure(record: &Value, phase: usize, unit: usize, key: &str) -> u64 {
+    record["phases"][phase]["units"][unit][key]
+        .as_u64()
+        .unwrap()
+}
+
+fn begun_at(record: &mut Value, phase: usize, at: u64) {
+    record["phases"][phase]["begin_us"] = at.into();
+    for unit in 0..2 {
+        record["phases"][phase]["units"][unit]["begin_us"] = at.into();
+    }
+}
+
+#[test]
+fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_nothing() {
+    let merged = golden_merged();
+    for (k, phase) in WORDS.iter().enumerate() {
+        for key in ["begin_us", "end_us"] {
+            let entries = [0, 1].map(|unit| entry_figure(&merged, k, unit, key));
+            assert_eq!(entries, [figure(&merged, k, key); 2], "{phase} {key}");
+        }
+    }
+    type Change = fn(&mut Value);
+    let refused: [(&str, Change); 19] = [
+        ("a load of a command_us", |record| {
+            record["phases"][0]["command_us"] = figure(record, 0, "begin_us").into();
+        }),
+        ("a steady of a command_us", |record| {
+            record["phases"][1]["command_us"] = figure(record, 1, "begin_us").into();
+        }),
+        ("a saturation of a command_us", |record| {
+            record["phases"][2]["command_us"] = figure(record, 2, "begin_us").into();
+        }),
+        ("a restart of a null command_us", |record| {
+            record["phases"][3]["command_us"] = Value::Null;
+        }),
+        ("a refill of a null command_us", |record| {
+            record["phases"][4]["command_us"] = Value::Null;
+        }),
+        ("a restart's command_us ahead of its begin_us", |record| {
+            record["phases"][3]["command_us"] = (figure(record, 3, "begin_us") - 1).into();
+        }),
+        ("a restart's command_us behind its end_us", |record| {
+            record["phases"][3]["command_us"] = (figure(record, 3, "end_us") + 1).into();
+        }),
+        ("a refill's command_us behind an entry's end_us", |record| {
+            let at = figure(record, 4, "command_us");
+            record["phases"][4]["units"][0]["end_us"] = (at - 1).into();
+        }),
+        ("a load's begin_us behind its entries' earliest", |record| {
+            record["phases"][0]["begin_us"] = (figure(record, 0, "begin_us") + 1).into();
+        }),
+        (
+            "a load's begin_us ahead of its entries' earliest",
+            |record| {
+                record["phases"][0]["begin_us"] = (figure(record, 0, "begin_us") - 1).into();
+            },
+        ),
+        ("a load's end_us ahead of its entries' latest", |record| {
+            record["phases"][0]["end_us"] = (figure(record, 0, "end_us") - 1).into();
+        }),
+        ("a load's end_us behind its entries' latest", |record| {
+            record["phases"][0]["end_us"] = (figure(record, 0, "end_us") + 1).into();
+        }),
+        ("a steady entry that ends before it begins", |record| {
+            let end_us = entry_figure(record, 1, 0, "end_us");
+            record["phases"][1]["units"][0]["begin_us"] = (end_us + 1).into();
+        }),
+        ("a steady of rows one above its entries' sum", |record| {
+            record["phases"][1]["rows"] = (figure(record, 1, "rows") + 1).into();
+        }),
+        (
+            "a steady of hit_bytes one below its entries' sum",
+            |record| {
+                record["phases"][1]["hit_bytes"] = (figure(record, 1, "hit_bytes") - 1).into();
+            },
+        ),
+        (
+            "a steady of fill_bytes one above its entries' sum",
+            |record| {
+                record["phases"][1]["fill_bytes"] = (figure(record, 1, "fill_bytes") + 1).into();
+            },
+        ),
+        ("a saturation of rows that wrap past u64", |record| {
+            let rows = entry_figure(record, 2, 1, "rows");
+            record["phases"][2]["units"][0]["rows"] = u64::MAX.into();
+            record["phases"][2]["rows"] = (rows - 1).into();
+        }),
+        ("a steady that begins before the load ends", |record| {
+            begun_at(record, 1, figure(record, 0, "end_us") - 1);
+        }),
+        ("a refill that begins before the restart ends", |record| {
+            begun_at(record, 4, figure(record, 3, "end_us") - 1);
+        }),
+    ];
+    for (name, change) in refused {
+        let mut record = merged.clone();
+        change(&mut record);
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+    }
+    let admitted: [(&str, Change); 4] = [
+        ("a restart's command_us at its begin_us", |record| {
+            record["phases"][3]["command_us"] = figure(record, 3, "begin_us").into();
+        }),
+        (
+            "a refill's command_us at its entries' earliest end_us",
+            |record| {
+                let end_us = figure(record, 4, "end_us");
+                record["phases"][4]["command_us"] = end_us.into();
+                record["phases"][4]["units"][1]["end_us"] = (end_us + 1).into();
+                record["phases"][4]["end_us"] = (end_us + 1).into();
+            },
+        ),
+        ("a steady that begins as the load ends", |record| {
+            begun_at(record, 1, figure(record, 0, "end_us"));
+        }),
+        ("a steady entry that ends as it begins", |record| {
+            let end_us = entry_figure(record, 1, 0, "end_us");
+            record["phases"][1]["units"][0]["begin_us"] = end_us.into();
+        }),
+    ];
+    for (name, change) in admitted {
+        let mut record = merged.clone();
+        change(&mut record);
+        assert_ne!(record, merged, "{name}");
+        cleared_over(&record, name);
+    }
+}
+
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = format!("{RECORD}.tmp");
