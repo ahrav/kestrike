@@ -98,7 +98,11 @@ tick whose store reads did not all answer or whose volume listing failed,
 and a volume whose attach record write by the loop returned an error. The
 loop's attach record write starts the volume's debt on its host at the
 write, whatever the write returns, so a write that commits behind a later
-read stays charged until the debt's evidence or its bound ends it. A
+read stays charged until the debt's evidence or its bound ends it. The
+plan leaves that debt out where it places the same volume again, on the
+host the debt charges: a write that returned an error and did not commit
+keeps that host's slot for its retry, and every other attachment on the
+host counts the debt. A
 write of a second reconciler that lands between two reads of one tick is
 charged at the next tick. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,

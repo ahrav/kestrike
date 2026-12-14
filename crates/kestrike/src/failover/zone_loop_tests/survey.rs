@@ -7104,6 +7104,39 @@ fn a_replacement_host_needs_attachment_room_and_one_plan_charges_each_pick() {
     );
 }
 
+/// A created replacement and its own debt together consume one slot on the host that debt charges. Each other
+/// debt reserves one slot on the host it charges.
+#[test]
+fn a_replacement_s_own_debt_is_left_out_on_the_host_it_charges_alone() {
+    let made = VolumeId::new("vol-0e").unwrap();
+    let mut scene = Scene::standby_needs(1);
+    created_receipt(&mut scene.shards[0]);
+    let bounds = bounds_with(|_| {});
+    let owner_free = |scene: &mut Scene, free: u64| {
+        let used = Gauge::known(64 - free, 64);
+        let report = report_of(host(OWNER), used, Gauge::known(0, 2));
+        scene.reports.insert(OWNER, report);
+    };
+    let placed = |scene: &Scene, debts: &Debts| replace_host(&plan_owing(scene, &bounds, debts), 1);
+    let mut both = debts_on(OWNER, 1);
+    both.owe(made, (shard(1), host(OWNER)), START);
+    owner_free(&mut scene, 2);
+    assert_eq!(placed(&scene, &both), Some(Some(host(OWNER))));
+    owner_free(&mut scene, 1);
+    assert_eq!(
+        placed(&scene, &both),
+        Some(Some(host(12))),
+        "another volume's debt"
+    );
+    let mut elsewhere = debts_on(OWNER, 1);
+    elsewhere.owe(made, (shard(1), host(12)), START);
+    assert_eq!(
+        placed(&scene, &elsewhere),
+        Some(Some(host(12))),
+        "its own debt on another host"
+    );
+}
+
 /// The `host` of shard `number`'s `Replace` step in `plan`: `None` when the plan holds no such step, `Some(None)`
 /// when the step names no host.
 fn replace_host(plan: &Plan, number: u32) -> Option<Option<Host>> {

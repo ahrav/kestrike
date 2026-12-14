@@ -218,7 +218,10 @@
 //!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
 //!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
 //!   restart.
-//!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
+//!   `Zone::headroom` counts every debt of a host. For the volume being placed, `Zone::replacement_host` counts
+//!   only the other volumes' debts on each host (`Zone::owing_beside`): the placed volume's own debt already
+//!   accounts for its attachment on the charged host.
+//!   `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
 //!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
@@ -758,6 +761,8 @@ struct Zone<'a> {
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
     owing: BTreeMap<Host, u64>,
+    debts: &'a Debts,
+    now_us: u64,
     /// The loop's restart read is owed (`Debts::unread`), so every host owes every slot.
     unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
@@ -826,6 +831,8 @@ impl<'a> Zone<'a> {
             displaced,
             unread,
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
+            debts: context.debts,
+            now_us: context.now_us,
             unrecalled: context.debts.unread(),
             stuck: context.stuck,
             overdue: context.overdue,
@@ -844,6 +851,15 @@ impl<'a> Zone<'a> {
             true => u64::MAX,
             false => self.owing.get(&host).copied().unwrap_or_default(),
         }
+    }
+
+    /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
+    /// is owed.
+    fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
+        let max_us = self.bounds.config().debt_max_us;
+        let charged = |volume| self.debts.charged(volume, self.now_us, max_us);
+        let own = !self.unrecalled && placed.and_then(charged) == Some(host);
+        self.owing(host).saturating_sub(u64::from(own))
     }
 
     fn verdict(&self, host: Host) -> HostEvidence {
@@ -1792,6 +1808,8 @@ impl<'a> Zone<'a> {
     /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
     /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
     /// attachment and no role of the host from a later shard of this plan.
+    /// A host's attachment headroom counts the debts of the other volumes alone (`Zone::owing_beside`): the
+    /// debt of the replacement's own attach record write counts the attachment the plan places.
     /// A retired replacement record makes the chosen host `inert`.
     fn replacement_host(
         &self,
@@ -1802,6 +1820,7 @@ impl<'a> Zone<'a> {
         if let Some(host) = attacher(records) {
             return Some(host);
         }
+        let placed = made(records);
         let extra = |host: Host| picked.get(&host).copied().unwrap_or_default();
         let eligible = |view: &&HostView| {
             let era = view.report.as_ref().map(|report| report.host.build.era);
@@ -1810,7 +1829,7 @@ impl<'a> Zone<'a> {
                 && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
-                && self.attachable(view, extra(view.entry.host))
+                && self.attachable(view, placed, extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
@@ -1839,9 +1858,9 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
-    /// a standby entry in its report (HEADROOM), the host's debts (ATTACH-DEBT) and the `extra` attachments this
-    /// plan gave it.
-    fn attachable(&self, view: &HostView, extra: usize) -> bool {
+    /// a standby entry in `view`'s report (HEADROOM), the host's debts for volumes other than `placed`
+    /// (ATTACH-DEBT) and the `extra` attachments this plan gave the host.
+    fn attachable(&self, view: &HostView, placed: Option<VolumeId>, extra: usize) -> bool {
         let Some(report) = view.report.as_ref() else {
             return false;
         };
@@ -1849,7 +1868,7 @@ impl<'a> Zone<'a> {
         let owed = (self
             .census
             .pending(None, report, |held| active_in(self.ordered, held)))
-        .saturating_add(self.owing(view.entry.host))
+        .saturating_add(self.owing_beside(view.entry.host, placed))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
             && room(headroom.attachments, 0)
@@ -2412,6 +2431,11 @@ impl Debts {
 
     fn holds(&self, volume: VolumeId) -> bool {
         self.held.contains_key(&volume)
+    }
+
+    fn charged(&self, volume: VolumeId, now_us: u64, max_us: u64) -> Option<Host> {
+        let debt = self.held.get(&volume)?;
+        debt.charges(now_us, max_us).then_some(debt.host)
     }
 
     /// The count of debts that charge each host at `now_us` under the bound `max_us`.
