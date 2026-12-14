@@ -226,6 +226,8 @@ mod lock_contention_tests;
 mod lock_directory_tests;
 #[cfg(test)]
 mod lock_link_tests;
+#[cfg(test)]
+mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
