@@ -1237,16 +1237,21 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     let refusal = (direct == Err(Some(libc::EACCES))).then(|| open(&fifo, &state).err());
     remove(&state);
     // A caller with effective `CAP_DAC_OVERRIDE` bypasses the FIFO's mode 0o400 write restriction.
-    let Some(refusal) = refusal else {
+    if direct == Err(Some(libc::ENXIO)) {
         let _written = writeln!(
             std::io::stderr(),
-            "not run: the caller writes a FIFO of mode 0o400: {direct:?}"
+            "not run: the caller passes the write check of a FIFO of mode 0o400"
         );
         return;
-    };
+    }
+    assert_eq!(
+        direct,
+        Err(Some(libc::EACCES)),
+        "the premise: the FIFO refuses a write-only open"
+    );
     assert_eq!(
         refusal,
-        Some(format!("{} cannot be created", fifo.display()))
+        Some(Some(format!("{} cannot be created", fifo.display())))
     );
 }
 
