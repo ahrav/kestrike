@@ -209,17 +209,50 @@ fn settled<T>(sample: Option<T>, elapsed: Duration, limit: Duration, reason: &st
     sample
 }
 
-/// `HeldChild` is the waiter of a child the case starts. On drop it tries `SIGKILL` where
-/// `try_wait` returns `Ok(None)`. It always calls `wait` and ignores the results of `kill` and
-/// `wait`.
+/// `HeldChild` owns cleanup of a child started by a test case. Its drop sends `SIGKILL` after a
+/// `try_wait` that returns `Ok(None)` and calls `try_wait` every [`LOOK`] until the child is
+/// reaped or [`HANG`] has passed. A failed `kill`, a failed `try_wait` or a child still unreaped
+/// at [`HANG`] panics; during an unwind the drop prints that failure to standard error, since a
+/// second panic aborts the test executable.
 struct HeldChild(Child);
 
 impl Drop for HeldChild {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
+        let Err(failure) = reaped(&mut self.0) else {
+            return;
+        };
+        if thread::panicking() {
+            eprintln!("{failure}");
+        } else {
+            panic!("{failure}");
         }
-        let _ = self.0.wait();
+    }
+}
+
+/// `reaped` sends its one `kill` after a `try_wait` that found `child` unreaped, so the ID it
+/// names is still the child's.
+fn reaped(child: &mut Child) -> Result<(), String> {
+    let begun = Instant::now();
+    let mut killed = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(error) => return Err(format!("the child {} is waited for: {error}", child.id())),
+        }
+        if !killed {
+            child
+                .kill()
+                .map_err(|error| format!("SIGKILL to the child {}: {error}", child.id()))?;
+            killed = true;
+        }
+        if begun.elapsed() >= HANG {
+            return Err(format!(
+                "the child {} is unreaped {HANG:?} behind its SIGKILL",
+                child.id()
+            ));
+        }
+        thread::sleep(LOOK);
     }
 }
 
