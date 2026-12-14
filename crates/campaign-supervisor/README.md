@@ -1330,9 +1330,15 @@ A run goes through these steps:
    removes the record where `corpus.old/` is vacant and `corpus/`, read
    last, still gives that corpus; where the read or the write failed,
    it removes no record. A swap whose first read of `corpus/` gives the
-   merged directory itself has written no record and renamed nothing:
-   it writes `merged <inode>` of that directory and ends, so the next
-   start ends with exit 4 where a directory stands at `corpus.old/`. A
+   merged directory itself has written no record and renamed nothing.
+   It reads `corpus.swap`: where no record stands it writes
+   `merged <inode>` of that directory, and a record that stands, one
+   that does not parse or whose read fails included, stays as it is;
+   then it ends. Where its record is published, the next start ends
+   with exit 4 where a directory stands at `corpus.old/`. A write that
+   fails behind its publication, at the root's sync, leaves the record
+   standing; one that fails ahead of it, at the staged file's sync,
+   leaves none, and the next start is one with no record. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4

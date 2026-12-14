@@ -766,7 +766,14 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
         let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
-        let pin = written(&held, Swap::Merged(merged.identity().1));
+        let pin = match pending(&held) {
+            Ok(None) => written(&held, Swap::Merged(merged.identity().1)),
+            Ok(Some(_)) => Ok(()),
+            Err(unread) => {
+                let reason = format!("{refused}; the read of {PENDING} failed as well: {unread}");
+                return Err(io::Error::new(refused.kind(), reason));
+            }
+        };
         return Err(beside(refused, pin));
     }
     let record = match &original {
