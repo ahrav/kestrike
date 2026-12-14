@@ -374,6 +374,36 @@ fn a_configured_link_removed_behind_the_resolution_fails_with_not_found() {
     );
 }
 
+#[test]
+fn a_configured_link_re_pointed_behind_the_resolution_refuses_the_lock() {
+    let scene = Scene::new("link-re-pointed");
+    let (configured, other) = (scene.dir.join("configured"), scene.dir.join("other"));
+    symlink(&scene.state, &configured).unwrap();
+    fs::create_dir(&other).unwrap();
+    let acted = Rc::new(Cell::new((0_usize, false)));
+    let (ran, link, target) = (Rc::clone(&acted), configured.clone(), other.clone());
+    let ahead = ahead_of("ownerLockNames", move || {
+        let (runs, _) = ran.get();
+        let re_pointed = fs::remove_file(&link).is_ok() && symlink(&target, &link).is_ok();
+        ran.set((runs + 1, re_pointed));
+    });
+    let outcome = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let entries = (probed(&scene.state), probed(&other));
+    fs::remove_dir_all(&scene.dir).unwrap();
+    assert_eq!(
+        (acted.get(), outcome, entries),
+        (
+            (1, true),
+            Err(io::ErrorKind::Other),
+            (Entry::Free, Entry::Absent)
+        ),
+        "((act runs, the link re-pointed), acquire, (the held directory's entry, the other directory's entry))"
+    );
+}
+
 /// `acquire` opens the path it is given and no name derived from it. The scene removes the held directory
 /// and makes a directory under the text the kernel then reports for the descriptor, `<path> (deleted)`. A
 /// descriptor-relative path still opens the removed directory, where the entry's creation fails with
