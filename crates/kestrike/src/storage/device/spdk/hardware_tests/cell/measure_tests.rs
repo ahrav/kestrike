@@ -22,7 +22,7 @@ use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
-use super::tools::{Tools, judged, sha256_of, sha256_through, taped};
+use super::tools::{MEASURES_BYTES, Tools, judged, sha256_of, sha256_through, taped};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -1279,7 +1279,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
 }
 
-/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the first five start no judge. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
+/// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the first five start no judge. Judge output that is not UTF-8 or longer than `MEASURES_BYTES`, the bound the usage text names, ends so with its refusal under `judge`, and output of exactly `MEASURES_BYTES` bytes is relayed. A limit that passes while the judge runs reads under `limit` as one reached ahead of the judge.
 #[test]
 fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() {
     let scratch = Scratch::new();
@@ -1420,6 +1420,37 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
             (&1.into(), &0.into())
         );
         assert!(end.record["judge"].is_string());
+    }
+
+    let judged_by = |body: &str| {
+        stand_in(&inputs, body);
+        let judge = || {
+            judged((&inputs, &sh()), "made", &samples, (&mut clock(), u64::MAX)).map_err(unjudged)
+        };
+        ended((&inputs, "made"), Ok(&ran), released(), judge, provenance())
+    };
+    let end = judged_by(&format!("echo '{line}'; printf 'MEASURE \\377\\n'"));
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["judge"], "cell-measures: not UTF-8");
+    let usage = USAGE.replace('\n', " ");
+    let named = format!("(past {MEASURES_BYTES} bytes, not UTF-8, or a line it refuses)");
+    assert_eq!(usage.matches(&named).count(), 1);
+    let bound = usize::try_from(MEASURES_BYTES).unwrap();
+    let framing = r#"MEASURE {"target": "made.", "value": 1, "low": 1, "high": 1}"#.len() + 1;
+    let output = scratch.path().join("output");
+    for bytes in [bound, bound + 1] {
+        let name = "a".repeat(bytes - framing);
+        let text = format!("{}\n", line.replacen("origin-load", &name, 1));
+        assert_eq!(text.len(), bytes);
+        std::fs::write(&output, text).unwrap();
+        let end = judged_by(&format!("cat {}", output.display()));
+        let over = format!("cell-measures: printed more than {MEASURES_BYTES} bytes");
+        let (exit, measures, judge) = match bytes == bound {
+            true => (0, 1, serde_json::Value::Null),
+            false => (1, 0, over.into()),
+        };
+        assert_eq!((end.exit, end.measures.len()), (exit, measures), "{bytes}");
+        assert_eq!(end.record["judge"], judge, "{bytes}");
     }
 }
 
