@@ -5431,6 +5431,41 @@ fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guar
     assert!(status.success(), "{status}");
 }
 
+#[test]
+fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microsecond_below() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let mut sleeper = std::process::Command::new("/bin/sh");
+    sleeper.args(["-c", "exec sleep 30"]);
+    let script = [7, 7, 7 + 59_999_999, 7 + 60_000_000];
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", sleeper, false, || {
+        readings += 1;
+        script.get(readings - 1).copied()
+    });
+    let unfinished = super::units::Ran::Unknown("sh: unfinished at the limit".to_owned());
+    assert_eq!((ended, readings), (Err(unfinished), script.len()));
+
+    let scratch = Scratch::new();
+    let freed = scratch.path().join("freed");
+    let held = format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done; exit 3",
+        freed.display()
+    );
+    let mut waiter = std::process::Command::new("/bin/sh");
+    waiter.args(["-c", &held]);
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", waiter, false, || {
+        readings += 1;
+        if readings == 3 {
+            std::fs::write(&freed, "").ok()?;
+        }
+        Some(if readings < 3 { 7 } else { 7 + 59_999_999 })
+    });
+    let code = ended.map(|(status, _)| status.code());
+    assert_eq!(code, Ok(Some(3)), "{readings}");
+    assert!(readings > 3, "the exit showed ahead of the fourth reading");
+}
+
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn stalled_child_reaped(
