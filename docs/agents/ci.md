@@ -2787,7 +2787,8 @@ guard is held, except a `spawn` written after `thread::`, which the token rule
 reads as a thread's start even where `thread` aliases the spawner's type. It
 fails on a `use` item, parsed or not, or a macro's tokens that import `run`
 from `exact_child` by its path, rename that module (`exact_child as ec`,
-`exact_child::self as ec`) or import its every name. Where the tail of a block
+`exact_child::self as ec`) or import its every name (`exact_child::*`,
+`exact_child::self::*`). Where the tail of a block
 (its last expression, or a macro, with no semicolon) names one of the block's
 own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
@@ -2798,9 +2799,10 @@ block's tail call `PATH(NAME)` with `PATH` spelled `drop`, `mem::drop`,
 `std::mem::drop` or `core::mem::drop`; the scan reads a callee by its spelling
 and resolves no path, so it reads a bare `drop` as the prelude's. It compares
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
-guard's name hides the guard from that block's tail; one under an outer
-attribute, or with a macro pattern that holds the name, keeps the guard held
-to the block's end. A pass is no proof that a
+guard's name hides the guard from that block's tail; one under a `cfg` or
+`cfg_attr` attribute, one that binds the name in a field under such an
+attribute, or one with a macro pattern that holds the name, keeps the guard
+held to the block's end. A pass is no proof that a
 caller holds no guard. The scan reads a guard where a path that ends in
 `spawn_quiet` is called, so a guard taken through a function of another name
 is unread; it reads a closure where the closure is defined, whatever is held

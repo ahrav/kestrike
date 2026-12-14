@@ -459,8 +459,9 @@ pub const KINDS: [(&str, &str); 53] = [
             "use {::std::env, crate::exact_child::run};\nm!(use crate::exact_child::{run};);\n",
             "use {::std::io, crate::exact_child::self as ec};\nm!(use crate::exact_child::self as ec;);\nuse crate::exact_child::self as ec;\n",
             "fn cast() {\n    let n = exact_child as u8;\n}\n",
+            "use {::std::io, crate::exact_child::self::*};\nm!(use crate::exact_child::self::*;);\n",
         ),
-        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*, 10|exact_child as, 11|exact_child as, 15|run, 17|exact_child as, 18|exact_child as, 19|exact_child as",
+        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*, 10|exact_child as, 11|exact_child as, 15|run, 17|exact_child as, 18|exact_child as, 19|exact_child as, 23|exact_child::*, 24|exact_child::*",
     ),
     (
         concat!(
@@ -487,13 +488,15 @@ pub const KINDS: [(&str, &str); 53] = [
             "fn gated_drop() {\n    let g = spawn_quiet();\n    #[cfg(any())]\n    let g = 1;\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn patterned() {\n    let kept = {\n        let g = spawn_quiet();\n        let pat!(g) = input;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn composed() {\n    let kept = {\n        let g\u{e9} = spawn_quiet();\n        ge\u{301}\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn allowed() {\n    let kept = {\n        let g = spawn_quiet();\n        #[allow(unused)]\n        let g = 1;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn field_gated() {\n    let kept = {\n        let g = spawn_quiet();\n        let Data { #[cfg(any())] g, .. } = input;\n        g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "7|run, 15|run, 23|run|crate::exact_child, 32|run, 39|run, 47|run, 54|run",
+        "7|run, 15|run, 23|run|crate::exact_child, 32|run, 39|run, 47|run, 54|run, 63|run|crate::exact_child, 71|run",
     ),
     (
         concat!(
             "fn carried() {\n    let kept = {\n        let g = spawn_quiet();\n        carry::drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
-            "fn released() {\n    let n = {\n        let g = spawn_quiet();\n        std::mem::drop::<Guard>(g)\n    };\n    let m = {\n        let h = spawn_quiet();\n        carry::drop(h);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn released() {\n    let n = {\n        let g = spawn_quiet();\n        std::mem::drop::<Guard>(g)\n    };\n    let h = spawn_quiet();\n    carry::drop(h);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn escaped() {\n    let kept = 'a: {\n        let g = spawn_quiet();\n        break 'a g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn escaped_stated() {\n    let kept = 'a: {\n        let g = spawn_quiet();\n        break 'a g;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn arms(shared: bool) {\n    let kept = {\n        let g = spawn_quiet();\n        if shared { Some(g) } else { None }\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
@@ -503,7 +506,7 @@ pub const KINDS: [(&str, &str); 53] = [
             "fn assigned_guard() {\n    let kept;\n    {\n        kept = spawn_quiet();\n    }\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn captured() {\n    let g = spawn_quiet();\n    let kept = (move || g)();\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "6|run, 17|run|crate::exact_child, 24|run, 31|run|crate::exact_child, 38|run, 43|run, 45|run|crate::exact_child, 48|run, 51|run|crate::exact_child, 58|run, 63|run",
+        "6|run, 15|run|crate::exact_child, 22|run, 29|run|crate::exact_child, 36|run, 41|run, 43|run|crate::exact_child, 46|run, 49|run|crate::exact_child, 56|run, 61|run",
     ),
 ];
 

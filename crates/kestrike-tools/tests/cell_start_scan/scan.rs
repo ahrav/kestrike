@@ -84,10 +84,10 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 /// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`, or that block's tail
 /// `PATH(NAME)` if [`dropped`] accepts `PATH` in tail position. A `let` of the guard's own block
 /// whose pattern binds its name again clears the name, so the hold lasts to the scope's end; a
-/// `let` that may bind it, under an outer attribute or in a macro pattern, keeps the name and adds a
-/// nameless hold to the scope's end. Where the tail of the guard's own block (its last expression,
-/// or a macro, with no semicolon) names the guard while it is held, the scan reads the innermost
-/// body (a function's, a closure's or an async block's) as held through its end.
+/// `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
+/// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
+/// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
+/// the innermost body (a function's, a closure's or an async block's) as held through its end.
 type Guards = Vec<(String, bool, bool)>;
 fn at(ident: &Ident) -> LineColumn {
     ident.span().start()
@@ -176,8 +176,14 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     } else if strict && named == SPAWNER[1] && (word(1) == "as" || colons(1) && word(3) == "*") {
         let imported = if word(1) == "as" { " as" } else { "::*" };
         format!("{named}{imported}")
-    } else if strict && named == "self" && colons(-2) && word(-3) == SPAWNER[1] && word(1) == "as" {
-        format!("{} as", SPAWNER[1])
+    } else if strict
+        && named == "self"
+        && colons(-2)
+        && word(-3) == SPAWNER[1]
+        && (word(1) == "as" || colons(1) && word(3) == "*")
+    {
+        let imported = if word(1) == "as" { " as" } else { "::*" };
+        format!("{}{imported}", SPAWNER[1])
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
     } else if strict && named == "link_name" {
@@ -302,10 +308,16 @@ impl<'ast> Visit<'ast> for Names {
     }
 }
 
-/// `Bindings` holds the identifiers a `let` pattern binds and, apart, the identifiers of its macro
-/// and verbatim parts, whose bindings the parser leaves unread.
+/// `Bindings` holds the identifiers a `let` pattern binds and, apart, the identifiers that a field
+/// under a `cfg` or `cfg_attr` attribute binds and those of the pattern's macro and verbatim parts.
 #[derive(Default)]
 struct Bindings(Names, Names);
+
+fn gated(attrs: &[syn::Attribute]) -> bool {
+    let gate =
+        |attr: &syn::Attribute| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr");
+    attrs.iter().any(gate)
+}
 
 impl<'ast> Visit<'ast> for Bindings {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
@@ -321,6 +333,19 @@ impl<'ast> Visit<'ast> for Bindings {
 
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
         self.1.visit_token_stream(tokens);
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        let mut inner = Bindings::default();
+        inner.visit_pat(&field.pat);
+        let Bindings(sure, opaque) = inner;
+        let bound = if gated(&field.attrs) {
+            &mut self.1
+        } else {
+            &mut self.0
+        };
+        bound.0.extend(sure.0);
+        self.1.0.extend(opaque.0);
     }
 
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
@@ -543,7 +568,7 @@ impl<'ast> Visit<'ast> for Scan {
                     };
                     let mut kept = 0;
                     for guard in own.filter(named) {
-                        if local.attrs.is_empty() && sure.holds(&guard.0) {
+                        if !gated(&local.attrs) && sure.holds(&guard.0) {
                             guard.0.clear();
                         } else {
                             kept += usize::from(guard.2);
