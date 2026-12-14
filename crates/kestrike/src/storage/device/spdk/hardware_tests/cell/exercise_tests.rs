@@ -1438,6 +1438,95 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     }
 }
 
+/// The text names each composition by the cases that reach it and by the words its open records carry, which are
+/// the words `Composition::words` returns, and states the boundary one pair of words stands for.
+#[test]
+fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_stands_for() {
+    use super::rules::Composition;
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let owners = [
+        (
+            Composition::Fixture,
+            "the fixture owner of the cases cell::commands::owner and start, which runs under a fixture authority with harness-saved coverage and",
+            "storage::device::spdk::hardware_tests::cell::commands::<case>",
+        ),
+        (
+            Composition::Cache { named: false },
+            "the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover, bring-up and serve under the test build's gate over the soak store,",
+            "storage::device::spdk::hardware_tests::gated::commands::<case>",
+        ),
+    ];
+    for (composition, owner, cases) in owners {
+        let (authority, coverage) = composition.words();
+        let named = format!("{owner} whose open records name {authority} and {coverage}");
+        assert!(words.contains(&named), "{named}");
+        let run = format!("<test executable> --ignored --exact {cases} --nocapture");
+        assert_eq!(words.matches(&run).count(), 1, "{run}");
+    }
+    for sentence in [
+        "Two compositions of the owner stand, each reached by its own cases:",
+        "Each pair of words names the boundary of one volume on one host.",
+        "fill, stop and check serve both and read the owner from the open record; where the last start left none, fill and check name the owner of its gated start's record cell-gated.<ordinal>.",
+        "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one where it stands malformed or names another owner;",
+        "beside a warm or cold one. Run each ignored case as root in the host's PID namespace: <test executable>",
+    ] {
+        assert!(words.contains(sentence), "{sentence}");
+    }
+    let shipped = "no shipped binary serves here";
+    assert_eq!(words.matches(shipped).count(), 1, "{shipped}");
+}
+
+/// `open_record` writes the words of the calling thread's composition. A guard of `composing` holds its composition
+/// until it drops, on return and on unwind, and the composition that stood before it then returns. Each thread
+/// starts at the fixture's words.
+#[test]
+fn a_composition_s_guard_gives_the_earlier_composition_back_at_its_drop_and_through_an_unwind() {
+    use super::exercise::composing;
+    use super::rules::Composition;
+    let base = base(Path::new("/state"));
+    let record = super::commands::refusal("layout");
+    let written = move || {
+        let line = open_record(&base, 1, &record);
+        let value: Value = serde_json::from_str(line.trim_end()).unwrap();
+        let word = |member: &str| value[member].as_str().unwrap().to_owned();
+        (word("authority"), word("coverage"))
+    };
+    let words = |composition: Composition| {
+        let (authority, coverage) = composition.words();
+        (authority.to_owned(), coverage.to_owned())
+    };
+    let (fixture, cache) = (
+        words(Composition::Fixture),
+        words(Composition::Cache { named: false }),
+    );
+    assert_ne!(fixture, cache);
+    assert_eq!(written(), fixture, "a thread starts at the fixture's words");
+    {
+        let _outer = composing(Composition::Cache { named: false });
+        assert_eq!(written(), cache);
+        {
+            let _inner = composing(Composition::Fixture);
+            assert_eq!(written(), fixture);
+        }
+        assert_eq!(written(), cache, "the inner guard's drop");
+        let unwound = std::panic::catch_unwind(|| {
+            let _inner = composing(Composition::Fixture);
+            std::panic::resume_unwind(Box::new("an unwind past the guard"));
+        });
+        assert!(unwound.is_err());
+        assert_eq!(written(), cache, "the inner guard's drop on an unwind");
+        let other = std::thread::spawn(written.clone()).join().unwrap();
+        assert_eq!(other, fixture, "another thread keeps its own composition");
+    }
+    assert_eq!(written(), fixture, "the outer guard's drop");
+    let unwound = std::panic::catch_unwind(|| {
+        let _guard = composing(Composition::Cache { named: true });
+        std::panic::resume_unwind(Box::new("an unwind past the guard"));
+    });
+    assert!(unwound.is_err());
+    assert_eq!(written(), fixture, "the outer guard's drop on an unwind");
+}
+
 #[test]
 fn a_filled_key_that_misses_behind_a_clean_stop_fails_rule_3() {
     let (cycle, arena) = (Cycle::new(), arena());

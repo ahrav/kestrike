@@ -1966,6 +1966,14 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         (&second["authority"], &second["coverage"]),
         (&"gated".into(), &"store".into())
     );
+    let later = super::super::cell::commands::refusal("arena");
+    let later = super::super::cell::exercise::open_record(&cycle.base(), 3, &later);
+    let later: serde_json::Value = serde_json::from_str(later.trim_end()).unwrap();
+    assert_eq!(
+        (&later["authority"], &later["coverage"]),
+        (&"fixture".into(), &"harness".into()),
+        "the gated owner's words end with its command: {later}"
+    );
     assert_eq!(
         first["reason_code"], second["reason_code"],
         "{first} {second}"
