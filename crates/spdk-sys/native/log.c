@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
@@ -87,12 +88,13 @@ static void appended(const char *text, size_t len)
 	}
 }
 
-/* closed counts the caller's line as refused while a hold's buffer is closed. */
-static bool closed(void)
+/* closed snapshots holding in *hold. During a hold, a nonzero held_refused means the buffer is closed: closed counts the caller's line as refused and returns true. */
+static bool closed(bool *hold)
 {
 	bool refused;
 
 	pthread_mutex_lock(&held_lock);
+	*hold = holding;
 	refused = holding && held_refused != 0;
 	if (refused) {
 		held_refused++;
@@ -105,7 +107,9 @@ static void logged(int level, const char *file, const int line, const char *func
 		   const char *format, va_list args)
 {
 	char text[LINE_BYTES];
-	va_list whole;
+	va_list again;
+	char *whole = NULL;
+	int size = -1;
 	bool cut = false;
 	bool hold;
 	size_t prefix, len;
@@ -113,15 +117,32 @@ static void logged(int level, const char *file, const int line, const char *func
 	if (level < SPDK_LOG_ERROR || level > SPDK_LOG_DEBUG || level > spdk_log_get_print_level()) {
 		return;
 	}
-	if (closed()) {
+	if (closed(&hold)) {
 		return;
 	}
 	prefix = prefixed(text, &cut, level, file, line, func);
-	va_copy(whole, args);
-	len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, args), &cut);
+	len = prefix;
+	if (!hold) {
+		/* For an unheld line, logged runs conversions outside the held_lock and stderr critical sections. It retries with vsnprintf only if vasprintf fails. */
+		va_copy(again, args);
+		size = vasprintf(&whole, format, args);
+		if (size < 0) {
+			whole = NULL;
+			len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, again), &cut);
+		}
+		va_end(again);
+	} else {
+		len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, args), &cut);
+	}
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
 	if (hold) {
+		if (whole != NULL) {
+			size_t room = LINE_BYTES - 1 - prefix;
+
+			memcpy(text + prefix, whole, (size_t)size < room ? (size_t)size : room);
+			len = grown(prefix, size, &cut);
+		}
 		if (cut) {
 			text[len - 1] = '\n';
 		}
@@ -129,15 +150,19 @@ static void logged(int level, const char *file, const int line, const char *func
 	}
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
-		/* Standard error takes a cut line whole: its prefix from the stack, then its text formatted again. */
 		flockfile(stderr);
-		fwrite(text, 1, cut ? prefix : len, stderr);
-		if (cut) {
-			vfprintf(stderr, format, whole);
+		if (whole != NULL) {
+			fwrite(text, 1, prefix, stderr);
+			fwrite(whole, 1, (size_t)size, stderr);
+		} else {
+			if (cut) {
+				text[len - 1] = '\n';
+			}
+			fwrite(text, 1, len, stderr);
 		}
 		funlockfile(stderr);
 	}
-	va_end(whole);
+	free(whole);
 }
 
 static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
