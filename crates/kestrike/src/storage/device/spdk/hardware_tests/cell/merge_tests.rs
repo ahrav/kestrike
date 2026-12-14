@@ -4304,32 +4304,35 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
 
 #[test]
 fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_the_lock_stays() {
-    let pair = Pair::golden();
-    let run = pair.run.path();
-    let mut changed: Value = serde_json::from_str(&earlier_record()).unwrap();
-    changed["exit"] = "0".into();
-    let text = format!("{changed}\n");
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
-    let units = [pair.units[0].path(), pair.units[1].path()];
-    let mut locked = 0;
-    let mut claiming = |dir: &Path| {
-        locked += 1;
-        state::publish(dir, RECORD, text.as_bytes())?;
-        OwnerLock::acquire(dir)
-    };
-    let effects = Effects {
-        built: &executable,
-        placed: &super::merge::identity,
-        lock: &mut claiming,
-        publish: &mut state::publish,
-        remove: &mut state::remove,
-        told: &mut super::merge::told,
-    };
-    let (exit, printed) = merging_with(run, &units, None, effects);
-    assert_eq!((exit, printed, locked), (2, Value::Null, 1));
-    assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()));
-    let kept = read(run, CELL_SAMPLES);
-    assert_eq!(kept.as_deref(), Some("earlier samples\n"));
+    let planted: [(&str, Value); 2] = [("refusal", "".into()), ("bound_ppm", 0.into())];
+    for (key, value) in planted {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let mut changed: Value = serde_json::from_str(&earlier_record()).unwrap();
+        changed[key] = value;
+        let text = format!("{changed}\n");
+        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        let units = [pair.units[0].path(), pair.units[1].path()];
+        let mut locked = 0;
+        let mut claiming = |dir: &Path| {
+            locked += 1;
+            state::publish(dir, RECORD, text.as_bytes())?;
+            OwnerLock::acquire(dir)
+        };
+        let effects = Effects {
+            built: &executable,
+            placed: &super::merge::identity,
+            lock: &mut claiming,
+            publish: &mut state::publish,
+            remove: &mut state::remove,
+            told: &mut super::merge::told,
+        };
+        let (exit, printed) = merging_with(run, &units, None, effects);
+        assert_eq!((exit, printed, locked), (2, Value::Null, 1), "{key}");
+        assert_eq!(read(run, RECORD).as_deref(), Some(text.as_str()), "{key}");
+        let kept = read(run, CELL_SAMPLES);
+        assert_eq!(kept.as_deref(), Some("earlier samples\n"), "{key}");
+    }
 }
 
 fn merge_record_of(length: usize) -> String {
