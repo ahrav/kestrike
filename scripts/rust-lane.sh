@@ -1817,6 +1817,8 @@ kani_compare() {
 # replaces the case outputs that judgment read.
 genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
+  local held record name
+  local -A pinned=() counted=()
   shift
   rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
@@ -1856,11 +1858,29 @@ genmc() {
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
     CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
     "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}"
+  # The `unset` drops each attribute a startup file gave one of the four names, so each export holds the value
+  # written here.
+  unset RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || [ "$?" -eq 1 ]; } \
-    | { LC_ALL=C grep -zavxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || [ "$?" -eq 1 ]; } \
-    | LC_ALL=C cut -z -d= -f1 | LC_ALL=C sort -z | tr '\0' ' ') \
+  # The lane's four pins match the filter, so `grep` exits 0 on a complete read. `tr` writes each record of the
+  # children's environment as one line and marks a line feed inside a record with the byte 1.
+  held=$(env -0 | LC_ALL=C grep -zaE '^(RUSTUP_TOOLCHAIN=|RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' \
+    | LC_ALL=C sort -z | LC_ALL=C tr '\n\0' '\001\n') \
     || fail "the lane could not read its environment for the check of the overrides that survive clearing"
+  survived=
+  while IFS= read -r record; do
+    name=${record%%=*}
+    case $record in
+      "RUSTUP_TOOLCHAIN=$NIGHTLY" | "RUSTC=$toolchain/bin/rustc" | RUSTC_WRAPPER= | RUSTC_WORKSPACE_WRAPPER=)
+        pinned[$name]=$record counted[$name]=$((${counted[$name]-0} + 1))
+        ;;
+      ?*) survived+="$name " ;;
+    esac
+  done <<< "$held"
+  for name in RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do
+    [ "${counted[$name]-0}" -eq 1 ] \
+      || fail "the environment of the lane's children holds the lane's pin of $name ${counted[$name]-0} times, where the lane exported it once"
+  done
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
@@ -1877,8 +1897,8 @@ genmc() {
     argv=("$prefix/build/bin/genmc" "${options[@]}" "--dump-error-graph=$EVIDENCE/genmc-$case.dot"
       "$root/$package/run-$case/Cargo.toml")
     printf '%s\n' "${argv[@]}" > "$EVIDENCE/genmc-$case.argv"
-    printf 'CASE=%s\nRUSTUP_TOOLCHAIN=%s\nRUSTC=%s\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n' "$case" "$RUSTUP_TOOLCHAIN" "$RUSTC" \
-      > "$EVIDENCE/genmc-$case.env"
+    printf '%s\n' "CASE=$case" "${pinned[RUSTUP_TOOLCHAIN]}" "${pinned[RUSTC]}" "${pinned[RUSTC_WRAPPER]}" \
+      "${pinned[RUSTC_WORKSPACE_WRAPPER]}" > "$EVIDENCE/genmc-$case.env"
     code=0
     CASE=$case deadline 15m "${argv[@]}" > "$EVIDENCE/genmc-$case.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/genmc-$case.exit"
