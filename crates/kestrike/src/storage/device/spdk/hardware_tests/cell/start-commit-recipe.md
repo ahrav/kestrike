@@ -1519,7 +1519,7 @@ as no pair.
   measure copy stays on descriptor 7 and the binder's copy on descriptor 8 to the block's end: behind its
   mode the block opens each again through `/dev/fd/<N>`, read-only, on the same descriptor, which closes
   its open for writing, since Linux refuses to execute a file that a descriptor holds open for writing.
-  It records each copy's device and inode from its descriptor, lists and probes the measure copy as
+  Behind `fresh` it records each copy's device and inode from its descriptor, for the rollback; it lists and probes the measure copy as
   `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
   digests read the files the block wrote whatever entry the staging names then hold. The count file and
   the pair file each close their descriptor ahead of the next file; a first build checks the lock file and
