@@ -634,8 +634,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
-        let owed = (observed.shard, host);
-        self.survey.debts.owe(volume, owed, tick.now_us);
+        let (owed, max_us) = ((observed.shard, host), self.bounds.config().debt_max_us);
+        self.survey.debts.wrote(volume, owed, tick.now_us, max_us);
         match written {
             Ok(_) => {
                 self.telemetry.events.attached(AttachOutcome::Recorded);

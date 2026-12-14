@@ -857,8 +857,8 @@ impl<'a> Zone<'a> {
     /// is owed.
     fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
         let max_us = self.bounds.config().debt_max_us;
-        let charged = |volume| self.debts.charged(volume, self.now_us, max_us);
-        let own = !self.unrecalled && placed.and_then(charged) == Some(host);
+        let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
+        let own = !self.unrecalled && placed.and_then(retry) == Some(host);
         self.owing(host).saturating_sub(u64::from(own))
     }
 
@@ -2272,6 +2272,9 @@ pub(crate) struct Debt {
     ended: bool,
     /// This survey's restart pass named the volume (`Debts::name`).
     named: bool,
+    /// `retried` records whether the volume's previous debt charged the target host when the loop wrote the
+    /// attach record (`Debts::wrote`).
+    retried: bool,
 }
 
 impl Debt {
@@ -2284,6 +2287,7 @@ impl Debt {
             absent_us: None,
             ended: false,
             named: false,
+            retried: false,
         }
     }
 
@@ -2385,6 +2389,17 @@ impl Debts {
         }
     }
 
+    /// The loop's attach record write for `volume` on `host` at `now_us` starts the volume's debt (`Debts::owe`)
+    /// and marks the new debt `retried` if the previous debt charged `host` at the write.
+    pub(super) fn wrote(&mut self, volume: VolumeId, at: (Shard, Host), now_us: u64, max_us: u64) {
+        let charging = |debt: &Debt| debt.host == at.1 && debt.charges(now_us, max_us);
+        let retried = self.held.get(&volume).is_some_and(charging);
+        self.owe(volume, at, now_us);
+        if let Some(debt) = self.held.get_mut(&volume) {
+            debt.retried = retried;
+        }
+    }
+
     /// For a volume in `Pass::named`, the next `Debt::observe` treats the shard's records as unread.
     fn name(&mut self, volume: VolumeId, at: (Shard, Host), started_us: u64) {
         self.owe(volume, at, started_us);
@@ -2433,9 +2448,10 @@ impl Debts {
         self.held.contains_key(&volume)
     }
 
-    fn charged(&self, volume: VolumeId, now_us: u64, max_us: u64) -> Option<Host> {
+    /// `retry` returns the host eligible for `volume`'s one discounted attach record write.
+    fn retry(&self, volume: VolumeId, now_us: u64, max_us: u64) -> Option<Host> {
         let debt = self.held.get(&volume)?;
-        debt.charges(now_us, max_us).then_some(debt.host)
+        (debt.charges(now_us, max_us) && !debt.retried).then_some(debt.host)
     }
 
     /// The count of debts that charge each host at `now_us` under the bound `max_us`.

@@ -7654,10 +7654,7 @@ fn a_standby_start_a_charged_fresh_need_leaves_out_reads_census_full() {
     }
 }
 
-/// The planner accounts for a charged fresh need's host attachment slot separately from its census entry: it
-/// charges host 12's sole free attachment slot to shard 2 while shard 2 reads `CensusFull`.
-#[test]
-fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_standby_starts() {
+fn charged_scene(free_on_12: u64) -> Scene {
     let mut scene = fresh_scene();
     scene
         .shards
@@ -7670,9 +7667,17 @@ fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_sta
         (shard_record(3, OWNER, Some(14)), 14),
     ]);
     for (&number, report) in scene.reports.iter_mut() {
-        let used = if number == 12 { 63 } else { 64 };
+        let used = if number == 12 { 64 - free_on_12 } else { 64 };
         report.host.headroom.attachments = Gauge::known(used, 64);
     }
+    scene
+}
+
+/// The planner accounts for a charged fresh need's host attachment slot separately from its census entry: it
+/// charges host 12's sole free attachment slot to shard 2 while shard 2 reads `CensusFull`.
+#[test]
+fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_standby_starts() {
+    let scene = charged_scene(1);
     let bounds = capped(2);
     let plan = scene.plan_under(&bounds);
     let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
@@ -7686,6 +7691,23 @@ fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_sta
     FRESH_FIRST.set(true);
     assert_eq!(reserves(&control), [(1, 12)], "{:?}", control.steps);
     assert_eq!(state_of(&control, 2), refused);
+}
+
+#[test]
+fn a_withheld_re_reservation_keeps_its_host_s_attachment_slot_from_a_later_standby_start() {
+    let plan = charged_scene(2).plan_under(&capped(2));
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+    assert!(withholds(&plan, 1), "{:?}", plan.steps);
+    let donor = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(12),
+    };
+    assert_eq!(state_of(&plan, 1), (donor, Some(Blocker::CensusFull)));
+    assert_eq!(reserves(&plan), [], "{:?}", plan.steps);
+    let headroom = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&plan, 3), headroom);
 }
 
 /// FRESH-FIRST: a standby start the start window leaves out reads `CensusFull` only for a start credit a charged

@@ -4247,6 +4247,48 @@ fn a_volume_s_own_debt_holds_every_replacement_but_its_own_off_its_host_s_slot()
     assert_eq!(replace_hosts(&cell.survey()), both, "one slot more");
 }
 
+/// Placement discounts a volume's own debt for one retry. After shard 3's attach record write times out without
+/// committing on two consecutive ticks, placement charges shard 3's debt even for shard 3, and the owner's slot goes
+/// to shard 1 once two listings a settle time apart omit the instance.
+#[test]
+fn a_second_lost_attach_record_write_leaves_the_slot_to_an_earlier_shard_once_its_debt_ends() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.fault_next(Arm::Timeout { commit: false });
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 3), unknown);
+    cell.now_us += TICK;
+    cell.fixture.headroom.attachments = gauge(62);
+    cell.fault_next(Arm::Timeout { commit: false });
+    let (retry, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&retry), [(1, None), (3, Some(owner))]);
+    assert_eq!(replace_step(&outcomes, 3), unknown);
+    assert_eq!(attachers(&cell, second), []);
+    let waiting = [(1, None), (3, None)];
+    let listed_us = cell.now_us;
+    let settle_us = cell.bounds.config().detach_settle_us;
+    while cell.now_us < listed_us + settle_us {
+        assert_eq!(replace_hosts(&cell.survey()), waiting, "{}", cell.now_us);
+        assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+        cell.now_us += TICK;
+    }
+    let (freed, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&freed), [(1, Some(owner)), (3, None)]);
+    let recorded = (Some(owner), Verdict::Advance, Some(Replaced::Recorded));
+    assert_eq!(replace_step(&outcomes, 1), recorded);
+    assert_eq!(attachers(&cell, first), [owner]);
+    assert_eq!(attachers(&cell, second), []);
+}
+
 /// While the restart read is owed, both replacements wait for a host, the retry of the volume whose debt charges
 /// the owner included. When the survey reads the tagged volume's record at attachment gauge 62, the plan assigns
 /// the owner's slot to that retry.
