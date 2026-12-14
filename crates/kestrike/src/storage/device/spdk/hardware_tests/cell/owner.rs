@@ -2272,7 +2272,7 @@ fn names(
     Ok(Some(line == marker))
 }
 
-/// [`set_aside`] republishes `RETIRING` before moving the store, so a cut at the republish or between it and the move leaves the marker in place and the store at its live name.
+/// `retire_marked` retires the admitted live store only when `RETIRING` holds its identity line. [`set_aside`] republishes the marker before moving the store to the staging name. If publication fails, the store retains its live name.
 fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
     let Some(marker) = retirement(dir)? else {
         return Ok(());
