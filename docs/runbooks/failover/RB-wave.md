@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -334,6 +334,15 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   halted. Step 7 states which release id such a `Start` may carry in each of these and is a second entry in none.
   For every send, the Action's pre-send checks of the format comparison record, current deployment and two
   history lists; an authorization the controller minted for this release, zone and color.
+  [RB-emergency-stop](RB-emergency-stop.md) step 4 governs one further `Start`: the `Start` of another release
+  id behind a stop of the installed wave that abandoned a restart of that wave other than its canary, as the
+  stop ahead of a directory change in step 4 can. That step rules out a `Start` of the stopped release, whose
+  wave proposes an abandoned shard again only once its record moves to a new tenure, so no renewal of the
+  stopped release is sent. The `Start` of the other release id goes out under a current authorization for that
+  release id, under a stopped wave that reads `Held` or `Done` (a latched halt is cleared first by step 6),
+  behind that step's proof for each action abandoned in the zone, one of its three proofs and, for an abandoned
+  transfer, the read that shows its former owner's transfer write committed, refused or fenced, and behind the
+  Action's pre-send checks for that release id.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
   digest, its `until_us` lies above the gate's clock, on which the controller mints it, and the release's color
   order holds that color and names each color once. These are the checks of `Gate::start` in
@@ -624,7 +633,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 ### Step 4: A held wave
 
 - **Effect:** READ-ONLY
-- **Precondition:** `gate.state` `Held`.
+- **Precondition:** `gate.state` `Held`. The Action's two handoff routes for `inventory` read their own
+  preconditions in its place, whatever `gate.state` reads, since a refused `Handoff` is a command's decision
+  and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
+  reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the gate's
+  record of that handoff's action shows its retry refused `inventory` ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
@@ -713,6 +726,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   stands until one of the two is released, and the gate's own retries release neither. Which action holds the
   host, and so which of the two cases stands, reads from the gate's action list (its readback:
   `TBD - BLOCKS EXECUTION`). Step 7 holds no proof for an abandon of either: escalate.
+  The route that lists an omitted shard again keeps [RB-emergency-stop](RB-emergency-stop.md) step 4's hold
+  through the change and the `Start`: the zone's dispatch stays stopped, and the directory is not changed,
+  until each action abandoned in the zone holds one of that step's three proofs and each abandoned transfer's
+  write is shown committed, refused or fenced. That hold stands ahead of the transit bound of
+  [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound): the bound, once a
+  transport states one, ends the wait for a copy that reaches no owner, and it shows nothing of a transfer
+  write an owner already submitted, so a route that waited out the bound alone has not accounted for its
+  abandoned transfers. The `Start` that follows the change is the one step 2's Precondition admits behind that
+  stop: of the stopped release where the stop abandoned no action, and of another release id where it
+  abandoned one.
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.
