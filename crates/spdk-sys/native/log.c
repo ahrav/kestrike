@@ -2,6 +2,7 @@
 /* During a hold, SPDK logging can proceed even when stderr stalls. */
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -103,16 +104,43 @@ static bool closed(bool *hold)
 	return refused;
 }
 
+static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_t *size,
+		       const char *format, va_list args)
+{
+	va_list again;
+	size_t kept = prefix;
+	int wrote;
+
+	va_copy(again, args);
+	errno = 0;
+	wrote = vasprintf(whole, format, args);
+	if (wrote >= 0) {
+		kept = grown(prefix, wrote, cut);
+		memcpy(text + prefix, *whole, kept - prefix);
+		*size = (size_t)wrote;
+		if (!*cut) {
+			free(*whole);
+			*whole = NULL;
+		}
+	} else {
+		*whole = NULL;
+		if (errno == ENOMEM) {
+			kept = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, again),
+				     cut);
+		}
+	}
+	va_end(again);
+	return kept;
+}
+
 static void logged(int level, const char *file, const int line, const char *func,
 		   const char *format, va_list args)
 {
 	char text[LINE_BYTES];
-	va_list again;
 	char *whole = NULL;
-	int size = -1;
+	size_t prefix, kept, size = 0;
 	bool cut = false;
 	bool hold;
-	size_t prefix, len;
 
 	if (level < SPDK_LOG_ERROR || level > SPDK_LOG_DEBUG || level > spdk_log_get_print_level()) {
 		return;
@@ -121,50 +149,28 @@ static void logged(int level, const char *file, const int line, const char *func
 		return;
 	}
 	prefix = prefixed(text, &cut, level, file, line, func);
-	len = prefix;
-	if (!hold) {
-		/* For an unheld line, logged runs conversions outside the held_lock and stderr critical sections. It retries with vsnprintf only if vasprintf fails. */
-		va_copy(again, args);
-		size = vasprintf(&whole, format, args);
-		if (size < 0) {
-			whole = NULL;
-			len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, again), &cut);
-		} else if (!cut && (size_t)size < LINE_BYTES - prefix) {
-			/* If the line fits in text and remains unheld, logged writes the prefix and message to stderr in one fwrite call. */
-			memcpy(text + prefix, whole, (size_t)size);
-			len = prefix + (size_t)size;
-			free(whole);
-			whole = NULL;
-		}
-		va_end(again);
+	if (hold) {
+		kept = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, args), &cut);
 	} else {
-		len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, args), &cut);
+		kept = rendered(text, prefix, &cut, &whole, &size, format, args);
 	}
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
 	if (hold) {
-		if (whole != NULL) {
-			size_t room = LINE_BYTES - 1 - prefix;
-
-			memcpy(text + prefix, whole, (size_t)size < room ? (size_t)size : room);
-			len = grown(prefix, size, &cut);
-		}
 		if (cut) {
-			text[len - 1] = '\n';
+			text[kept - 1] = '\n';
 		}
-		appended(text, len);
+		appended(text, kept);
 	}
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
+		if (cut && whole == NULL) {
+			text[kept - 1] = '\n';
+		}
 		flockfile(stderr);
+		fwrite(text, 1, kept, stderr);
 		if (whole != NULL) {
-			fwrite(text, 1, prefix, stderr);
-			fwrite(whole, 1, (size_t)size, stderr);
-		} else {
-			if (cut) {
-				text[len - 1] = '\n';
-			}
-			fwrite(text, 1, len, stderr);
+			fwrite(whole + (kept - prefix), 1, size - (kept - prefix), stderr);
 		}
 		funlockfile(stderr);
 	}

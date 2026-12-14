@@ -31,6 +31,7 @@ unsafe extern "C" {
     fn register_printf_specifier(spec: c_int, render: Render, arguments: Arguments) -> c_int;
     fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
     fn dup2(from: c_int, to: c_int) -> c_int;
+    fn __errno_location() -> *mut c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -374,6 +375,8 @@ fn dpdk_s_lines_wait_in_the_hold_and_reach_standard_error_whole_outside_it() {
 
 static NESTS: AtomicBool = AtomicBool::new(false);
 static RENDERS: AtomicUsize = AtomicUsize::new(0);
+static FAILS: AtomicBool = AtomicBool::new(false);
+static HOLDS: AtomicBool = AtomicBool::new(false);
 
 static CROSSES: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicUsize = AtomicUsize::new(0);
@@ -388,6 +391,14 @@ unsafe extern "C" fn rendered(
     _: *const *const c_void,
 ) -> c_int {
     RENDERS.fetch_add(1, Ordering::Relaxed);
+    if FAILS.load(Ordering::Relaxed) {
+        // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
+        unsafe { *__errno_location() = EINVAL };
+        return -1;
+    }
+    if HOLDS.load(Ordering::Relaxed) {
+        hold();
+    }
     if NESTS.load(Ordering::Relaxed) {
         said(ERROR, c"nested");
     }
@@ -553,6 +564,64 @@ fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
     let stderr = converting_child_stderr(ONCE_CHILD);
     let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
     assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
+}
+
+const EINVAL: c_int = 22;
+
+const FAILED_CHILD: &str = "log_tests::a_failed_child_prints_a_line_whose_conversion_fails";
+
+#[test]
+fn a_failed_child_prints_a_line_whose_conversion_fails() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    FAILS.store(true, Ordering::Relaxed);
+    said_long_rendered();
+    FAILS.store(false, Ordering::Relaxed);
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of a failed conversion"
+    );
+}
+
+/// When a conversion makes `vasprintf` fail with `EINVAL`, the line's conversions run once and standard error receives the line's prefix alone.
+#[test]
+fn a_line_whose_conversion_fails_outside_a_hold_runs_its_conversions_once() {
+    let stderr = converting_child_stderr(FAILED_CHILD);
+    assert_eq!(stderr.get(STAMP..), Some(SAID), "{stderr:?}");
+}
+
+const LATE_CHILD: &str = "log_tests::a_late_child_starts_a_hold_inside_an_unheld_line_s_format";
+
+#[test]
+fn a_late_child_starts_a_hold_inside_an_unheld_line_s_format() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    printing_with_the_conversion();
+    HOLDS.store(true, Ordering::Relaxed);
+    said_long_rendered();
+    HOLDS.store(false, Ordering::Relaxed);
+    let (held, refused) = taken(HELD);
+    let cut = format!("{SAID}{}\n", "x".repeat(LINE - STAMP - SAID.len() - 1));
+    assert_eq!(
+        (held.len(), held.get(STAMP..), refused),
+        (LINE, Some(&*cut), 0)
+    );
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        1,
+        "the runs of the conversion"
+    );
+    release();
+}
+
+/// A conversion that starts a hold during an unheld line's format leaves the line held, cut to `LINE` bytes, and standard error empty.
+#[test]
+fn a_hold_that_starts_during_an_unheld_line_s_format_holds_the_line_cut() {
+    assert_eq!(converting_child_stderr(LATE_CHILD), "");
 }
 
 const CROSS_CHILD: &str =
