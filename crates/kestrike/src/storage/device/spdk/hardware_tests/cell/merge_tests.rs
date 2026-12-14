@@ -4231,6 +4231,26 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     }
 }
 
+#[test]
+fn a_run_s_record_of_exit_1_beside_an_empty_refusal_removes_nothing() {
+    let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
+    let merged = golden_merged();
+    let mut phased = merged.clone();
+    (phased["exit"], phased["samples_sha256"]) = (1.into(), Value::Null);
+    let records = [
+        ("no unit", unitless),
+        ("two units and no phase", unit_listing(&merged, 2)),
+        ("two units and five phases", phased),
+    ];
+    for (name, mut record) in records {
+        record["refusal"] = "".into();
+        let text = format!("{record}\n");
+        refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
+        record["refusal"] = "x".into();
+        cleared_over(&record, name);
+    }
+}
+
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = format!("{RECORD}.tmp");

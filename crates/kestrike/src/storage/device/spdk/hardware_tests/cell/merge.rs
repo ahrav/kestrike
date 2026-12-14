@@ -82,9 +82,9 @@ exit 1 or the five phases in order, each an object of the members the record sta
 each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
-hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text,
-and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a refusal
-and a samples_sha256 of null; with any other cell-record the run's directory is refused and
+hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
+empty, and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a
+refusal and a samples_sha256 of null; with any other cell-record the run's directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
@@ -760,6 +760,7 @@ impl Merged {
             None => exit == 1,
         };
         let listed = !self.units.is_empty();
+        let stated = self.refusal.as_deref() != Some("");
         let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied();
         let units = self.units.len() <= UNITS_MAX && self.units.iter().all(copied);
         let phased = match self.phases.len() {
@@ -767,7 +768,8 @@ impl Merged {
             _ => listed && self.phased(),
         };
         let bounded = (1..=1_000_000).contains(&self.bound_ppm);
-        self.exit == exit && digest && self.compared() && units && phased && bounded
+        let compared = self.compared();
+        self.exit == exit && stated && digest && compared && units && phased && bounded
     }
 
     fn compared(&self) -> bool {
