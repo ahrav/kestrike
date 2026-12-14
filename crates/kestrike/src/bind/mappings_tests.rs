@@ -4,7 +4,7 @@ use std::fs;
 use std::num::NonZeroU32;
 
 use super::eni::{Eni, NetState};
-use super::fixture::Live;
+use super::fixture::{Live, in_own_working_directory};
 use super::host::serial_of;
 use super::kind::DeviceKind;
 use super::lock::OwnerLock;
@@ -293,46 +293,40 @@ fn the_owner_lock_admits_one_holder_at_a_time() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Serializes the tests that change the process's working directory, which
-/// every thread of the test binary shares.
-static CURRENT_DIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn the_owner_lock_of_an_empty_path_locks_the_current_directory() {
     // `Path::parent` of a bare `mappings` name is the empty path, which names
     // the current directory as the state directory.
-    let _cwd = CURRENT_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _live = Live::enter();
-    let dir = scratch("empty-lock");
-    sample(None).write(&dir.join("mappings")).unwrap();
-    std::env::set_current_dir(&dir).unwrap();
-    let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap());
-    std::env::set_current_dir(std::env::temp_dir()).unwrap();
-    let held = held.unwrap();
-    assert_eq!(held.mappings().unwrap(), sample(None));
-    assert_eq!(
-        OwnerLock::acquire(&dir).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    drop(held);
-    fs::remove_dir_all(dir).unwrap();
+    in_own_working_directory(|| {
+        let _live = Live::enter();
+        let dir = scratch("empty-lock");
+        sample(None).write(&dir.join("mappings")).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap());
+        std::env::set_current_dir(std::env::temp_dir()).unwrap();
+        let held = held.unwrap();
+        assert_eq!(held.mappings().unwrap(), sample(None));
+        assert_eq!(
+            OwnerLock::acquire(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        fs::remove_dir_all(dir).unwrap();
+    });
 }
 
 #[test]
 fn a_bare_file_name_syncs_the_current_directory() {
-    let _cwd = CURRENT_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let dir = scratch("bare-name");
-    std::env::set_current_dir(&dir).unwrap();
-    sample(None)
-        .write(std::path::Path::new("mappings"))
-        .unwrap();
-    assert_eq!(Mappings::read(&dir.join("mappings")).unwrap(), sample(None));
-    std::env::set_current_dir(std::env::temp_dir()).unwrap();
-    fs::remove_dir_all(dir).unwrap();
+    in_own_working_directory(|| {
+        let dir = scratch("bare-name");
+        std::env::set_current_dir(&dir).unwrap();
+        sample(None)
+            .write(std::path::Path::new("mappings"))
+            .unwrap();
+        assert_eq!(Mappings::read(&dir.join("mappings")).unwrap(), sample(None));
+        std::env::set_current_dir(std::env::temp_dir()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    });
 }
 
 #[test]
