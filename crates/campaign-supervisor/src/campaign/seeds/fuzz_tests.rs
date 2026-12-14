@@ -4727,3 +4727,71 @@ fn a_swap_that_reads_its_merge_at_corpus_replaces_no_standing_record_and_the_nex
         );
     }
 }
+
+#[test]
+fn a_swap_that_finds_no_corpus_replaces_no_standing_record_and_the_next_start_holds() {
+    use std::os::unix::fs::MetadataExt;
+    const REFUSAL: &str = "the root holds no corpus for the swap to replace";
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for leg in ["original", "unparsed"] {
+        let merged = merged_root(&root);
+        let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+        let record = match leg {
+            "unparsed" => "merged\n".to_owned(),
+            _ => Swap::Original(original).text(),
+        };
+        std::fs::write(root.join("corpus.swap"), &record).unwrap();
+        let (current, aside) = (root.join("corpus"), root.join("aside"));
+        let mut checks = 0;
+        let observe = move |step| {
+            checks += usize::from(step == Step::Check);
+            if step == Step::Check && checks == 2 {
+                std::fs::rename(&current, &aside).unwrap();
+            }
+        };
+        let refused = crate::store::fixture::observed(observe, || swapped(&root, &merged))
+            .expect_err("a swap that finds no corpus replaces one");
+        std::fs::rename(root.join("corpus.new"), root.join("corpus")).unwrap();
+        std::fs::rename(root.join("aside"), root.join("corpus.new")).unwrap();
+        let left = std::fs::read_to_string(root.join("corpus.swap")).ok();
+        let before = snapshot(&root);
+        let held = recovered(&root).map_err(|held| held.kind());
+        assert_eq!(
+            (refused.kind(), left, held, names(&root)),
+            (
+                io::ErrorKind::NotFound,
+                Some(record),
+                Err(io::ErrorKind::InvalidData),
+                vec![
+                    "corpus".to_owned(),
+                    "corpus.new".to_owned(),
+                    "corpus.swap".to_owned()
+                ]
+            ),
+            "{leg}: the swap whose original left `corpus` between its read of `corpus.new` \
+             and its read of `corpus` under a standing record, the record behind it, the \
+             next start once the merged directory stands at `corpus` and the original at \
+             `corpus.new`, and the root's names behind that start: {refused}"
+        );
+        assert_eq!(
+            snapshot(&root),
+            before,
+            "{leg}: the next start changed the root"
+        );
+        assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"), "{leg}");
+        let text = refused.to_string();
+        let named = match leg {
+            "unparsed" => text.strip_prefix(REFUSAL).is_some_and(|rest| {
+                rest.contains("the read of corpus.swap failed as well")
+                    && rest.ends_with("corpus.swap holds no directory inode")
+            }),
+            _ => text == REFUSAL,
+        };
+        assert!(
+            named,
+            "{leg}: the refusal alone under a record that reads, and the refusal and then \
+             the read's error under one that does not parse: {text}"
+        );
+    }
+}

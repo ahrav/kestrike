@@ -1330,12 +1330,13 @@ A run goes through these steps:
    removes the record where `corpus.old/` is vacant and `corpus/`, read
    last, still gives that corpus; where the read or the write failed,
    it removes no record. A swap whose first read of `corpus/` gives the
-   merged directory itself has written no record and renamed nothing.
-   It reads `corpus.swap`: where no record stands it writes
-   `merged <inode>` of that directory, and a record that stands, one
-   that does not parse or whose read fails included, stays as it is;
-   then it ends. Where its record is published, the next start ends
-   with exit 4 where a directory stands at `corpus.old/`. A write that
+   merged directory itself, or finds no directory there, has written no
+   record and renamed nothing. It reads `corpus.swap`: where no record
+   stands it writes `merged <inode>` of the merged directory, and a
+   record that stands, one that does not parse or whose read fails
+   included, stays as it is; then it ends. Where its record is
+   published, the next start ends with exit 4 where a directory stands
+   at `corpus.old/` or none stands at `corpus/`. A write that
    fails behind its publication, at the root's sync, leaves the record
    standing; one that fails ahead of it, at the staged file's sync,
    leaves none, and the next start is one with no record. A

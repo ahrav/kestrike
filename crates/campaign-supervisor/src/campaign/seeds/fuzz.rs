@@ -763,33 +763,36 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus.new"));
     }
     let original = held.directory(&current)?;
+    let unrecorded = |refused: &io::Error| match pending(&held) {
+        Ok(standing) => Ok(standing.is_none()),
+        Err(unread) => {
+            let reason = format!("{refused}; the read of {PENDING} failed as well: {unread}");
+            Err(io::Error::new(refused.kind(), reason))
+        }
+    };
+    let merged_alone = Swap::Merged(merged.identity().1);
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
         let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
-        let pin = match pending(&held) {
-            Ok(None) => written(&held, Swap::Merged(merged.identity().1)),
-            Ok(Some(_)) => Ok(()),
-            Err(unread) => {
-                let reason = format!("{refused}; the read of {PENDING} failed as well: {unread}");
-                return Err(io::Error::new(refused.kind(), reason));
-            }
+        let pin = match unrecorded(&refused)? {
+            true => written(&held, merged_alone),
+            false => Ok(()),
         };
         return Err(beside(refused, pin));
     }
-    let record = match &original {
-        Some(original) => Swap::Full {
-            merged: merged.identity().1,
-            original: original.identity().1,
-        },
-        None => Swap::Merged(merged.identity().1),
+    let Some(original) = original else {
+        let reason = "the root holds no corpus for the swap to replace";
+        let refused = io::Error::new(io::ErrorKind::NotFound, reason);
+        if unrecorded(&refused)? {
+            written(&held, merged_alone)?;
+        }
+        return Err(refused);
+    };
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: original.identity().1,
     };
     written(&held, record)?;
-    let Some(original) = original else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the root holds no corpus for the swap to replace",
-        ));
-    };
     let stood = Some(original.identity());
     let restored = Swap::Original(original.identity().1);
     let left = |failed: io::Error| match named(&current) {
