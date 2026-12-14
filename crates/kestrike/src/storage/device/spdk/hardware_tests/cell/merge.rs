@@ -80,7 +80,11 @@ state that is an absolute path with no .. component and no other unit's path, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
 count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
-free count that the rules below admit beside no shape, whose phases are none beside exit 1, or, where units
+free count that the rules below admit beside no shape and, beside a shape, in unit 1 and where phases stand in
+every unit, an arena of the pages the shape's pools take; units that, where phases stand, hold no device or owner
+CPU in common under the rule below read under the record's kind, a shape_sha256 exactly where shape is not null,
+and hugepages in every unit or in none, of one share, whose shares sum to at most the largest free count; whose
+phases are none beside exit 1, or, where units
 lists a unit, the five phases in order, each an object of the members the record states for a phase with one
 entry for each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 each entry's hit_bytes and fill_bytes at most 536870912 bytes together for each of its rows, hit_bytes of 0 in
@@ -843,14 +847,24 @@ impl Merged {
             workload_sha256: workload.clone(),
         };
         let shaped = match (&self.shape, &first.shape_sha256) {
-            (None, None) => true,
-            (Some(Keyed(shape)), Some(digest)) => {
-                shape.sha256 == *digest && shape.stated() && shape.charged().is_ok()
+            (None, None) => Some(None),
+            (Some(Keyed(shape)), Some(digest)) if shape.sha256 == *digest && shape.stated() => {
+                shape.charged().ok().map(Some)
             }
-            _ => false,
+            _ => None,
         };
+        let Some(arena) = shaped else {
+            return false;
+        };
+        let held = match self.phases.is_empty() {
+            true => &self.units[..1],
+            false => &self.units[..],
+        };
+        let arenas = held.iter().all(|Keyed(unit)| {
+            (unit.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.of_arena(arena))
+        });
         let digests = hex(executable, 64) && hex(tools, 64);
-        admitted_header(run, &header, class, commit) && digests && shaped
+        admitted_header(run, &header, class, commit) && digests && arenas
     }
 
     fn devices(&self) -> Vec<Device<'_>> {
@@ -995,6 +1009,10 @@ impl Pages {
             && self.arena <= ARENA_PAGES_MAX
             && self.arena <= self.share
             && self.share <= self.free
+    }
+
+    fn of_arena(&self, charged: Option<u64>) -> bool {
+        charged.is_none_or(|charged| charged == self.arena)
     }
 }
 
@@ -1196,7 +1214,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
     let hugepages = match &read.hugepages {
         None => None,
         Some(Keyed(pages)) if pages.admitted() => {
-            if let Some(arena) = arena.filter(|&arena| arena != pages.arena) {
+            if let (false, Some(arena)) = (pages.of_arena(arena), arena) {
                 return Err(format!(
                     "{RECORD} holds hugepages of an arena of {} pages, and its shape's pools take {arena}",
                     pages.arena

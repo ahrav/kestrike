@@ -4819,6 +4819,84 @@ fn a_run_s_record_of_phases_whose_units_the_merge_refuses_together_removes_nothi
     cleared_over(&shaped_merged(), "a shape digest in each unit");
 }
 
+fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
+    let read = super::shape::Record::parse(file).unwrap();
+    let shaped = read.json();
+    let measured = Shape {
+        record: Some(read),
+        ..plan().shape
+    };
+    let pages = hugepaged(Some(share), &measured, |_| Some(2 * share));
+    let pages = pages.unwrap().unwrap();
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &shaped);
+    for at in 0..2 {
+        set(&mut pair, at, "hugepages", pages.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    (record, pages["arena"].as_u64().unwrap())
+}
+
+#[test]
+fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_take_removes_nothing()
+{
+    let large = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":2097152,"table_depth":8,"metadata_commands":1}"#;
+    let small = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let (large, taken) = arena_merged(large, 64);
+    let (small, least) = arena_merged(small, 2);
+    assert_eq!((taken, least), (26, 1), "{large} {small}");
+    let pages = |share: u64, arena: u64| json!({"share": share, "arena": arena, "free": 2 * share});
+    let arenas = |record: &Value, share: u64, first: u64, second: u64| {
+        let mut record = record.clone();
+        record["units"][0]["hugepages"] = pages(share, first);
+        record["units"][1]["hugepages"] = pages(share, second);
+        record
+    };
+    let mut refused = Vec::new();
+    for arena in [1, 2, 27, 16384] {
+        let name = format!("unit 1's arena of {arena} beside pools of {taken} pages");
+        refused.push((name, arenas(&large, 16384, arena, taken)));
+    }
+    let other = format!(
+        "unit 2's arena of {} beside pools of {taken} pages",
+        taken + 1
+    );
+    refused.push((other, arenas(&large, 16384, taken, taken + 1)));
+    refused.push((
+        "unit 1's 2 beside unit 2's 1".to_owned(),
+        arenas(&small, 2, 2, 1),
+    ));
+    refused.push((
+        "unit 1's 1 beside unit 2's 2".to_owned(),
+        arenas(&small, 2, 1, 2),
+    ));
+    let state = small["units"][1]["state"].as_str().unwrap().to_owned();
+    let shape_differs = format!("unit 2 {state}: differs from unit 1 in shape");
+    let unphased = refusing(&arenas(&small, 2, 2, 1), &shape_differs);
+    refused.push(("unit 1's 2 beside no phase".to_owned(), unphased));
+    let pair = Pair::rows();
+    for (name, record) in &refused {
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let admitted = [
+        (
+            "both units' arenas of 26 under shares of 16384",
+            arenas(&large, 16384, taken, taken),
+        ),
+        ("both units' arenas of 1", arenas(&small, 2, 1, 1)),
+        (
+            "unit 2's 2 beside no phase",
+            refusing(&arenas(&small, 2, 1, 2), &shape_differs),
+        ),
+    ];
+    for (name, record) in admitted {
+        cleared_over(&record, name);
+    }
+}
+
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = format!("{RECORD}.tmp");
