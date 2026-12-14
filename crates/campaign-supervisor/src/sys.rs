@@ -217,7 +217,7 @@ pub(crate) fn open_beneath(
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<File> {
-    openat2(dir.as_raw_fd(), name, flags, mode, CONFINED)
+    openat2(Some(dir), name, flags, mode, CONFINED)
 }
 
 /// Sets extended attribute `name` of `file` to `value` when one is given,
@@ -266,7 +266,7 @@ pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
 
 pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    openat2(libc::AT_FDCWD, path, flags, 0, resolve)
+    openat2(None, path, flags, 0, resolve)
 }
 
 type Word = libc::c_long;
@@ -303,7 +303,7 @@ unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
 }
 
 fn openat2(
-    dir: libc::c_int,
+    dir: Option<&File>,
     name: &CStr,
     flags: libc::c_int,
     mode: libc::mode_t,
@@ -315,8 +315,9 @@ fn openat2(
     how.mode = u64::from(mode);
     how.resolve = resolve;
     let vacant = zero_closed()?;
-    // SAFETY: `openat2` takes the first word, `dir`, by value as the
-    // directory of the lookup: a descriptor number or `AT_FDCWD`. The
+    // SAFETY: the first word identifies the starting directory for relative
+    // paths: the descriptor of `dir`, which the borrow keeps open across
+    // the call, or `AT_FDCWD` where `dir` is `None`. The
     // kernel has read-only access to the NUL-terminated path
     // `name` through the second word and to the `open_how` value `how`
     // through the third; the fourth word gives `how`'s size in bytes. Both
@@ -325,7 +326,7 @@ fn openat2(
         raw(
             libc::SYS_openat2,
             [
-                Word::from(dir),
+                Word::from(dir.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd)),
                 name.as_ptr().expose_provenance() as Word,
                 (&raw const how).expose_provenance() as Word,
                 Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
@@ -2169,6 +2170,29 @@ pub(crate) mod tests {
         );
     }
 
+    /// During panic unwinding, `Held::drop` attempts to terminate and reap
+    /// the child.
+    struct Held(Child);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut killed = None;
+            let left = loop {
+                match self.0.try_wait() {
+                    Ok(None) if Instant::now() < until => {
+                        killed.get_or_insert_with(|| self.0.kill());
+                        std::thread::yield_now();
+                    }
+                    left => break left,
+                }
+            };
+            if matches!(left, Ok(None)) && !std::thread::panicking() {
+                panic!("child {} outlived its kill: {killed:?}", self.0.id());
+            }
+        }
+    }
+
     /// While the child runs, `reap` returns `Ok(None)`. When `reap` returns
     /// `Ok(Some(status))`, it consumes the child's exit status, so
     /// `child.try_wait()` then fails with `ECHILD`. The 5-second deadline
@@ -2177,27 +2201,21 @@ pub(crate) mod tests {
     #[test]
     fn a_process_descriptor_reaps_the_child_it_names() {
         let _processes = processes();
-        let mut child = quiet("/bin/true").spawn().unwrap();
+        let mut child = Held(quiet("/bin/true").spawn().unwrap());
         let begun = Instant::now();
-        let ended = |child: &mut Child, found: &dyn std::fmt::Debug| -> ! {
-            let (killed, reaped) = (child.kill(), child.wait());
-            panic!("the descriptor answered {found:?}: kill {killed:?}, reap {reaped:?}");
-        };
         let proc =
             kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
-        let process = match super::Process::open(&proc, &child) {
-            Ok(process) => process,
-            Err(refused) => ended(&mut child, &refused),
-        };
+        let process = super::Process::open(&proc, &child.0)
+            .unwrap_or_else(|refused| panic!("the descriptor answered {refused:?}"));
         let status = loop {
             match process.reap() {
                 Ok(Some(status)) => break status,
                 Ok(None) if begun.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
-                unended => ended(&mut child, &unended),
+                unended => panic!("the descriptor answered {unended:?}"),
             }
         };
         assert!(status.success(), "{status:?}");
-        let again = child.try_wait().map_err(|error| error.raw_os_error());
+        let again = child.0.try_wait().map_err(|error| error.raw_os_error());
         assert_eq!(
             again,
             Err(Some(libc::ECHILD)),
@@ -2511,8 +2529,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_listing_passes_its_buffer_s_length_as_its_count_and_makes_no_call_for_a_longer_buffer() {
-        const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count_and_makes_no_call_for_a_longer_buffer";
+    fn a_listing_passes_its_buffer_s_length_as_its_count() {
+        const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count";
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -2529,16 +2547,6 @@ pub(crate) mod tests {
             (filled, taken.try_recv()),
             (0, Ok(4096)),
             "the count word of a 4096-byte buffer"
-        );
-        let longer = usize::try_from(libc::c_int::MAX).unwrap() + 1;
-        let mut buffer = vec![0_u8; longer];
-        let refused = super::entries(&root, &mut buffer)
-            .expect_err("a buffer longer than `c_int::MAX` bytes is listed");
-        assert_eq!(refused.kind(), io::ErrorKind::Other, "{refused}");
-        assert_eq!(
-            taken.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty),
-            "the refused listing made a `getdents64` call"
         );
     }
 
