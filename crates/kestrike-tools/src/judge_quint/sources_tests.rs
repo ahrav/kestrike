@@ -22,10 +22,13 @@ use crate::red_green::evidence::tests::mkfifo;
 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
-/// Sources under `COMPILED` embed these files from `scripts`.
-const EMBEDDED: [&str; 2] = [
+/// Rust sources under `COMPILED` embed these files with `include_str!` or `include_bytes!`.
+const EMBEDDED: [&str; 5] = [
     "scripts/hardware-profiles.json",
     "scripts/test-inventory.json",
+    "verification/obligations.json",
+    "verification/pairs/model.pict",
+    "verification/pairs/rows.tsv",
 ];
 
 const COMMITTER: [&str; 8] = [
@@ -39,7 +42,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 13] = [
+const FILES: [&str; 16] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -52,6 +55,9 @@ const FILES: [&str; 13] = [
     ".github/workflows/agent-checks.yml",
     "scripts/hardware-profiles.json",
     "scripts/test-inventory.json",
+    "verification/obligations.json",
+    "verification/pairs/model.pict",
+    "verification/pairs/rows.tsv",
     "quint/session.qnt",
 ];
 
@@ -229,7 +235,7 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 
 #[test]
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
-    for file in FILES[1..6].iter().chain(&FILES[12..]) {
+    for file in directory_files() {
         let checkout = committed();
         let extra = file
             .replace("lib.rs", "extra.rs")
@@ -615,8 +621,6 @@ fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writ
     }
 }
 
-/// `embedded` returns sorted, unique paths relative to `top` for files under `scripts` matched by
-/// the literal `include_str!("` and `include_bytes!("` prefixes in `.rs` files under `COMPILED`.
 fn embedded(top: &Path) -> Vec<String> {
     let mut pending: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
     let mut found = Vec::new();
@@ -629,7 +633,7 @@ fn embedded(top: &Path) -> Vec<String> {
             }
             continue;
         }
-        if path.extension() != Some(OsStr::new("rs")) {
+        if !status.is_file() || path.extension() != Some(OsStr::new("rs")) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
@@ -646,7 +650,7 @@ fn embedded(top: &Path) -> Vec<String> {
                 let relative = full
                     .strip_prefix(top)
                     .unwrap_or_else(|_| panic!("{path:?}: {named} stands outside the checkout"));
-                if relative.starts_with("scripts") {
+                if !COMPILED.iter().any(|root| relative.starts_with(root)) {
                     found.push(relative.to_str().expect("the path is text").to_owned());
                 }
             }
@@ -664,13 +668,67 @@ fn checkout_top() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
+fn directory_files() -> impl Iterator<Item = &'static &'static str> {
+    FILES.iter().filter(|file| !BUILT.contains(file))
+}
+
 #[test]
-fn each_file_below_scripts_that_a_compiled_package_embeds_is_a_built_path() {
+fn each_file_outside_its_package_that_a_compiled_package_embeds_is_a_built_path() {
     let found = embedded(&checkout_top());
-    assert_eq!(found, EMBEDDED.to_vec());
-    for file in &found {
-        assert!(BUILT.contains(&file.as_str()), "{file}");
+    let uncovered: Vec<&String> = found
+        .iter()
+        .filter(|path| {
+            !BUILT
+                .iter()
+                .any(|built| *path == built || path.starts_with(&format!("{built}/")))
+        })
+        .collect();
+    assert_eq!(uncovered, Vec::<&String>::new());
+    for file in EMBEDDED {
+        assert!(found.iter().any(|path| path == file), "{file}");
     }
+}
+
+#[test]
+fn the_embedded_file_scan_reads_regular_sources_alone_and_returns_past_a_fifo() {
+    let scratch = Scratch::new("embedded-scan");
+    let top = scratch
+        .0
+        .canonicalize()
+        .expect("the scratch directory resolves");
+    let source = top.join("crates/kestrike/src");
+    fs::create_dir_all(&source).expect("the source directory is made");
+    fs::create_dir_all(top.join("crates/spdk-sys")).expect("the package directory is made");
+    fs::create_dir_all(top.join("scripts")).expect("the data directory is made");
+    for (name, text) in [("scripts/x.json", "{}\n"), ("scripts/y.json", "{}\n")] {
+        fs::write(top.join(name), text).expect("a data file is written");
+    }
+    fs::write(
+        source.join("a.rs"),
+        "const X: &str = include_str!(\"../../../scripts/x.json\");\n",
+    )
+    .expect("the source is written");
+    fs::write(
+        top.join("linked.rs"),
+        "const Y: &str = include_str!(\"scripts/y.json\");\n",
+    )
+    .expect("the link's target is written");
+    symlink(top.join("linked.rs"), source.join("linked.rs")).expect("the link is made");
+    let fifo = source.join("fifo.rs");
+    mkfifo(&fifo);
+    let (sent, received) = std::sync::mpsc::channel();
+    let scan = top.clone();
+    std::thread::spawn(move || {
+        let _ = sent.send(embedded(&scan));
+    });
+    let found = received.recv_timeout(Duration::from_secs(20));
+    if found.is_err() {
+        drop(fs::OpenOptions::new().write(true).open(&fifo));
+    }
+    assert_eq!(
+        found.expect("the scan returns within 20 seconds"),
+        ["scripts/x.json"]
+    );
 }
 
 #[test]
@@ -820,7 +878,7 @@ fn a_changed_built_file_that_git_s_status_shows_unchanged_is_refused_by_its_byte
 #[test]
 fn a_changed_lock_or_embedded_file_that_a_clean_filter_hides_from_git_s_status_is_refused_by_its_bytes()
  {
-    for file in ["Cargo.lock", EMBEDDED[0], EMBEDDED[1]] {
+    for file in ["Cargo.lock"].iter().chain(&EMBEDDED) {
         let checkout = committed();
         let head = checkout.head();
         checkout.write(".gitattributes", &format!("{file} filter=same\n"));
@@ -848,7 +906,7 @@ fn a_changed_lock_or_embedded_file_that_a_clean_filter_hides_from_git_s_status_i
 /// tracked path only in case.
 #[test]
 fn a_file_named_as_a_tracked_file_in_other_case_is_refused_under_core_ignorecase() {
-    for file in FILES[1..6].iter().chain(&FILES[12..]) {
+    for file in directory_files() {
         let checkout = committed();
         let head = checkout.head();
         checkout.git(&["config", "core.ignoreCase", "true"]);

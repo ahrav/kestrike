@@ -330,8 +330,9 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
     assert!(behind < at(read));
     assert!(
-        at("\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") \\\n    || fail \"")
-            < at(read)
+        at(
+            "\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") && [ -n \"$MOUNT_LOG_SHA256\" ] \\\n    || fail \""
+        ) < at(read)
     );
     assert!(at(read) < at("\n  [ \"$code\" -eq 0 ] || {\n"));
 }
@@ -595,14 +596,27 @@ fn failing_digest(scratch: &Path) {
     );
 }
 
+fn empty_digest(scratch: &Path) {
+    stand_in(
+        scratch,
+        "sha256sum",
+        "#!/bin/bash\n[ \"$#\" -ne 0 ] || exit 0\nPATH=${PATH#*:} exec sha256sum \"$@\"\n",
+    );
+}
+
 #[test]
 fn a_digest_read_that_fails_on_the_opened_log_ends_the_lane_with_the_run_s_exit() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    for exit in [0, 101] {
+    let rows: [(i32, &dyn Fn(&Path)); 3] = [
+        (0, &failing_digest),
+        (101, &failing_digest),
+        (0, &empty_digest),
+    ];
+    for (exit, digest) in rows {
         let plan = Plan {
             exit,
-            before: Some(&failing_digest),
+            before: Some(digest),
             ..Plan::printing(green.clone())
         };
         let mut lane = lane(&plan);
@@ -869,6 +883,69 @@ fn links_a_run_leaves_at_the_lane_s_records_are_replaced_and_their_targets_kept(
     assert_eq!(lane.read("evidence/exit.txt").as_deref(), Some("124\n"));
 }
 
+const RECORDS: [&str; 6] = [
+    "run.txt",
+    "exit.txt",
+    "report.json",
+    "failure.txt",
+    "census.txt",
+    "contract.txt",
+];
+
+#[test]
+fn links_a_passing_run_leaves_at_later_records_are_removed_and_their_targets_kept() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let before = |scratch: &Path| {
+        let mut links = String::new();
+        for name in RECORDS {
+            fs::write(scratch.join(format!("outside-{name}")), "outside\n")
+                .expect("the target is written");
+            links.push_str(&format!(
+                "ln -s -- \"$PWD/outside-{name}\" \"$EVIDENCE/{name}\"\n"
+            ));
+        }
+        stand_in(
+            scratch,
+            "cargo",
+            &format!("#!/bin/bash\ncat \"$STAND_IN_OUTPUT\"\n{links}exit 0\n"),
+        );
+    };
+    let after = "for name in run.txt exit.txt report.json census.txt contract.txt; do\n\
+                 printf 'written\\n' > \"$EVIDENCE/$name\"\ndone\n\
+                 printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"";
+    let plan = Plan {
+        before: Some(&before),
+        after,
+        ..Plan::printing(green)
+    };
+    let lane = lane(&plan);
+    let Ran { code, out, err } = &lane.ran;
+    assert_eq!((*code, err.as_str()), (Some(1), ""), "{out}");
+    let reason = "unheld.txt in the evidence holds other bytes than the log the lane read for the \
+                  run of the cases that mount outside the hold";
+    assert_eq!(behind_the_run_s_line(out), format!("::error::{reason}\n"));
+    assert!(lane.started(), "the lines behind the run did not start");
+    for name in RECORDS {
+        assert_eq!(
+            lane.read(&format!("outside-{name}")).as_deref(),
+            Some("outside\n"),
+            "{name}"
+        );
+        let status = fs::symlink_metadata(lane.evidence().join(name)).expect("the record stands");
+        assert!(
+            status.file_type().is_file(),
+            "{name}: {:?}",
+            status.file_type()
+        );
+    }
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        Some(format!("{reason}\n"))
+    );
+    assert_eq!(lane.read("evidence/run.txt").as_deref(), Some("written\n"));
+}
+
 /// The stand-in tool replaces the log's name and then reads the opened log with the real tool.
 #[test]
 fn a_log_name_replaced_during_the_read_of_a_passing_run_ends_the_lane() {
@@ -940,6 +1017,7 @@ fn an_unheld_txt_whose_bytes_change_behind_the_read_ends_the_lane_behind_the_sui
         "rm -f -- \"$EVIDENCE/unheld.txt\"\n\
          sed -n '/^test /p' \"$STAND_IN_OUTPUT\" > \"$EVIDENCE/unheld.txt\"",
         "printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"",
+        "printf 'a line the reader passes\\n' >> \"$EVIDENCE/unheld.txt\"",
         "rm -f -- \"$EVIDENCE/unheld.txt\"\nmkfifo -- \"$EVIDENCE/unheld.txt\"",
         "cp -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/copy.txt\"\n\
          rm -f -- \"$EVIDENCE/unheld.txt\"\nln -s copy.txt \"$EVIDENCE/unheld.txt\"",

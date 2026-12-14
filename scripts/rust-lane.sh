@@ -623,7 +623,7 @@ unheld_case() {
     echo "unheld: $shown; the lane prints none of its lines"
     fail "$shown, in a run that exited $code; see unheld.txt in the evidence"
   }
-  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log") \
+  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log") && [ -n "$MOUNT_LOG_SHA256" ] \
     || fail "the lane could not take the digest of unheld.txt, in a run that exited $code; see unheld.txt in the evidence"
   gap=$(bash scripts/tool.sh lane-read unheld "/proc/self/fd/$log") || {
     tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
@@ -636,6 +636,10 @@ unheld_case() {
   [ ! -L "$EVIDENCE/unheld.txt" ] && [ "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ] \
     || fail "unheld.txt in the evidence is a link or a file this step did not create, behind the read of the run's lines"
   exec {log}>&-
+  # Cleanup preserves record paths listed in `$listed` and clears the remaining paths for later writers.
+  for name in run.txt exit.txt report.json failure.txt census.txt contract.txt; do
+    [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] || rm -f -- "$EVIDENCE/$name"
+  done
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
   done
@@ -644,9 +648,11 @@ unheld_case() {
 # `unheld_kept` checks the hash of `$EVIDENCE/unheld.txt` against the hash `unheld_case` took through its open log
 # descriptor before `lane-read unheld`.
 unheld_kept() {
+  local -
   local held
+  set -o noclobber
   held=$(dd if="$EVIDENCE/unheld.txt" iflag=nonblock,nofollow status=none 2> /dev/null | sha256sum) || held=
-  [ "$held" = "$MOUNT_LOG_SHA256" ] \
+  [ -n "$held" ] && [ "$held" = "$MOUNT_LOG_SHA256" ] \
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
