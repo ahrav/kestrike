@@ -1921,12 +1921,18 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
     let words = ["-c".to_owned(), script];
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.
-    let asked_until = clock_us().unwrap() + 600_000_000;
-    let mut asked = Vec::new();
+    const HANDED_US: u64 = 300_000;
+    const CALLS: u64 = 600_000_000 / HANDED_US;
+    let mut calls = 0_u64;
     let (late, enclosing, returned) = loop {
-        let enclosing = clock_us().unwrap() + 300_000;
+        let enclosing = clock_us().unwrap() + HANDED_US;
         let late = units.ran("sh", &words, (false, enclosing)).unwrap_err();
         let returned = clock_us().unwrap();
+        calls += 1;
+        assert!(
+            returned.saturating_sub(enclosing) < 10_000_000,
+            "call {calls} ends at the limit it was handed: {returned} {enclosing}"
+        );
         if started.exists() {
             break (late, enclosing, returned);
         }
@@ -1935,13 +1941,9 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
             "sh: unfinished at the limit",
         ];
         assert!(unmarked.contains(&late.as_str()), "{late}");
-        asked.push(late);
-        let last = asked.last();
-        let left = returned < asked_until;
         assert!(
-            left,
-            "no child marked itself live in {} calls: {last:?}",
-            asked.len()
+            calls < CALLS,
+            "no child marked itself live in {calls} calls of {HANDED_US} us each, the last: {late}"
         );
     };
     assert_eq!(late, "sh: unfinished at the limit");
