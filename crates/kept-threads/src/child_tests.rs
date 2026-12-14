@@ -5395,8 +5395,7 @@ fn a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further() {
 }
 
 /// `overcounted` answers the launching thread's `frame`-th read of
-/// `size_of::<libc::c_int>()` bytes with 5, a return value larger than the
-/// requested buffer length.
+/// `size_of::<libc::c_int>()` bytes with `answer`.
 fn overcounted(id: &'static str, frame: usize, answer: i64) {
     run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent());
@@ -5423,7 +5422,7 @@ fn overcounted(id: &'static str, frame: usize, answer: i64) {
         let launched = launch.spawn_within(Duration::from_secs(5));
         drop(writer);
         let Err(error) = launched else {
-            panic!("a launch returns the child whose report read returned 5 bytes for 4");
+            panic!("a launch returns the child whose report read returned {answer} for 4 bytes");
         };
         let told = error.to_string();
         let returned = isize::try_from(answer).unwrap().cast_unsigned();
@@ -5466,6 +5465,24 @@ fn a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reap
         "child::tests::a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reaps_the_child",
         1,
         BELOW_ERRORS,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_a_value_below_the_error_numbers_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_ids_read_that_returns_a_value_below_the_error_numbers_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        value(BELOW_ERRORS),
+        |_| {
+            let returned = isize::try_from(BELOW_ERRORS).unwrap().cast_unsigned();
+            format!(
+                "the report's read failed past the deadline: a read of the report returned \
+                 {returned} bytes for a room of 4"
+            )
+        },
     );
 }
 
