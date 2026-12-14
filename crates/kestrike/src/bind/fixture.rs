@@ -144,10 +144,10 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`].
-pub(super) struct Live;
+pub(crate) struct Live;
 
 impl Live {
-    pub(super) fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self
     }
@@ -189,7 +189,7 @@ pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<
 /// of `expired` as unset and precedes the wait's first release of the lock.
 /// A call that reads `expired` as set and finds the count above zero calls `waiting` once, with the lock held, ahead
 /// of its panic.
-pub(super) fn quiet_noting(
+pub(crate) fn quiet_noting(
     bound: Duration,
     expired: &AtomicBool,
     mut waiting: impl FnMut(),
