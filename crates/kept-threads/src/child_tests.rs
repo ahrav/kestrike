@@ -5007,26 +5007,39 @@ fn a_childs_error_report_whose_write_eintr_interrupts_is_repeated() {
             word: frame,
         }];
         let mut filter = reporting(&[(libc::SYS_write, &counted)]);
-        let writes = Arc::new(AtomicUsize::new(0));
-        let counts = Arc::clone(&writes);
+        let (writes, row) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counts, rows) = (Arc::clone(&writes), Arc::clone(&row));
         let attended = attending(id, listener(&mut filter), move |notice| {
             if notice.pid == this {
                 return Ok(continued());
             }
             let write = counts.fetch_add(1, Ordering::SeqCst) + 1;
-            Ok(if write == 2 {
-                failure(libc::EINTR)
-            } else {
-                continued()
+            Ok(match (rows.load(Ordering::SeqCst), write) {
+                (_, 2) | (0, 3) => failure(libc::EINTR),
+                (_, 3) => value(-4096),
+                _ => continued(),
             })
         });
         let mut missing = Launch::of("/kept-threads/no/such/program");
         assert_eq!(refusal(&mut missing), os(libc::ENOENT));
+        assert_eq!(
+            writes.swap(0, Ordering::SeqCst),
+            4,
+            "premise: the child writes its thread ID, two interrupted reports and the report again"
+        );
+        row.store(1, Ordering::SeqCst);
+        let launched = Launch::of("/kept-threads/no/such/program").spawn();
+        let mut launched = launched
+            .expect("a child that wrote no report behind a malformed result reads as executed");
+        let status = launched
+            .wait()
+            .expect("premise: the case waits for the child");
+        assert_eq!(status.code(), Some(127), "{status}");
         assert_eq!(attended.ended(), Ok(()));
         assert_eq!(
             writes.load(Ordering::SeqCst),
             3,
-            "premise: the child writes its thread ID, its interrupted report and the report again"
+            "the child repeated its report behind a result that names no error"
         );
         assert!(childless(), "a launch left the child whose setup failed");
     });

@@ -525,7 +525,7 @@ unsafe fn executes(stage: &Stage<'_>, thread: libc::pid_t, mask: Signals) -> ! {
         // `report.len()` bytes throughout `write`.
         let told = unsafe { libc::write(stage.reports, report.as_ptr().cast(), report.len()) };
         let interrupted =
-            told < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            told == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
         if !interrupted {
             break;
         }
