@@ -6,15 +6,17 @@
 //! start from, the environment and the commands it starts.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use super::checkers;
 use super::suites;
 use super::values::shown;
 use crate::environ::Environ;
+use crate::git::Uncommunicated;
 use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
@@ -37,35 +39,49 @@ pub struct Host<'h> {
     pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
 }
 
-/// `command` starts `words` in `top` with `environ` as its environment and the null device as
-/// its standard input, and returns its exit and its two streams as UTF-8. The start is
-/// [`crate::git::spawned`], which searches a program named without a `/` along the `PATH` of
-/// `environ`.
-///
-/// # Errors
-///
-/// `command` refuses a program that cannot start, a failed read of a stream or wait for the
-/// program, and a stream that is no UTF-8.
 pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, Stop> {
-    let shown = Path::new(words[0]).display();
-    let ended = crate::git::spawned(environ, words[0], |command| {
+    let Some((&program, arguments)) = words.split_first() else {
+        return Err(Stop::refused("the command names no program"));
+    };
+    let shown = Path::new(program).display();
+    let mut set = |command: &mut Command| {
         command
-            .args(&words[1..])
+            .args(arguments)
             .current_dir(top)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Ok(())
-    })
-    .and_then(Child::wait_with_output)
-    .map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
+    };
+    #[cfg(target_os = "linux")]
+    let started = crate::process::spawned(
+        program,
+        environ,
+        crate::process::Overlong::Skipped,
+        &mut set,
+    );
+    #[cfg(not(target_os = "linux"))]
+    let started = crate::git::spawned(environ, program, set);
+    let child = started.map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
+    captured(&shown, child)
+}
+
+pub(super) fn captured(shown: &dyn Display, child: Child) -> Result<Ran, Stop> {
+    let ended = crate::git::communicated(child).map_err(|fault| match fault {
+        Uncommunicated::Io(error) => {
+            Stop::refused(format!("{shown}'s output cannot be collected: {error}"))
+        }
+        Uncommunicated::Memory => {
+            Stop::refused(format!("{shown}'s output takes more memory than there is"))
+        }
+    })?;
     let decoded = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .map(newlines)
             .map_err(|_| Stop::refused(format!("{shown} wrote bytes that are no UTF-8")))
     };
     Ok(Ran {
-        code: returncode(ended.status),
+        code: ended.status.map_or(0, returncode),
         stdout: decoded(ended.stdout)?,
         stderr: decoded(ended.stderr)?,
     })
@@ -83,7 +99,7 @@ pub(super) struct Summary<'h> {
     pub(super) revision: Text,
 }
 
-fn refused(path: &Path, error: &io::Error) -> Stop {
+pub(super) fn refused(path: &Path, error: &io::Error) -> Stop {
     Stop::refused(format!("{}: {error}", path.display()))
 }
 
