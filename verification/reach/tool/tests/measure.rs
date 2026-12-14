@@ -8,9 +8,20 @@
 //! which the fixture's launcher starts through the launcher of this checkout,
 //! so the tests need the pinned toolchain that launcher builds with.
 //!
-//! A test signals a process in one of two ways. `Child::kill` goes to a
+//! The script starts each word of `reach-measure` as the command of the
+//! tool `lane-supervise`, which runs the start in a session of its own
+//! under the bound `TOOL_SECONDS` and stays in the script's process group.
+//! `lane-supervise` empties the start's process group when `TOOL_SECONDS`
+//! expires, when the start exits, or when `lane-supervise` receives
+//! SIGHUP, SIGINT, or SIGTERM. Each start runs in its own session,
+//! detached from the controlling terminal.
+//!
+//! A test signals a process in one of three ways. `Child::kill` goes to a
 //! child that the test started, and it signals only a child the test has
-//! not waited for; until then the ID stays that child's. Every other
+//! not waited for; until then the ID stays that child's. `send_to_group`
+//! signals the process group of a script that the test started as the
+//! leader of a group of its own and has not waited for, so the ID names
+//! that group. Every other
 //! signal goes through `Process::send`, to a process that `Process::open`
 //! opened by an ID above 1. There a signal other than 0 goes to a process
 //! that was opened before the test checked whose it is: the script while
@@ -18,9 +29,11 @@
 //! process the held directory names while it carries the fixture's
 //! `REACH_FIXTURE`.
 
+use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -173,9 +186,9 @@ impl Host {
     }
 
     /// `measure` runs the script under the umask `REACH_UMASK` names, 022
-    /// unless the caller sets it, and with SIGINT and SIGTERM at their
-    /// default action. A test process can inherit both as ignored, and a
-    /// shell traps no signal that was ignored when it started.
+    /// unless the caller sets it, and with SIGHUP, SIGINT and SIGTERM at
+    /// their default action. A test process can inherit each as ignored,
+    /// and a shell traps no signal that was ignored when it started.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
         let path = std::env::var("PATH").expect("a search path");
@@ -183,7 +196,7 @@ impl Host {
         command
             .args([
                 "-c",
-                "umask \"$REACH_UMASK\" && exec env --default-signal=INT,TERM \"$0\" \"$@\"",
+                "umask \"$REACH_UMASK\" && exec env --default-signal=HUP,INT,TERM \"$0\" \"$@\"",
             ])
             .arg(script)
             .arg("storage")
@@ -209,6 +222,29 @@ impl Host {
             command.env("BATCH_WORKERS", workers);
         }
         command
+    }
+
+    /// Commits a launcher that runs the shell lines `ahead` at each start
+    /// of the word `word` of `reach-measure` and then starts this
+    /// checkout's launcher, which it starts at once for every other first
+    /// word, the supervisor's among them.
+    fn ahead_of(&self, word: &str, ahead: &str) {
+        let launcher = self.root.join("repo/scripts/tool.sh");
+        let forward = std::fs::read_to_string(&launcher).expect("the launcher");
+        let forward = forward
+            .strip_prefix("#!/bin/sh\n")
+            .expect("a shell launcher");
+        let text = format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'reach-measure {word}' ]; then\n{ahead}\nfi\n{forward}"
+        );
+        std::fs::write(&launcher, text).expect("a launcher");
+        self.git(&[
+            "commit",
+            "--quiet",
+            "--all",
+            "--message",
+            "a launcher with lines ahead of a start",
+        ]);
     }
 
     fn held(&self) -> Vec<String> {
@@ -266,6 +302,23 @@ fn until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
 
 fn running(pid: &str) -> bool {
     Path::new("/proc").join(pid).exists()
+}
+
+/// A zombie retains its `/proc/<pid>/stat` record until its parent reaps
+/// it, so `unended` reads the state behind the command name's last `)`.
+/// `unended` returns `None` for the states `Z` and `X` and for a missing
+/// record. For other records, `Some` contains the record's text, and for
+/// other read failures, a message naming `pid` and the error.
+fn unended(pid: &str) -> Option<String> {
+    let record = match std::fs::read(Path::new("/proc").join(pid).join("stat")) {
+        Ok(record) => record,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return None,
+        Err(error) => return Some(format!("the record of {pid} is unread: {error}")),
+    };
+    let close = record.iter().rposition(|&byte| byte == b')');
+    let state = close.and_then(|close| record.get(close + 2));
+    (!matches!(state, Some(b'Z' | b'X'))).then(|| String::from_utf8_lossy(&record).into_owned())
 }
 
 /// Whether `number` names an open descriptor of this process. A seccomp
@@ -361,6 +414,93 @@ impl Process {
 fn send_to_child(signal: i32, parent: u32, pid: u32) -> bool {
     Process::open(pid)
         .is_some_and(|process| process.parent() == Some(parent) && process.send(signal))
+}
+
+/// `leader` must be a child that the caller started with
+/// `process_group(0)` and holds unwaited. The kernel keeps the ID of an
+/// unwaited child, so the ID names the group that child leads and no
+/// other group.
+fn send_to_group(signal: i32, leader: &Child) -> bool {
+    let Some(group) = libc::pid_t::try_from(leader.id()).ok().filter(|id| *id > 1) else {
+        return false;
+    };
+    // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+    unsafe { libc::killpg(group, signal) == 0 }
+}
+
+/// With `TOSTOP` set, a write to the controlling terminal from a background
+/// process group sends SIGTTOU to that group where the group is not
+/// orphaned and the writer neither blocks nor ignores the signal.
+struct Terminal {
+    master: OwnedFd,
+    slave: OwnedFd,
+}
+
+impl Terminal {
+    fn open() -> Self {
+        let last = std::io::Error::last_os_error;
+        // SAFETY: `posix_openpt` takes its flags by value and returns a new
+        // descriptor, which this value alone owns, or -1.
+        let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+        assert!(master > 2, "premise: a pseudoterminal opens: {}", last());
+        // SAFETY: `master` is the open descriptor `posix_openpt` just returned.
+        let master = unsafe { OwnedFd::from_raw_fd(master) };
+        let mut name = [0; 128];
+        // SAFETY: the three calls take the master by value, and `ptsname_r`
+        // writes at most `name.len()` bytes into `name`, NUL included.
+        let named = unsafe {
+            libc::grantpt(master.as_raw_fd()) == 0
+                && libc::unlockpt(master.as_raw_fd()) == 0
+                && libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) == 0
+        };
+        assert!(
+            named,
+            "premise: the pseudoterminal names its slave: {}",
+            last()
+        );
+        // SAFETY: `ptsname_r` wrote a NUL-terminated path into `name`, and
+        // `open` returns a new descriptor, which this value alone owns, or -1.
+        let slave = unsafe {
+            libc::open(
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+            )
+        };
+        assert!(slave > 2, "premise: the slave opens: {}", last());
+        // SAFETY: `slave` is the open descriptor `open` just returned.
+        let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+        // SAFETY: every field of `termios` admits an all-zero bit pattern.
+        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `tcgetattr` writes `settings`, storage for one `termios`.
+        let read = unsafe { libc::tcgetattr(slave.as_raw_fd(), &raw mut settings) };
+        settings.c_lflag |= libc::TOSTOP;
+        // SAFETY: `tcsetattr` reads `settings`, which lives through the call.
+        let set = unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const settings) };
+        assert!(read == 0 && set == 0, "premise: TOSTOP is set: {}", last());
+        Self { master, slave }
+    }
+
+    fn slave(&self) -> Stdio {
+        Stdio::from(
+            self.slave
+                .try_clone()
+                .expect("premise: the slave duplicates"),
+        )
+    }
+
+    /// The reader collects bytes until end of file or a read error and
+    /// keeps the bytes read ahead of an error. `written` returns `None` if
+    /// the reader is still running at the `seconds` deadline.
+    fn written(self, seconds: u64) -> Option<Vec<u8>> {
+        let Self { master, slave } = self;
+        drop(slave);
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = std::fs::File::from(master).read_to_end(&mut bytes);
+            bytes
+        });
+        until(seconds, || reader.is_finished()).then(|| reader.join().expect("the reader ends"))
+    }
 }
 
 /// The IDs the kernel lists as children under each thread of `parent`.
@@ -1030,20 +1170,18 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     assert_eq!(run["roots"], "1-50");
 }
 
+/// The launcher waits in a command substitution for a child that sleeps
+/// 120 seconds. The filename in `held` identifies the sleeping child
+/// because `exec` preserves the shell's PID.
+const HELD_120: &str =
+    "  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null)";
+
 /// A launcher that does not return ends the script at the bound of
 /// `TOOL_SECONDS`, ahead of the first directory the script makes.
 #[test]
 fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
     let host = Host::new("launcher-bound");
-    let stalled = "#!/bin/sh\nbuilt=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null)\n";
-    std::fs::write(host.root.join("repo/scripts/tool.sh"), stalled).expect("a launcher");
-    host.git(&[
-        "commit",
-        "--quiet",
-        "--all",
-        "--message",
-        "a stalled launcher",
-    ]);
+    host.ahead_of("campaign-executable", HELD_120);
     let began = std::time::Instant::now();
     let output = host
         .measure("count", None)
@@ -1071,54 +1209,193 @@ fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
         stderr.contains("TOOL_SECONDS must be a positive integer"),
         "{stderr}"
     );
+    // The supervisor rejects `TOOL_SECONDS` values above `u64::MAX` before
+    // launching `reach-measure`. The script propagates the supervisor's
+    // exit status of 125.
+    let unread = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "99999999999999999999")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&unread.stderr);
+    assert_eq!(unread.status.code(), Some(125), "{stderr}");
+    assert!(
+        stderr.contains("the limit 99999999999999999999 of bash is no count of seconds"),
+        "{stderr}"
+    );
+    assert_eq!(host.held().len(), 1, "a start behind a refused bound");
+    assert!(!host.root.join("state").exists());
 }
 
-#[test]
-fn a_signal_during_the_start_of_the_batches_ends_the_script_behind_that_start() {
-    for (name, signal, code) in [("TERM", libc::SIGTERM, 143), ("INT", libc::SIGINT, 130)] {
-        let mut host = Host::new(&format!("start-{name}"));
-        let launcher = host.root.join("repo/scripts/tool.sh");
-        let forward = std::fs::read_to_string(&launcher).expect("the launcher");
-        let forward = forward
-            .strip_prefix("#!/bin/sh\n")
-            .expect("a shell launcher");
-        let stalled = format!(
-            "#!/bin/sh\nif [ \"$2\" = batches ]; then\n  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)\nfi\n{forward}"
-        );
-        std::fs::write(&launcher, stalled).expect("a launcher");
-        host.git(&[
-            "commit",
-            "--quiet",
-            "--all",
-            "--message",
-            "a launcher that stalls at the batches",
-        ]);
-        let script = host
-            .measure("count", None)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the script starts");
-        let pid = script.id();
-        host.script = Some(script);
-        assert!(
-            until(120, || host.held().len() == 1),
-            "{name}: no start of the batches"
-        );
-        let held = host.held();
-        assert!(running(&held[0]), "{name}: the start's child has ended");
-        assert!(send_to_child(signal, std::process::id(), pid), "{name}");
-        let status = host
-            .script
-            .take()
-            .expect("the script")
-            .wait()
-            .expect("the script ends");
-        assert_eq!(status.code(), Some(code), "{name}");
-        assert!(
-            !running(&held[0]),
-            "{name}: the start's child outlives the script"
-        );
-        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
+/// The same wait as [`HELD_120`] with a child that sleeps 5 seconds.
+const HELD_5: &str =
+    "  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)";
+
+const SIGNALS: [(&str, i32, i32); 3] = [
+    ("TERM", libc::SIGTERM, 143),
+    ("INT", libc::SIGINT, 130),
+    ("HUP", libc::SIGHUP, 129),
+];
+
+/// Starts the script with its streams at the null device, as the leader of
+/// a process group of its own, and waits until the launcher's lines ahead
+/// of `word` have written one held name. Returns that name.
+fn started_at(host: &mut Host, word: &str, name: &str) -> String {
+    let script = host
+        .measure("count", None)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the script starts");
+    host.script = Some(script);
+    assert!(
+        until(120, || host.held().len() == 1),
+        "{word} {name}: no start"
+    );
+    let held = host.held().remove(0);
+    assert!(running(&held), "{word} {name}: the start's child has ended");
+    held
+}
+
+/// Waits up to `seconds` for the script's end and returns its exit code.
+fn ended(host: &mut Host, seconds: u64) -> Option<i32> {
+    let script = host.script.as_mut().expect("the script");
+    let mut status = None;
+    let waited = until(seconds, || {
+        status = script.try_wait().expect("the script's state");
+        status.is_some()
+    });
+    if waited {
+        host.script = None;
     }
+    status.and_then(|status| status.code())
+}
+
+/// A signal to the script alone, during either start of the tool, ends the
+/// script with the signal's code once the start has ended: the script's
+/// traps stand over both starts, and bash runs a trap behind its
+/// foreground command. The start's child has ended by then.
+#[test]
+fn a_signal_to_the_script_alone_during_a_start_ends_the_script_behind_that_start() {
+    for word in ["campaign-executable", "batches"] {
+        for (name, signal, code) in SIGNALS {
+            let mut host = Host::new(&format!("start-{word}-{name}"));
+            host.ahead_of(word, HELD_5);
+            let held = started_at(&mut host, word, name);
+            let pid = host.script.as_ref().expect("the script").id();
+            assert!(
+                send_to_child(signal, std::process::id(), pid),
+                "{word} {name}"
+            );
+            assert_eq!(ended(&mut host, 120), Some(code), "{word} {name}");
+            assert_eq!(
+                unended(&held),
+                None,
+                "{word} {name}: the start's child outlives the script"
+            );
+            assert!(
+                !host.root.join("scratch/export.json").exists(),
+                "{word} {name}"
+            );
+        }
+    }
+}
+
+/// A signal to the script's process group, as a terminal's interrupt
+/// sends it, reaches the supervisor of a start, which is a member of that
+/// group. The child starts a 120-second sleep. The script exits with the
+/// signal's status within 60 seconds, and the child has exited by then.
+#[test]
+fn a_signal_to_the_script_s_group_stops_a_start_and_ends_the_script() {
+    for word in ["campaign-executable", "batches"] {
+        for (name, signal, code) in SIGNALS {
+            let mut host = Host::new(&format!("group-{word}-{name}"));
+            host.ahead_of(word, HELD_120);
+            let held = started_at(&mut host, word, name);
+            let script = host.script.as_ref().expect("the script");
+            assert!(send_to_group(signal, script), "{word} {name}");
+            assert_eq!(ended(&mut host, 60), Some(code), "{word} {name}");
+            assert_eq!(
+                unended(&held),
+                None,
+                "{word} {name}: the start's child outlives the script"
+            );
+        }
+    }
+}
+
+/// A member of a start's process group that ignores SIGTERM gets SIGKILL
+/// from the supervisor 30 seconds behind the bound, ahead of the
+/// supervisor's exit. The script exits 124 and the member has ended by
+/// then. The member's streams are the null device, so it holds no pipe
+/// that the script or this case reads.
+#[test]
+fn a_member_of_a_start_that_ignores_sigterm_ends_ahead_of_the_script_s_exit_at_the_bound() {
+    let host = Host::new("member");
+    host.ahead_of(
+        "campaign-executable",
+        "  sh -c 'trap \"\" TERM; : > \"$REACH_FIXTURE/held/$$\"; exec sleep 300' \\\n    < /dev/null > /dev/null 2>&1 &\n  sleep 120",
+    );
+    let began = Instant::now();
+    let output = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "3")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(124), "{stderr}");
+    let held = host.held();
+    assert_eq!(held.len(), 1, "the start's members: {held:?}");
+    assert_eq!(
+        unended(&held[0]),
+        None,
+        "a member of the start's group outlives the script: {stderr}"
+    );
+    assert!(began.elapsed().as_secs() < 100, "{:?}", began.elapsed());
+    assert!(!host.root.join("state").exists());
+}
+
+/// The script leads a session that a terminal with `TOSTOP` set controls,
+/// and the launcher writes a line to that terminal ahead of the first
+/// start's tool. The start runs in a session of its own, which has no
+/// controlling terminal, so the write gets no SIGTTOU: the line reaches
+/// the terminal and the start ends inside its bound of 5 seconds. The
+/// script then ends with the 7 of the fixture's supervisor binary, the
+/// first command behind that start.
+#[test]
+fn a_start_that_writes_to_a_terminal_with_tostop_set_ends_with_its_own_status() {
+    const LINE: &str = "reach-fixture: a line for the terminal";
+    let mut host = Host::new("tostop");
+    host.ahead_of("campaign-executable", &format!("  echo '{LINE}' >&2"));
+    std::fs::write(host.root.join("bin/campaign"), "#!/bin/sh\nexit 7\n")
+        .expect("a supervisor binary");
+    let terminal = Terminal::open();
+    {
+        let mut command = host.measure("count", None);
+        command
+            .env("TOOL_SECONDS", "5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(terminal.slave());
+        // SAFETY: the hook runs in the forked child ahead of its `exec` and
+        // calls `setsid` and `ioctl` alone, which are async-signal-safe;
+        // `last_os_error` reads `errno` and allocates nothing.
+        unsafe {
+            command.pre_exec(|| {
+                let none: libc::c_int = 0;
+                if libc::setsid() == -1 || libc::ioctl(2, libc::TIOCSCTTY, none) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        host.script = Some(command.spawn().expect("the script starts"));
+    }
+    let written = terminal.written(120);
+    let code = ended(&mut host, 10);
+    let written = written.expect("premise: every holder of the terminal ends");
+    let text = String::from_utf8_lossy(&written);
+    assert_eq!(code, Some(7), "{text}");
+    assert!(text.contains(LINE), "{text}");
 }

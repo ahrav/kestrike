@@ -69,6 +69,11 @@ if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
 fi
 commit=$(git -C "$checkout" rev-parse HEAD)
 
+supervised() {
+  bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    bash "$checkout/scripts/tool.sh" reach-measure "$@"
+}
+
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)
 sites=$("${reach[@]}" sites "$family")
 if grep -q '^ambiguous ' <<< "$sites"; then
@@ -80,11 +85,17 @@ fi
 # The build uses the workspace lockfile the commit tracks and, under
 # `--locked`, ends with an error where the manifests ask for more than that
 # file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
-# timer for `campaign-executable` starts after the `campaign-supervisor`
-# build finishes.
+# bound of `campaign-executable` starts after the `campaign-supervisor`
+# build finishes. The `HUP`, `INT` and `TERM` traps apply while Bash waits
+# for `campaign-executable`. Bash defers a trap until its foreground
+# command returns, so one of those signals exits the script once the
+# supervisor has ended.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
-campaign=$(timeout --kill-after=60 "$tool_seconds" \
-  bash "$checkout/scripts/tool.sh" reach-measure campaign-executable <<< "$messages")
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+campaign=$(supervised campaign-executable <<< "$messages")
+trap - HUP INT TERM
 
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
@@ -174,10 +185,10 @@ wait "$pool" || status=$?
 if ((status != 0)); then exit "$status"; fi
 pool=
 
-# The `HUP`, `INT` and `TERM` traps of the batch pool stay set over this
-# start, so one of those signals exits the script once the start has ended.
-timeout --kill-after=60 "$tool_seconds" \
-  bash "$checkout/scripts/tool.sh" reach-measure batches "$scratch" "$profiles" "$recovery" "$restarts" \
+# The batch pool's `HUP`, `INT` and `TERM` traps remain installed while
+# Bash waits for `supervised batches`, and Bash defers a trap until that
+# foreground command returns.
+supervised batches "$scratch" "$profiles" "$recovery" "$restarts" \
   "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
 trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
