@@ -244,3 +244,39 @@ fn the_install_of_another_release_id_records_a_still_omitted_shard_again() {
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&HELD));
 }
+
+#[test]
+fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
+    let renewed = |release: Release| Command::Start {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: release.target,
+            until_us: 2_000_000_000,
+        },
+        release,
+    };
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.entry(5).volume_state = Some(VolumeState::Retired);
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let commands = vec![
+        Command::Removed { shard: shard(5) },
+        renewed(release(1, NEW)),
+    ];
+    let both = tick(&mut gate, &mut world, commands);
+    assert_eq!(both.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!((both.state, both.reason), (State::Done, None));
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.entry(5).volume_state = Some(VolumeState::Retired);
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let commands = vec![
+        Command::Removed { shard: shard(5) },
+        start(B, release(1, NEW)),
+    ];
+    let next = tick(&mut gate, &mut world, commands);
+    assert_eq!(next.decisions, [Decision::Accepted, Decision::Accepted]);
+}

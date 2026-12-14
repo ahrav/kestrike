@@ -1627,6 +1627,7 @@ impl Gate {
         if let Some(started) = self.wave.as_mut() {
             started.omitted.shards.remove(&shard);
         }
+        self.owners.remove(&shard);
         Decision::Accepted
     }
 
