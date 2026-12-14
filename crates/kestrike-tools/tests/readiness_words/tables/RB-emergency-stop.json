@@ -188,5 +188,22 @@
   {"case": "a_committed_emergency_stop_reads_a_resumed_handoffs_retry_as_no_wave_admission",
    "document": "docs/runbooks/failover/RB-emergency-stop.md",
    "region": [{"row": "Verification"}, {"after": "the gate's own retry of a resumed handoff"}],
-   "in": ["whose ticks can read `Verifying` or `Admitting`"]}
+   "in": ["whose ticks can read `Verifying` or `Admitting`"]},
+  {"case": "a_committed_emergency_stop_applies_to_a_family_failure_ahead_of_a_move",
+   "document": "docs/runbooks/failover/RB-emergency-stop.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "in": ["because a family of its compatibility comparison failed in either direction or could not be shown, or because its format comparison record check or its current deployment check failed or could not be completed"]},
+  {"case": "a_committed_emergency_stop_abandon_proof_accounts_for_the_former_owners_transfer_write",
+   "document": "docs/runbooks/failover/RB-emergency-stop.md",
+   "region": [{"step": "4", "field": "Action"}],
+   "in": ["For an abandoned transfer, the proof also accounts for the transfer write its former owner may have submitted, as [RB-wave](RB-wave.md) step 7 states: proof 1 ends the request in place before its withdrawal and so before any transfer write, and proof 2's record at another generation or attempt counter than the action's shows that write committed or fenced, since it is an exact-version compare-and-swap at the action's `(g, E)`. Proof 3 counts for a transfer only together with a shard-record read issued after it that names another generation or attempt counter than the action's, or with the owner's report naming the operation id with `restarting-transfer-refused`: the instance's state shows nothing of a write already in transit to the store."],
+   "order": ["wait for 1 or 2.", "For an abandoned transfer, the proof also accounts for the transfer write its former owner may have submitted, as [RB-wave](RB-wave.md) step 7 states: proof 1 ends the request in place before its withdrawal and so before any transfer write, and proof 2's record at another generation or attempt counter than the action's shows that write committed or fenced, since it is an exact-version compare-and-swap at the action's `(g, E)`. Proof 3 counts for a transfer only together with a shard-record read issued after it that names another generation or attempt counter than the action's, or with the owner's report naming the operation id with `restarting-transfer-refused`: the instance's state shows nothing of a write already in transit to the store.", "Then choose:"]},
+  {"case": "a_committed_emergency_stop_abandon_proof_accounts_for_the_former_owners_transfer_write",
+   "document": "docs/runbooks/failover/RB-emergency-stop.md",
+   "region": [{"step": "4", "field": "Evidence"}],
+   "in": ["for a transfer under proof 3 the read that shows its former owner's transfer write committed, refused or fenced"]},
+  {"case": "a_committed_document_of_the_emergency_stop_rows_holds_no_html_comment",
+   "document": "docs/runbooks/failover/RB-emergency-stop.md",
+   "region": [],
+   "out": ["<!--"]}
 ]}
