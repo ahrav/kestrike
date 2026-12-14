@@ -37,8 +37,8 @@ propose: the three runs again with the same ids at the merge head as interim cop
 dated note in `chaos/loop/log.md` that the audit, the finding and the final report
 describe the earlier runs at build `9e1936bceaef` (evidence in the branch's history at
 `74b137023`), the claim rendered, the short checks, the push. `2082-record` makes the
-rehearsal of record on invariant-first-ledger-has's final head. Make them once here and not again in this
-step." The repository records no owner delegation that names the lead for a retirement,
+rehearsal of record on [invariant-first-ledger-has]'s final head. Make them once here and not again in this
+step." The bracket holds the name of the work whose tracker number the ruling gives. The repository records no owner delegation that names the lead for a retirement,
 and no stop note preceded commit `a50b03fce`.
 
 The verdicts match at both builds: both live runs hold `ks-escape-2075` and break

@@ -19,7 +19,8 @@ The archive is a dev build with `CARGO_PROFILE_DEV_OPT_LEVEL=3`, build digest
 The gate ran as the worker's user `tsw` inside a delegated cgroup scope, as
 `crates/campaign-supervisor/README.md`, "Host requirements", describes:
 `systemd-run --user --scope -p Delegate=yes --unit=gate-2078 -- bash gate.sh`. The
-script, verbatim:
+script, verbatim but for its first comment line, which names the work where the script
+gave that work's tracker number:
 
 ```sh
 #!/bin/bash
@@ -237,8 +238,8 @@ policy or by a bucket policy, and a stop permission scoped to fleet instances, b
 or by id, stay unprobed, and
 `trusted_base` lists that limit. The workstream's lead was asked for a named fleet
 resource (request `2078-fence-targets`) and ruled that the account-level probes
-stand and that no fleet name enters the repository (decision L037, stated in pull
-request the enroll-simulated-image-cache change, "Asking the lead for help"). Only the owner
+stand and that no fleet name enters the repository (decision L037, stated in
+the enroll-simulated-image-cache change, "Asking the lead for help"). Only the owner
 can name the fleets; the read or dry run on them then runs on this worker as the
 campaign's identity, `tsw` with the role `bsw-ct1-worker-host`, and the owner records
 that identity with the result. As L037 asked, one

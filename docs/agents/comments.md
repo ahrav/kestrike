@@ -91,14 +91,18 @@ The check passes two sets of files, which stand as they are until the chaos
 contract changes with its owner:
 
 - the paths the chaos contract freezes (`frozen_paths` of
-  `chaos/project.yaml`), the readiness claim `chaos/READINESS.md` rendered from
-  them, the ledger, the receipts, the run evidence and the judges' cases
-  (`chaos/ledger.json`, `chaos/receipts/`, `chaos/runs/`, `chaos/tests/`), and
-  the chaos tools' recorded cases
-  (`crates/kestrike-tools/tests/chaos_recorded/` and
+  `chaos/project.yaml`, read from the tree the check scans), and the paths
+  the rule holds by name: the readiness claim `chaos/READINESS.md`, the
+  ledger `chaos/ledger.json`, the receipts, the run evidence and the judges'
+  cases (`chaos/receipts/`, `chaos/runs/`, `chaos/tests/`), and the chaos
+  tools' recorded cases (`crates/kestrike-tools/tests/chaos_recorded/` and
   `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
-  ledger row and its evidence by digest, so a changed word there stales the
-  receipt, and only a campaign run makes another.
+  ledger row, its run's evidence and the build of the judges and the harness
+  by digest, so a changed word in a row or an evidence file stales the
+  receipt. The contract check holds the claim to its render of the ledger,
+  the project file and the receipts. The judges' cases and the recorded cases
+  are recorded runs and fixtures, which stand as recorded. The campaign's
+  interview, survey and loop records are read like any other file.
 - the `issue` member of the campaign supervisor's known-findings rows
   (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
   cases, and the example in `crates/campaign-supervisor/README.md`). The sweep

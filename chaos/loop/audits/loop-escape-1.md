@@ -7,6 +7,10 @@ the auditor's report: the run figures, digests and receipts in this record are t
 `escape-live`, `escape-judged-open` and `loop-escape-1`, with the same verdicts
 (`chaos/loop/log.md`, amendment of 2026-11-24T03:10Z).
 
+Note of 2026-12-14, no part of the auditor's report: this record names each piece of work
+where the auditor's text gave that work's tracker number (`chaos/loop/log.md`, entry of
+2026-12-14T00:05Z).
+
 Item type: break        Starts from: the receipt `chaos/receipts/loop-escape-1/ks-no-fill-admitted-after-close.json`
 Contract: chaos/ at freeze 4626ec2457a1ce6fe2b376216a0503b2f917043c (the id the run rules name; see "Not checked")
 Validator: exit 0; findings on the item: none; flags left out: none
@@ -200,7 +204,7 @@ both sweeps.
 
 - The freeze as the owner's. Check 2 of a break needs no freeze id. I ran the validator with
   the id the run rules name, 4626ec2457a1ce6fe2b376216a0503b2f917043c, and it exited 0. That id
-  is the campaign's statement. The owner's rules for the read-receipt-controls-rust ticket say the lead confirms the
+  is the campaign's statement. The owner's rules for registered-escape-enrolled-chaos say the lead confirms the
   rehearsal freeze at review. No owner's own output of the freeze check was given to me.
 - A per-run trace of the mechanism: `campaign` replay of a listed run of
   `k9-placement-across-close` from the root `/data/tsw/campaigns/2082/loop-escape-1` would show

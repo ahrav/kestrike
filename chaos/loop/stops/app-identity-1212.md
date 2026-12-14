@@ -203,7 +203,8 @@ That session read the relayed text and not the record, and the owner did not wri
 The answer says of itself: "It was read first by a second reader on the other model
 family: it holds only with its changes, and all eight are taken." Its ten terms follow
 word for word; a bracket stands where the answer names a record or a session of the
-campaign:
+campaign, and a bracket that holds the name of a piece of work stands where the answer
+gives that work's tracker number:
 
 > (1) Scope. The twelve pairs and no other; the three `ks-escape-2075` pairs stay
 > retired. A pair is retired only where its receipt reads `stale-receipt` from either
@@ -216,9 +217,9 @@ campaign:
 > answer; it is accepted by its id as the change, since it has reached no record.
 >
 > (3) One make behind the later landing. No probe and no run starts before the later
-> of the probe change and the `tool.sh` change is on `main`, and the note names
-> lanes-unchecked-build-inputs's change before it lands. The remake guard stands from the first of the two
-> landings to the make's merge. If lanes-unchecked-build-inputs is closed, one make stands behind the probe
+> of the probe change and the `tool.sh` change ([lanes-unchecked-build-inputs]) is on `main`, and the note names
+> [lanes-unchecked-build-inputs]'s change before it lands. The remake guard stands from the first of the two
+> landings to the make's merge. If [lanes-unchecked-build-inputs] is closed, one make stands behind the probe
 > change and nothing more is owed on its account.
 >
 > (4) The probe change lands as its own freeze merge by the driver's hand. The push of
@@ -283,10 +284,10 @@ Term (3) and the change of lanes-unchecked-build-inputs. lanes-unchecked-build-i
 unchecked build inputs reach the Quint replay, and the Kani and GenMC lanes publish
 Cargo configuration that can hold a credential", closed on 13 December 2026 at 02:31 UTC,
 ahead of the answer of 12:24 UTC. That closing is not the closing that the term's last
-sentence names, "If lanes-unchecked-build-inputs is closed". The terms do not say so. The follow's owner, the
+sentence names, "If [lanes-unchecked-build-inputs] is closed". The terms do not say so. The follow's owner, the
 lead of cells-start-scan-parses, does, in a reading of 13 December 2026 at 13:37 UTC that is recorded
-outside the repository and was given to the session that wrote these lines: the tracker item of term (3) in
-the term is the change that its first sentence names, "the `tool.sh` change",
+outside the repository and was given to the session that wrote these lines: "[lanes-unchecked-build-inputs]" in
+the term is the change that its first sentence names, "the `tool.sh` change ([lanes-unchecked-build-inputs])",
 and "closed" means that change set aside without landing under a ruling of the
 maintainers. No file of this repository holds such a ruling. So the issue's closing
 starts no probe and no run. The change

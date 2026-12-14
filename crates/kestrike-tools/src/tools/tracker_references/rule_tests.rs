@@ -260,7 +260,8 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
     for path in [
         "tools/other.rs",
         "tools/pinned.rs.bak",
-        "notes/chaos/a.md",
+        "notes/chaos/runs/a.md",
+        "notes/chaos/ledger.json",
         "chaos/loop/log.md",
         "chaos/interview.md",
         "chaos/ledger.json.bak",

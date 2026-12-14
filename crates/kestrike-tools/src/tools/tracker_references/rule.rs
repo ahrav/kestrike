@@ -29,9 +29,12 @@ pub const SNIFFED: usize = 8000;
 /// The bytes of a line that [`passes`] reads on either side of a token.
 const NEAR: usize = 120;
 
-/// The paths the rule leaves unread beside the tree's own frozen list, which a chaos receipt binds
-/// by digest: the readiness claim, the ledger, the receipts, the run evidence, the judges' cases
-/// and the chaos tools' recorded cases.
+/// The paths the rule leaves unread beside the tree's own frozen list. A chaos receipt binds the
+/// ledger's rows, the run evidence and the build of the judges and the harness by digest. The
+/// contract check holds the readiness claim to its render of the ledger, the project file and the
+/// receipts. `chaos/tests/` and the chaos tools' recorded cases hold recorded runs and fixtures,
+/// which stand as recorded. An entry that ends in a slash covers every path below it; any other
+/// entry covers that one path.
 const HELD: [&str; 7] = [
     "chaos/READINESS.md",
     "chaos/ledger.json",
@@ -195,9 +198,9 @@ static LISTING: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"^crates/kestrike-tools/(?:src|tests)/scan_tag_compare/[A-Za-z0-9_]+_recorded\.json$")
 });
 
-/// `exempt` holds for a path under one of [`HELD`] and for a path that an entry of `frozen`
-/// covers as [`under`] reads it: the entry without its trailing slashes names the path or a
-/// directory above it.
+/// `exempt` holds for a path that an entry of [`HELD`] covers, the entry itself or a path below
+/// an entry that ends in a slash, and for a path that an entry of `frozen` covers as [`under`]
+/// reads it: the entry without its trailing slashes names the path or a directory above it.
 pub fn exempt(path: &[u8], frozen: &[Text]) -> bool {
     HELD.iter().any(|held| match held.as_bytes() {
         [.., b'/'] => path.starts_with(held.as_bytes()),

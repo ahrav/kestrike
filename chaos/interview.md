@@ -20,6 +20,11 @@ Three kinds of place count:
   property", by its number;
 - **deterministic-long-horizon-campaigns**: the campaign specification.
 
+The ledger, the project file and the claim name the request's specification, the campaign
+specification and the other work this file names by tracker numbers, which those files
+keep. Each of their citations into this file also gives the key of an answer, an open
+question or a ruling here, such as A6 or OQ-12, and that key finds the line.
+
 Two kinds of ruling count, and "Ruled for the owner" states each ruling with who made
 it and when:
 
@@ -94,7 +99,7 @@ and its adoption.
   of which the git history keeps the committed ones, and the sweeps of its probe step,
   whose records stay outside the repository, also started while this part had no
   answer. chaos-receipt-reports-ordering orders this unit's witness run, its control run and the recorded
-  evidence of its judges' tests and states no gate on this part, and pull request
+  evidence of its judges' tests and states no gate on this part, and
   the ordering-figure-chaos-receipt change names the workstream lead's decisions for the steps that made them.
   Added on 2026-11-25 with the runs of record made again
   (`chaos/loop/stops/escape-restoration-text.md`), as a record of what ran: the eleven

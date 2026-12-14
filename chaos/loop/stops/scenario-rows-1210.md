@@ -713,11 +713,13 @@ of the session that made the runs). The order of the remake no longer rests on t
 third reading. It rests on
 the answer of the owner's delegate, the side session, of 13 December 2026 at 05:56 UTC, recorded outside the repository,
 which is yes: "The order of the answer of 12 December at 05:20 is amended, and the
-remake stands behind hash-tools-packages-lock alone." The maintainers relayed its text to the helper
+remake stands behind [hash-tools-packages-lock] alone." The maintainers relayed its text to the helper
 session of cells-start-scan-parses that wrote these lines. That session read the relayed text and not
 the record, and the owner did not write it. The answer was given after the runs were
 made and after the commit `60a70541d764`, which added them. Its five terms follow word
-for word; a bracket stands where the answer names a record of the campaign:
+for word; a bracket stands where the answer names a record of the campaign, and a
+bracket that holds the name of a piece of work stands where the answer, or a report
+quoted below, gives that work's tracker number:
 
 > (1) The order "once after both" was an order of economy: both changes edit inputs of
 > the judges' digest, so one remake behind both would have stayed current. It set no
@@ -732,15 +734,15 @@ for word; a bracket stands where the answer names a record of the campaign:
 > tip stood unmoved between the read and the merge; (b) every evidence file of the
 > remade runs hashes to its receipt.
 >
-> (3) If compare-receipt-replays-diagnostics's final diff changes a digest input and it lands, the remade receipts
+> (3) If [compare-receipt-replays-diagnostics]'s final diff changes a digest input and it lands, the remade receipts
 > read `stale-receipt` from that commit, and a second remake follows its landing under
 > the same conditions, with the `incomplete` term of the answer of 12 December at 23:13
-> among its push terms. `main`'s chaos claim stays unrendered after twelve-stale-runs-record in either
+> among its push terms. `main`'s chaos claim stays unrendered after [twelve-stale-runs-record] in either
 > branch, and no record calls a stale receipt current.
 >
-> (4) If compare-receipt-replays-diagnostics is closed under [a question of the campaign], no second remake is owed
+> (4) If [compare-receipt-replays-diagnostics] is closed under [a question of the campaign], no second remake is owed
 > on its account; the head lead reports in one line whether the push hook still refuses
-> on the lines that remain at twelve-stale-runs-record's landing.
+> on the lines that remain at [twelve-stale-runs-record]'s landing.
 >
 > (5) Nothing else of the delegate's earlier answers is loosened.
 
@@ -768,11 +770,11 @@ outside the repository, gives it. A lead of the campaign relayed its text to the
 session of cells-start-scan-parses that wrote these lines, and that session read the relayed text and
 not the record. Its words:
 
-> at twelve-stale-runs-record's landing the push hook refuses on none of the lines that remain. Main's
+> at [twelve-stale-runs-record]'s landing the push hook refuses on none of the lines that remain. Main's
 > contract check prints 8 lines, which a range compares as base lines, and its receipt
 > replay prints none. The first plain push under chaos/ after the landing,
 > 53602db04c70 at 08:28, passed the hook, and so did fd590f9bbf2d at about 09:08.
-> compare-receipt-replays-diagnostics closed under the maintainers' ruling at 07:02, so no second remake is owed on
+> [compare-receipt-replays-diagnostics] closed under the maintainers' ruling at 07:02, so no second remake is owed on
 > its account.
 
 Its times are UTC, and the two commits it names are commits of the change that holds

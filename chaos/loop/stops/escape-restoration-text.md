@@ -25,7 +25,7 @@ counts the processes in the worker groups the run's sweep made, adds the groups
 cgroup root: "So left_a_process counts every cgroup under the root". The rows
 `ks-upload-no-fault` and `ks-cluster-link-faults` state that count, and they state how
 `archive_verified` is read: `campaign sweep`'s return with exit 0, or with its verdict
-exit 1 for alarm, no_pass or unreached. the scenario-harness-core-judges change gave those two rows that text with its
+exit 1 for alarm, no_pass or unreached. The scenario-harness-core-judges change gave those two rows that text with its
 harness change `fd691f4a7`; these three rows carry the wording from before it.
 
 The verdicts stand. Each family's validity judge reads `restored.left_a_process` and

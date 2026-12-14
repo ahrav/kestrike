@@ -13,6 +13,10 @@ other counts (`chaos/loop/final-report.md`, "After the campaign"). The hold this
 the records at `caded992b` only: at commit `6cffb0a49` the contract check with the
 rehearsal freeze id exits 1, as that stop note states.
 
+Note of 2026-12-14, no part of the auditor's report: this record names each piece of work
+where the auditor's text gave that work's tracker number (`chaos/loop/log.md`, entry of
+2026-12-14T00:05Z).
+
 Note of 2026-11-25, added with the runs of record made again that day and no part of
 the auditor's report: the runs of build `7899890b4d5f` stand at commit `5755aacea`.
 `chaos/runs/` and `chaos/receipts/` now hold their replacements of build `c948fcfa86a0`

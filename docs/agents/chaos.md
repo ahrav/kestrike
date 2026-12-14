@@ -469,8 +469,12 @@ three files stay uncommitted, and the final report records their digests.
 The render needs a budget that limits the whole campaign written as its own clause, such
 as "12 runs for the whole campaign", in `budgets` of `chaos/project.yaml`.
 
-`chaos/loop/driver-tools.txt` is the rehearsal's tool text, the input whose SHA-256
-`chaos/loop/final-report.md` records, and it stays as that render read it. It names the
+`chaos/loop/driver-tools.txt` is the rehearsal's tool text. `chaos/loop/final-report.md`
+records the SHA-256 of the text the render of the rehearsal of record read, and
+`chaos/loop/first-pass-final-report.md` that of the first pass. The tracked file has since
+had its tracker numbers replaced by names of the work, so it hashes to neither digest, and
+the checkout alone reproduces neither set of prompts. The recorded digests stay as the
+reports give them. The file names the
 rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory, and the
 render copies it into both prompts unchanged. A later campaign writes its own tool text
 at `chaos/loop/<campaign>/driver-tools.txt`, where `<campaign>` is a new name in the form of
