@@ -1518,6 +1518,94 @@ fn an_argument_zero_that_names_a_stand_in_starts_both_words_under_the_bash_on_th
 }
 
 #[test]
+fn a_hashed_bash_or_a_function_named_type_starts_both_words_under_the_bash_on_the_search_path() {
+    let legs = [
+        ("hashed", "hash -p \"$REACH_FIXTURE/bin/unshell\" bash"),
+        (
+            "function",
+            "type() { printf '%s\\n' \"$REACH_FIXTURE/bin/unshell\"; }",
+        ),
+    ];
+    for (leg, lines) in legs {
+        let mut host = Host::new(&format!("lookup-{leg}"));
+        let stand_in = host.stand_in("unshell", "#!/bin/sh\nexit 7\n");
+        let mut command =
+            host.measure_behind(&format!("{lines}\ntype -P bash > \"$REACH_FIXTURE/shell\""));
+        let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+        let shell = std::fs::read_to_string(host.root.join("shell")).unwrap_or_default();
+        assert_eq!(
+            shell.trim_end(),
+            stand_in.display().to_string(),
+            "premise: {leg}: `type -P bash` names the stand-in at the script's entry: {stderr}"
+        );
+        assert_eq!(code, Some(0), "{leg}: {stderr}");
+        assert!(
+            stdout.contains("upload: 50 of 50 roots pass"),
+            "{leg}: {stderr}"
+        );
+    }
+}
+
+/// The caller must choose an `entry` that resolves to `host.root/relbin` from the command's
+/// working directory.
+fn under_a_relative_bash(host: &Host, entry: &str, lines: &str) -> Command {
+    let path = std::env::var_os("PATH").expect("a search path");
+    let bash = std::env::split_paths(&path)
+        .map(|entry| entry.join("bash"))
+        .find(|bash| bash.is_file())
+        .expect("premise: the search path holds a bash");
+    let relative = host.root.join("relbin");
+    std::fs::create_dir(&relative).expect("a new directory");
+    std::os::unix::fs::symlink(bash, relative.join("bash")).expect("a link to bash");
+    let mut command =
+        host.measure_behind(&format!("{lines}\ntype -P bash > \"$REACH_FIXTURE/shell\""));
+    let mut entries = vec![PathBuf::from(entry), host.root.join("bin")];
+    entries.extend(std::env::split_paths(&path));
+    command.env(
+        "PATH",
+        std::env::join_paths(entries).expect("a search path"),
+    );
+    command
+}
+
+#[test]
+fn a_working_directory_whose_name_ends_in_a_line_feed_starts_both_words_under_a_relative_bash() {
+    let mut host = Host::new("line-feed");
+    let mut command = under_a_relative_bash(&host, "../../relbin", ":");
+    let directory = host.root.join("repo/deep\n");
+    std::fs::create_dir(&directory).expect("a new directory");
+    command.current_dir(&directory);
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let shell = std::fs::read_to_string(host.root.join("shell")).unwrap_or_default();
+    assert_eq!(
+        shell.trim_end(),
+        "../../relbin/bash",
+        "premise: `type -P bash` gives a relative pathname: {stderr}"
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
+#[test]
+fn a_working_directory_that_pwd_cannot_read_ends_the_script_with_2() {
+    let mut host = Host::new("unread-directory");
+    let mut command = under_a_relative_bash(&host, "../relbin", "pwd() { return 1; }");
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    let shell = std::fs::read_to_string(host.root.join("shell")).unwrap_or_default();
+    assert_eq!(
+        shell.trim_end(),
+        "../relbin/bash",
+        "premise: `type -P bash` gives a relative pathname: {stderr}"
+    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("measure.sh: the working directory cannot be read"),
+        "{stderr}"
+    );
+    assert!(!host.root.join("state").exists());
+}
+
+#[test]
 fn a_script_started_with_job_control_on_keeps_its_first_supervisor_in_its_process_group() {
     let mut host = Host::new("monitor");
     host.ahead_of("campaign-executable", HELD_120);

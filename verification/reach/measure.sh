@@ -57,11 +57,21 @@ if [[ ! -x "$tools/llvm-profdata" ]]; then
 fi
 # The `PATH` lookup makes launcher interpreter selection independent of
 # this shell's `argv[0]`.
-if ! bash=$(type -P bash) || [[ -z "$bash" ]]; then
+if ! bash=$(builtin set +h; builtin type -P bash) || [[ ! -f "$bash" || ! -x "$bash" ]]; then
   echo "measure.sh: the search path holds no bash" >&2
   exit 2
 fi
-case $bash in /*) ;; *) bash="$(pwd -P)/$bash" ;; esac
+case $bash in
+  /*) ;;
+  *)
+    if ! here=$(pwd -P && echo .); then
+      echo "measure.sh: the working directory cannot be read" >&2
+      exit 2
+    fi
+    here=${here%.}
+    bash="${here%$'\n'}/$bash"
+    ;;
+esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
