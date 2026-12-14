@@ -1566,15 +1566,17 @@ const HOLDER: &str = "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120'
      done";
 
 const UNSTOPPED: &str = "  trap 'exit 125' HUP INT TERM\n  \
-     : > \"$REACH_FIXTURE/held/$$\" || exit 3\n  \
+     true > \"$REACH_FIXTURE/held/$$\" || exit 3\n  \
      for second in $(seq 120); do sleep 1; done\n  \
      exit 3";
+
+const UNSTARTED: &str = "  true > \"$REACH_FIXTURE/held/$$\" || exit 3\n  sleep 2\n  exit 125";
 
 #[test]
 fn a_stand_in_that_writes_no_held_name_ends_with_3() {
     let host = Host::new("unheld");
-    let exits = [(HOLDER, 30), (UNSTOPPED, 10)].map(|(lines, seconds)| {
-        let mut stand_in = Command::new("bash")
+    let exits = [(HOLDER, 30), (UNSTOPPED, 10), (UNSTARTED, 10)].map(|(lines, seconds)| {
+        let mut stand_in = Command::new("/bin/sh")
             .args(["-c", lines])
             .env("REACH_FIXTURE", host.root.join("unheld"))
             .stdin(Stdio::null())
@@ -1595,8 +1597,8 @@ fn a_stand_in_that_writes_no_held_name_ends_with_3() {
     });
     assert_eq!(
         exits,
-        [Some(3), Some(3)],
-        "the holder's launcher within 30 seconds, the supervisor's stand-in within 10"
+        [Some(3), Some(3), Some(3)],
+        "the holder's launcher within 30 seconds, each stand-in of the supervisor within 10"
     );
 }
 
@@ -1625,8 +1627,6 @@ fn a_signal_behind_a_start_s_traps_and_ahead_of_its_launch_ends_the_script_with_
         }
     }
 }
-
-const UNSTARTED: &str = "  : > \"$REACH_FIXTURE/held/$$\" || exit 3\n  sleep 2\n  exit 125";
 
 #[test]
 fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
