@@ -569,8 +569,9 @@ fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
     assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
 }
 
-/// `EINVAL`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
+/// `EINVAL`, `EIO`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
 const EINVAL: c_int = 22;
+const EIO: c_int = 5;
 const SOL_SOCKET: c_int = 1;
 const SO_SNDBUF: c_int = 7;
 
@@ -597,6 +598,36 @@ fn a_failed_child_prints_a_line_whose_conversion_fails() {
 fn a_line_whose_conversion_fails_outside_a_hold_runs_its_conversions_once() {
     let stderr = converting_child_stderr(FAILED_CHILD);
     assert_eq!(stderr.get(STAMP..), Some(SAID), "{stderr:?}");
+}
+
+const ERRNO_CHILD: &str = "log_tests::an_errno_child_reads_errno_behind_an_unheld_line";
+
+#[test]
+fn an_errno_child_reads_errno_behind_an_unheld_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    said(ERROR, c"first");
+    let line = c"unheld\n";
+    // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
+    unsafe { *__errno_location() = EIO };
+    said_bare(ERROR, line);
+    // SAFETY: `__errno_location` returns a valid, readable pointer to the calling thread's `errno`.
+    let read = unsafe { *__errno_location() };
+    assert_eq!(read, EIO, "errno behind the unheld line");
+}
+
+#[test]
+fn an_unheld_line_leaves_the_caller_s_errno() {
+    let stderr = child_stderr(ERRNO_CHILD);
+    let lines: Vec<&str> = stderr.split_inclusive('\n').collect();
+    let bodies: Vec<Option<&str>> = lines.iter().map(|line| line.get(STAMP..)).collect();
+    let first = format!("{SAID}first\n");
+    let unheld = format!("{SAID}unheld\n");
+    assert_eq!(bodies, [Some(&*first), Some(&*unheld)], "{stderr:?}");
 }
 
 const LATE_CHILD: &str = "log_tests::a_late_child_starts_a_hold_inside_an_unheld_line_s_format";

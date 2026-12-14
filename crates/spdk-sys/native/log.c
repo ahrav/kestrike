@@ -123,6 +123,7 @@ static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_
 {
 	va_list again;
 	size_t kept = prefix;
+	int entered = errno;
 	int wrote;
 
 	va_copy(again, args);
@@ -144,6 +145,7 @@ static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_
 		}
 	}
 	va_end(again);
+	errno = entered;
 	return kept;
 }
 
