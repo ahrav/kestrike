@@ -1407,7 +1407,7 @@ impl Gate {
             false => self.returned(observation),
         };
         self.halt = reason;
-        let taken = reason == Some(Reason::Takeover);
+        let taken = compared > 0 && reason == Some(Reason::Takeover);
         let consumed = compared.saturating_sub(usize::from(taken));
         for fact in &observation.shards[..consumed] {
             if let Some(record) = fact.record

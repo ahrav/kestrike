@@ -1038,3 +1038,32 @@ fn a_handoff_verified_under_a_halt_reads_as_no_takeover_behind_the_resume() {
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(gate.halt(), None, "{resumed:?}");
 }
+
+#[test]
+fn an_action_s_takeover_halt_keeps_the_baseline_of_a_shard_listed_again() {
+    let (mut gate, mut world) = unfinished();
+    world.later(1);
+    let command = handoff(&world, 3, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    world.complete(&action);
+    world.records.get_mut(&shard(3)).unwrap().standby = None;
+    world.states.insert(shard(3), (enrolling(2), None));
+    world.omitted.push(shard(2));
+    let committed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), None, "{committed:?}");
+    world.later(1);
+    take(&mut world, 2);
+    retaken(&mut world, 3, 1, RecoveryKind::Takeover);
+    world.omitted.clear();
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&listed), TAKEOVER);
+    world.later(1);
+    let commands = vec![Command::Abandon { id: action.id }, Command::Resume];
+    let resumed = tick(&mut gate, &mut world, commands);
+    assert_eq!(resumed.decisions, [Decision::Accepted; 2]);
+    assert_eq!(read(&resumed), TAKEOVER);
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(gate.halt(), None, "{again:?}");
+}
