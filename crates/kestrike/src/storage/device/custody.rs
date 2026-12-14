@@ -19,7 +19,7 @@ pub enum Admission {
     Open,
     /// [`CommandTable::close`](super::CommandTable::close) or a quiesce ran; outstanding commands still finish.
     Closed,
-    /// The driver refused a submit with `DeviceGone`, or a submit's driver call did not return; sticky.
+    /// Admission enters `Lost` when a submit returns `DeviceGone`, a submit call unwinds, or the driver reports device loss after accepting a submit or returning a completion from a pick. `Lost` is sticky.
     Lost,
     /// The driver proved a stop. `Stopped` is final; the table's later driver calls are limited to [`attach_facts`](super::CommandTable::attach_facts), which reads attach-time data the driver owns.
     Stopped,
@@ -114,6 +114,21 @@ pub(super) fn after_submit(admission: Admission, outcome: Submitted) -> (Phase, 
 #[inline(always)]
 pub(super) fn after_refusal(admission: Admission, gone: bool) -> Admission {
     if gone { Admission::Lost } else { admission }
+}
+
+/// `lost` is true when the driver reports device loss.
+#[cfg_attr(verus_keep_ghost, verus_spec(next =>
+    ensures
+        (lost && admission is Open) ==> next is Lost,
+        !(lost && admission is Open) ==> next == admission,
+))]
+#[inline(always)]
+pub(super) fn relayed(admission: Admission, lost: bool) -> Admission {
+    if lost && matches!(admission, Admission::Open) {
+        Admission::Lost
+    } else {
+        admission
+    }
 }
 
 /// Whether a completion or cancel naming `token` reaches the record whose slot last issued `issued` and holds `phase`: only an accepted or detached command whose token is exactly this one.
