@@ -19,10 +19,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused, Repeating,
-    Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw, cpus_of,
-    drawn_behind_zero, identity, keep_store, open, recover_store, remove_store, settle_store,
-    store_absent, zero,
+    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
+    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
+    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
+    remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -3029,6 +3029,13 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
     }
 }
 
+fn under(root: &Path) -> Entries {
+    let found = entries(root).into_iter();
+    found
+        .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_owned(), bytes))
+        .collect()
+}
+
 /// If a substitute directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming the entry the substitute took, regardless of whether `RETIRING` already existed. Both directories retain their contents, and `RETIRING` identifies the moved store.
 #[test]
 fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
@@ -3080,12 +3087,6 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
             let name = start.file_name().unwrap().to_str().unwrap();
             assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
         }
-        let under = |root: &Path| -> Entries {
-            let found = entries(root).into_iter();
-            found
-                .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_owned(), bytes))
-                .collect()
-        };
         let records = under(&start);
         assert!(
             !records.is_empty(),
@@ -3120,6 +3121,132 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
         );
         assert_eq!(identity_of(&moved), marked, "{case}");
         assert_eq!(under(&moved), records, "the marked store's records: {case}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
+    }
+}
+
+/// If a substitute takes `soak-store.removed` after the rename, retirement stops before the directory sync; if it takes the name after the records are unlinked, retirement stops before directory removal. In both cases, `RETIRING` remains, the live name stays vacant, and both directories retain their contents as of substitution.
+#[test]
+fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_records_unlink_is_refused()
+ {
+    for (cleared, through) in [(false, SYNC_BEHIND_MARKER), (true, SYNC_BEHIND_STAGING)] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&dir.join("soak-store"));
+        let records = under(&dir.join("soak-store"));
+        assert!(!records.is_empty(), "premise: the store holds records");
+        let (staged, moved) = (dir.join("soak-store.removed"), dir.join("moved-store"));
+        let planted = Rc::new(std::cell::RefCell::new(None));
+        let (from, aside, noted) = (staged.clone(), moved.clone(), Rc::clone(&planted));
+        let substitute: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(&from, &aside).unwrap();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&from)
+                .unwrap();
+            if !cleared {
+                std::fs::write(from.join("left"), b"left\n").unwrap();
+            }
+            *noted.borrow_mut() = Some(identity_of(&from));
+        });
+        match cleared {
+            true => CLEARED.set(Some(substitute)),
+            false => STAGED.set(Some(substitute)),
+        }
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        let draw = || drawn_behind_zero(dir, mixed);
+        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+        let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
+        assert!(!unrun, "premise: the substitution ran: {cleared}");
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, RETIREMENT[..=through], "{cleared}");
+        let refused = "soak-store.removed is another directory than the admitted store";
+        assert_eq!(drawn, Err(Cut::new(refused)), "{cleared}");
+        assert_eq!(
+            leftovers(dir),
+            ["soak-store.removed", RETIRING],
+            "{cleared}"
+        );
+        assert_eq!(Some(identity_of(&staged)), planted.take(), "{cleared}");
+        let left: Entries = match cleared {
+            true => Vec::new(),
+            false => vec![(PathBuf::from("left"), Some(b"left\n".to_vec()))],
+        };
+        assert_eq!(under(&staged), left, "the substitute's entries: {cleared}");
+        assert_eq!(identity_of(&moved), marked, "{cleared}");
+        let held = if cleared { Vec::new() } else { records };
+        assert_eq!(under(&moved), held, "the moved store's records: {cleared}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{cleared}");
+    }
+}
+
+#[test]
+fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_next_check_of_its_name()
+ {
+    #[derive(Debug, Clone, Copy)]
+    enum Covered {
+        At(usize),
+        Staged,
+        Cleared,
+    }
+    let rows = [
+        (
+            Covered::At(MARKER_FILE_SYNC),
+            "soak-store",
+            SYNC_BEHIND_MARKER,
+        ),
+        (Covered::Staged, "soak-store.removed", SYNC_BEHIND_MARKER),
+        (
+            Covered::At(SYNC_BEHIND_STAGING),
+            "soak-store.removed",
+            SYNC_BEHIND_STAGING,
+        ),
+        (Covered::Cleared, "soak-store.removed", SYNC_BEHIND_STAGING),
+    ];
+    for (from, name, through) in rows {
+        let case = format!("{from:?}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&dir.join("soak-store"));
+        let records = under(&dir.join("soak-store"));
+        assert!(!records.is_empty(), "premise: the store holds records");
+        let covered = Rc::new(Cell::new(false));
+        let mounted = |_: &std::fs::File| -> std::io::Result<bool> { Ok(covered.get()) };
+        let (at, seam, mut steps) = (Rc::clone(&covered), Rc::clone(&covered), 0);
+        let observe = Box::new(move |_| {
+            if matches!(from, Covered::At(place) if place == steps) {
+                at.set(true);
+            }
+            steps += 1;
+        });
+        let cover: Box<dyn FnOnce()> = Box::new(move || seam.set(true));
+        match from {
+            Covered::Staged => STAGED.set(Some(cover)),
+            Covered::Cleared => CLEARED.set(Some(cover)),
+            Covered::At(_) => {}
+        }
+        let removal = || remove_store_with(dir, &mounted);
+        let (removed, reached) = scripted(Vec::new(), observe, removal);
+        let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
+        assert!(
+            !unrun && covered.get(),
+            "premise: the reader changed: {case}"
+        );
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, RETIREMENT[..=through], "{case}");
+        let refused = format!("{name} is a mount point");
+        assert_eq!(removed, Err(Cut::new(refused)), "{case}");
+        assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
+        assert_eq!(identity_of(&dir.join(name)), marked, "{case}");
+        let held = match from {
+            Covered::Cleared => Vec::new(),
+            _ => records,
+        };
+        assert_eq!(under(&dir.join(name)), held, "the store's records: {case}");
         let marker = state::read(dir, RETIRING).unwrap();
         assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
     }
