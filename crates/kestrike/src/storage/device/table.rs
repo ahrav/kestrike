@@ -1314,7 +1314,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
             (drained, !recorded && self.disk.lost())
         }));
-        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick or the loss query unwinds.
+        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
         if !matches!(picked, Ok((_, false))) {
             self.record_loss();
         }

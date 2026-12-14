@@ -543,6 +543,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match self.deadline(asked) {
             Deadline::Expired(_) => {
                 self.hold_bootstrap();
+                self.observe_driver_loss();
                 return 0;
             }
             Deadline::Unstamped(sample) => {
@@ -617,7 +618,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn hold_bootstrap(&mut self) {
         let _ = self.storage.readiness.withhold_loading();
+        let outcome = self.metadata.outcome;
         self.stop();
+        self.metadata.outcome = outcome;
     }
 
     /// When bootstrap is running, each `deadline` check classifies outstanding commands against a single monotonic clock sample.

@@ -21,8 +21,7 @@ use super::gate_fixture::{arena as gate_arena, attach_reserving};
 use super::metadata::{BOOTSTRAP_COMMAND_BOUND_NS as BOUND, Phase};
 use super::sealed_sim_tests::{CANDIDATES, torn_wide_beside_valid};
 use super::volume_tests::{
-    TICK, arena_with as open_arena, attach as attach_open, last_submitted, storage as open_storage,
-    storage as plain,
+    TICK, arena_with as open_arena, attach as attach_open, last_submitted, storage as plain,
 };
 use crate::failover::restart::tests::shard_now;
 use crate::failover::takeover::tests::{Card, a_holds_c_registered, c_host, c_pair, stored_c};
@@ -1241,21 +1240,19 @@ fn a_loss_latched_behind_the_expirys_check_ends_lost_with_the_outcome_bootstrapp
             })))
         });
         tick(volume, control);
-        let expired = (end(ended(storage, volume)), volume.lost, fired.get());
-        tick(volume, control);
-        (expired, end(ended(storage, volume)), volume.lost)
+        (end(ended(storage, volume)), volume.lost, fired.get())
     });
     assert_eq!(
         seen,
-        ((HELD, false, true), HELD, true),
-        "the expiry ends the open held, and the next tick's poll reads the loss latched behind the check and leaves the end held"
+        (HELD, true, true),
+        "the expiry ends the open held and the expiry's own read of the driver latches the loss in the same tick"
     );
 }
 
 #[test]
 fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
     use super::super::checkpoint::PossiblyNamed;
-    let storage = open_storage(2);
+    let storage = plain(2);
     let arena = open_arena(4, 1);
     let (mut volume, control) = attach_open(&storage, &arena, TICK);
     let possible = PossiblyNamed::new(
