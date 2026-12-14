@@ -3270,8 +3270,7 @@ fn under(root: &Path) -> Entries {
 #[test]
 fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
  {
-    let resumed = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
-    let rows: [(Option<usize>, usize, &str, &[RecordStep]); 5] = [
+    let rows: [(Option<usize>, usize, &'static str, &[RecordStep]); 4] = [
         (
             None,
             MARKER_FILE_SYNC,
@@ -3296,67 +3295,83 @@ fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_
             "soak-store.removed",
             &RETIREMENT[..=SYNC_BEHIND_STAGING],
         ),
-        (Some(SYNC_BEHIND_STAGING), 1, "soak-store.removed", &resumed),
     ];
     for (first, place, taken, through) in rows {
-        let case = format!("{taken} at step {place} behind a first cut at {first:?}");
-        let scratch = BuildScratch::new();
-        let dir = scratch.path();
-        let live = dir.join("soak-store");
-        let (_lock, _) = stored(&scratch);
-        let marked = identity_of(&live);
-        let mut start = live.clone();
-        if let Some(cut) = first {
-            let failed = Cut::new("soak-store InputOutputError");
-            assert_eq!(cut_removal(dir, cut), Err(failed), "{case}");
-            if first == Some(SYNC_BEHIND_STAGING) {
-                start = dir.join("soak-store.removed");
-            }
-            let name = start.file_name().unwrap().to_str().unwrap();
-            assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
-        }
-        let records = under(&start);
-        assert!(
-            !records.is_empty(),
-            "premise: the store holds records: {case}"
-        );
-        let (other, moved) = (dir.join("other-store"), dir.join("moved-store"));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&other)
-            .unwrap();
-        std::fs::write(other.join("left"), b"left\n").unwrap();
-        let substitute = identity_of(&other);
-        let state = dir.to_owned();
-        let observe = at_steps(place..=place, move || {
-            std::fs::rename(state.join(taken), state.join("moved-store")).unwrap();
-            std::fs::rename(state.join("other-store"), state.join(taken)).unwrap();
-        });
-        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
-        let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, mixed));
-        assert_eq!(steps_of(reached), through, "{case}");
-        let refused = format!("{taken} is another directory than the admitted store");
-        assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
-        assert_eq!(leftovers(dir), [taken, RETIRING], "{case}");
-        assert_eq!(identity_of(&dir.join(taken)), substitute, "{case}");
-        assert_eq!(
-            under(&dir.join(taken)),
-            [(PathBuf::from("left"), Some(b"left\n".to_vec()))],
-            "{case}"
-        );
-        assert_eq!(identity_of(&moved), marked, "{case}");
-        assert_eq!(under(&moved), records, "the marked store's records: {case}");
-        let marker = state::read(dir, RETIRING).unwrap();
-        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
-
-        let stands = entries(dir);
-        let next = || drawn_behind_zero(dir, mixed);
-        let (next, reached) = scripted(Vec::new(), Box::new(|_| {}), next);
-        let unlisted = "soak-store holds left, which is no record of the store";
-        assert_eq!(next, Err(Cut::new(unlisted)), "the next draw: {case}");
-        assert_eq!(reached, [], "the next draw reached a record step: {case}");
-        assert_eq!(entries(dir), stands, "the next draw: {case}");
+        substituted_retirement(first, place, taken, through);
     }
+}
+
+#[test]
+fn a_directory_that_takes_the_staging_name_ahead_of_a_staged_store_s_emptying_is_refused_and_both_keep_their_records()
+ {
+    let resumed = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let staged = "soak-store.removed";
+    substituted_retirement(Some(SYNC_BEHIND_STAGING), 1, staged, &resumed);
+}
+
+fn substituted_retirement(
+    first: Option<usize>,
+    place: usize,
+    taken: &'static str,
+    through: &[RecordStep],
+) {
+    let case = format!("{taken} at step {place} behind a first cut at {first:?}");
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let live = dir.join("soak-store");
+    let (_lock, _) = stored(&scratch);
+    let marked = identity_of(&live);
+    let mut start = live.clone();
+    if let Some(cut) = first {
+        let failed = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, cut), Err(failed), "{case}");
+        if first == Some(SYNC_BEHIND_STAGING) {
+            start = dir.join("soak-store.removed");
+        }
+        let name = start.file_name().unwrap().to_str().unwrap();
+        assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
+    }
+    let records = under(&start);
+    assert!(
+        !records.is_empty(),
+        "premise: the store holds records: {case}"
+    );
+    let (other, moved) = (dir.join("other-store"), dir.join("moved-store"));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&other)
+        .unwrap();
+    std::fs::write(other.join("left"), b"left\n").unwrap();
+    let substitute = identity_of(&other);
+    let state = dir.to_owned();
+    let observe = at_steps(place..=place, move || {
+        std::fs::rename(state.join(taken), state.join("moved-store")).unwrap();
+        std::fs::rename(state.join("other-store"), state.join(taken)).unwrap();
+    });
+    let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+    let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, mixed));
+    assert_eq!(steps_of(reached), through, "{case}");
+    let refused = format!("{taken} is another directory than the admitted store");
+    assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
+    assert_eq!(leftovers(dir), [taken, RETIRING], "{case}");
+    assert_eq!(identity_of(&dir.join(taken)), substitute, "{case}");
+    assert_eq!(
+        under(&dir.join(taken)),
+        [(PathBuf::from("left"), Some(b"left\n".to_vec()))],
+        "{case}"
+    );
+    assert_eq!(identity_of(&moved), marked, "{case}");
+    assert_eq!(under(&moved), records, "the marked store's records: {case}");
+    let marker = state::read(dir, RETIRING).unwrap();
+    assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
+
+    let stands = entries(dir);
+    let next = || drawn_behind_zero(dir, mixed);
+    let (next, reached) = scripted(Vec::new(), Box::new(|_| {}), next);
+    let unlisted = "soak-store holds left, which is no record of the store";
+    assert_eq!(next, Err(Cut::new(unlisted)), "the next draw: {case}");
+    assert_eq!(reached, [], "the next draw reached a record step: {case}");
+    assert_eq!(entries(dir), stands, "the next draw: {case}");
 }
 
 #[test]
