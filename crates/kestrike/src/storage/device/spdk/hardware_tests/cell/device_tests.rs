@@ -2941,6 +2941,82 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
     }
 }
 
+/// If another directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming that entry whether or not `RETIRING` already existed. Both directories retain their contents: the substitute ends at the live name, and `RETIRING` still identifies the moved store.
+#[test]
+fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
+ {
+    let rows: [(usize, &str, usize, &[RecordStep]); 2] = [
+        (MARKER_FILE_SYNC, "soak-store", SYNC_BEHIND_MARKER, &[]),
+        (
+            SYNC_BEHIND_STAGING,
+            "soak-store.removed",
+            SYNC_BEHIND_STAGING,
+            &[RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+        ),
+    ];
+    for ((place, taken, last, behind), marked_first) in rows
+        .into_iter()
+        .flat_map(|row| [false, true].map(move |first| (row, first)))
+    {
+        let case = format!("{taken} at step {place}, marked first: {marked_first}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&live);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        if marked_first {
+            let script = cut_script(SYNC_BEHIND_MARKER);
+            let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
+            assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")), "{case}");
+            assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+        }
+        let under = |root: &Path| -> Entries {
+            let found = entries(root).into_iter();
+            found
+                .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_owned(), bytes))
+                .collect()
+        };
+        let records = under(&live);
+        assert!(
+            !records.is_empty(),
+            "premise: the store holds records: {case}"
+        );
+        let (other, moved) = (dir.join("other-store"), dir.join("moved-store"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&other)
+            .unwrap();
+        std::fs::write(other.join("left"), b"left\n").unwrap();
+        let substitute = identity_of(&other);
+        let (state, mut reached) = (dir.to_owned(), 0);
+        let observe = Box::new(move |_| {
+            if reached == place {
+                std::fs::rename(state.join(taken), state.join("moved-store")).unwrap();
+                std::fs::rename(state.join("other-store"), state.join(taken)).unwrap();
+            }
+            reached += 1;
+        });
+        let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, mixed));
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let through: Vec<RecordStep> = RETIREMENT[..=last].iter().chain(behind).copied().collect();
+        assert_eq!(steps, through, "{case}");
+        let refused = format!("{taken} is another directory than the admitted store");
+        assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
+        assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+        assert_eq!(identity_of(&live), substitute, "{case}");
+        assert_eq!(
+            under(&live),
+            [(PathBuf::from("left"), Some(b"left\n".to_vec()))],
+            "{case}"
+        );
+        assert_eq!(identity_of(&moved), marked, "{case}");
+        assert_eq!(under(&moved), records, "the marked store's records: {case}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
+    }
+}
+
 /// `Opens` monitors opens and reads of watched directories and their immediate entries. Inotify can coalesce identical unread events.
 struct Opens(std::fs::File);
 

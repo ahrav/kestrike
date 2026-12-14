@@ -1968,7 +1968,7 @@ fn retired(
     resumed(dir, staged, marker, mounted)?;
     match live {
         Some(((line, names), root)) => {
-            set_aside(dir, name, &line)?;
+            set_aside(dir, name, &line, &root)?;
             emptied(dir, &root, names)
         }
         None => Ok(()),
@@ -1993,14 +1993,37 @@ fn resumed(dir: &Path, staged: Admitted, marker: bool, mounted: Mounted<'_>) -> 
     }
 }
 
-/// `set_aside` publishes the retirement marker with `line`, the identity of the admitted store at `name`, then moves that store to the staging name with every record in it.
-fn set_aside(dir: &Path, name: &str, line: &str) -> Result<(), Cut> {
+/// `set_aside` rechecks the staged entry against `root` after syncing `dir` because another directory can replace `name` between the first check and the rename. If the recheck fails, `set_aside` attempts to restore the staged entry to `name` and returns a `Cut`, leaving the records intact.
+fn set_aside(dir: &Path, name: &str, line: &str, root: &File) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    let (store, removed) = (
+        dir.join(name),
+        dir.join(format!("{}.removed", crate::soak::STORE_DIR)),
+    );
+    let held = |path: &Path| match state::installed(path, root) {
+        Err(error) if state::replaced(&error) => Err(Cut::new(format!(
+            "{} is another directory than the admitted store",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ))),
+        other => other.map_err(failed),
+    };
     state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
-    state::aside(&dir.join(name), &removed)
+    held(&store)?;
+    state::aside(&store, &removed)
         .and_then(|()| state::sync_directory(dir))
-        .map_err(failed)
+        .map_err(failed)?;
+    held(&removed).or_else(|cut| {
+        state::aside(&removed, &store)
+            .and_then(|()| state::sync_directory(dir))
+            .map_err(|error| {
+                Cut::new(format!(
+                    "{}, and its rename back: {:?}",
+                    cut.what,
+                    error.kind()
+                ))
+            })?;
+        Err(cut)
+    })
 }
 
 /// `emptied` unlinks `names` under `root`, the store at the staging name, then removes the staging name and the retirement marker.
@@ -2261,7 +2284,7 @@ fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut
     if line != marker {
         return Ok(());
     }
-    set_aside(dir, crate::soak::STORE_DIR, &marker)?;
+    set_aside(dir, crate::soak::STORE_DIR, &marker, &root)?;
     emptied(dir, &root, names)
 }
 
@@ -2340,7 +2363,7 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
         (None, _) => resumed(dir, staged, marker, mounted)?,
         (Some(_), Some(((line, names), root))) => {
             resumed(dir, staged, marker, mounted)?;
-            set_aside(dir, crate::soak::STORE_DIR, &line)?;
+            set_aside(dir, crate::soak::STORE_DIR, &line, &root)?;
             install()?;
             emptied(dir, &root, names)?;
         }
