@@ -153,10 +153,6 @@ impl Stated {
         DeviceRequest::stated(Some(self.kind), &self.given, serial)
     }
 
-    fn kind_passed(&self) -> Option<&'static str> {
-        (self.kind != unstated_kind(self.rule)).then(|| self.kind.name())
-    }
-
     fn other_part(&self, nvme: &NvmeBinding) -> Option<&'static str> {
         let parts = [
             (nvme.kind == self.kind, "kind"),
@@ -590,9 +586,11 @@ impl Owner for Local {
         let volume = (Reader::name(VOLUME), self.stated.given.clone());
         let serial = self.stated.request().serial;
         let serial = serial.map(|serial| (Reader::name(SERIAL), serial.to_owned()));
-        let kind = self.stated.kind_passed();
-        let kind = kind.map(|kind| (Reader::name(KIND), kind.to_owned()));
-        [Some(volume), serial, kind].into_iter().flatten().collect()
+        let kind = (Reader::name(KIND), self.stated.kind.name().to_owned());
+        [Some(volume), serial, Some(kind)]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -964,6 +962,11 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
             "the state directory's device has another serial than the stated one".to_owned(),
         );
     }
+    if local.recorded()?.is_none()
+        && let Err(Unlocated::Stated(why)) = local.located(&local.stated.serial)
+    {
+        return Err(format!("the stated serial: {why}"));
+    }
     Ok(Box::new(local))
 }
 
@@ -983,10 +986,13 @@ with that text's variables and three of its own:
                              serial under hdd of a directly attached disk
   KESTRIKE_CELL_KIND         nvme or hdd, the kind this entry binds; hdd beside KESTRIKE_CELL_SERIAL names a
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
-                             serial hdd. The workload's kind must be the selected one, and the owner that
-                             start runs selects the same kind
-fill and check have one case for every kind, the case that text names, and read neither of these two
-variables.
+                             serial hdd. The workload's kind must be the selected one, and start hands its
+                             owner the selected kind
+fill and check have one case for every kind, the case that text names, and read none of these three
+variables. While the record of a directly attached disk stands, from start's bind to the release behind stop,
+fill and check exit 2: their read of the record holds a record of kind hdd to the serial of its volume ID.
+A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
+measure's zeroing refuse it at the persistence profile.
 Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
 unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
 admits its release and the read of the returned block node ahead of that end alone and refuses an answer that

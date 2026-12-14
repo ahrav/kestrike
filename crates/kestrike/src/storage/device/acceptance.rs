@@ -300,7 +300,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
                 Some(Mechanism::IdentifyAtomicUnit),
                 ownership,
                 LossState::of(reach)
-                    .filter(|_| labelled(kind))
+                    .filter(|_| assumed(kind))
                     .map(|_| Mechanism::LabelAtOpen),
             ]
         }
@@ -333,15 +333,15 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
-fn assumed(kind: DeviceKind) -> bool {
-    ASSUMED.get() == Some((kind, Assumption::Supplies))
-}
-
 /// Either [`Assumption`] gives the selected kind's S4 its label at open on the selecting thread.
 #[cfg(test)]
-fn labelled(kind: DeviceKind) -> bool {
+fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
+}
+
+#[cfg(test)]
+fn unjudged(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
 
 #[cfg(not(test))]
@@ -350,7 +350,7 @@ const fn assumed(_: DeviceKind) -> bool {
 }
 
 #[cfg(not(test))]
-const fn labelled(_: DeviceKind) -> bool {
+const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
@@ -359,9 +359,9 @@ const _: () = assert!(
     !assumed(DeviceKind::Ebs)
         && !assumed(DeviceKind::Nvme)
         && !assumed(DeviceKind::Hdd)
-        && !labelled(DeviceKind::Ebs)
-        && !labelled(DeviceKind::Nvme)
-        && !labelled(DeviceKind::Hdd),
+        && !unjudged(DeviceKind::Ebs)
+        && !unjudged(DeviceKind::Nvme)
+        && !unjudged(DeviceKind::Hdd),
     "only the crate's tests select a kind whose supplies are assumed"
 );
 
@@ -559,7 +559,7 @@ impl DeviceAcceptance {
         let refusal = derived.err();
         let shared_namespace = shared_namespace(facts.identify.raw());
         let verdict = |supply: Supply| {
-            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let unjudged = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -569,7 +569,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
