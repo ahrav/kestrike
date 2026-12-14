@@ -1074,16 +1074,32 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
     let source = include_str!("measure.rs");
     let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
+    let run = concat!(
+        "                let generated = &mut provenance.generator;\n",
+        "                let run = |bench: &mut Bound<'_, '_>| {\n",
+        "                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());\n",
+        "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
+        "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
+        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n",
+        "                    ran\n",
+        "                };\n",
+    );
     let order = [
         "        generator: serde_json::Value::Null,\n",
-        "                let generated = &mut provenance.generator;\n",
-        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n                    ran\n",
+        run,
+        "                tenures(&of, &mut provenance.io, &mut custody, run, last)\n",
         "    let ended = ended(\n",
         "        judge,\n        provenance,\n    );\n",
     ];
     let places = order.map(|step| command.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
-    for (word, count) in [("generator", 3), ("generated", 2)] {
+    let counts = [
+        (run, 1),
+        ("let run = ", 1),
+        ("generator", 3),
+        ("generated", 2),
+    ];
+    for (word, count) in counts {
         assert_eq!(command.matches(word).count(), count, "{word}");
     }
 }
