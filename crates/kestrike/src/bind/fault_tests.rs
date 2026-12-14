@@ -276,18 +276,25 @@ fn a_row_with_another_name_s_body_fails_by_both_names() {
 
 #[test]
 fn each_row_under_another_body_s_text_fails_by_its_own_name() {
-    for row in &CASES {
-        check_pairing(std::slice::from_ref(row));
+    check_pairing(&CASES);
+    for (index, row) in CASES.iter().enumerate() {
         let others = CASES
             .iter()
-            .filter(|other| other.name != row.name)
-            .map(|other| other.body);
-        let changed = row
-            .body
-            .char_indices()
-            .map(|(at, _)| one_changed(row.body, at));
-        for text in others.chain(changed).chain([""]) {
-            let wrong = [Case { body: text, ..*row }];
+            .map(|other| other.body)
+            .filter(|body| *body != row.body);
+        let near = row.body.char_indices().flat_map(|(at, c)| {
+            let (head, tail) = (&row.body[..at], &row.body[at + c.len_utf8()..]);
+            let swapped = if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                'x'
+            };
+            [format!("{head}{swapped}{tail}"), format!("{head}{tail}")]
+        });
+        let near = near.map(|text| -> &'static str { text.leak() });
+        for text in others.chain(near).chain([""]) {
+            let mut wrong = CASES;
+            wrong[index].body = text;
             let Err(payload) = std::panic::catch_unwind(|| check_pairing(&wrong)) else {
                 panic!(
                     "{} passed the pairing check under the body text {text:?}",
@@ -306,18 +313,6 @@ fn each_row_under_another_body_s_text_fails_by_its_own_name() {
             );
         }
     }
-}
-
-fn one_changed(text: &str, at: usize) -> &'static str {
-    let changed: String = text
-        .char_indices()
-        .map(|(index, c)| match (index == at, c) {
-            (true, 'x') => 'y',
-            (true, _) => 'x',
-            (false, c) => c,
-        })
-        .collect();
-    changed.leak()
 }
 
 #[test]
