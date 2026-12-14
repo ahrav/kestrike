@@ -873,7 +873,6 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
     }
 }
 
-/// The fixture supplies only `self/stat` and `self/status`.
 #[test]
 fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_alone() {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
@@ -881,19 +880,32 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
     let rows = [
         (
             "one entry, the shell's",
-            Some("NStgid:\\t$BASHPID\\n"),
+            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             true,
         ),
         (
             "two entries, both the shell's",
-            Some("NStgid:\\t$BASHPID\\t$BASHPID\\n"),
+            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             false,
         ),
-        ("one entry of another number", Some("NStgid:\\t1\\n"), false),
-        ("no NStgid line", Some("NSpid:\\t$BASHPID\\n"), false),
-        ("no status record", None, false),
+        (
+            "one entry of another number",
+            r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            false,
+        ),
+        (
+            "no NStgid line",
+            r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            false,
+        ),
+        (
+            "a status record whose read fails",
+            r#"mkdir -m 700 "$FIX/self/status""#,
+            false,
+        ),
+        ("an absent status record", ":", false),
     ];
-    for (name, line, trusted) in rows {
+    for (name, status, trusted) in rows {
         let lane = Lane::new();
         let fix = directory(&lane, "proc");
         directory(&lane, "proc/self");
@@ -908,12 +920,9 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             quoted_path(&stopped)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
-        let status = line.map_or_else(String::new, |line| {
-            format!("printf \"Name:\\tbash\\n{line}NSpgid:\\t1\\n\" > {root}/self/status\n")
-        });
         let text = format!(
-            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\n\
-             printf '%s (bash) S 1\\n' \"$BASHPID\" > {root}/self/stat\n{status}\
+            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\nFIX={root}\n\
+             printf '%s (bash) S 1\\n' \"$BASHPID\" > \"$FIX/self/stat\"\n{status}\n\
              deadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher),
@@ -922,14 +931,9 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        let pid = lane.read("tool");
-        assert!(
-            !fix.join(pid.trim()).exists(),
-            "{name}: a record of the tool"
-        );
         assert_eq!(stopped.exists(), !trusted, "{name}: the tool got TERM");
         if trusted {
-            let pid: libc::pid_t = pid.trim().parse().expect("the tool wrote its number");
+            let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
             assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
         } else {
             await_untracked(&lane, 0);
