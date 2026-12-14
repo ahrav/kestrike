@@ -5397,7 +5397,7 @@ fn a_setup_report_whose_poll_returns_past_the_bound_is_read_no_further() {
 /// `overcounted` answers the launching thread's `frame`-th read of
 /// `size_of::<libc::c_int>()` bytes with 5, a return value larger than the
 /// requested buffer length.
-fn overcounted(id: &'static str, frame: usize) {
+fn overcounted(id: &'static str, frame: usize, answer: i64) {
     run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
@@ -5412,7 +5412,7 @@ fn overcounted(id: &'static str, frame: usize) {
             if notice.pid == this {
                 reads += 1;
                 if reads == frame {
-                    return Ok(value(5));
+                    return Ok(value(answer));
                 }
             }
             Ok(continued())
@@ -5426,9 +5426,10 @@ fn overcounted(id: &'static str, frame: usize) {
             panic!("a launch returns the child whose report read returned 5 bytes for 4");
         };
         let told = error.to_string();
+        let returned = isize::try_from(answer).unwrap().cast_unsigned();
+        let overcount = format!("a read of the report returned {returned} bytes for a room of 4");
         assert!(
-            error.kind() == io::ErrorKind::InvalidData
-                && told.ends_with("a read of the report returned 5 bytes for a room of 4"),
+            error.kind() == io::ErrorKind::InvalidData && told.ends_with(&overcount),
             "{told}"
         );
         assert_eq!(attended.ended(), Ok(()));
@@ -5446,6 +5447,7 @@ fn a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_c
     overcounted(
         "child::tests::a_thread_ids_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
         1,
+        5,
     );
 }
 
@@ -5454,6 +5456,32 @@ fn a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_th
     overcounted(
         "child::tests::a_setup_reports_read_that_returns_more_bytes_than_its_room_kills_and_reaps_the_child",
         2,
+        5,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reaps_the_child() {
+    overcounted(
+        "child::tests::a_thread_ids_read_that_returns_a_value_below_the_error_numbers_kills_and_reaps_the_child",
+        1,
+        BELOW_ERRORS,
+    );
+}
+
+#[test]
+fn a_thread_ids_read_that_returns_more_bytes_than_its_room_past_the_bound_ends_the_launch_timed_out_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_ids_read_that_returns_more_bytes_than_its_room_past_the_bound_ends_the_launch_timed_out_with_its_child_killed",
+        libc::SYS_read,
+        1,
+        value(5),
+        |_| {
+            "the report's read failed past the deadline: a read of the report returned 5 bytes \
+             for a room of 4"
+                .to_owned()
+        },
     );
 }
 
