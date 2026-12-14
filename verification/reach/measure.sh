@@ -112,7 +112,10 @@ trap 'exit $(($? == 125 ? 125 : 143))' TERM
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-campaign=$(< "$answer/campaign")
+if ! campaign=$(cat -- "$answer/campaign") || [[ -z "$campaign" ]]; then
+  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
+  exit 125
+fi
 rm -rf -- "$answer"
 answer=
 trap - EXIT HUP INT TERM

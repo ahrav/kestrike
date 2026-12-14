@@ -1679,6 +1679,42 @@ fn signals_that_follow_the_supervisor_s_125_leave_the_script_s_125() {
     }
 }
 
+/// The script requires a readable, nonempty answer even when `campaign-executable` exits 0.
+#[test]
+fn an_answer_file_that_is_unread_or_empty_ends_the_script_with_125() {
+    const ANSWER: &str = "  set -- \"$TMPDIR\"/measure.*/campaign\n  [ -f \"$1\" ] || exit 3";
+    let legs = [
+        ("empty", format!("{ANSWER}\n  exit 0")),
+        (
+            "directory",
+            format!("{ANSWER}\n  rm \"$1\" && mkdir \"$1\" || exit 3\n  exit 0"),
+        ),
+        (
+            "removed",
+            format!("{ANSWER}\n  rm \"$1\" || exit 3\n  exit 0"),
+        ),
+    ];
+    for (leg, lines) in legs {
+        let mut host = Host::new(&format!("answer-{leg}"));
+        host.ahead_of_supervisor("campaign-executable", &lines);
+        let mut command = host.measure("count", None);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        assert_eq!(code, Some(125), "{leg}: {stderr}");
+        assert!(
+            stderr.contains(
+                "measure.sh: the answer file of campaign-executable cannot be read or is empty"
+            ),
+            "{leg}: {stderr}"
+        );
+        assert!(!host.root.join("state").exists(), "{leg}");
+        assert_eq!(
+            host.temporary(),
+            [] as [&str; 0],
+            "{leg}: the script's files"
+        );
+    }
+}
+
 /// The launcher call that starts the supervisor of `campaign-executable`
 /// leaves a child that holds the start's standard output and sleeps 120
 /// seconds, and the supervisor refuses the bound with 125. The script

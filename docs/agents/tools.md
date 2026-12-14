@@ -2400,7 +2400,10 @@ supervisor's exit of 0 and attempts the removal of the directory at each exit it
 start's standard output holds no script behind the supervisor's exit. The exit's removal is an
 attempt: where it fails, `rm`'s line stands on standard error, the directory stays and the script
 ends with the status it was ending with. The removal behind the read is checked, and the script ends
-where it fails. Behind a start that ends inside the bound the supervisor clears what is
+where it fails. The script reads the file with `cat`, and an answer file that cannot be read or is
+empty ends the script with 125 and
+`measure.sh: the answer file of campaign-executable cannot be read or is empty`, ahead of `STATE`
+and `SCRATCH`. Behind a start that ends inside the bound the supervisor clears what is
 left of the start's group and the script goes on with the start's status. The script ends with 125
 where the supervisor started no command, did not read the start's exit or left a member of the group
 running; a `TOOL_SECONDS` above the limits the supervisor admits ends that way with the supervisor's
