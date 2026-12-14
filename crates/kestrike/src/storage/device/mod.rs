@@ -80,6 +80,8 @@ pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+pub(crate) mod loss_pairing;
+#[cfg(test)]
 mod nic_held_return_tests;
 #[cfg(test)]
 mod nic_tests;

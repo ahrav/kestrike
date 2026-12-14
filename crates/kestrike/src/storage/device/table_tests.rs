@@ -988,6 +988,7 @@ fn a_panicking_driver_submit_leaves_the_record_pending_and_admission_lost() {
         }
     }
     let (arena, log) = arena();
+    super::loss_pairing::unlatched::<Panics>(&Panics);
     let mut table = CommandTable::new(Panics, &arena, 4, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
@@ -1948,6 +1949,7 @@ fn an_open_table_services_its_driver() {
         }
     }
     let (arena, _log) = arena();
+    super::loss_pairing::unlatched::<Services>(&Services { calls: 0 });
     let mut table = CommandTable::new(
         Services { calls: 0 },
         &arena,
@@ -2008,6 +2010,7 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
         }
     }
     let (arena, _log) = arena();
+    super::loss_pairing::unlatched::<Reports>(&Reports { done: None });
     let mut table = CommandTable::new(
         Reports { done: None },
         &arena,
@@ -2094,6 +2097,7 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
         done: VecDeque::with_capacity(4),
         panic_after_push: Rc::clone(&armed),
     };
+    super::loss_pairing::unlatched::<Unwinds>(&disk);
     let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
@@ -2333,6 +2337,7 @@ fn a_driver_without_a_report_check_has_every_report_withheld() {
             super::QuiesceStatus::Pending
         }
     }
+    super::loss_pairing::unlatched::<Declares>(&Declares);
     assert_eq!(
         super::Disk::check_reservation_report(&Declares, &[0; 64]),
         Err(super::ReportError::Unchecked)

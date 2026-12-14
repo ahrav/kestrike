@@ -28,6 +28,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use super::loss_pairing::{gone, reports, reset};
 use super::sim::{Mode, QuiesceMode, SimControl, SimDisk, sim};
 use super::sim_tests::{arena, config, pick};
 use super::{
@@ -52,6 +53,14 @@ enum Plant {
     AcceptAfterStop,
     /// Reports a capacity one I/O unit larger on the second geometry read.
     Geometry,
+    /// Forwards `lost` and `loss_word` from the simulated device.
+    Whole,
+    /// Returns `false` from `lost`, the trait's default.
+    DropsLost,
+    /// Returns `None` from `loss_word`, the trait's default.
+    DropsLossWord,
+    /// Returns the word of a fresh latch from `loss_word`.
+    OwnWord,
 }
 
 /// The simulated device behind one [`Plant`].
@@ -99,7 +108,7 @@ impl Broken {
     }
 }
 
-// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
+// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). `Whole` forwards `lost` and `loss_word`; `DropsLost` and `DropsLossWord` return the trait's defaults and `OwnWord` returns the word of a fresh latch, and no guarantee covers those answers. The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
 unsafe impl Disk for Broken {
     fn geometry(&self) -> DeviceGeometry {
         let geometry = self.disk.geometry();
@@ -182,15 +191,24 @@ unsafe impl Disk for Broken {
         self.stopped |= status == QuiesceStatus::Stopped;
         status
     }
+
+    fn lost(&self) -> bool {
+        !matches!(self.plant, Plant::DropsLost) && self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        match self.plant {
+            Plant::DropsLossWord => None,
+            Plant::OwnWord => Some(super::LossLatch::default().word()),
+            _ => self.disk.loss_word(),
+        }
+    }
 }
 
-/// Runs the unchanged contract over the simulated device behind `plant`,
-/// under `QuiesceMode::Reset`, with the device moving between picks.
-fn broken_contract(plant: Plant) {
-    let arena = arena();
+fn broken(plant: Plant) -> (Broken, SimControl) {
     let (disk, control) = sim(config(37, Mode::Direct));
     control.set_quiesce(QuiesceMode::Reset);
-    let mut disk = Broken {
+    let disk = Broken {
         disk,
         control: control.clone(),
         plant,
@@ -199,6 +217,42 @@ fn broken_contract(plant: Plant) {
         stopped: false,
         geometry_reads: Cell::new(0),
     };
+    (disk, control)
+}
+
+fn pairing(plant: Plant) {
+    let (mut disk, control) = broken(plant);
+    reports::<Broken>(&mut disk, gone(&control), reset(&control));
+}
+
+#[test]
+fn a_whole_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    pairing(Plant::Whole);
+}
+
+#[test]
+#[should_panic(expected = "`lost` misses the loss")]
+fn a_wrapper_that_keeps_the_default_lost_fails_the_loss_pairing() {
+    pairing(Plant::DropsLost);
+}
+
+#[test]
+#[should_panic(expected = "no loss word")]
+fn a_wrapper_that_keeps_the_default_loss_word_fails_the_loss_pairing() {
+    pairing(Plant::DropsLossWord);
+}
+
+#[test]
+#[should_panic(expected = "the word misses the loss")]
+fn a_wrapper_whose_word_no_loss_sets_fails_the_loss_pairing() {
+    pairing(Plant::OwnWord);
+}
+
+/// Runs the unchanged contract over the simulated device behind `plant`,
+/// under `QuiesceMode::Reset`, with the device moving between picks.
+fn broken_contract(plant: Plant) {
+    let arena = arena();
+    let (mut disk, control) = broken(plant);
     // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     unsafe {
         super::disk_contract::meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, || {

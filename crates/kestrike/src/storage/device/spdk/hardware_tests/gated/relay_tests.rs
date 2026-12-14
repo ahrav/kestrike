@@ -1,5 +1,6 @@
 use super::super::cell::cap::Capped;
-use super::relay::Relayed;
+use super::relay::{Relayed, Sampled};
+use crate::storage::device::loss_pairing::{gone, reports, reset};
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
@@ -7,8 +8,8 @@ use crate::storage::{CompletionSink, Disk};
 
 const BLOCK: u32 = 4096;
 
-fn relayed() -> (Relayed<SimDisk>, SimControl) {
-    let config = SimConfig {
+fn simulated() -> (SimDisk, SimControl) {
+    sim(SimConfig {
         seed: 7,
         capacity: 64 * u64::from(BLOCK),
         queue_depth: 4,
@@ -16,11 +17,27 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: SCRIPT,
-    };
-    let (disk, control) = sim(config);
+    })
+}
+
+fn relayed() -> (Relayed<SimDisk>, SimControl) {
+    let (disk, control) = simulated();
     let capped = Capped::new(disk, 32 * u64::from(BLOCK))
         .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
     (Relayed::over(capped), control)
+}
+
+#[test]
+fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    let (disk, control) = simulated();
+    let mut disk = Sampled::new(disk);
+    reports::<Sampled<SimDisk>>(&mut disk, gone(&control), reset(&control));
+}
+
+#[test]
+fn the_relay_s_word_reads_the_loss_of_the_driver_it_samples() {
+    let (mut disk, control) = relayed();
+    reports::<Relayed<SimDisk>>(&mut disk, gone(&control), reset(&control));
 }
 
 fn pick(disk: &mut Relayed<SimDisk>) {
