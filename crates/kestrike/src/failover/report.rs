@@ -137,7 +137,9 @@ use crate::failover::retire::{Stale, Target};
 use crate::failover::serving::{self, Cause, Deposing};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::StoreError;
-use crate::storage::{AuthorityRefusal, AuthorityReport, LoadRefusal, MetadataOutcome, Readiness};
+use crate::storage::{
+    AuthorityRefusal, AuthorityReport, LoadCause, LoadRefusal, MetadataOutcome, Readiness,
+};
 
 mod headroom;
 mod observed;
@@ -147,7 +149,7 @@ pub use headroom::{
     recovering,
 };
 pub use observed::{Observed, read_defects};
-pub use recovery::{RecoveryRefusal, RecoveryStatus};
+pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
 pub const SCHEMA: u16 = 3;
@@ -396,8 +398,6 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
-        /// A shard record named no checkpoint, an older one or another one with the adopted checkpoint's identity at
-        /// the adopted checkpoint's generation.
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
@@ -690,6 +690,8 @@ pub struct VolumeEntry {
     pub metadata: Option<Metadata>,
     /// The warm load's refusal.
     pub load_refusal: Option<LoadRefusal>,
+    /// `load_cause` classifies the refusal recorded in `load_refusal`.
+    pub load_cause: Option<LoadCause>,
     pub recovery: Recovery,
     /// The owner process's phase.
     pub phase: Option<Phase>,
@@ -1226,6 +1228,10 @@ listed! {
     ]
 }
 
+listed! {
+    LOAD_CAUSES, LoadCause, [Saved, Limit, Clock]
+}
+
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.
 fn code<T: PartialEq>(table: &[T], value: Option<&T>) -> u8 {
@@ -1329,6 +1335,7 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusedLoad {
     pub refusal: LoadRefusal,
+    pub cause: Option<LoadCause>,
     pub retention: Option<Retention>,
     pub served: u64,
 }
@@ -1372,6 +1379,7 @@ impl VolumeEntry {
             readiness: None,
             metadata: None,
             load_refusal: None,
+            load_cause: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,
@@ -1414,6 +1422,13 @@ impl VolumeEntry {
         activated && self.recovery.unknown_bump_hold() && *self == diagnostic
     }
 
+    /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
+    /// `Some(Metadata::Open)`.
+    pub fn fell_back(&self) -> Option<FellBack> {
+        let (refusal, cause) = (self.load_refusal?, self.load_cause?);
+        (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
+    }
+
     /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
     /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
     /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than
@@ -1430,6 +1445,7 @@ impl VolumeEntry {
             ended: Some(Ended::Held),
             metadata: Some(Metadata::Unloadable),
             load_refusal: self.load_refusal,
+            load_cause: self.load_cause,
             retention: self.retention,
             recovery: self.recovery,
             served: Some(0),
@@ -1485,7 +1501,8 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.u32(a);
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
-    w.u8(u8::from(e.withheld) | u8::from(e.quarantine) << 1 | u8::from(e.flip) << 2);
+    let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
+    w.u8(u8::from(e.withheld) | u8::from(e.quarantine) << 1 | u8::from(e.flip) << 2 | cause);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -1943,7 +1960,11 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 3 == 0) & (serving.is_some() | (flags == 0)))?;
+    flag((flags >> 5 == 0) & (serving.is_some() | (flags & 7 == 0)))?;
+    out.load_cause = match (flags >> 3) & 3 {
+        0 => None,
+        code => Some(LOAD_CAUSES[usize::from(code) - 1]),
+    };
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
     out.flip = flags & 4 != 0;
@@ -2003,6 +2024,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.readiness = f.label(READINESS)?;
     out.metadata = f.label(METADATA)?;
     out.load_refusal = f.label(LOAD_REFUSALS)?;
+    field(out.load_cause.is_none() | out.load_refusal.is_some())?;
     let kind = f.label(KINDS)?;
     let outcome = f.label(OUTCOMES)?;
     let check = f.label(CHECKS)?;
@@ -2230,6 +2252,41 @@ impl Envelope {
 pub struct Writer {
     key: ReportKey,
     envelope: Envelope,
+    carried: Vec<Carried>,
+}
+
+/// `Carried` pairs a sealed entry's cold-fallback record with an attach target: `generation` comes from the entry's
+/// tenure, `owner` is the writer's host, and `attempts` is `epoch.get() / 2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    volume: VolumeId,
+    shard: Shard,
+    reported: FellBack,
+    attach: Target,
+}
+
+impl Carried {
+    fn of(host: Host, entry: &VolumeEntry) -> Option<Self> {
+        let (generation, epoch) = entry.tenure?;
+        Some(Self {
+            volume: entry.volume,
+            shard: entry.shard,
+            reported: entry.fell_back()?,
+            attach: Target {
+                generation,
+                owner: host,
+                attempts: epoch.get() / 2,
+            },
+        })
+    }
+
+    pub fn volume(&self) -> VolumeId {
+        self.volume
+    }
+
+    pub fn shard(&self) -> Shard {
+        self.shard
+    }
 }
 
 impl core::fmt::Debug for Writer {
@@ -2256,6 +2313,7 @@ impl Writer {
         Ok(Self {
             key: ReportKey::derive(host_key),
             envelope: Envelope::new(WriterId { host, boot }, period_us),
+            carried: Vec::new(),
         })
     }
 
@@ -2333,7 +2391,16 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
+        let host = self.envelope.id.host;
+        self.carried = (entries.iter())
+            .filter_map(|entry| Carried::of(host, entry))
+            .collect();
         Ok(self.envelope.close(&self.key.0, DOMAIN, bytes, slot))
+    }
+
+    /// The cold-fallback records that the entries of the last sealed report carry.
+    pub fn carried(&self) -> &[Carried] {
+        &self.carried
     }
 }
 

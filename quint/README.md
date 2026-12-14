@@ -144,6 +144,45 @@ alone. A run records each completed case in
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
 for the runner and judge contracts.
 
+### Writing replay traces
+
+The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
+`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
+`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
+`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
+`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
+`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
+trace it makes the work directory `DIR/<name>/`, which must be new, writes
+the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
+inside the work directory. The writer creates `DIR`, its missing ancestors
+and each work directory under the umask of its process, opens every path by
+name and trusts `DIR`, so a process that changes entries there during a run
+can redirect the writer's and Quint's files. The maintainer therefore holds
+to this rule: `DIR` is a new directory outside the committed fixtures, every
+ancestor of `DIR` is writable by the maintainer alone, and the run's umask,
+such as 022, leaves the tree the writer creates writable by its owner alone.
+A default POSIX ACL on the directory under which the writer creates that
+tree is inherited by the tree in place of the umask, so the maintainer gives
+`DIR` a parent with no default ACL.
+Give `QUINT` as an absolute path: the writer starts Quint inside each work
+directory, so a relative path resolves from there, and so does each relative
+or empty entry of `PATH` that a bare name is searched through. For each
+trace the writer requires Quint to exit 0, inside the tool's time limit
+where it sets one, and the file Quint wrote to be a JSON object whose
+`states` holds one state more than the trace's steps, before and after the
+tool's rewrite: `marklog_fixtures` records each state's call there, and
+every other tool changes nothing. A writer that keeps Quint's `format` or
+Quint's whole `#meta` also requires the trace to hold it, and a writer whose
+style follows recipes refuses a trace without one. After a run that exits
+0, copy only the `.itf.json` files into the committed directory, then run
+the family's replay and the fixture writers' cases, which are the checks on
+the copied traces. The traces of `detect_route_fixtures` and
+`detect_witness_fixtures` keep Quint's own `#meta`, whose `description` and
+`timestamp` record the time of the run, so a regenerated trace differs from
+the committed one in those bytes: copy one only where its model or its
+recipe changed.
+
 ### Registry, counts and the recipe step
 
 `verification/quint/expected.json` restates each runner case in its `cases`
@@ -3600,7 +3639,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the fill table
 
-`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` writes nine traces
+`bash scripts/tool.sh fill_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes nine traces
 with `quint run --mbt`: five directed recipes (`replacement`, `exhausted`,
 `full`, `in_progress`, `second_record`) and four traces of eight steps of the
 model's own `step` under pinned seeds. They are committed under
@@ -3742,6 +3781,89 @@ cancel that ends the upload with writes outstanding (`WriteCustody`); and a
 successor published at its submission (`SuccessorIsolated`). These are
 finite checks at the stated bounds. The 33 cases took 179 seconds at eight
 workers, one case at a time, on a shared 128-core development host.
+
+### Replay of the PUT owner model
+
+`bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
+seventeen traces with `quint run --mbt`, with `DIR` and `QUINT` as
+[Writing replay traces](#writing-replay-traces) states. Fourteen traces
+follow directed recipes, each run
+with `BOUND` set to its length. Three run the model's own `step` under
+pinned seeds at `BOUND = 10` and take five, seven and four steps, each
+ending in a state where `step` enables no action. All seventeen are
+committed under `crates/kestrike/src/net/put_replay_fixtures`, each naming
+the model's sha256, its recipe, its seed and its step count, and
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give. The case
+`a_directory_binds_or_is_refused_at_its_first_fault` of
+`crates/kestrike-tools/src/quint_check/traces_tests.rs` also requires them
+to carry the names, recipes, seeds and step counts of the put declaration in
+`crates/kestrike-tools/src/quint_check/traces_recorded.json`, the sha256 of
+`quint/put.qnt` and a `states` value one longer than the declared steps.
+The case `the_recording_names_the_blob_of_each_trace_model_and_loaded_module`
+of the same file requires the Git blob of `quint/put.qnt` and of each of
+the seventeen traces to equal the one that file records: a byte-identical
+regeneration passes it, and a change of those bytes fails it.
+`net::put_replay_tests` replays them against the owner of `net/put.rs`, its
+storage and the simulated disk and links, on one thread. The replay starts
+each trace on a fresh scene, which it takes as the trace's first state
+without comparing the two, and counts `init` itself; its checks run from
+the second state on. After every step the replay requires the replies the
+owner sent each peer to equal the step's recorded reply. It takes those
+replies from the datagrams on each peer's link: it keeps the ones that
+parse as PUT kinds and drops every other datagram. Each reply's kind,
+an ACK's base and an error's status come from the model's event, and the
+replay expects the first upload's READY to grant 2, the fragment count of
+its object. It also requires the owner's live upload count, the count of
+the device's outstanding commands and the key's visibility to equal what
+the model's state gives. At a BEGIN the replay requires one AUTHORITY with a
+nonzero allocation, and at an invalidation it requires the owner to revoke
+the upload's serial and remove no record. At the DATA where the model moves
+both ranges from `none` to `submitted`, the replay requires two new write
+commands, the model's `order` to read range 1, then range 0, and the
+header's command, at the lower device offset, to be accepted last, and it
+attributes each command to its range; another DATA must start no write
+command. From then on the replay requires the completion of each
+attributed command to stay undelivered while the model's range is
+`submitted` and to be delivered once it is not. At the model's `sbegin` the
+replay sends the successor's BEGIN, PREPARE and DATA from peer 0 and
+requires a nonzero allocation other than the first upload's, the replies
+READY 1 and ACK 1 to peer 0 and one write command; the model's event
+records the ACK 1. At the end of a trace whose model
+published an upload, the replay reads the key back and requires that
+upload's bytes. The model's `stage` and `succ` show through the live and
+outstanding counts, and its `credit`, `data`, `conflict`, `revoked`,
+`bytes`, `sterm`, `repeated` and `cancelled` stay inside the model.
+Together the traces reach every choice of `step`, every reply of a terminal
+(`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
+`ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
+successor's `RESULT` and `DeviceError`; the test asserts that set. The
+replay refuses a trace of another model text, one whose `states` or
+`recipe` is no array, or one that holds no state or whose state count
+differs from its recorded steps plus one, before any state replays. It
+refuses there as well a number in a form the writer does not produce: an
+object that holds `#bigint` beside another member or with another text
+than a `u64`'s, and a plain JSON number outside `u64`. Where a
+trace records a nonempty recipe, the replay also refuses a recipe of
+another number of entries than the trace's steps before any state replays.
+From the second state on, it fails a state whose recorded action differs
+from its event's or, for a nonempty recipe, whose action and arguments
+differ from its recipe entry, a DATA whose fragment number or a terminal
+whose range number lies outside the upload's two, and a terminal, of the
+upload or of its successor, whose write command the device has already
+completed. It replays a
+trace with an empty recipe as a seeded one; the cases
+`each_committed_trace_is_written_byte_for_byte` and
+`a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
+trace's recipe to its declaration. Controls: drivers that drop a device
+fault, an invalidation or a write hold and a trace whose two ranges
+exchange their recorded states each fail the replay; a reply, a base, a
+stage, a range, a visibility or an action label altered at one state fails
+at that state, a repeated terminal of the upload or of its successor fails
+at its second state, and a last
+state's published upload altered fails at the read back. The replay is
+evidence for exactly the schedules these traces record.
 
 ## Request identity model
 
@@ -4013,7 +4135,7 @@ with the ninth outstanding (`read-deep-run-kept-failed-ahead`). One
 mutation issues a ninth command at eight outstanding and breaks
 `HeldBound`. These are finite checks at the stated bounds.
 
-`bash scripts/tool.sh read_fixtures --quint QUINT --output DIR` writes the base instance's
+`bash scripts/tool.sh read_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes the base instance's
 traces, which `storage/volume/read_replay_tests.rs` replays against a
 record of three commands, and with `--deep` the deep instance's, which
 `storage/sequence_replay_tests.rs` replays against a read of a nine-extent
@@ -4100,7 +4222,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the burst transport
 
-`bash scripts/tool.sh burst_fixtures --quint QUINT --output DIR` writes fourteen
+`bash scripts/tool.sh burst_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes fourteen
 traces with `quint run --mbt`: ten directed recipes (`uncertain_settles`,
 `unproven_holds`, `down`, `lost_after_restart`, `freed`, `kept_unsettled`,
 `lost_then_settled`, `unsettled_kept`, `unsettled_untaken`, `cleanup`) and
@@ -4396,7 +4518,7 @@ the two sessions. `settle.qnt` is unchanged, so the fixtures' digests stand.
 
 ### Replay against `Namespace` with settle
 
-`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eight
 traces with `quint run --mbt`: four directed recipes (`refused_order`,
 `free_slot`, `pressure`, `replaced`) and four traces of 24 steps of the
 model's own `step` under pinned seeds. They are committed under
@@ -4497,7 +4619,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay against the rearmable worker
 
-`bash scripts/tool.sh watchdog_fixtures --quint QUINT --output DIR` writes ten
+`bash scripts/tool.sh watchdog_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes ten
 traces with `quint run --mbt`: four directed recipes
 (`idle_then_full_deadline`, `disarm_then_rearm`, `partial_then_expiry`,
 `three_episodes`) and six traces of ten steps of the model's own `step`
@@ -4765,6 +4887,58 @@ incarnation (`ReferencesCounted`), a view that ignores the count
 free that keeps the incarnation (`IncarnationIssuedOnce`). These are finite
 checks at the stated bounds; no refinement mapping to the implementation is
 claimed.
+
+### Replay of the buffer pool model
+
+`bash scripts/tool.sh pool_fixtures --quint QUINT --output DIR` writes twelve
+traces with `quint run --mbt`, with `BOUND` set to each trace's length: six
+directed recipes (the five directed runs above and `exhausted`) and six
+traces of sixteen steps of the model's own `step` under pinned seeds. `DIR`
+is a new directory outside the committed fixtures, as
+[Writing replay traces](#writing-replay-traces) states. The traces are committed
+under `crates/kestrike/src/storage/device/pool_replay_fixtures`, each naming
+the model's sha256, its recipe, its seed and its step count, and
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give.
+`storage::device::pool_replay_tests` replays them against one pool of a
+heap-backed `BufferArena`, on one thread. Each model step runs its
+production call. After each call the replay requires the call's outcome to
+equal the step's recorded event and, for an acquire or a reference lent,
+given or handed off, the buffer and incarnation the call returns as well. A
+posting returns no index: the replay computes the posted buffer from the
+posting's byte offset in the pool and requires that buffer and its
+incarnation to equal the event's. The replay fails a step on
+a kept handle, record, posting or hold whose recorded incarnation differs
+from the one the buffer holds before the call. After each call the replay
+also requires each buffer's obligation class, incarnation and device
+reference count, the free stack, the mismatched-return count, the retired
+count and the ended-hold count to equal the model's state. Model
+incarnation `i` is production incarnation `base + i`. Each trace replays at
+`base = u64::MAX - 3`, which puts the model's last incarnation on
+`u64::MAX`, and every committed trace but `retire`, the one trace that
+retires a buffer, also replays at `base = 0` with the same outcomes. The
+model's `lent` and `raw` counts stand for the replay's own holds and raw
+references, which the device reference count shows as their sum, and its
+`issued` and `reissued` history stays inside the model. Together the traces
+reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
+and of `post`, and every outcome of `ret` and `view`; the test asserts that
+set. The replay refuses a trace of another model text, one whose `states`
+is no array, or one that holds no state or whose state count differs from
+its recorded steps plus one, before any state replays. It refuses there as
+well a number in a form the writer does not produce: an object that holds
+`#bigint` beside another member or with another text than an `i64`'s, and a
+plain JSON number outside `i64`. It fails a trace whose first state is
+another action than `init`, and a state whose event or buffer records an
+incarnation whose sum with the base lies outside `u64`.
+Controls: a driver that drops a return, one whose stale return names the
+current incarnation and one that forgets a handle each fail at the step
+they change. A raw return of a held reference, or one whose buffer number
+lies outside `u32` (2^32 or -2^32), fails before its call, and a return of
+buffer `u32::MAX` replays as a mismatched return. A buffer class, the free
+stack, an outcome, the ended-hold count, a named or a kept incarnation, the
+buffer list or an action label altered at one state fails at that state.
+The replay is evidence for exactly the schedules these traces record.
 
 ## Attach gate model
 
@@ -5109,7 +5283,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
@@ -5313,6 +5487,55 @@ smallest entry beside a larger offered run (`IndexWithinCapacity`), an
 indexed fit chosen by start (`PlacementFollowsFit`) and a reservation that leaves its units free
 (`HeldDisjoint`). These are finite checks at the stated bounds; no
 refinement mapping to the implementation is claimed.
+
+### Replay of the extent allocator model
+
+`bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes ten
+traces with `quint run --mbt`, with `BOUND` set to each trace's length: the
+four directed runs above and six traces of twenty-four steps of the model's
+own `step` under pinned seeds. `DIR` is a new directory outside the
+committed fixtures, as [Writing replay traces](#writing-replay-traces) states.
+The traces are committed under
+`crates/kestrike/src/storage/extent/replay_fixtures`, each naming the model's
+sha256, its recipe, its seed and its step count, and
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` requires the committed
+traces to carry the names and the metadata the tool's tables give.
+`storage::extent::replay_tests` replays them against `ExtentAllocator` over
+eight units and a run index of at most two runs, on one thread. Each model
+step runs a production reservation or return. A placed reservation is
+`Indexed` when the index held, before the call, a run long enough for it,
+and `Fallback` otherwise. An accepted return is `Joined` when a free unit
+bordered the extent before the call, and `Alone` otherwise. The replay reads
+both from the allocator's tables, and it reads a refused call's `NoFit` or
+`NotHeld` from the call's error. The replay checks the outcome and the
+allocated start against the recorded event, the reservation's length against
+the requested units, and the maximal free runs, the indexed runs and the
+drop count against the model's state. The allocator's `check` runs after
+every step. The model's `held` set is the replay's premise: the model
+returns an extent it holds, or names one that covers a free unit or passes
+the volume's end and refuses it as `NotHeld`, and the replay passes the
+recorded extent to the allocator without reading `held`. The model's
+`misplaced` history stays inside the model. Together the traces reach
+`init` and every outcome of both actions; the test asserts that set. The
+replay refuses a trace of another model text, one whose `states` is no
+array, or one that holds no state or whose state count differs from its
+recorded steps plus one, before any state replays. It refuses there as well
+a number in a form the writer does not produce: an object that holds
+`#bigint` beside another member or with another text than a `u64`'s, and a
+plain JSON number outside `u64`. It fails a trace whose first state is
+another action than `init`, a step whose recorded length does not fit a
+locator's `u32`, a reservation of the model's own `step` whose length is
+none of 1, 2 and 3, and a return whose start and length overflow or lie
+outside a locator's limits, each before its call, and it fails a state
+whose free units hold `u64::MAX`, the unit whose run's end overflows.
+Controls: a driver that drops a return, one that grows a reservation and
+one that reads a reservation's locator one unit short each fail at the step
+they change, a grown reservation of `u32::MAX` units fails at the
+allocator's refusal of its length, and an outcome, a start, the indexed
+runs, the drop count, the free units or an action label altered at one
+state fails at that state. The
+replay is evidence for exactly the schedules these traces record.
 
 ## Watermark client model
 
@@ -6481,7 +6704,7 @@ one extent early (`CompleteAtLast`). These are finite checks at the stated
 bounds. The replay against the Rust code is
 `storage::builder_tests::escrow_replay`, which replays committed traces
 that `bash scripts/tool.sh escrow_fixtures --quint QUINT --output DIR`
-regenerates.
+([`DIR` and `QUINT`](#writing-replay-traces)) regenerates.
 
 ## Allowance model
 
@@ -8353,7 +8576,7 @@ stated bound; no refinement mapping to the implementation is claimed.
 
 ### Replay of the marklog model
 
-`bash scripts/tool.sh marklog_fixtures --quint QUINT --output DIR` writes twelve
+`bash scripts/tool.sh marklog_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes twelve
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: six
 directed recipes and six traces of fourteen steps of the model's own `step`
 under pinned seeds. Each state after the first names the action taken and
