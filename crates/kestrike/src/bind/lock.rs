@@ -2,6 +2,14 @@
 //! owner's binding, release and run share. Owners on one host use distinct
 //! directories, so distinct locks.
 //!
+//! - OWNER-DIRECTORY: an owner lock opens its state path once and keeps that
+//!   descriptor. Its lock entry and every record it reads, writes or removes
+//!   resolve in the descriptor's directory. Its `state_dir` is the path the
+//!   kernel reports for that descriptor, read through `/proc/thread-self/fd`
+//!   once the lock is held, and [`OwnerLock::acquire`] returns the lock when
+//!   that path and the given path each name the held directory by device and
+//!   inode at their respective lookups.
+//!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
 //! device lock, an owner's bind or release or a running SPDK driver, must use
@@ -114,24 +122,40 @@ const _: () = {
 };
 
 impl OwnerLock {
-    /// Takes the lock in `state_dir` without waiting.
+    /// `acquire` attempts the lock immediately. It opens `state_dir` once, following a final symbolic link,
+    /// and keeps that descriptor: it opens `bind.lock` in the descriptor's directory and, once it holds the
+    /// lock, reads [`state_dir`](Self::state_dir) from the descriptor.
     ///
     /// # Errors
     ///
-    /// `acquire` returns `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and the open error otherwise; a FIFO without a reader fails the open with `ENXIO`.
+    /// `acquire` returns the first applicable error:
+    ///
+    /// - The error of `std::path::absolute` on `state_dir`.
+    /// - The open error of `state_dir`, such as `NotFound` for an absent path and `ENOTDIR` for a path that
+    ///   leads to a non-directory.
+    /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
+    ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
+    ///   fails the open with `ENXIO`.
+    /// - The error of [`HeldDirectory::links`] on the `bind.lock` entry after its lock is taken.
+    /// - `Other` when the `bind.lock` entry was replaced while its lock was taken.
+    /// - The read error of the held directory's `/proc/thread-self/fd` entry, `NotFound` when procfs is not
+    ///   mounted at `/proc`, and the lookup error of the reported path or of `state_dir`, `NotFound` for a
+    ///   path that names no entry by then.
+    /// - `Other` when the final entry of the reported path or the directory resolved from `state_dir` differs
+    ///   from the held directory, as after a rename of the state directory during the call. The call then
+    ///   releases the lock and leaves any `bind.lock` entry it created in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
-        // `Path::parent` of a bare file name is the empty path, which
-        // `canonicalize` refuses; the current directory holds the file then.
-        let state_dir = if state_dir.as_os_str().is_empty() {
+        // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
+        // the current directory in that case.
+        let given = if state_dir.as_os_str().is_empty() {
             Path::new(".")
         } else {
             state_dir
         };
-        let named = std::path::absolute(state_dir)?;
-        let state_dir = fs::canonicalize(state_dir)?;
+        let named = std::path::absolute(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
-        let directory = HeldDirectory::open_nofollow(&state_dir)?;
+        let directory = HeldDirectory::open(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -143,6 +167,16 @@ impl OwnerLock {
                 "the lock entry was replaced while its lock was taken",
             ));
         }
+        let state_dir = directory.shown()?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockNames");
+        let shown = fs::symlink_metadata(&state_dir).and_then(|named| directory.is(&named))?;
+        let reached = fs::metadata(given).and_then(|named| directory.is(&named))?;
+        if !(shown && reached) {
+            return Err(io::Error::other(
+                "the state path names another directory than the one its lock holds",
+            ));
+        }
         Ok(Self {
             _file: file,
             directory,
@@ -152,6 +186,9 @@ impl OwnerLock {
         })
     }
 
+    /// The held directory's path as the kernel reported it during [`acquire`](Self::acquire). A rename of the
+    /// directory after `acquire` returns leaves this path naming another entry or none, and the lock's own
+    /// lookups go through [`directory`](Self::directory).
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
     }

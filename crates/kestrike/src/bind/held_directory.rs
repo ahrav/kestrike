@@ -10,7 +10,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::walk::{Directory, RECORDS};
 
@@ -31,26 +31,16 @@ fn component(name: &OsStr) -> io::Result<CString> {
 }
 
 impl HeldDirectory {
-    /// `open` follows a final symbolic link and holds the resulting directory.
+    /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
+    /// mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
     ///
     /// # Errors
     ///
     /// `open` propagates the open error, including `ENOTDIR` when `path` resolves to a non-directory.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        Self::opened(path, 0)
-    }
-
-    /// `open_nofollow` fails with `ENOTDIR` or `ELOOP` for a symbolic link as the final component of `path`.
-    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
-        Self::opened(path, libc::O_NOFOLLOW)
-    }
-
-    /// `read(true)` meets the access mode `OpenOptions` requires; the kernel ignores the access mode under
-    /// `O_PATH`.
-    fn opened(path: &Path, flags: libc::c_int) -> io::Result<Self> {
         OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
             .open(path)
             .map(Self)
     }
@@ -78,9 +68,21 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
-    #[cfg(test)]
-    pub(crate) fn anchored(&self) -> std::path::PathBuf {
+    /// `anchored` returns the held descriptor's entry under `/proc/thread-self/fd`. The entry resolves in the
+    /// calling thread's descriptor table for as long as `self` lives.
+    pub(crate) fn anchored(&self) -> PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+    }
+
+    /// Each call to `shown` reads the held directory's kernel-reported path. The path follows a rename of the
+    /// directory or of a directory above it.
+    ///
+    /// # Errors
+    ///
+    /// `shown` propagates the read error of the [`anchored`](Self::anchored) entry, including `NotFound` when
+    /// procfs is not mounted at `/proc`.
+    pub(crate) fn shown(&self) -> io::Result<PathBuf> {
+        std::fs::read_link(self.anchored())
     }
 
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
