@@ -160,11 +160,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
     let mut kept = Kept::default();
     let mut counts = Vec::new();
     let mut reached = Vec::new();
-    let planted = |inc: i64| {
-        u64::try_from(inc)
-            .ok()
-            .and_then(|inc| base.checked_add(inc))
-    };
+    let planted = |inc: i64| base.checked_add_signed(inc);
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
         let ev = &model["ev"];
@@ -657,6 +653,21 @@ fn negative_control_an_incarnation_past_the_last_fails_at_its_state() {
         trace["states"][4][STATE]["bufs"]["#map"][0][1]["inc"] = number(4);
     });
     assert_eq!(buffer, Err("buffer 0 at 4: incarnation 4 overflows".into()));
+}
+
+#[test]
+fn negative_control_a_negative_incarnation_fails_only_where_its_sum_with_the_base_does_not_fit() {
+    let returned = |base: u64| {
+        edited("step_c", base, |trace| {
+            trace["states"][6][STATE]["ev"]["inc"] = serde_json::json!({ "#bigint": "-1" });
+        })
+    };
+    let reached = replay(fixture("step_c"), PLANTED, Driver::Faithful).unwrap();
+    assert_eq!(returned(PLANTED), Ok(reached));
+    assert_eq!(
+        returned(0),
+        Err("ret at 6: incarnation -1 overflows".into())
+    );
 }
 
 #[test]

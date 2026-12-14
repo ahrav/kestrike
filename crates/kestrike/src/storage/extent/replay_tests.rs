@@ -110,13 +110,13 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
     free.sort_unstable();
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for unit in free {
-        let end = runs
-            .last()
-            .map(|(start, len)| start.checked_add(*len).ok_or("model free units overflow"))
-            .transpose()?;
         match runs.last_mut() {
-            Some((_, len)) if end == Some(unit) => *len += 1,
+            Some((start, len)) if start.checked_add(*len) == Some(unit) => *len += 1,
             _ => runs.push((unit, 1)),
+        }
+        let (start, len) = runs[runs.len() - 1];
+        if start.checked_add(len).is_none() {
+            return Err("model free units overflow".into());
         }
     }
     Ok(runs)
@@ -168,13 +168,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         }
         // A trace of the model's `step` names the wrapper that draws the action's arguments.
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        if taken.strip_prefix("some").unwrap_or(taken).to_lowercase() != act {
+        let drawn = taken.strip_prefix("some");
+        if drawn.unwrap_or(taken).to_lowercase() != act {
             return Err(format!("action {i}: the event names another action"));
         }
         let (start, len) = (n(ev, "start"), n(ev, "len"));
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
-        if taken == "someReserve" && !(1..=3).contains(&len) {
+        if drawn.is_some() && act == "reserve" && !(1..=3).contains(&len) {
             return Err(format!(
                 "reserve at {i}: the model's step draws no length {len}"
             ));
@@ -478,6 +479,28 @@ fn negative_control_a_free_unit_that_repeats_the_last_address_fails_the_trace() 
         trace["states"][7][STATE]["free"]["#set"] = serde_json::json!([last.clone(), last]);
     });
     assert_eq!(repeated, Err("model free units overflow".into()));
+}
+
+#[test]
+fn negative_control_the_last_address_as_a_free_unit_fails_the_trace() {
+    let last = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
+        trace["states"][7][STATE]["free"]["#set"] =
+            serde_json::json!([number(0), number(6), number(7), number(u64::MAX)]);
+    });
+    assert_eq!(last, Err("model free units overflow".into()));
+}
+
+#[test]
+fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_keeps_the_draw() {
+    let relabelled = edited("step_a", Driver::Faithful, |trace| {
+        trace["states"][6]["mbt::actionTaken"] = "someRESERVE".into();
+        trace["states"][6][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "4" });
+    });
+    assert_eq!(
+        relabelled,
+        Err("reserve at 6: the model's step draws no length 4".into())
+    );
 }
 
 #[test]

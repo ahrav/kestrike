@@ -385,6 +385,9 @@ impl Replay {
             }
             "sterminal" => {
                 let token = self.successor.ok_or("no successor write command")?;
+                if delivered(scene).contains(&token) {
+                    return Err("the successor's write command has already completed".into());
+                }
                 self.end(scene, token, ok);
             }
             action => return Err(format!("unknown action {action}")),
@@ -807,5 +810,23 @@ fn negative_control_a_repeated_terminal_fails_at_its_second_state() {
     assert_eq!(
         replay(&trace.to_string(), Driver::Faithful),
         Err("terminal at 6: the range's write command has already completed".into())
+    );
+}
+
+#[test]
+fn negative_control_a_repeated_successor_terminal_fails_at_its_second_state() {
+    let mut trace: Value = serde_json::from_str(fixture("revoked_at_data")).unwrap();
+    let terminal = trace["states"][8].clone();
+    assert_eq!(terminal[STATE]["ev"]["act"], "sterminal");
+    let states = trace["states"].as_array_mut().unwrap();
+    states.push(terminal);
+    let steps = states.len() - 1;
+    let meta = &mut trace["#meta"]["put"];
+    meta["steps"] = steps.into();
+    let recipe = meta["recipe"].as_array_mut().unwrap();
+    recipe.push("sterminal(false)".into());
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("sterminal at 9: the successor's write command has already completed".into())
     );
 }

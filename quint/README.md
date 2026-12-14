@@ -3847,8 +3847,9 @@ another number of entries than the trace's steps before any state replays.
 From the second state on, it fails a state whose recorded action differs
 from its event's or, for a nonempty recipe, whose action and arguments
 differ from its recipe entry, a DATA whose fragment number or a terminal
-whose range number lies outside the upload's two, and a terminal for a
-range whose write command the device has already completed. It replays a
+whose range number lies outside the upload's two, and a terminal, of the
+upload or of its successor, whose write command the device has already
+completed. It replays a
 trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
@@ -3856,7 +3857,8 @@ trace's recipe to its declaration. Controls: drivers that drop a device
 fault, an invalidation or a write hold and a trace whose two ranges
 exchange their recorded states each fail the replay; a reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
-at that state, a repeated terminal fails at its second state, and a last
+at that state, a repeated terminal of the upload or of its successor fails
+at its second state, and a last
 state's published upload altered fails at the read back. The replay is
 evidence for exactly the schedules these traces record.
 
@@ -4925,7 +4927,7 @@ well a number in a form the writer does not produce: an object that holds
 `#bigint` beside another member or with another text than an `i64`'s, and a
 plain JSON number outside `i64`. It fails a trace whose first state is
 another action than `init`, and a state whose event or buffer records an
-incarnation that passes `u64::MAX` from the base.
+incarnation whose sum with the base lies outside `u64`.
 Controls: a driver that drops a return, one whose stale return names the
 current incarnation and one that forgets a handle each fail at the step
 they change. A raw return of a held reference, or one whose buffer number
@@ -5523,7 +5525,7 @@ another action than `init`, a step whose recorded length does not fit a
 locator's `u32`, a reservation of the model's own `step` whose length is
 none of 1, 2 and 3, and a return whose start and length overflow or lie
 outside a locator's limits, each before its call, and it fails a state
-whose free units overflow as they join into runs.
+whose free units hold `u64::MAX`, the unit whose run's end overflows.
 Controls: a driver that drops a return, one that grows a reservation and
 one that reads a reservation's locator one unit short each fail at the step
 they change, a grown reservation of `u32::MAX` units fails at the
