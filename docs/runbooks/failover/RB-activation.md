@@ -265,7 +265,8 @@ and approvals.
   `create_shard` that the change adds.
 - **Action:** confirm that the proof of the pairing of volume and shard holds for each of the four steps
   the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
-  be the given shard's. On this tree `retire`, `retire_spare`, `add_spare` and the flip each do. Each step of
+  be the given shard's. On this tree `retire`, `retire_spare` and `add_spare` each do, and the flip refuses a
+  volume whose record names another shard and passes one whose record names none. Each step of
   `Reconciler` takes the shard and the volume it
   acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
   the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
@@ -280,11 +281,21 @@ and approvals.
   record names that shard too, and refuses `ForeignVolume`, before any write, where the volume record names
   another shard or none. A shard's first volume names no shard while its shard names it active, so a spare slot
   that another shard's record holds over it is no proof of the pairing (ACTIVE-NOT-RETIRED in
-  `failover/reconcile.rs`). A named spare that already reads retired it clears from the slot whatever the
-  volume record names, by the settling shard write alone. `retire_spare` makes its reads and every refusal in
-  `judge_spare` and its writes in `retire_judged`, which takes only the reads `judge_spare` returned and the
-  writes it chose; the zone loop's rejection and its abandon each call the two in turn and spend the write
-  between them. So a
+  `failover/reconcile.rs`). For a named spare whose record reads provisioning it refuses `Conflict`, before any
+  write, while the shard's receipt reads issued. A named spare that already reads retired it clears from the
+  slot whatever the volume record names, by the settling shard write alone. The flip is the limit of this
+  proof. It names its shard on a spare whose record names none, in its first write, and that name stands when
+  the flip then fails. So where a spare slot that a writer other than `add_spare` wrote names another shard's
+  first volume, under the host of that volume's one attach event, a flip of the slot's shard leaves a record
+  that passes the removal's check, whether the flip commits or fails, and `retire_spare` under the slot's shard
+  then retires a volume that the other shard still names active. The test
+  `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume` holds that path as it stands on
+  this tree. Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
+  writer and the check that holds its slot to the volume record's name. `retire_spare` makes its reads and each refusal of its request and of its volume in `judge_spare`,
+  before any write, and its writes in `retire_judged`, which takes only the reads `judge_spare` returned and
+  the writes it chose. `retire_judged` can return a store refusal or an unknown outcome after an earlier write
+  of the step committed; the zone loop's rejection and its abandon each call the two in turn and spend the
+  write between them. So a
   retirement writes a volume's retired state only where the volume's own record names the shard it is given,
   and a call that carries a shard whose record does not name the volume writes nothing unless the volume's own
   record names that shard: the tests
@@ -317,8 +328,10 @@ and approvals.
   [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names the same
   issue, [RB-retirement step 6](RB-retirement.md#step-6-exit-b-declare-the-loss) and
   [RB-orphan-cleanup step 4](RB-orphan-cleanup.md#step-4-retire-a-volume-left-provisioning).
-- **Expected invariant:** in the change's tree `retire` and `retire_spare` each refuse a volume under a shard
-  that the records do not pair it with, and write nothing; `add_spare` and the flip refuse a volume that the
+- **Expected invariant:** in the change's tree `retire` and `retire_spare` each refuse to write the retired
+  state of a volume under a shard that the volume's record does not name, and write nothing for it; the one
+  write `retire_spare` makes under any name is the settling shard write that clears a named spare already
+  retired or deleted from the given shard's slot; `add_spare` and the flip refuse a volume that the
   records show under another shard; a test that fails without its refusal holds each of those four refusals; no
   test holds a retirement under another shard as its expected outcome; and a caller of `create_shard` that the
   change adds names active only a volume that its own flow provisioned.

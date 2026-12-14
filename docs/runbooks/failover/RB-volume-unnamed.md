@@ -92,12 +92,21 @@ volume's own text, which can be stale or copied from another volume. So the proo
 volume stays a read of every shard record and receipt of the store table, the ones of a shard the directory
 file omits among them.
 
-The refusal is for a volume that names no shard and that the shard record names in no role.
-`Reconciler::retire_spare` removes and retires a spare the shard record names only where the volume record names
-that shard too. It refuses `ForeignVolume`, before any write, a named spare whose record names another shard or
-none, since a first volume that another shard serves names no shard (ACTIVE-NOT-RETIRED in
-`failover/reconcile.rs`). A named spare whose record already reads retired it clears from the slot whatever the
+`Reconciler::retire` and `Reconciler::retire_spare` refuse a volume that names no shard and that the shard record
+names in no role. `Reconciler::retire_spare` also refuses a spare that the shard record names, short of retired,
+whose record names another shard or none: an admitted request for it returns `ForeignVolume` before any write,
+since a first volume that another shard serves names no shard (ACTIVE-NOT-RETIRED in
+`failover/reconcile.rs`). It removes and retires a named spare only where the volume record names that shard
+too. A named spare whose record already reads retired it clears from the slot whatever the
 volume record names. A shard of single reach takes no spare.
+
+A spare that the shard record names, short of retired, whose record names no shard has no retire act and no
+abandon in this build. The loop's rejection of it and its abandon of it, once it lists lost, each raise
+`Step(ForeignVolume)` with no store write. Its receipt stays `Created`, so no next attempt opens for the shard,
+and the loop flips to no spare while that spare lists lost. A restarted loop holds no rejection of it, so it can
+flip to such a spare once the spare's listings read clean. Collect the shard record, the volume record and the
+receipt with their versions, leave the volume as it is, and escalate to `{escalation_owner}`. This build has no
+command that clears the slot and moves the receipt.
 
 On this tree the loop retires only the displaced volumes in its own memory, through `ZoneLoop::actuate`, which no
 production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`).

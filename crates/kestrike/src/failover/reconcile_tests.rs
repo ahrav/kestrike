@@ -8270,13 +8270,30 @@ fn retire_spare_refuses_a_spare_whose_record_names_no_shard() {
     let spare = vol("vol-0b");
     attach_unnamed(&mut reconciler(&store), spare, SPARE);
     name_spare(&store, sid(), spare, SPARE);
-    refuses_a_foreign_volume(
-        "a spare of shard 7 whose record names no shard",
-        &store,
-        RETIRE_SPARE,
-        (sid(), other),
-        spare,
-    );
+    let stale = Target::of(&stored(&store).1);
+    bump(&store);
+    for (what, named) in [("no shard", None), ("shard 8", Some(other))] {
+        if named.is_some() {
+            edit_volume(&store, spare, |held| VolumeRecord {
+                shard: named,
+                ..held.clone()
+            });
+        }
+        let (client, requests) = counting(&store);
+        assert_eq!(
+            RETIRE_SPARE(client, sid(), spare, stale),
+            Err(ReconcileError::Stale),
+            "a stale request for a spare whose record names {what}"
+        );
+        assert_eq!(requests.seen(), (2, 0), "a stale request: {what}");
+        refuses_a_foreign_volume(
+            &format!("a spare of shard 7 whose record names {what}"),
+            &store,
+            RETIRE_SPARE,
+            (sid(), other),
+            spare,
+        );
+    }
     assert_eq!(
         stored(&store).1.spare,
         Some((spare, host(SPARE))),
@@ -8324,6 +8341,127 @@ fn retire_spare_refuses_a_first_volume_that_another_shard_names_spare() {
     a_spare_removal_refuses_a_first_volume_that_another_shard_names_spare(RETIRE_SPARE);
 }
 
+/// Shard 8's spare slot names shard 7's first volume under `OWNER`. A flip of shard 8 writes `Some(shard 8)` to
+/// the volume record's `shard` field, and its shard write then times out without committing.
+/// [`Reconciler::retire_spare`] under shard 8 then returns `Ok` and writes `VolumeState::Retired` to the volume
+/// record while shard 7's record names the volume active.
+#[test]
+fn a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume() {
+    let store = world();
+    let other = extra_shard(&store, 1);
+    let first = record().active;
+    name_spare(&store, other, first, OWNER);
+    let second = stored_shard(&store, other);
+    park(&store, FLIP_WRITE, Arm::Timeout { commit: false });
+    let flipped = FLIP(counting(&store).0, other, Target::of(&second));
+    assert_eq!(
+        flipped,
+        Err(ReconcileError::Store(StoreError::Unknown)),
+        "shard 8's flip"
+    );
+    assert_eq!(
+        stored_shard(&store, other),
+        second,
+        "shard 8's record after its failed flip"
+    );
+    let named = stored_volume(&store, first);
+    assert_eq!(
+        (named.state, named.shard),
+        (VolumeState::Fresh, Some(other)),
+        "the volume record after the failed flip"
+    );
+    assert_eq!(stored(&store).1.active, first, "shard 7's active volume");
+    let (result, requests) = retirement(RETIRE_SPARE, &store, other, first);
+    assert_eq!(result, Ok(()), "the removal under shard 8");
+    assert_eq!(requests, (3, 3), "the removal under shard 8");
+    assert_eq!(
+        (
+            stored_volume(&store, first).state,
+            stored(&store).1.active,
+            stored_shard(&store, other).spare
+        ),
+        (VolumeState::Retired, first, None),
+        "the retired volume, shard 7's active volume and shard 8's spare slot"
+    );
+}
+
+/// [`Reconciler::retire_spare`] returns [`ReconcileError::Conflict`] for a named spare in `Provisioning` while the
+/// shard's create receipt reads `Issued`. After the create's retry records the volume in the receipt, the same
+/// call removes and retires the spare.
+#[test]
+fn retire_spare_refuses_a_named_spare_of_an_issued_create() {
+    let (store, mut provider) = create_in_flight();
+    let made = first_created();
+    name_spare(&store, sid(), made, SPARE);
+    let slot = Some((made, host(SPARE)));
+    let before = retirement_commits(&store, made);
+    let (held, issued) = (stored_volume(&store, made), stored_receipt(&store));
+    assert_eq!(held.state, VolumeState::Provisioning);
+    for repeat in 0..2 {
+        let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), made);
+        assert_eq!(
+            result,
+            Err(ReconcileError::Conflict),
+            "repeat {repeat}: the step's result"
+        );
+        assert_eq!(
+            requests,
+            (3, 0),
+            "repeat {repeat}: three reads and no write"
+        );
+        assert_eq!(
+            (
+                stored_volume(&store, made),
+                stored_receipt(&store),
+                stored(&store).1.spare
+            ),
+            (held.clone(), issued.clone(), slot),
+            "repeat {repeat}: the volume record, the receipt and the spare slot"
+        );
+        assert_eq!(
+            retirement_commits(&store, made),
+            before,
+            "repeat {repeat}: the commits of the volume record, the shard record and the receipt"
+        );
+    }
+    let retried = create(&store, &mut provider).map(|read| read.value().clone());
+    assert_eq!(retried, Ok(held), "the create's retry");
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), made);
+    assert_eq!(
+        result,
+        Ok(()),
+        "the removal once the receipt records the volume"
+    );
+    assert_eq!(
+        requests,
+        (3, 4),
+        "three reads, the receipt's fence and three writes"
+    );
+    assert_eq!(
+        (stored_volume(&store, made).state, stored(&store).1.spare),
+        (VolumeState::Retired, None)
+    );
+}
+
+#[test]
+fn retire_spare_removes_a_fresh_named_spare_beside_an_issued_receipt() {
+    let (store, _) = issued_world();
+    let spare = vol("vol-0b");
+    attach(&mut reconciler(&store), spare, SPARE);
+    name_spare(&store, sid(), spare, SPARE);
+    assert_eq!(stored_volume(&store, spare).state, VolumeState::Fresh);
+    assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+    let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
+    assert_eq!(result, Ok(()));
+    assert_eq!(requests, (3, 3));
+    assert_eq!(
+        (stored_volume(&store, spare).state, stored(&store).1.spare),
+        (VolumeState::Retired, None)
+    );
+    assert_eq!(stored_receipt(&store).phase, Phase::Issued);
+}
+
 /// The negative control shows that accepting `shard: None` lets one shard retire another shard's first volume.
 const REMOVE_A_SPARE_THAT_NAMES_NO_SHARD: RetireStep = |mut writer, shard, volume, target| {
     let read = writer.read::<VolumeRecord>(Key::Volume(volume))?;
@@ -8349,6 +8487,23 @@ const REMOVE_A_SPARE_THAT_NAMES_NO_SHARD: RetireStep = |mut writer, shard, volum
 #[test]
 #[should_panic(expected = "shard 7's first volume as shard 8's spare: the step's result")]
 fn negative_control_a_spare_removal_that_passes_no_name_retires_another_shard_s_first_volume() {
+    for holder in [OWNER, SPARE] {
+        let store = world();
+        let other = second_shard(&store);
+        let first = record().active;
+        name_spare(&store, other, first, holder);
+        let (planted, _) = retirement(REMOVE_A_SPARE_THAT_NAMES_NO_SHARD, &store, other, first);
+        assert_eq!(planted, Ok(()), "the planted removal under holder {holder}");
+        assert_eq!(
+            (
+                stored_volume(&store, first).state,
+                stored(&store).1.active,
+                stored_shard(&store, other).spare
+            ),
+            (VolumeState::Retired, first, None),
+            "the records after the planted removal under holder {holder}"
+        );
+    }
     a_spare_removal_refuses_a_first_volume_that_another_shard_names_spare(
         REMOVE_A_SPARE_THAT_NAMES_NO_SHARD,
     );

@@ -28,7 +28,7 @@ fn versions(cell: &Cell, key: Key) -> usize {
     cell.store().0.borrow().versions(&key).len()
 }
 
-fn step_of(cell: &mut Cell, number: u32) -> (Verdict, Option<Replaced>) {
+pub(super) fn step_of(cell: &mut Cell, number: u32) -> (Verdict, Option<Replaced>) {
     let (_, outcomes) = cell.tick();
     let step = replace_of(&outcomes, number).unwrap();
     (step.verdict, step.replaced)
@@ -185,11 +185,11 @@ fn a_displaced_volume_s_retirement_takes_its_write_ahead_of_a_settling_read_due_
     assert_eq!(receipt(&cell, 2).unwrap().phase, Phase::Issued);
 }
 
-fn lost_on_this_tick(cell: &Cell, volume: VolumeId) -> bool {
+pub(super) fn lost_on_this_tick(cell: &Cell, volume: VolumeId) -> bool {
     cell.zone.volumes.health(volume, cell.zone.ticks) == Some(Health::Lost)
 }
 
-fn spent_writes(cell: &mut Cell, writes: u32) {
+pub(super) fn spent_writes(cell: &mut Cell, writes: u32) {
     let tight = cell.bounds.clone().with_writes(writes);
     (cell.bounds, cell.zone.bounds) = (tight.clone(), tight);
 }
