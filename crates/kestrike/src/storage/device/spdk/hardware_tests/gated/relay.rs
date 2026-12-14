@@ -1,0 +1,212 @@
+//! `Sampled` and `Relayed` share a loss cell for the gated owner's driver.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::super::cell::cap::Capped;
+use crate::storage::{
+    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
+    QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+};
+
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` call.
+pub(crate) struct Sampled<D> {
+    disk: D,
+    lost: Rc<Cell<bool>>,
+}
+
+impl<D: Disk> Sampled<D> {
+    /// `sample` stores `true` when the inner driver reports a loss or its loss query unwinds. A stored `true` stays.
+    fn sample(&self) {
+        let lost = crate::storage::contain(|| self.disk.lost()).unwrap_or(true);
+        self.lost.set(self.lost.get() || lost);
+    }
+}
+
+// SAFETY: `Sampled<D>` passes each unsafe submission's arguments unchanged to `D`, so the caller's `Disk` obligations
+// cover the inner call.
+unsafe impl<D: Disk> Disk for Sampled<D> {
+    fn geometry(&self) -> DeviceGeometry {
+        self.sample();
+        self.disk.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
+        let submitted = unsafe { self.disk.submit_read(token, device, memory) };
+        self.sample();
+        submitted
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
+        let submitted = unsafe { self.disk.submit_write(token, device, memory) };
+        self.sample();
+        submitted
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.disk.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.disk.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
+        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        self.sample();
+        submitted
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.pick_completions(sink);
+        self.sample();
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.disk.admit_medium(gate);
+        self.sample();
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        let status = self.disk.quiesce();
+        self.sample();
+        status
+    }
+
+    fn service(&mut self) {
+        self.disk.service();
+        self.sample();
+    }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.disk.attach_facts()
+    }
+}
+
+pub(crate) struct Relayed<D> {
+    disk: Capped<Sampled<D>>,
+    lost: Rc<Cell<bool>>,
+}
+
+impl<D: Disk> Relayed<D> {
+    pub(crate) fn over(capped: Capped<D>) -> Self {
+        let bytes = capped.geometry().capacity;
+        let lost = Rc::new(Cell::new(false));
+        let sampled = Sampled {
+            disk: capped.into_inner(),
+            lost: Rc::clone(&lost),
+        };
+        sampled.sample();
+        let disk =
+            Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
+        Self { disk, lost }
+    }
+
+    pub(crate) fn into_capped(self) -> Capped<D> {
+        let bytes = self.disk.geometry().capacity;
+        Capped::new(self.disk.into_inner().disk, bytes)
+            .unwrap_or_else(|_| panic!("the cap of a capped disk"))
+    }
+}
+
+// SAFETY: `Relayed<D>` passes each unsafe submission's arguments unchanged to the capped driver, so the caller's
+// `Disk` obligations cover that call.
+unsafe impl<D: Disk> Disk for Relayed<D> {
+    fn geometry(&self) -> DeviceGeometry {
+        self.disk.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the capped driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.disk.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the capped driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.disk.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.disk.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the capped driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
+        unsafe { self.disk.submit_reservation(token, command, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.pick_completions(sink);
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.disk.admit_medium(gate);
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        self.disk.quiesce()
+    }
+
+    fn service(&mut self) {
+        self.disk.service();
+    }
+
+    /// `lost` triggers a sample through the cap's forwarded `geometry` call and returns `true` if any sample observed loss or the inner loss query unwound.
+    fn lost(&self) -> bool {
+        let _ = self.disk.geometry();
+        self.lost.get()
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.disk.attach_facts()
+    }
+}

@@ -1011,10 +1011,15 @@ impl Model for Records {
             handed: None,
         };
         let owner = Writer::Host(A);
+        let seeded = (world.store).write(&key(), &Write::Create(root_record().encode()));
+        assert!(
+            matches!(seeded, Outcome::Committed(_)),
+            "the empty store takes the record: {seeded:?}"
+        );
         let created = world
             .open(owner)
-            .create(key(), root_record())
-            .expect("the empty store creates the record");
+            .read::<ShardRecord>(key())
+            .expect("the owner reads the record");
         let bumped = world
             .open(owner)
             .bump(&created)
