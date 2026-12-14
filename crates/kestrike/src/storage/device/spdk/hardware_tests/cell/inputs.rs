@@ -232,7 +232,9 @@ inside the saturation that could not keep its hits' keys), the reading ahead of 
 the pattern's bytes were not made, a reading of the compare failed or stands at or past the limit, the second
 reading is not above
 the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
-count, or the compared bytes or the share pass it.
+count, or the compared bytes or the share pass it. A run whose five phases ran with no cut and whose generator
+is null ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds
+a generator that was measured.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
@@ -252,16 +254,17 @@ tenth of the phase's span. That cut's text names the phase, the cutoff, the coun
 in microseconds, and rows due inside the slack before the cutoff stay unissued with no cut. The plan's cuts,
 ahead of the first zeroing: tape, shape, `staged: <fills> fills of <bytes> bytes pass <bound>`,
 `class <index>: a body of 0 bytes` and `<span>: a span past the clock`, where <span> is saturation_s,
-restart_span_s or refill_cap_s.
+restart_span_s or refill_cap_s. The generator's cut, behind the last phase: generator, where the five phases
+ran with no cut and generator is null.
 A get whose read ends while a command of it is still on the device is reported at the poll that finds the read
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
+Exit 0: every phase ran, generator holds a measure and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread
 (the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
-or the tape was refused, a phase was cut,
+or the tape was refused, a phase was cut, generator is null behind five uncut phases (the cut generator),
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.
