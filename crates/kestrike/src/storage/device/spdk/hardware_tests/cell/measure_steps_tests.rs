@@ -4008,8 +4008,8 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
 
     let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let measure = squashed(include_str!("measure.rs"));
-    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
-                 letSome(whole)=wholeelse{returnErr(UNHELD_BIND.to_owned());};\
+    let keyed = "letSome(whole)=held_to(device.step,device.bound.as_ref(),wrote)else{\
+                 returnErr(UNHELD_BIND.to_owned());};\
                  letserial=handed_serial(&device.serial,wrote);release(serial,Some(whole),binder,||limit_us)";
     assert_eq!(measure.matches(keyed).count(), 1);
     let unwound = "released:unwound(&device,standing,&*binder,limit_us)";

@@ -862,8 +862,6 @@ pub(crate) fn handed_serial<'s>(probed: &'s str, wrote: Option<&'s Recorded>) ->
 pub(crate) const UNHELD_BIND: &str =
     "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
 
-/// After a refused bind, `unwound` releases only the record the bind wrote or reused. Otherwise it returns
-/// [`UNHELD_BIND`] and leaves the binding, with any record of the same serial, for `stop`.
 pub(crate) fn unwound(
     device: &Device,
     standing: Standing,
@@ -871,8 +869,7 @@ pub(crate) fn unwound(
     limit_us: u64,
 ) -> Released {
     handed_back(standing, |wrote| {
-        let whole = held_to(device.step, device.bound.as_ref(), wrote);
-        let Some(whole) = whole else {
+        let Some(whole) = held_to(device.step, device.bound.as_ref(), wrote) else {
             return Err(UNHELD_BIND.to_owned());
         };
         let serial = handed_serial(&device.serial, wrote);

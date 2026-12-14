@@ -2794,6 +2794,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         record["measures"] = 7.into();
         record["verdict"] = "none".into();
         (record["authority"], record["coverage"]) = ("a".into(), "c".into());
+        record["wc_manifest_sha256"] = "d".repeat(64).into();
         record["kernel_read"] = "another reading".into();
         let tick = json!({"install_run": 16});
         assert_ne!(record["warm"], tick);
@@ -3194,7 +3195,11 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
         let shape: super::merge::Shaped = serde_json::from_value(shape).unwrap();
         shape.charged()
     };
-    assert_eq!(charged(&[]), Ok(()));
+    assert_eq!(
+        charged(&[]),
+        Ok(1),
+        "the shape's arena takes one page of 2 MiB"
+    );
     let unbuilt = charged(&[("metadata_commands", 0)]).unwrap_err();
     let named = unbuilt.starts_with("the buffer pools: arena config: ");
     assert!(named, "{unbuilt}");
@@ -3631,7 +3636,15 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
     for (why, change) in cases {
         let mut pair = Pair::golden();
         change(&mut pair);
-        state::publish(pair.units[1].path(), CELL_SAMPLES, b"overwritten\n").unwrap();
+        for at in 0..2 {
+            set(
+                &mut pair,
+                at,
+                "hugepages",
+                json!({"share": 4, "arena": 1, "free": 8}),
+            );
+            state::publish(pair.units[at].path(), CELL_SAMPLES, b"overwritten\n").unwrap();
+        }
         let (exit, record) = pair.merged(None);
         assert_eq!(
             (exit, record["refusal"].as_str()),
@@ -3649,8 +3662,11 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
             for key in ["cpus", "samples_sha256", "generator", "hugepages"] {
                 assert_eq!(unit[key], written[key], "{why}: unit {at} {key}");
             }
+            assert!(!unit["hugepages"].is_null(), "{why}: unit {at}");
             assert_eq!(unit["state"].as_str(), pair.units[at].path().to_str());
         }
+        let again = pair.merged(None);
+        assert_eq!(again, (exit, record), "the refusal record is a merge's");
     }
 }
 
@@ -3708,12 +3724,20 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     let merge_s: Value = serde_json::from_str(&earlier_record()).unwrap();
     assert_eq!(keys_of(&merge_s).len(), 17);
     let form = merge_s["form"].as_u64().unwrap();
-    let changes: [(&str, Value); 5] = [
+    let changes: [(&str, Value); 13] = [
         ("exit", "0".into()),
         ("units", 5.into()),
         ("samples_sha256", "x".repeat(64).into()),
         ("form", (form + 1).into()),
         ("exit", 0.into()),
+        ("refusal", Value::Null),
+        ("samples_sha256", "a".repeat(64).into()),
+        ("refusal", 5.into()),
+        ("phases", 5.into()),
+        ("bound_ppm", "x".into()),
+        ("run", 5.into()),
+        ("shape", "x".into()),
+        ("exit", 2.into()),
     ];
     for (key, value) in changes {
         let mut changed = merge_s.clone();

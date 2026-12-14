@@ -643,6 +643,47 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
         assert_eq!(released_by, Vec::<&str>::new(), "{why}");
         replacement_stands(&bound, replacement);
         assert_eq!(released, Err(UNHELD_BIND.to_owned()), "{why}");
+        let unjudged = || -> Result<Vec<String>, super::record::Unjudged> { panic!("a judge ran") };
+        let inputs = super::measure_tests::inputs(&bound.state);
+        let provenance = super::measure_tests::provenance();
+        let run = (&inputs, "ebs");
+        let end = super::record::ended(run, Err(why.to_owned()), released, unjudged, provenance);
+        assert_eq!(end.exit, 1, "{why}");
+        assert_eq!(end.record["release"], UNHELD_BIND, "{why}");
+        assert!(end.record["kernel_read"].is_null(), "{why}");
+    }
+
+    let bound = Bound::on("nvme");
+    let (record, _) = super::binding::held(&locked(&bound.state), bound.mappings.pair())
+        .unwrap()
+        .unwrap();
+    let held = [
+        (
+            Binding::Bind,
+            None,
+            Standing::Misbound(Box::new(record.clone())),
+        ),
+        (Binding::Reuse, Some(record), Standing::Unrestored),
+    ];
+    for (step, reused, standing) in held {
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let binder = Told(bound.binder(), Ok(None), steps.clone(), Seams::default());
+        let device = Device {
+            serial: SERIAL.to_owned(),
+            namespace: "nvme1n1".to_owned(),
+            size: 0,
+            step,
+            bound: reused,
+            resolved: None,
+            boot: BOOT.to_owned(),
+        };
+        let limit_us = clock_us().unwrap() + 200_000;
+        let released = unwound(&device, standing, &binder, limit_us);
+        assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{step:?}");
+        let released_by: Vec<&str> = (steps.borrow().iter().copied())
+            .filter(|step| step.starts_with("release"))
+            .collect();
+        assert_eq!(released_by, ["release whole"], "{step:?}");
     }
 }
 

@@ -1907,25 +1907,33 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
     let words = ["-c".to_owned(), script];
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.
-    let held = (1..=20).find_map(|_| {
+    let asked_until = clock_us().unwrap() + 600_000_000;
+    let mut asked = Vec::new();
+    let (late, enclosing, returned) = loop {
         let enclosing = clock_us().unwrap() + 300_000;
         let late = units.ran("sh", &words, (false, enclosing)).unwrap_err();
         let returned = clock_us().unwrap();
         if started.exists() {
-            return Some((late, enclosing, returned));
+            break (late, enclosing, returned);
         }
         let unmarked = [
             "sh: the limit passed ahead of its start",
             "sh: unfinished at the limit",
         ];
         assert!(unmarked.contains(&late.as_str()), "{late}");
-        None
-    });
-    let (late, enclosing, returned) =
-        held.expect("a child that marks itself live inside its limit");
+        asked.push(late);
+        let last = asked.last();
+        let left = returned < asked_until;
+        assert!(
+            left,
+            "no child marked itself live in {} calls: {last:?}",
+            asked.len()
+        );
+    };
     assert_eq!(late, "sh: unfinished at the limit");
+    let over = returned.checked_sub(enclosing);
     assert!(
-        returned >= enclosing,
+        over.is_some_and(|over| over < 10_000_000),
         "the call ends at the limit it was handed: {returned} {enclosing}"
     );
     unended(&live, &ended);
@@ -2296,30 +2304,44 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     assert!(absent.contains(TOOL_PATH), "{absent}");
 }
 
+/// `marking` returns a shell command whose `pre_exec` hook writes one byte to `mark` between fork and exec, so the
+/// length of `mark` shows whether a child has spawned.
+fn marking(script: &str, mark: &std::fs::File) -> std::process::Command {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let descriptor = mark.as_raw_fd();
+    let spawned = move || {
+        // SAFETY: The buffer remains valid for a one-byte read throughout `libc::write`. The caller must keep `mark` open through spawn so `descriptor` still refers to `mark`.
+        let wrote = unsafe { libc::write(descriptor, [1_u8].as_ptr().cast(), 1) };
+        if wrote == 1 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    };
+    let mut command = shell(script);
+    // SAFETY: Between fork and exec, the hook uses only async-signal-safe operations: it calls `libc::write` once and reads `errno` if `wrote != 1`.
+    unsafe { command.pre_exec(spawned) };
+    command
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Reading {
+    spawned: Option<u64>,
+    freed: bool,
+    read: Option<u64>,
+}
+
 /// The test thread holds the spawn guard through `ran`'s first clock reading, and the child's `pre_exec` hook writes
 /// a mark. The first three readings record the mark length and the `freed` flag, which the test thread sets just
 /// before `drop(guard)`.
 #[test]
 fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the_spawn() {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     for listing in [false, true] {
         let scratch = Scratch::new();
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
-        let descriptor = mark.as_raw_fd();
-        let spawned = move || {
-            // SAFETY: `mark` keeps `descriptor` open, and the buffer pointer remains valid for a one-byte read throughout `libc::write`.
-            let wrote = unsafe { libc::write(descriptor, [1_u8].as_ptr().cast(), 1) };
-            if wrote == 1 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        };
-        let mut command = shell("exit 0");
-        // SAFETY: Between fork and exec, the hook uses only async-signal-safe operations: it calls `libc::write` once and reads `errno` if `wrote != 1`.
-        unsafe { command.pre_exec(spawned) };
+        let command = marking("exit 0", &mark);
         let freed = AtomicBool::new(false);
         let (told, first) = std::sync::mpsc::channel();
         let guard = super::binding::spawn_quiet();
@@ -2328,53 +2350,79 @@ fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the
             let call = scope.spawn(move || {
                 let (mut since, mut marked) = (since_the_spawn(clock_us), Vec::new());
                 let mut clock = || {
-                    let reading = since();
+                    let read = since();
                     if marked.len() < 3 {
                         let spawned = mark.metadata().map(|mark| mark.len()).ok();
-                        marked.push((spawned, freed_at.load(Ordering::SeqCst), reading));
+                        let freed = freed_at.load(Ordering::SeqCst);
+                        marked.push(Reading {
+                            spawned,
+                            freed,
+                            read,
+                        });
                         told.send(()).unwrap();
                     }
-                    reading
+                    read
                 };
                 let ran = ran("sh", command, listing, (&mut clock, 10_000_000));
                 (ran.unwrap().0, marked)
             });
-            first.recv().unwrap();
+            let landed = first.recv_timeout(Duration::from_secs(60));
+            // The 50 ms pause gives a second pre-guard clock reading time to observe `freed == false`.
             std::thread::sleep(Duration::from_millis(50));
             freed.store(true, Ordering::SeqCst);
             drop(guard);
+            assert!(
+                landed.is_ok(),
+                "the first reading waited for the spawn guard"
+            );
             call.join().unwrap()
         });
         assert!(status.success(), "{status}");
-        let ahead = [(Some(0), false, Some(0)), (Some(0), true, Some(0))];
+        let reading = |spawned, freed| Reading {
+            spawned: Some(spawned),
+            freed,
+            read: Some(0),
+        };
+        let ahead = [reading(0, false), reading(0, true)];
         assert_eq!(marked[..2], ahead, "listing: {listing}");
-        assert_eq!(marked[2].0, Some(1), "listing: {listing}");
+        assert_eq!(marked[2].spawned, Some(1), "listing: {listing}");
     }
 }
 
-/// When the clock reaches `limit` after `ran` acquires the spawn guard, `ran` returns `Ran::Unstarted` before
-/// spawning the child.
+/// When the clock reaches `limit`, or reads nothing, after `ran` acquires the spawn guard, `ran` returns
+/// `Ran::Unstarted` before spawning the child.
 #[test]
 fn a_limit_that_passes_behind_the_spawn_guard_starts_no_child() {
-    let scratch = Scratch::new();
-    let touched = scratch.path().join("touched");
-    let script = format!("touch '{}'", touched.display());
-    let mut readings = 0_u64;
-    let mut clock = || {
-        readings += 1;
-        Some(u64::from(readings > 1))
-    };
-    let late = ran("sh", shell(&script), false, (&mut clock, 1));
-    let unstarted = "sh: the limit passed ahead of its start";
-    assert!(
-        matches!(&late, Err(Ran::Unstarted(why)) if why == unstarted),
-        "{late:?}"
-    );
-    assert_eq!(
-        readings, 2,
-        "one reading ahead of the guard and one behind it"
-    );
-    assert!(!touched.exists(), "no child starts past the limit");
+    for behind in [Some(1), None] {
+        let scratch = Scratch::new();
+        let touched = scratch.path().join("touched");
+        let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
+        let command = marking(&format!("touch '{}'", touched.display()), &mark);
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            if readings == 1 { Some(0) } else { behind }
+        };
+        let late = ran("sh", command, false, (&mut clock, 1));
+        let unstarted = "sh: the limit passed ahead of its start";
+        assert!(
+            matches!(&late, Err(Ran::Unstarted(why)) if why == unstarted),
+            "{behind:?}: {late:?}"
+        );
+        assert_eq!(
+            readings, 2,
+            "{behind:?}: one reading ahead of the guard and one behind it"
+        );
+        assert_eq!(
+            mark.metadata().unwrap().len(),
+            0,
+            "{behind:?}: a child spawned"
+        );
+        assert!(
+            !touched.exists(),
+            "{behind:?}: no child starts past the limit"
+        );
+    }
 }
 
 #[test]
