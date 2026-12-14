@@ -1616,7 +1616,7 @@ const RUN_TAIL: &str = "  storage::device::spdk::hardware_tests::cell::";
 const MEASURED_TAIL: &str = "  2>&1 | units)\"";
 const CLEARED: [&str; 8] = [
     "set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \\",
-    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated \\",
+    "  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside \\",
     "  digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \\",
     "  CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL",
     "unset -n \"$@\" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \\",
@@ -1992,7 +1992,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
             "  chmod 0644 /dev/fd/7 /dev/fd/8",
             "  exec 7<&- 8<&-",
-            r#"  mv -T "$closure" "$kind/closure.txt""#,
+            r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
             r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
             "  trap - EXIT",
             SEEDING,
@@ -2033,7 +2033,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &measured,
         MEASURED_TAIL,
         &named,
-        "staged= paired= earlier= summed= counted= made= mated=",
+        "staged= paired= earlier= summed= counted= made= mated= aside=",
         "trap undo EXIT",
         r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
         r#"set -C; exec 7> "$staged"; set +C"#,
@@ -2094,11 +2094,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "chmod 0644 /dev/fd/6",
         "exec 6<&-",
         IGNORED,
-        r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }"#,
+        r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }"#,
         r#"mv -f -T "$staged" "$copy"; staged="#,
         r#"mv -f -T "$paired" "$kept"; paired="#,
         r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
-        r#"mv -f -T "$counted" "$copy.units""#,
+        r#"mv -f -T "$counted" "$copy.units"; counted="#,
         r#"mv -f -T "$summed" "$pair""#,
         "trap - EXIT",
         UNIGNORED,
@@ -2189,7 +2189,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
         "  chmod 0644 /dev/fd/7 /dev/fd/8",
         "  exec 7<&- 8<&-",
-        r#"  mv -T "$closure" "$kind/closure.txt""#,
+        r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
     ];
     let windows = copies.into_iter().chain(first.then_some(seeding));
     for window in windows {
@@ -2270,7 +2270,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let ignored = format!("{IGNORED}\n");
     let restored = format!("{UNIGNORED}\n");
     let binder = "mv -f -T \"$paired\" \"$kept\"; paired=\n";
-    let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f -T \"$copy\" \"$earlier\"; }\n";
+    let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f -T \"$copy\" \"$earlier\"; aside=\"$(stat -c %d:%i -- \"$earlier\")\"; }\n";
     let measure = "mv -f -T \"$staged\" \"$copy\"; staged=\n";
     let moved = (
         format!("{ignored}{keep}{measure}{binder}"),
@@ -2600,7 +2600,19 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         ),
         (format!("{PROBED}\n").as_str(), "", key),
         (PROBED, "test \"$counts\" = \"$digest\" || true", key),
-        ("mv -f -T \"$counted\" \"$copy.units\"\n", "", key),
+        ("mv -f -T \"$counted\" \"$copy.units\"; counted=\n", "", key),
+        (
+            "; counted=\nmv -f -T \"$summed\"",
+            "\nmv -f -T \"$summed\"",
+            key,
+        ),
+        (
+            " aside=\"$(stat -c %d:%i -- \"$earlier\")\"; }\n",
+            " }\n",
+            key,
+        ),
+        (" made= mated= aside=\n", " made= mated=\n", key),
+        (" made mated aside \\\n", " made mated \\\n", key),
         (format!("\n{PRINTED}\n").as_str(), "\n", key),
     ] {
         for (block, first) in [(first, true), (later, false)] {
@@ -2624,11 +2636,18 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let filtered = "  listing | grep -v -x -F 'a line' | cmp - \"$kind/closure.txt\"\n";
     let compare = "  | cmp - \"$kind/closure.txt\"\n";
     let further = "  | grep -v -x -F 'a line' \\\n  | cmp - \"$kind/closure.txt\"\n";
-    let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
+    let placed = "  mv -T \"$closure\" \"$kind/closure.txt\"; closure=\n  mv -T \"$seeded\" \"$kind/start-form.lock\" ||";
     let swapped = "  mv -T \"$seeded\" \"$kind/start-form.lock\"\n  mv -T \"$closure\" \"$kind/closure.txt\" ||";
     let made = "test -e \"$kind/start-form.lock\" || mkdir \"$kind\"\n";
     let edges = "-e normal,build,dev --prefix none -f '{p} {f}'";
     for (block, first, old, planted, refusal) in [
+        (
+            first,
+            true,
+            "closure.txt\"; closure=\n",
+            "closure.txt\"\n",
+            key,
+        ),
         (later, false, "grep -v -x -F", "grep -v -F", key),
         (
             later,
@@ -3362,7 +3381,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "undo() {",
             r#"  if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \"#,
             r#"    && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then"#,
-            r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy" || :; fi"#,
+            r#"    if test -z "$earlier"; then rm -f -- "$copy" || :"#,
+            r#"    elif test -n "$aside" && test "$(stat -c %d:%i -- "$earlier" 2>/dev/null)" = "$aside"; then mv -f -T "$earlier" "$copy" || :; fi"#,
+            "    earlier=",
             "  fi",
             r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}"#,
             "}",
@@ -3378,7 +3399,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "}",
         ],
     );
-    for (name, count) in [("plain", 6), ("regular", 4), ("fresh", 4), ("undo", 7)] {
+    for (name, count) in [("plain", 6), ("regular", 4), ("fresh", 4), ("undo", 9)] {
         assert_eq!(function(first, name).lines().count(), count, "{name}");
     }
     let recipe = include_str!("start-commit-recipe.md");
@@ -10081,6 +10102,27 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
     };
     let removal =
         "rm() {\n  case \"${!#}\" in */measure-t-h) return 1 ;; esac\n  command rm \"$@\"\n}\n";
+    let vacated = concat!(
+        "mv() {\n  case \"${!#}\" in */bind-t-h) return 1 ;; esac\n  command mv \"$@\" || return\n",
+        "  if test \"$3\" = \"$earlier\"; then printf 'other\\n' > \"$3\"; fi\n}\n",
+    );
+    let swapped = "command rm -f -- \"$earlier\"\nprintf 'foreign\\n' > \"$earlier\"\n";
+    let fresh_name = |name: &str| {
+        let rest = name.strip_prefix("measure.");
+        rest.is_some_and(|rest| {
+            rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+    };
+    let named_by_kind = |held: Vec<(String, String)>| {
+        let mut held: Vec<(String, String)> = (held.into_iter())
+            .map(|(name, text)| match fresh_name(&name) {
+                true => ("measure.XXXXXX".to_owned(), text),
+                false => (name, text),
+            })
+            .collect();
+        held.sort();
+        held
+    };
     let entries = |listed: &[(&str, &str)]| -> Vec<(String, String)> {
         let owned = listed
             .iter()
@@ -10190,6 +10232,24 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 entries(&[staged]),
             ),
             (
+                "vacated",
+                "the binder's rename refused, with a file put at the earlier copy's fresh name behind the put-back",
+                true,
+                vacated.to_owned(),
+                "",
+                &both,
+                entries(&[standing, ("measure.XXXXXX", "other")]),
+            ),
+            (
+                "swapped",
+                "the binder's rename refused, with another file put at the earlier copy's fresh name behind the keep",
+                true,
+                refused("bind-t-h"),
+                swapped,
+                &both,
+                entries(&[staged, ("measure.XXXXXX", "foreign")]),
+            ),
+            (
                 "unset",
                 "no staging name set",
                 true,
@@ -10212,7 +10272,7 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
             }
             let set = [("KIND", kind.as_os_str())];
             let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" \
-                         earlier= summed= counted= made= mated=\n\
+                         earlier= summed= counted= made= mated= aside=\n\
                          staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\"\ntrap undo EXIT\n\
                          exec 7< \"$staged\" 8< \"$paired\"\n";
             let held = if row == "unset" { "" } else { held.as_str() };
@@ -10223,11 +10283,81 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
             let wanted = (!left.iter().any(|(name, _)| name == "measure-t-h"))
                 .then_some(std::io::ErrorKind::NotFound);
             assert_eq!(
-                (ended, held_by(&kind), removed),
+                (ended, named_by_kind(held_by(&kind)), removed),
                 (Some(1), left, wanted),
                 "block {at}, {how}: {output}"
             );
         }
+    }
+}
+
+#[test]
+fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
+    let [first, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let line = |block: &str, start: &str| {
+        let found = block.lines().find(|line| line.starts_with(start));
+        [found.unwrap_or_else(|| panic!("{start}")), "\n"].concat()
+    };
+    let counting = concat!(
+        "mv() {\n  case \"${!#}\" in *.sha256) printf 'other\\n' > \"$KIND/units.held\"; return 1 ;; esac\n",
+        "  command mv \"$@\"\n}\n",
+        "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" pair=\"$KIND/pair-t-h.sha256\"\n",
+        "staged= paired= earlier= made= mated= aside=\n",
+        "summed=\"$KIND/pair.held\" counted=\"$KIND/units.held\"\ntrap undo EXIT\n",
+    );
+    let listing = concat!(
+        "mv() {\n  case \"${!#}\" in */start-form.lock) printf 'other\\n' > \"$KIND/closure.held\"; return 1 ;; esac\n",
+        "  command mv \"$@\"\n}\n",
+        "kind=\"$KIND\"\n  seeded= closure=\n",
+    );
+    let staged = "seeded=\"$KIND/start-form.held\" closure=\"$KIND/closure.held\"\n";
+    let mut rows = Vec::new();
+    for (at, block) in [first, later].into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let renames = [
+            line(block, "mv -f -T \"$counted\" "),
+            line(block, "mv -f -T \"$summed\" "),
+        ];
+        let script = [
+            options,
+            function(block, "undo"),
+            counting,
+            &renames.concat(),
+        ]
+        .concat();
+        let left = [("measure-t-h.units", "count"), ("units.held", "other")];
+        let made = [("units.held", "count"), ("pair.held", "pair")];
+        let how = format!("block {at}, the count file's staging name");
+        rows.push((how, script, made.to_vec(), left.to_vec()));
+    }
+    let options = between(first, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+    let seeding = [
+        line(first, "  trap 'rm -f -- ${seeded:+"),
+        staged.to_owned(),
+        line(first, "  mv -T \"$closure\" "),
+        line(first, "  mv -T \"$seeded\" "),
+    ];
+    let script = [options, listing, &seeding.concat()].concat();
+    let made = [("start-form.held", "lock"), ("closure.held", "listing")];
+    let how = "block 0, the listing's staging name".to_owned();
+    rows.push((how, script, made.to_vec(), vec![("closure.held", "other")]));
+    for (row, (how, script, made, left)) in rows.into_iter().enumerate() {
+        let kind = dir.join(format!("kind-{row}"));
+        std::fs::create_dir(&kind).unwrap();
+        for (name, text) in made {
+            std::fs::write(kind.join(name), format!("{text}\n")).unwrap();
+        }
+        let (ended, output) = ran(dir, &script, &[("KIND", kind.as_os_str())]);
+        let left: Vec<(String, String)> = (left.iter())
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        assert_eq!(
+            (ended, held_by(&kind)),
+            (Some(1), left),
+            "{how}: the file put at the name its rename vacated stands: {output}"
+        );
     }
 }
 

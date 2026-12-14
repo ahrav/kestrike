@@ -295,7 +295,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside \
   digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -483,7 +483,9 @@ fresh() {
 undo() {
   if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \
     && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then
-    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy" || :; fi
+    if test -z "$earlier"; then rm -f -- "$copy" || :
+    elif test -n "$aside" && test "$(stat -c %d:%i -- "$earlier" 2>/dev/null)" = "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    earlier=
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
@@ -548,7 +550,7 @@ else
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
   chmod 0644 /dev/fd/7 /dev/fd/8
   exec 7<&- 8<&-
-  mv -T "$closure" "$kind/closure.txt"
+  mv -T "$closure" "$kind/closure.txt"; closure=
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
@@ -579,7 +581,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated=
+staged= paired= earlier= summed= counted= made= mated= aside=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
@@ -626,11 +628,11 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$counted" "$copy.units"
+mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
@@ -666,7 +668,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside \
   digest binder second sums counts CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -790,7 +792,9 @@ fresh() {
 undo() {
   if test -n "$made" && test "$(stat -c %d:%i -- "$copy" 2>/dev/null)" = "$made" \
     && ! { test -n "$mated" && test "$(stat -c %d:%i -- "$kept" 2>/dev/null)" = "$mated"; }; then
-    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy" || :; fi
+    if test -z "$earlier"; then rm -f -- "$copy" || :
+    elif test -n "$aside" && test "$(stat -c %d:%i -- "$earlier" 2>/dev/null)" = "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
+    earlier=
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
 }
@@ -873,7 +877,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$head-$head" kept="$kind/bind-$head-$head" pair="$kind/pair-$head-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated=
+staged= paired= earlier= summed= counted= made= mated= aside=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; exec 7> "$staged"; set +C
@@ -919,11 +923,11 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >&6
 chmod 0644 /dev/fd/6
 exec 6<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; aside="$(stat -c %d:%i -- "$earlier")"; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
-mv -f -T "$counted" "$copy.units"
+mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$summed" "$pair"
 trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
@@ -1550,7 +1554,8 @@ as no pair.
   read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the
-  block keeps it under a fresh name in `$kind` while it renames. From the line ahead of that keep to the
+  block keeps it under a fresh name in `$kind` while it renames, and records the device and inode of the
+  entry at that fresh name. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
@@ -1562,9 +1567,14 @@ as no pair.
   failure, or a
   binder staging name gone ahead of its rename leaves it, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
-  copies of one build or the entries that stood. Where putting it back
+  copies of one build or the entries that stood. The trap puts back only an entry at the fresh name with
+  the device and inode the keep recorded; where another entry stands there, the trap moves nothing and
+  leaves that entry and the new copy as they stand. Where putting it back
   fails too, the earlier measure copy stays in `$kind` under its fresh name; where the removal fails, the
-  new copy stays under its final name; in both the trap goes on to remove the staging files. Behind both renames the block
+  new copy stays under its final name; in each case the trap goes on to remove the staging files. Behind
+  the put-back, whatever its status, and behind the rename of each staging file but the pair file and the
+  first build's lock file, whose renames the trap's disarm follows, the block clears the variable that
+  holds the name, so the trap removes no entry that another party puts at a name the block has vacated. Behind both renames the block
   renames the count file `$kind/measure-<T>-<H>.units`, staged under a fresh name, and last the pair file
   `$kind/pair-<T>-<H>.sha256`, staged under a fresh name, which holds the pair's two digests in the form of
   `sha256sum` with the two final names relative to `$kind`. Where either of those two renames fails, the
