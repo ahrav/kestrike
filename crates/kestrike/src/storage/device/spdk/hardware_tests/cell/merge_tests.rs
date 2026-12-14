@@ -3669,15 +3669,30 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         ("vol-0a", "vol-0a"),
         ("vol0a", "vol-0a"),
     ];
-    for volume in [0, 1] {
-        for (first, second) in serials {
+    for kind in [super::binding::KIND, "hdd"] {
+        for volume in [0, 1] {
+            for (first, second) in serials {
+                let mut pair = Pair::golden();
+                recast(&mut pair, volume, "kind", kind.into());
+                identified_as(&pair, 0, first, "nvme0n1");
+                identified_as(&pair, 1, second, "nvme2n1");
+                let refusal = refused(&pair, None);
+                let one = "units 1 and 2 hold one device";
+                let unit = volume + 1;
+                assert_eq!(refusal, one, "unit {unit} of {kind}: {first} {second}");
+            }
             let mut pair = Pair::golden();
-            recast(&mut pair, volume, "kind", super::binding::KIND.into());
-            identified_as(&pair, 0, first, "nvme0n1");
-            identified_as(&pair, 1, second, "nvme2n1");
+            recast(&mut pair, volume, "kind", kind.into());
+            identified_as(&pair, 0, "vol-0a", "nvme0n1");
+            identified_as(&pair, 1, "vol0b", "nvme2n1");
             let refusal = refused(&pair, None);
-            let one = "units 1 and 2 hold one device";
-            assert_eq!(refusal, one, "unit {} of ebs: {first} {second}", volume + 1);
+            let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
+            assert_eq!(
+                refusal,
+                other_kind,
+                "unit {} of {kind}: two serials",
+                volume + 1
+            );
         }
     }
 }
