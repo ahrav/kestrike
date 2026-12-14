@@ -2786,8 +2786,9 @@ a call that names the spawner's type with either method or whose path ends in
 guard is held. It fails on a `use` item, parsed or not, or a macro's tokens
 that import `run` from `exact_child` by its path, rename that module or import
 its every name. Where the tail expression of a block names one of the block's
-own guards while that guard is held, the scan reads the function, closure or
-async block around the block as held to its end. A pass is no proof that a
+own guards while that guard is held, an escape in that tail included, the scan
+reads the innermost function, closure or async block around the block as held
+to its end. A pass is no proof that a
 caller holds no guard. The scan reads a guard where a path that ends in
 `spawn_quiet` is called, so a guard taken through a function of another name
 is unread; it reads a closure where the closure is defined, whatever is held
@@ -2796,7 +2797,7 @@ that declares it alone; it leaves unread an import of `run`, a rename through
 `self` and a glob inside a brace group after `exact_child`
 (`exact_child::{run}`, `exact_child::{self as ec}`, `exact_child::{*}`) in a
 `use` item the parser keeps unparsed or among a macro's tokens; it reads a
-guard whose value leaves its block other than through the block's tail
+guard whose value leaves its block in a statement other than the block's tail
 expression, as by `break`, `return`, an assignment to an outer binding, a move
 into another binding or a call, as released at the block's end; and it reads a
 guard that a closure or async block yields as released at that body's end. The

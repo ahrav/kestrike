@@ -456,8 +456,9 @@ pub const KINDS: [(&str, &str); 51] = [
             "fn aliased() {\n    let g = spawn_quiet();\n    ec::run(id, deadline, body);\n    m!(use crate::exact_child::*;);\n}\n",
             "fn inside() {\n    use {::std::env, crate::exact_child as spawner};\n    m!(crate::exact_child as ec);\n}\n",
             "use {::std::io, crate::exact_child::{self as ec}};\nm!(use crate::exact_child::{*};);\n",
+            "use {::std::env, crate::exact_child::run};\nm!(use crate::exact_child::{run};);\n",
         ),
-        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*, 10|exact_child as, 11|exact_child as",
+        "1|exact_child as, 2|exact_child::*, 3|exact_child as, 7|exact_child::*, 10|exact_child as, 11|exact_child as, 15|run",
     ),
     (
         concat!(
@@ -471,8 +472,9 @@ pub const KINDS: [(&str, &str); 51] = [
             "fn dropped_tail() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn outer() {\n    let g = spawn_quiet();\n    let n = { g.len() };\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn stated() {\n    let n = {\n        let g = spawn_quiet();\n        keep(g);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn semi_macro() {\n    let n = {\n        let g = spawn_quiet();\n        m!(g);\n    };\n    let m = {\n        let h = spawn_quiet();\n        m! { h };\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "7|run, 11|spawn, 19|run|crate::exact_child, 26|run, 33|run, 38|run, 40|run|crate::exact_child, 47|run|crate::exact_child, 54|run|crate::exact_child, 60|run|crate::exact_child, 67|run|crate::exact_child",
+        "7|run, 11|spawn, 19|run|crate::exact_child, 26|run, 33|run, 38|run, 40|run|crate::exact_child, 47|run|crate::exact_child, 54|run|crate::exact_child, 60|run|crate::exact_child, 67|run|crate::exact_child, 78|run|crate::exact_child",
     ),
 ];
 
