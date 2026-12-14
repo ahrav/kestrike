@@ -301,7 +301,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) closed: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
-    /// Set for the length of a tick, of `close`'s quiesce and of each driver loss query outside a tick: an unwind through one of them leaves it set, which marks the volume lost. A `Cell`, so the shared loss query ([`is_lost`](Volume::is_lost)) arms the volume across its driver call.
+    /// The flag stays set during a tick, `close`'s quiesce, and each driver loss query outside a tick. If any of those operations unwinds, the flag stays set and marks the volume lost. [`is_lost`](Volume::is_lost) uses a `Cell` to set the flag through `&self`.
     pub(super) armed: Cell<bool>,
     /// Set once the table proved a stop and delivered every record, or `close` reported `Quiesced`: no command can touch host memory again.
     pub(super) quiesced: bool,
@@ -1063,7 +1063,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Whether the volume is lost: its table's admission is `Lost`, a tick, a `close` or a loss query unwound, or either was seen before.
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
-    /// The call arms the volume across the table's query of its driver, so a query that unwinds leaves the volume lost and its readiness withdrawn, as a tick that unwinds does.
+    /// `is_lost` arms the volume while the table queries its driver. A query that unwinds leaves the volume lost and its readiness withdrawn.
     pub fn is_lost(&self) -> bool {
         let lost = self.lost || self.armed.get() || {
             self.armed.set(true);

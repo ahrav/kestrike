@@ -202,7 +202,7 @@ pub(crate) struct Damage {
 pub(crate) enum Unwind {
     Submit,
     Pick,
-    /// The loss query ([`Disk::lost`]), which the device counts before it unwinds.
+    /// [`Disk::lost`]. The device counts the query, then unwinds.
     LossQuery,
 }
 

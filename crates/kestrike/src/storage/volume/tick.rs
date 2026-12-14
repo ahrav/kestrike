@@ -152,8 +152,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
     }
 
-    /// Latches the loss the table has recorded: the first one sets `self.lost` and calls `halt_metadata`, and later calls return `true` without reading the table.
-    /// The call reads the table's record (`CommandTable::recorded_loss`) and makes no driver call, so it observes a loss only once a table call that asked the driver has recorded it: a poll, an accepted submit or a quiesce. A loss the driver latched since the last of those calls stays unobserved until the next; [`observe_driver_loss`](Self::observe_driver_loss) asks the driver for it.
+    /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
+    /// `observe_recorded_loss` reads `CommandTable::recorded_loss`, which a poll, an accepted submit, or a quiesce can populate. [`observe_driver_loss`](Self::observe_driver_loss) queries the driver for any loss latched since the last of those operations.
     #[inline]
     pub(crate) fn observe_recorded_loss(&mut self) -> bool {
         if !self.lost && self.table.recorded_loss() {

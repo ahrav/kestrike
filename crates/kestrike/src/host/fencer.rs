@@ -30,13 +30,10 @@
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
-//! - DEVICE-LOSS-HOLD: a step whose poll leaves a device loss in the table's record (`CommandTable::recorded_loss`)
-//!   returns `Failed` with no status, also where that poll delivered the command's successful terminal. The table
-//!   records the loss its driver reports behind the pick or behind the accepted submit and the loss of a Report
-//!   check that unwound. A loss query that unwinds leaves the step by its unwind, behind the table's record of it.
+//! - DEVICE-LOSS-HOLD: a step returns `Failed` with no status when its poll leaves a device loss in the table's
+//!   record (`CommandTable::recorded_loss`), including a poll that delivered the command's successful terminal.
 //! - REPORT-JUDGED: a successful Report whose identity check gave no judgement (`ReportError::Unchecked`) fails its
-//!   step under both Report contracts, so the restart's and the fresh path's own parse read only bytes the
-//!   driver's check judged and refused.
+//!   step.
 //! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through `CommandTable::release_idle` only
 //!   after the fencer's table has received every command's terminal. If a command remains outstanding,
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
@@ -488,7 +485,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 unreachable!("the state stays ready while a step waits")
             };
             table.poll(&mut out);
-            // DEVICE-LOSS-HOLD: the poll recorded a loss, so the step refuses whatever terminal the poll delivered.
+            // DEVICE-LOSS-HOLD: A recorded device loss takes precedence over a terminal result delivered by the poll.
             if table.recorded_loss() {
                 table.timeout_report(token);
                 table.close();
@@ -496,7 +493,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             }
             if let Some(terminal) = out.drain(..).find(|terminal| terminal.token() == token) {
                 let ended = match terminal {
-                    // REPORT-JUDGED: the driver's identity check never judged this Report, so neither Report contract hands out its bytes.
+                    // REPORT-JUDGED: `Unchecked` means the driver's identity check gave no judgement of this Report.
                     Terminal::Reservation {
                         report_error: Some(ReportError::Unchecked),
                         ..
