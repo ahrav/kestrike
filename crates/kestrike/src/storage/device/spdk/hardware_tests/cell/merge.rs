@@ -774,7 +774,8 @@ impl Merged {
                 let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &&str)| {
                     phase.phase == *word && phase.units.len() == self.units.len()
                 };
-                self.phases.len() == WORDS.len() && self.phases.iter().zip(&WORDS).all(each)
+                let ordered = self.phases.iter().zip(&WORDS).all(each);
+                listed && self.phases.len() == WORDS.len() && ordered
             }
         };
         let bounded = (1..=1_000_000).contains(&self.bound_ppm);

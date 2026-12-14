@@ -3758,7 +3758,10 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     for phase in unlisted["phases"].as_array_mut().unwrap() {
         phase["units"] = json!([]);
     }
-    changed.push(("exit 0 beside no unit".to_owned(), unlisted));
+    changed.push(("exit 0 beside no unit".to_owned(), unlisted.clone()));
+    unlisted["samples_sha256"] = Value::Null;
+    (unlisted["exit"], unlisted["refusal"]) = (1.into(), "refused".into());
+    changed.push(("five phases beside no unit".to_owned(), unlisted));
     for (key, value) in rows {
         let mut record = unitless.clone();
         record[key] = value.clone();
