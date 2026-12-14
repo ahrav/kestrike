@@ -922,55 +922,78 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// One pass of the restart read of ATTACH-DEBT (`zone_loop::plan`). `None` when `view` holds no volume
-    /// listing.
+    /// `due` returns `None` when `view.volumes` is `Err`.
     ///
-    /// The pass rests on the zone's volume listing and on the shard a volume record names. Its volumes are the
-    /// listed ones whose row states a layout, as the row of a created replacement does ahead of its attach
-    /// record (LAYOUT-LISTED in `zone_loop::replace`), that `view` holds in no shard's records and that no
-    /// earlier pass settled. It reads each volume's record, ascending. A volume settles when that read returns
-    /// no record, or a record that selects no shard: one that names none, or holds no single attach event
-    /// `reconcile::unused` admits. A record that selects a shard settles its volume once the shard's records
-    /// read: in `view` for a shard the directory lists, and by this pass, once a pass and at most five reads,
-    /// for a shard it omits. While those records are unread, the volume stays unsettled and the pass names it
-    /// in [`Pass::named`]. A volume record that fails to read or does not decode leaves its volume unsettled
-    /// and clears [`Pass::whole`].
-    pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<Pass> {
+    /// A volume is due when its listed row states a layout (LAYOUT-LISTED in `zone_loop::replace`) or an earlier
+    /// pass failed to read its record. A volume drops out of `due` when `view`'s shard records name or retire
+    /// it, or an earlier pass settled it.
+    pub(super) fn due(&self, view: &ZoneView) -> Option<BTreeSet<VolumeId>> {
         let listed = view.volumes.as_ref().ok()?;
         let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
         let (named, retired) = Lookup::named(read, |_| true);
-        let due: BTreeSet<VolumeId> = (listed.iter())
+        let tagged = (listed.iter())
             .filter(|row| row.layout.is_some())
-            .map(|row| row.volume)
+            .map(|row| row.volume);
+        let due = tagged
+            .chain(self.survey.unread.iter().copied())
             .filter(|volume| !named.contains(volume) && !retired.contains(volume))
-            .filter(|volume| !self.survey.settled.contains(volume))
-            .collect();
+            .filter(|volume| !self.survey.settled.contains(volume));
+        Some(due.collect())
+    }
+
+    /// Each restart pass reads volume records in ascending `VolumeId` order.
+    ///
+    /// A volume settles when the read returns no record, or a record that selects no shard: one that names
+    /// none, or holds no single attach event `reconcile::unused` admits. A record that selects a shard settles
+    /// its volume once [`Self::surveyed`] accepts the shard's records for it; until then the pass adds the
+    /// volume to [`Pass::named`]. On a read or decode error, the pass leaves the volume unsettled and adds its
+    /// ID to [`Pass::unread`].
+    pub(super) fn omitted(&mut self, view: &ZoneView, due: &BTreeSet<VolumeId>) -> Pass {
         let mut pass = Pass {
             omitted: Vec::new(),
             named: Vec::new(),
-            whole: true,
+            unread: BTreeSet::new(),
         };
-        for volume in due {
+        for &volume in due {
             let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {
-                Ok(Some((shard, host))) if !self.surveyed(view, shard, &mut pass.omitted) => {
+                Ok(Some((shard, host)))
+                    if !self.surveyed(view, (shard, volume), &mut pass.omitted) =>
+                {
                     pass.named.push((volume, (shard, host)));
                 }
                 Ok(_) => {
                     self.survey.settled.insert(volume);
                 }
-                Err(_) => pass.whole = false,
+                Err(_) => {
+                    pass.unread.insert(volume);
+                }
             }
         }
-        Some(pass)
+        pass
     }
 
-    /// Whether `shard`'s records are read: in `view` for a shard the directory lists, and in `omitted` for any
-    /// other, which this reads and adds on the pass's first call for the shard. `omitted` stays ascending.
-    fn surveyed(&mut self, view: &ZoneView, shard: Shard, omitted: &mut Vec<ShardView>) -> bool {
+    /// Returns `true` when the pass accepts the shard survey for the volume that selected `shard`.
+    ///
+    /// For a listed shard, the pass accepts `Ok(None)` and rejects `Err(_)`. With `Ok(Some(read))`, the pass
+    /// checks the shard's receipt against `read.record`. For an omitted shard, the pass reads the records on
+    /// its first call for the shard and keeps `omitted` in ascending shard order.
+    fn surveyed(
+        &mut self,
+        view: &ZoneView,
+        (shard, volume): (Shard, VolumeId),
+        omitted: &mut Vec<ShardView>,
+    ) -> bool {
         if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
-            return view.shards[at].records.is_ok();
+            return match &view.shards[at].records {
+                Ok(Some(read)) => {
+                    let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)));
+                    receipt.is_ok_and(|held| created(&read.record, held.as_ref()) != Some(volume))
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            };
         }
         let at = omitted.binary_search_by_key(&shard, |held| held.shard);
         let at = at.unwrap_or_else(|at| {
@@ -989,8 +1012,8 @@ pub(super) struct Pass {
     /// Each unsettled volume whose record selects a shard with unread records: the volume, that shard and the
     /// host of the record's attach event.
     pub(super) named: Vec<(VolumeId, (Shard, Host))>,
-    /// True when every volume record read of the pass returns a decoded record or a confirmed absence.
-    pub(super) whole: bool,
+    /// The volumes whose record the pass failed to read or decode.
+    pub(super) unread: BTreeSet<VolumeId>,
 }
 
 /// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt

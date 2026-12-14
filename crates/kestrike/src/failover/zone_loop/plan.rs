@@ -230,16 +230,10 @@
 //!   survey reads a listed shard's. While the shard's records are unread, the pass starts the volume's debt on
 //!   the host of the record's attach event, and the volume stays unsettled. A volume record that fails to read
 //!   or does not decode leaves the volume unsettled.
-//!   The pass judges an omitted shard's records as a survey judges a listed shard's: a debt whose volume the
-//!   pending receipt no longer names ends. The pass dates each debt it starts to the loop's first survey,
-//!   so the bound counts from the restart. While the read is owed, every host owes every slot
-//!   (`Debts::unread`): the plan gives a replacement with no attach event no host and admits no standby that
-//!   needs a new attach. The read is owed before the loop's first pass and while its last pass left a volume's
-//!   record unread, and no longer than `debt_max_us` after the loop's first survey, when a debt of the restart
-//!   would charge nothing. A pass costs one store read for each unsettled volume and at most five for each
-//!   omitted shard those select: its shard record, its active volume's record, its spare's record where it
-//!   names one, its receipt, and the record of the receipt's created volume where the shard record names
-//!   that volume in no role. A survey whose volumes are all settled reads nothing.
+//!   While the read is owed, every host owes every slot (`Debts::unread`, `Zone::owing`).
+//!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
+//!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
+//!   restart.
 //!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
@@ -2418,6 +2412,10 @@ impl Debts {
         self.unread
     }
 
+    fn holds(&self, volume: VolumeId) -> bool {
+        self.held.contains_key(&volume)
+    }
+
     /// The count of debts that charge each host at `now_us` under the bound `max_us`.
     pub(super) fn by_host(&self, now_us: u64, max_us: u64) -> BTreeMap<Host, u64> {
         let mut owed: BTreeMap<Host, u64> = BTreeMap::new();
@@ -2767,7 +2765,8 @@ pub(crate) struct Memory {
     /// ATTACH-DEBT, Restart: the listed volumes an earlier pass of the restart read settled, until `debt_max_us`
     /// after the loop's first survey.
     pub(super) settled: BTreeSet<VolumeId>,
-    /// ATTACH-DEBT, Restart: `Pass::whole` of the loop's last pass of the restart read.
+    /// `unread` contains the IDs of volumes whose records the loop's last pass failed to read or decode.
+    pub(super) unread: BTreeSet<VolumeId>,
     recalled: bool,
 }
 
@@ -2901,13 +2900,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// One survey's part of the restart read of ATTACH-DEBT. A survey less than `debt_max_us` after
     /// `started_us`, the loop's first survey, whose observation the store answered (`Observation::answered`)
     /// makes one pass (`ZoneLoop::omitted`). The survey judges the shard records the pass read
-    /// (`Debts::recall`) and starts the debt of each volume in `Pass::named`, with `started_us` as the start
-    /// of each debt. The read is owed (`Debts::unread`) until a pass returns `Pass::whole`, and no longer than
-    /// `debt_max_us` after `started_us`.
+    /// (`Debts::recall`). Each volume in `Pass::named` starts accruing debt at `started_us`.
     fn recall(&mut self, observation: &Observation, (started_us, now_us): (u64, u64)) {
-        let spent = now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us;
-        let view = (observation.zone.as_ref().ok()).filter(|_| !spent && observation.answered);
-        if let Some(pass) = view.and_then(|view| self.omitted(view)) {
+        let memory = &mut self.survey;
+        if now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us {
+            memory.settled.clear();
+            memory.unread.clear();
+            memory.debts.unread = false;
+            return;
+        }
+        let view = observation.zone.as_ref().ok();
+        let Some((view, due)) = view.and_then(|view| Some((view, self.due(view)?))) else {
+            self.survey.debts.unread |= !self.survey.recalled;
+            return;
+        };
+        if observation.answered {
+            let pass = self.omitted(view, &due);
             let debts = &mut self.survey.debts;
             for held in &pass.omitted {
                 debts.recall(held, started_us);
@@ -2915,12 +2923,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             for &(volume, at) in &pass.named {
                 debts.owe(volume, at, started_us);
             }
-            self.survey.recalled = pass.whole;
+            self.survey.unread = pass.unread;
         }
-        if spent {
-            self.survey.settled.clear();
-        }
-        self.survey.debts.unread = !spent && !self.survey.recalled;
+        let memory = &mut self.survey;
+        let read =
+            |volume: &VolumeId| memory.settled.contains(volume) || memory.debts.holds(*volume);
+        let owed = !due.iter().all(read);
+        memory.recalled = true;
+        memory.debts.unread = owed;
     }
 
     /// One survey of the zone at `now_us`: the observation, its plan and the zone's status. The survey keeps the

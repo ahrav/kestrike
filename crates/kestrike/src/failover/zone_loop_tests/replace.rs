@@ -10,13 +10,14 @@ use crate::failover::report::alarm_tests::controls::slot as at;
 use crate::failover::report::status::{CREATES, Create, DECISIONS, Decided};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
+use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::AttachReply;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
+use crate::storage::store::{Key, Tracked};
 
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
@@ -4551,21 +4552,22 @@ fn a_failing_restart_read_keeps_each_new_slot_and_its_debt_counts_its_bound_from
         list_shard_1(&mut cell, false);
         cell.restart();
         let restarted_us = cell.now_us;
-        let unread = match failing {
-            "listing" => None,
-            "observation" => Some(Key::Shard(shard(3))),
-            "volume" => Some(Key::Volume(first)),
-            other => panic!("{other}: no such row"),
-        };
-        cell.faults.borrow_mut().unread = unread;
-        cell.fixture.world.faults.volumes = failing == "listing";
+        let lookup = Key::Volume(cell.shard(1).active);
         cell.fixture.headroom.attachments = gauge(40);
         let mut planned = 0;
         for round in 0..8 {
+            let early = round < 2;
+            let (unread, unlisted) = match failing {
+                "listing" => ((!early).then_some(lookup), early),
+                "observation" => (early.then_some(lookup), !early),
+                "volume" => (Some(Key::Volume(first)), false),
+                other => panic!("{other}: no such row"),
+            };
+            cell.faults.borrow_mut().unread = unread;
+            cell.fixture.world.faults.volumes = unlisted;
             let (failed, reads) = survey_reads(&mut cell);
-            if matches!(failing, "listing" | "observation") {
-                assert!(!reads.contains(&Key::Volume(first)), "{failing}: {round}");
-            }
+            assert!(cell.zone.survey.debts.unread(), "{failing}: {round}");
+            assert!(!reads.contains(&Key::Volume(first)), "{failing}: {round}");
             if !failed.plan().steps.is_empty() {
                 planned += 1;
                 assert_eq!(replace_hosts(&failed), [(3, None)], "{failing}: {round}");
@@ -4573,8 +4575,7 @@ fn a_failing_restart_read_keeps_each_new_slot_and_its_debt_counts_its_bound_from
             }
             cell.now_us += TICK;
         }
-        let warm = matches!(failing, "listing" | "observation");
-        assert_eq!(planned == 0, warm, "{failing}: {planned} planned surveys");
+        assert!(planned > 0, "{failing}: no planned survey");
         assert!(record_of(&cell, second).events.is_empty(), "{failing}");
         cell.faults.borrow_mut().unread = None;
         cell.fixture.world.faults.volumes = false;
@@ -4663,6 +4664,7 @@ fn the_restart_read_costs_one_read_an_unsettled_volume_and_one_omitted_shard_s_r
     for history in [
         "recorded",
         "unanswered",
+        "paired",
         "detached",
         "listed",
         "undecodable",
@@ -4676,6 +4678,7 @@ fn the_restart_read_costs_one_read_an_unsettled_volume_and_one_omitted_shard_s_r
         let active = cell.shard(1).active;
         let receipt = Key::Replacement(shard(1));
         let unrecorded = tagged_volume(&mut cell, "vol-0e", None);
+        let paired = (history == "paired").then(|| tagged_volume(&mut cell, "vol-0f", Some(owner)));
         match history {
             "detached" => detach_event(&cell, first, owner),
             "listed" => super::loss::garble(cell.store(), receipt),
@@ -4702,6 +4705,10 @@ fn the_restart_read_costs_one_read_an_unsettled_volume_and_one_omitted_shard_s_r
         ];
         let (settles, read): (bool, Vec<Key>) = match history {
             "recorded" | "unanswered" => (true, [&[Key::Volume(first)], &records[..]].concat()),
+            "paired" => {
+                let other = [Key::Volume(paired.unwrap())];
+                (true, [&other, &records[..], &[Key::Volume(first)]].concat())
+            }
             "detached" => (true, vec![Key::Volume(first)]),
             "listed" | "undecodable" => (false, vec![Key::Volume(first)]),
             other => panic!("{other}: no such row"),
@@ -4711,6 +4718,9 @@ fn the_restart_read_costs_one_read_an_unsettled_volume_and_one_omitted_shard_s_r
         assert_eq!(later[observed..], *repeated, "{history}: {later:?}");
         let first_pass = [&later[..observed], &[Key::Volume(unrecorded)], &read[..]].concat();
         assert_eq!(restart, first_pass, "{history}");
+        let of_shard_1 = restart.iter().filter(|key| **key == Key::Shard(shard(1)));
+        let selected = matches!(history, "recorded" | "unanswered" | "paired" | "listed");
+        assert_eq!(of_shard_1.count(), usize::from(selected), "{history}");
         if !settles {
             cell.fixture.headroom.attachments = gauge(40);
         }
@@ -4768,6 +4778,14 @@ fn a_failing_restart_read_is_made_on_no_survey_debt_max_us_behind_the_loop_s_fir
                 false => &[(3, None)],
             };
             assert_eq!(replace_hosts(&owed), held, "{failing}: {behind_us}");
+            let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+            let debts: &[(Host, u64)] = if failing == "receipt" {
+                &[(owner, 1)]
+            } else {
+                &[]
+            };
+            let charged = charged.into_iter().collect::<Vec<_>>();
+            assert_eq!(charged, debts, "{failing}: {behind_us}");
             cell.now_us += TICK;
         }
         for round in 0..4 {
@@ -4775,6 +4793,8 @@ fn a_failing_restart_read_is_made_on_no_survey_debt_max_us_behind_the_loop_s_fir
             assert_eq!(attempts(&reads), [0, 0], "{failing}: survey {round}");
             let hosts = replace_hosts(&late);
             assert_eq!(hosts, [(3, Some(owner))], "{failing}: survey {round}");
+            let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+            assert!(charged.is_empty(), "{failing}: survey {round}");
             cell.faults.borrow_mut().unread = None;
             cell.now_us += TICK;
         }
@@ -4809,6 +4829,13 @@ fn a_restart_read_of_an_omitted_shard_ends_the_debt_its_receipt_no_longer_names(
         cell.faults.borrow_mut().unread = Some(unread);
         let owed = first_planned(&mut cell);
         assert_eq!(replace_hosts(&owed), [(3, None)], "{failing}: {ended}");
+        let max_us = cell.bounds.config().debt_max_us;
+        let debts = |cell: &Cell| {
+            let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+            charged.into_iter().collect::<Vec<_>>()
+        };
+        let started = if failing == "receipt" { 2 } else { 1 };
+        assert_eq!(debts(&cell), [(owner, started)], "{failing}: {ended}");
         if ended {
             let mut client = reconciler_client(cell.store());
             let read = client.read::<Receipt>(Key::Replacement(shard(1))).unwrap();
@@ -4825,6 +4852,8 @@ fn a_restart_read_of_an_omitted_shard_ends_the_debt_its_receipt_no_longer_names(
         assert!(reads.contains(&Key::Replacement(shard(1))), "{reads:?}");
         let host = ended.then_some(owner);
         assert_eq!(replace_hosts(&settled), [(3, host)], "{failing}: {ended}");
+        let kept: &[(Host, u64)] = if ended { &[] } else { &[(owner, 1)] };
+        assert_eq!(debts(&cell), kept, "{failing}: {ended}");
     }
 }
 
@@ -4835,14 +4864,33 @@ fn a_restart_read_charges_the_host_of_the_volume_record_s_attach_event_and_no_ot
     } = one_slot(false);
     let peer_host = (1..=cell.fixture.hosts)
         .map(crate::failover::sim::host)
-        .find(|host| *host != owner);
-    tagged_volume(&mut cell, "vol-0e", peer_host);
+        .find(|host| *host != owner)
+        .unwrap();
+    list_host(&mut cell, peer_host, DirectoryState::Active);
+    tagged_volume(&mut cell, "vol-0e", Some(peer_host));
     list_shard_1(&mut cell, false);
     cell.restart();
     cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
     cell.fixture.headroom.attachments = gauge(62);
     let planned = first_planned(&mut cell);
     assert_eq!(replace_hosts(&planned), [(3, Some(owner))]);
+    let max_us = cell.bounds.config().debt_max_us;
+    let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+    assert_eq!(charged.into_iter().collect::<Vec<_>>(), [(peer_host, 1)]);
+    list_host(&mut cell, owner, DirectoryState::Draining);
+    cell.fixture.headroom.attachments = gauge(61);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, None)]);
+    cell.fixture.headroom.attachments = gauge(60);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, Some(peer_host))]);
+}
+
+/// Lists `host` in `state` in the directory the next survey reads.
+fn list_host(cell: &mut Cell, host: Host, state: DirectoryState) {
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    let at = listing.hosts.iter().position(|entry| entry.host == host);
+    listing.hosts[at.unwrap()].state = state;
+    cell.fixture.listing = Some(listing);
 }
 
 #[test]
@@ -4935,6 +4983,141 @@ fn an_owed_restart_read_leaves_a_recorded_replacement_its_host() {
         replace_hosts(&settled),
         [(1, Some(owner)), (3, Some(owner))]
     );
+}
+
+#[test]
+fn a_volume_whose_attach_record_this_loop_writes_is_read_again_while_its_shard_is_omitted() {
+    for commit in [false, true] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        list_shard_1(&mut cell, false);
+        cell.restart();
+        let (_, settling) = survey_reads(&mut cell);
+        assert!(settling.contains(&Key::Volume(first)), "{settling:?}");
+        cell.now_us += TICK;
+        let (_, settled) = survey_reads(&mut cell);
+        assert!(!settled.contains(&Key::Volume(first)), "{settled:?}");
+        list_shard_1(&mut cell, true);
+        cell.fixture.headroom.attachments = gauge(62);
+        let planned = first_planned(&mut cell);
+        assert_eq!(replace_hosts(&planned), [(1, Some(owner)), (3, None)]);
+        cell.fault_next(Arm::Timeout { commit });
+        let (_, outcomes) = cell.tick();
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+        assert_eq!(attachers(&cell, first).len(), usize::from(commit));
+        list_shard_1(&mut cell, false);
+        let (omitted, reads) = survey_reads(&mut cell);
+        assert!(reads.contains(&Key::Volume(first)), "{commit}: {reads:?}");
+        let host = if commit { None } else { Some(owner) };
+        assert_eq!(replace_hosts(&omitted), [(3, host)], "{commit}");
+    }
+}
+
+#[test]
+fn a_survey_that_makes_no_pass_holds_each_new_slot_while_its_listing_names_an_unread_volume() {
+    let OneSlot {
+        mut cell, owner, ..
+    } = one_slot_recorded();
+    let active = cell.shard(1).active;
+    list_shard_1(&mut cell, false);
+    cell.restart();
+    cell.fixture.headroom.attachments = gauge(40);
+    let planned = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&planned), [(3, Some(owner))]);
+    let other = tagged_volume(&mut cell, "vol-0e", Some(owner));
+    cell.faults.borrow_mut().unread = Some(Key::Volume(active));
+    cell.now_us += TICK;
+    let (unanswered, reads) = survey_reads(&mut cell);
+    assert!(!reads.contains(&Key::Volume(other)), "{reads:?}");
+    assert_eq!(replace_hosts(&unanswered), [(3, None)]);
+    cell.faults.borrow_mut().unread = None;
+    cell.now_us += TICK;
+    let (answered, reads) = survey_reads(&mut cell);
+    assert!(reads.contains(&Key::Volume(other)), "{reads:?}");
+    assert_eq!(replace_hosts(&answered), [(3, Some(owner))]);
+}
+
+#[test]
+fn a_volume_a_pass_could_not_read_stays_unread_when_its_row_states_no_layout() {
+    let OneSlot {
+        mut cell, owner, ..
+    } = one_slot_recorded();
+    let other = tagged_volume(&mut cell, "vol-0e", Some(owner));
+    cell.restart();
+    cell.faults.borrow_mut().unread = Some(Key::Volume(other));
+    cell.fixture.headroom.attachments = gauge(40);
+    let owed = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&owed), [(1, Some(owner)), (3, None)]);
+    cell.fixture.world.shape(other, UNITS, None);
+    cell.now_us += TICK;
+    let untagged = cell.survey();
+    assert_eq!(replace_hosts(&untagged), [(1, Some(owner)), (3, None)]);
+    cell.faults.borrow_mut().unread = None;
+    cell.now_us += TICK;
+    let (read, reads) = survey_reads(&mut cell);
+    assert!(reads.contains(&Key::Volume(other)), "{reads:?}");
+    assert_eq!(replace_hosts(&read), [(1, Some(owner)), (3, Some(owner))]);
+}
+
+#[test]
+fn a_failed_read_of_a_volume_whose_debt_the_loop_holds_keeps_no_other_slot() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    let instance = super::directory::instance(owner.get());
+    cell.fixture.world.attach(first, instance);
+    list_shard_1(&mut cell, false);
+    cell.restart();
+    cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+    cell.fixture.headroom.attachments = gauge(40);
+    let named = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&named), [(3, Some(owner))]);
+    cell.faults.borrow_mut().unread = Some(Key::Volume(first));
+    cell.now_us += TICK;
+    let (unread, reads) = survey_reads(&mut cell);
+    assert!(!reads.contains(&Key::Volume(first)), "{reads:?}");
+    assert_eq!(replace_hosts(&unread), [(3, Some(owner))]);
+    cell.fixture.headroom.attachments = gauge(62);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, None)]);
+}
+
+#[test]
+fn a_restart_read_keeps_a_listed_shard_s_volume_that_the_receipt_names_behind_the_survey_s_read() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    let receipt = Key::Replacement(shard(1));
+    let created = cell.store().0.borrow().current(&receipt).cloned().unwrap();
+    let mut issued: Receipt = stored(cell.store(), receipt);
+    issued.phase = Phase::Issued;
+    super::loss::overwrite(cell.store(), receipt, issued.encoded(&receipt).unwrap());
+    cell.restart();
+    let store = cell.store().clone();
+    let raced = Box::new(move || {
+        super::loss::overwrite(&store, receipt, created.value);
+        let era = crate::failover::records::ERA;
+        let mut other = Reconciler::new(reconciler_client(&store));
+        other.record_attach(first, owner, era).unwrap();
+    });
+    cell.faults.borrow_mut().before = Some((Key::Volume(first), raced));
+    cell.fixture.headroom.attachments = gauge(62);
+    let (_, reads) = survey_reads(&mut cell);
+    assert!(reads.contains(&Key::Volume(first)), "{reads:?}");
+    assert_eq!(attachers(&cell, first), [owner]);
+    list_shard_1(&mut cell, false);
+    let omitted = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&omitted), [(3, None)]);
 }
 
 #[test]

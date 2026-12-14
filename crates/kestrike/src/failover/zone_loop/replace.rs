@@ -632,7 +632,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        match self.reconciler.record_attach(volume, host, era) {
+        let written = self.reconciler.record_attach(volume, host, era);
+        // `record_attach` can commit the attach event even when the write times out.
+        self.survey.settled.remove(&volume);
+        match written {
             Ok(_) => {
                 let owed = (observed.shard, host);
                 self.survey.debts.owe(volume, owed, tick.now_us);
