@@ -264,6 +264,7 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
 
 unsafe extern "C" {
+    static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
     fn funlockfile(stream: *mut libc::FILE);
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
@@ -391,16 +392,21 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
+/// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
         use std::io::Write;
         let mut error = std::io::stderr().lock();
+        // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
+        unsafe { flockfile(stderr) };
         for part in log.as_bytes().chunks(libc::PIPE_BUF) {
             if error.write_all(part).is_err() {
-                return;
+                break;
             }
         }
+        // SAFETY: This thread holds the `stderr` lock that `flockfile` took above.
+        unsafe { funlockfile(stderr) };
         return;
     }
     // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
