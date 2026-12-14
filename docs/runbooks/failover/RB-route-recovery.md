@@ -236,9 +236,16 @@ prerequisite and its preflight. At this revision the shipped reader reads untrus
 without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable`, at each start.
 
 The refused load leaves admission closed, the bring-up held where its authority carries no flip request, nothing
-written to the device or the shard record by the refused load, and the checkpoint still named. Each next start
-is refused the same way where it reaches the same warm stage with the same earlier checks passing and the cause
-still stands; this is no unattended cold fallback. No step deletes, formats or detaches saved state:
+written to the device or the shard record by the refused load, and the checkpoint still named. What follows turns
+on the cause the load recorded (`entries.load_cause`). Under the cause `Clock` each next start is refused the same
+way where it reaches the same warm stage with the same earlier checks passing and the cause still stands; this is
+no unattended cold fallback. Under the cause `Saved` or `Limit` with no slot unit and no suffix block unread, the
+cold fallback covers the refusal
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the owner's composition
+calls it and each further condition of that section holds, the refusing tenure clears the named checkpoint and
+the next incarnation opens cold; where the composition does not call it, a condition is unmet or the clear does
+not commit, the checkpoint stays named and each next start loads warm and is refused the same way. No step
+deletes, formats or detaches saved state:
 [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states the rule against formatting,
 detaching or deleting a refused volume by hand. The link names that rule alone: an `unrestorable` label is no
 ground for that section's remedy, the retirement of its step M3, whose own preconditions stand apart. Step C1
