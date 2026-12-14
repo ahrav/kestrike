@@ -79,7 +79,7 @@ How things are done:
   `--root .`, `--build` and `--freeze-commit`. The hold is logged in `chaos/loop/log.md`
   with the check's exit, its build digest and the run ids only when that check exits 0 and
   prints nothing, and the worktree is removed. Who sets a status after the owner's freeze
-  is open for the owner (OQ-1 of #297).
+  is open for the owner (OQ-1 of chaos-contract).
 - **A stop note and a finding.** Files under `chaos/loop/stops/` and
   `chaos/loop/findings/`, committed on the campaign's branch and pushed to its draft
   pull request. The owner reads the pull request and answers in its review or in an
