@@ -306,9 +306,8 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
         run.contains("--show-output >&\"$log\" 2>&1 {log}>&- || code=$?\n"),
         "{run}"
     );
-    let tail = "tail -n 40 \"/proc/self/fd/$log\" || echo \"unheld: the lane could not read the log \
-                it opened\"";
-    assert_eq!(run.matches(tail).count(), 2, "{run}");
+    let tail = format!("tail -n 40 \"/proc/self/fd/$log\" || echo \"{UNREAD}\"");
+    assert_eq!(run.matches(&tail).count(), 2, "{run}");
     assert_eq!(run.matches("\"$EVIDENCE/unheld.txt\"").count(), 4, "{run}");
     let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"/proc/self/fd/$log\") || {\n";
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
@@ -553,10 +552,7 @@ const REPLACE: &str = "cp -- replacement.txt \"$EVIDENCE/replacing.txt\"\n\
                        mv -f -- \"$EVIDENCE/replacing.txt\" \"$EVIDENCE/unheld.txt\"";
 
 fn stand_in(scratch: &Path, name: &str, text: &str) {
-    let path = scratch.join("bin").join(name);
-    fs::write(&path, text).expect("the stand-in is written");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-        .expect("the stand-in is made executable");
+    crate::stand_in::executable(&scratch.join("bin").join(name), text);
 }
 
 fn replacement(scratch: &Path) {
@@ -699,6 +695,7 @@ fn an_unheld_txt_the_lane_cannot_open_ends_the_lane_ahead_of_the_run() {
                   that mount outside the hold";
     assert_eq!(lane.ran.code, Some(1), "{}{}", lane.ran.out, lane.ran.err);
     assert_eq!(lane.ran.out, format!("::error::{reason}\n"));
+    assert!(!lane.ran.err.contains("unheld.txt"), "{}", lane.ran.err);
     assert_eq!(lane.read("calls"), None, "the stand-in cargo ran");
     assert_eq!(lane.read("evidence/unheld.txt"), None);
     assert!(!lane.started(), "the lines behind the run started");
