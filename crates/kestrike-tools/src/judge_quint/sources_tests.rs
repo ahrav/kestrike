@@ -241,7 +241,7 @@ fn a_tracked_file_that_differs_from_the_commit_is_refused_by_its_status_entry() 
     for file in FILES {
         let checkout = committed();
         let head = checkout.head();
-        checkout.write(file, "two\n");
+        checkout.write(file, "three\n");
         assert_eq!(
             refusal(checkout.checked(&head)),
             differs(&format!(" M {file}")),
@@ -363,7 +363,7 @@ fn the_checks_read_the_repository_at_the_top_under_each_repository_variable() {
     checkout
         .checked(&head)
         .expect("the checkout's own files pass");
-    checkout.write("scripts/tool.sh", "two\n");
+    checkout.write("scripts/tool.sh", "three\n");
     assert_eq!(
         refusal(checkout.checked(&head)),
         differs(" M scripts/tool.sh")
@@ -388,7 +388,7 @@ fn a_changed_model_that_core_worktree_hides_behind_a_clean_second_tree_is_refuse
     checkout
         .checked(&head)
         .expect("the top's own files at the commit pass");
-    checkout.write(model, "two\n");
+    checkout.write(model, "three\n");
     assert_eq!(
         fs::read_to_string(clone.join(model)).expect("the second tree's model reads"),
         "one\n"
@@ -430,7 +430,7 @@ fn a_skipped_index_entry_is_refused_by_its_tag_under_a_core_worktree_above_the_t
         "",
         "a listing without a pinned work tree names no entry of the top"
     );
-    checkout.write(model, "two\n");
+    checkout.write(model, "three\n");
     assert_eq!(
         refusal(checkout.checked(&head)),
         format!(
@@ -617,7 +617,7 @@ fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
     fs::write(checkout.top.join(".cargo/config"), "").expect("the file is written");
     checkout.git(&["update-index", "--assume-unchanged", "scripts/tool.sh"]);
     checkout.write("scripts/tool.sh", "two\n");
-    checkout.write("Cargo.toml", "two\n");
+    checkout.write("Cargo.toml", "three\n");
     assert_eq!(
         refusal(checkout.checked(&before)),
         format!(
