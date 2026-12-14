@@ -1273,6 +1273,11 @@ fn confirmed(
     read
 }
 
+/// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
+/// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
+/// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
+/// its staging name. After any other `line` error, `published` removes the entry at `name` only if its bytes match
+/// `line`, then links `spare` at `name` only if `name` is vacant.
 pub(crate) fn published(
     dir: &Path,
     name: &str,

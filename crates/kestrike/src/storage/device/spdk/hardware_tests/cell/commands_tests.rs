@@ -1625,6 +1625,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         FirstReplaced,
         OtherBytesBehindPlainError,
         OwnLineBehindPlainError,
+        OverLimitBehindPlainError,
         ArrivalAtNameInsideRecovery,
         ArrivalAtStagingInsideRecovery,
         StagedBehindFailedSync,
@@ -1639,6 +1640,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         Row::FirstReplaced,
         Row::OtherBytesBehindPlainError,
         Row::OwnLineBehindPlainError,
+        Row::OverLimitBehindPlainError,
         Row::ArrivalAtNameInsideRecovery,
         Row::ArrivalAtStagingInsideRecovery,
         Row::StagedBehindFailedSync,
@@ -1653,6 +1655,8 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let staging = dir.join(format!("{name}.tmp"));
         let line = open_record(&base, 1, &opened(Opened::Warm));
         let spare = open_record(&base, 1, &super::commands::refusal("publication"));
+        let mut long = line.clone().into_bytes();
+        long.resize(state::TEXT_LIMIT + 1, b' ');
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let arrival = |at: std::path::PathBuf| {
             let (seen, side) = (std::rc::Rc::clone(&planted), dir.join("side"));
@@ -1682,6 +1686,13 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                 }
                 Row::OwnLineBehindPlainError => {
                     state::publish(dir, name, bytes)?;
+                    Err(std::io::Error::other("behind the rename"))
+                }
+                Row::OverLimitBehindPlainError => {
+                    let side = dir.join("side");
+                    super::owner_tests::put(&side, &long).unwrap();
+                    std::fs::rename(&side, dir.join(name)).unwrap();
+                    planted.set(Some(identity(&dir.join(name))));
                     Err(std::io::Error::other("behind the rename"))
                 }
                 Row::ArrivalAtNameInsideRecovery | Row::ArrivalAtStagingInsideRecovery => {
@@ -1753,6 +1764,13 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             Row::OwnLineBehindPlainError => {
                 assert_eq!(held.as_deref(), Some(spare.as_bytes()), "{row:?}");
                 assert_eq!(notes, [""; 0], "{row:?}");
+            }
+            Row::OverLimitBehindPlainError => {
+                let path = dir.join(&name);
+                let planted = planted.get().expect("the premise: the entry was planted");
+                assert_eq!(std::fs::read(&path).unwrap(), long, "{row:?}: its bytes");
+                assert_eq!(identity(&path), planted, "{row:?}: the entry by its inode");
+                assert_eq!(notes, note(unconfirmed), "{row:?}");
             }
             Row::ArrivalAtStagingInsideRecovery | Row::StagedBehindFailedSync => {
                 stands(&staging);
