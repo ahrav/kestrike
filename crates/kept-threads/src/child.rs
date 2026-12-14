@@ -563,7 +563,7 @@ impl ExactChild {
         if self.settled {
             return true;
         }
-        let _ = self.signal();
+        let accepted = self.signal().is_ok();
         if self.settled {
             return true;
         }
@@ -571,6 +571,12 @@ impl ExactChild {
         let until = Instant::now() + GRACE;
         if self.child().reaped_by(until) {
             return true;
+        }
+        if accepted {
+            if let Some(launched) = self.started.take() {
+                keep(launched);
+            }
+            return false;
         }
         !reap_unreaped(self.started.take())
     }

@@ -4363,6 +4363,128 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
 }
 
 #[test]
+fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    let id =
+        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child";
+    run(id, DEADLINE, || {
+        let stalled = control("stall");
+        let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
+        let (mut killed, mut failed) = (false, false);
+        let attended = attending(
+            id,
+            listener(&mut on_the_descriptor(number)),
+            move |notice| {
+                if libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_send_signal {
+                    killed = true;
+                    return Ok(continued());
+                }
+                if killed && !std::mem::replace(&mut failed, true) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    return Ok(failure(libc::EIO));
+                }
+                Ok(continued())
+            },
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = stalled.finish(began);
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED
+            .lock()
+            .unwrap()
+            .first()
+            .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
+        assert_eq!((unreaped(), listed), (1, Some((pid, number))));
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
+fn a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace() {
+    let id = "child::tests::a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace";
+    run(id, DEADLINE, || {
+        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
+            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let release = HELD.take().expect("the start made the child's pipe");
+        let until = Instant::now() + REAP;
+        let silencing =
+            std::iter::from_fn(|| child.next_report(until)).find(|line| line == "silencing");
+        assert!(silencing.is_some(), "premise: the child closes its pipes");
+        let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
+        let word = u32::try_from(number).unwrap();
+        let this = caller().cast_unsigned();
+        let filter = reporting(&[
+            (libc::SYS_pidfd_send_signal, &[Arg::Low { index: 0, word }]),
+            (libc::SYS_waitid, &[Arg::Low { index: 1, word }]),
+            (libc::SYS_clock_nanosleep, &[]),
+        ]);
+        let hold = GRACE + Duration::from_millis(500);
+        let kill = u64::try_from(libc::SIGKILL).unwrap();
+        let waits = Arc::new(AtomicUsize::new(0));
+        let waited = Arc::clone(&waits);
+        let (mut killed, mut slept, mut release) = (false, false, Some(release));
+        let attended = attending_after(id, filter, move |notice| {
+            let call = libc::c_long::from(notice.data.nr);
+            if call == libc::SYS_pidfd_send_signal {
+                killed |= notice.data.args[1] == kill;
+                return Ok(if killed { value(0) } else { continued() });
+            }
+            if !killed {
+                return Ok(continued());
+            }
+            if call == libc::SYS_waitid {
+                waited.fetch_add(1, Ordering::SeqCst);
+            } else if notice.pid == this && !std::mem::replace(&mut slept, true) {
+                let at = Instant::now();
+                drop(release.take());
+                exits(pid);
+                std::thread::sleep(hold.saturating_sub(at.elapsed()));
+            }
+            Ok(continued())
+        });
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert_eq!(
+            waits.load(Ordering::SeqCst),
+            1,
+            "the finish waited behind a sleep that ended past the grace"
+        );
+        assert!(
+            took >= hold && took < hold + Duration::from_secs(2),
+            "{took:?}"
+        );
+        assert_eq!(signals_sent() - sent, 1);
+        let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
+        assert_eq!((unreaped(), listed), (1, Some(pid)));
+        reap_unreaped(None);
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a later sweep leaves child {pid}"
+        );
+    });
+}
+
+#[test]
 fn a_kill_whose_wait_writes_nothing_keeps_its_child() {
     let id = "child::tests::a_kill_whose_wait_writes_nothing_keeps_its_child";
     run(id, DEADLINE, || {

@@ -860,8 +860,9 @@ impl Launched {
     /// at most [`PACE`] through [`paused`] between two calls. `reaped_by`
     /// treats both an exit record and `ECHILD` as successful reaping and
     /// returns `true`. It returns `false` at once for any other wait error
-    /// and for a failed sleep, and once `until` has passed with no exit
-    /// record.
+    /// and for a failed sleep. `reaped_by` calls [`Self::try_wait`] again
+    /// only when the post-sleep clock reading precedes `until`; otherwise
+    /// it returns `false`.
     pub(super) fn reaped_by(&mut self, until: Instant) -> bool {
         loop {
             match self.try_wait() {
@@ -1195,9 +1196,8 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 ///
 /// `confirmed` returns `InvalidData` when the report ends before a whole
 /// thread ID or holds another ID, and `TimedOut` when `until` passes first
-/// or when [`filled`] reports a poll error or a read error other than
-/// `Interrupted` at or after `until`. For any other error of [`filled`],
-/// `confirmed` preserves the error kind.
+/// or when [`filled`] returns `TimedOut`. For any other error of
+/// [`filled`], `confirmed` preserves the error kind.
 ///
 /// On a read failure, and on a whole thread ID equal to `pid` that
 /// [`filled`] reads past `until`: if [`named`] returns a pair other than
