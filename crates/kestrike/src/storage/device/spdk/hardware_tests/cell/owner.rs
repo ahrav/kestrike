@@ -2085,13 +2085,26 @@ fn keep_lines(marker: &str) -> (&str, &str) {
     marker.split_at(moved)
 }
 
-/// `keeping` reads the keep marker's text, or `None` where no marker stands.
+/// `keeping` reads the keep marker's text, or `None` where no marker stands. The text holds one line, or two, that [`identity_line`] accepts.
+///
+/// # Errors
+///
+/// `keeping` returns `Cut` on a read error, on a staging name that [`staging_admitted`] refuses, and on any other text.
 fn keeping(dir: &Path) -> Result<Option<String>, Cut> {
     let line = state::read(dir, KEEPING);
     let line = line.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
     staging_admitted(dir, KEEPING, "keep")?;
-    Ok(line)
+    let lines = |marker: &str| {
+        let (moved, earlier) = keep_lines(marker);
+        identity_line(moved) && (earlier.is_empty() || identity_line(earlier))
+    };
+    match line {
+        Some(marker) if !lines(&marker) => Err(Cut::new(KEEPING_REFUSED)),
+        line => Ok(line),
+    }
 }
+
+pub(super) const KEEPING_REFUSED: &str = "the keep marker is not one identity line or two";
 
 /// `unmarked` syncs the state directory, then removes the marker `name`. Its callers reach it with the directory the marker recorded standing at none of the store's names, so the sync makes the rename or the removal that took that directory from its name durable ahead of the marker's removal, and a crash between the two leaves no store without its marker. A failed sync leaves the marker in place. The order covers a crash alone: behind a directory sync that an earlier call reported as failed, a later sync that passes leaves that removal's durability unproven.
 fn unmarked(dir: &Path, name: &str) -> Result<(), Cut> {

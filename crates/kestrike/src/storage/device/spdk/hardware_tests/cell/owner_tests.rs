@@ -7013,6 +7013,53 @@ fn a_live_store_the_retirement_marker_names_reads_condemned_though_a_substitute_
     }
 }
 
+#[test]
+fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_readers() {
+    let refused = Cut::new(format!("{KEPT_REFUSED}: {}", owner::KEEPING_REFUSED));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+    kept_at(dir, b"the kept store");
+    store_at(&store, b"the live store");
+    let line = identity_of(&kept);
+    let short = line.strip_suffix('\n').expect("an identity line's newline");
+    let markers = [
+        ("a malformed first line", format!("x\n{line}")),
+        ("an empty first line", format!("\n{line}")),
+        ("no newline", short.to_owned()),
+        ("a third line", format!("{line}1 2\n3 4\n")),
+        ("an empty second line", format!("{line}\n")),
+        ("a second line with no newline", format!("{line}1 2")),
+        ("a third field in the second line", format!("{line}1 2 3\n")),
+        ("a leading zero in the second line", format!("{line}01 2\n")),
+        ("a carriage return", format!("{short}\r\n")),
+        ("no text", String::new()),
+    ];
+    type Taken = fn(&std::path::Path) -> Result<(), Cut>;
+    let takers: [(&str, Taken); 3] = [
+        ("a recovery", owner::recover_store),
+        ("a keep", owner::keep_store),
+        ("a removal", owner::remove_kept_store),
+    ];
+    for (row, marker) in &markers {
+        state::publish(dir, owner::KEEPING, marker.as_bytes()).unwrap();
+        let before = standing(dir);
+        for (taker, take) in takers {
+            assert_eq!(take(dir), Err(refused.clone()), "{row}: {taker}");
+            assert_eq!(standing(dir), before, "{row}: {taker}");
+        }
+    }
+    std::fs::remove_dir_all(&kept).unwrap();
+    state::publish(dir, owner::KEEPING, format!("x\n{line}").as_bytes()).unwrap();
+    let before = standing(dir);
+    assert_eq!(owner::recover_store(dir), Err(refused), "no kept store");
+    assert_eq!(standing(dir), before, "no kept store");
+
+    state::publish(dir, owner::KEEPING, format!("{line}1 2\n").as_bytes()).unwrap();
+    assert_eq!(owner::recover_store(dir), Ok(()), "two identity lines");
+    assert_eq!(keep_marker(dir), None);
+}
+
 /// The usage text states the helper pool's wait as the tenures of this harness hold it: the 60 seconds bound one receive of a terminal, and one poll of the owner makes as many receives as the adoption bound of a cold and of a warm plan.
 #[test]
 fn the_usage_text_states_the_helper_wait_for_one_receive_and_the_receives_of_one_owner_poll() {
