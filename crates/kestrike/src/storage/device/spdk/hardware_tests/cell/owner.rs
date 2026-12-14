@@ -2046,7 +2046,7 @@ fn identified(dir: &Path, name: &str, store: &Store, mounted: Mounted<'_>) -> Re
     admitted(&entry, name, mounted)
 }
 
-/// `clear` unlinks through the descriptor of `store`. Directory removal uses the staging name, so `emptied` rechecks that name against `store` before removal: the entry can change after the pre-`clear` check.
+/// `clear` unlinks through the descriptor of `store`. Directory removal uses the staging name, so `emptied` rechecks that name against `store` before removal: the entry can change after the pre-`clear` check. `remove_dir` removes an empty directory that takes the staging name after that recheck, and the marker's removal follows; a directory that holds an entry stays there under the marker, and `emptied` returns `soak-store DirectoryNotEmpty`.
 fn emptied(dir: &Path, store: &Store, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let removed = format!("{}.removed", crate::soak::STORE_DIR);
