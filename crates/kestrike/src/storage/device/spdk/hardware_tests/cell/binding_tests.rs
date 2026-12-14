@@ -1937,6 +1937,44 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"exec 9>> "$kind/.publish.lock""#,
         r#"flock -n 9 || { echo "another run holds $kind" >&2; false; }"#,
     ];
+    let measure_copy: &[&str] = &[
+        r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+        r#"set -C; exec 7> "$staged"; set +C"#,
+        r#"fresh "$staged" 7"#,
+        r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
+        r#"cp "$measured" /dev/fd/7"#,
+        mode,
+        "exec 7< /dev/fd/7",
+        "unarmed /dev/fd/7",
+        staged,
+        digest,
+        &binder,
+    ];
+    let binder_copy: &[&str] = &[
+        r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
+        r#"set -C; exec 8> "$paired"; set +C"#,
+        r#"fresh "$paired" 8"#,
+        r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
+        r#"cp "$binder" /dev/fd/8"#,
+        bound,
+        "exec 8< /dev/fd/8",
+        r#"second="$(sha256sum < /dev/fd/8)""#,
+        read,
+    ];
+    let seeding: &[&str] = &[
+        r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
+        r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
+        r#"  set -C; exec 7> "$seeded"; set +C"#,
+        r#"  fresh "$seeded" 7"#,
+        r#"  set -C; exec 8> "$closure"; set +C"#,
+        r#"  fresh "$closure" 8"#,
+        "  cp Cargo.lock /dev/fd/7",
+        r#"  whole="$(sha256sum < Cargo.lock)""#,
+        r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
+        "  chmod 0644 /dev/fd/7 /dev/fd/8",
+        "  exec 7<&- 8<&-",
+        r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
+    ];
     let mut keys = vec!["(", "set -e -o pipefail", "hash -r", "shopt -u nocasematch"];
     keys.extend(CLEARED);
     keys.extend([
@@ -1992,18 +2030,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "  adapted",
             "  seeded= closure=",
             r#"  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#,
-            r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
-            r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
-            r#"  set -C; exec 7> "$seeded"; set +C"#,
-            r#"  fresh "$seeded" 7"#,
-            r#"  set -C; exec 8> "$closure"; set +C"#,
-            r#"  fresh "$closure" 8"#,
-            "  cp Cargo.lock /dev/fd/7",
-            r#"  whole="$(sha256sum < Cargo.lock)""#,
-            r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
-            "  chmod 0644 /dev/fd/7 /dev/fd/8",
-            "  exec 7<&- 8<&-",
-            r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
+        ]);
+        keys.extend(seeding);
+        keys.extend([
             r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
             "  trap - EXIT",
             SEEDING,
@@ -2046,28 +2075,10 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         &named,
         "staged= paired= earlier= summed= counted= made= mated= aside=",
         "trap undo EXIT",
-        r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
-        r#"set -C; exec 7> "$staged"; set +C"#,
-        r#"fresh "$staged" 7"#,
-        r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
-        r#"cp "$measured" /dev/fd/7"#,
-        mode,
-        "exec 7< /dev/fd/7",
-        "unarmed /dev/fd/7",
-        staged,
-        digest,
-        &binder,
-        "  --message-format=json-render-diagnostics | bound)\"",
-        r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
-        r#"set -C; exec 8> "$paired"; set +C"#,
-        r#"fresh "$paired" 8"#,
-        r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
-        r#"cp "$binder" /dev/fd/8"#,
-        bound,
-        "exec 8< /dev/fd/8",
-        r#"second="$(sha256sum < /dev/fd/8)""#,
-        read,
     ]);
+    keys.extend(measure_copy);
+    keys.push("  --message-format=json-render-diagnostics | bound)\"");
+    keys.extend(binder_copy);
     if first {
         keys.extend([
             both,
@@ -2139,11 +2150,6 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         at.and_then(|at| at.checked_sub(1)).map(|at| lines[at])
     };
     let follows = [
-        (
-            r#"cp "$binder" /dev/fd/8"#,
-            r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
-        ),
-        (r#"second="$(sha256sum < /dev/fd/8)""#, "exec 8< /dev/fd/8"),
         (held, BUILT),
         (lane.as_str(), check),
         (kept, built_tail),
@@ -2162,51 +2168,18 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     if (follows.iter()).any(|(line, before)| prior(line) != Some(*before)) {
         return Err("a command stands between a build, its digest hold and its probe".to_owned());
     }
-    let copies: [&[&str]; 2] = [
-        &[
-            r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
-            r#"set -C; exec 7> "$staged"; set +C"#,
-            r#"fresh "$staged" 7"#,
-            r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
-            r#"cp "$measured" /dev/fd/7"#,
-            mode,
-            "exec 7< /dev/fd/7",
-            "unarmed /dev/fd/7",
-            staged,
-            digest,
-            &binder,
-        ],
-        &[
-            r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
-            r#"set -C; exec 8> "$paired"; set +C"#,
-            r#"fresh "$paired" 8"#,
-            r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
-            r#"cp "$binder" /dev/fd/8"#,
-            bound,
-            "exec 8< /dev/fd/8",
-            r#"second="$(sha256sum < /dev/fd/8)""#,
-            read,
-        ],
-    ];
-    let seeding: &[&str] = &[
-        r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
-        r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
-        r#"  set -C; exec 7> "$seeded"; set +C"#,
-        r#"  fresh "$seeded" 7"#,
-        r#"  set -C; exec 8> "$closure"; set +C"#,
-        r#"  fresh "$closure" 8"#,
-        "  cp Cargo.lock /dev/fd/7",
-        r#"  whole="$(sha256sum < Cargo.lock)""#,
-        r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
-        "  chmod 0644 /dev/fd/7 /dev/fd/8",
-        "  exec 7<&- 8<&-",
-        r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
-    ];
-    let windows = copies.into_iter().chain(first.then_some(seeding));
+    let windows = [measure_copy, binder_copy]
+        .into_iter()
+        .chain(first.then_some(seeding));
     for window in windows {
         let from = lines.iter().position(|line| *line == window[0]);
         if from.and_then(|from| lines.get(from..from + window.len())) != Some(window) {
-            return Err("a command stands between a copy, its mode and its close".to_owned());
+            return Err(format!(
+                "a command stands between the {} lines of the run that opens with `{}`, or one of \
+                 them differs or is missing",
+                window.len(),
+                window[0]
+            ));
         }
     }
     let from = lines.iter().position(|line| *line == tail[0]);
@@ -2631,6 +2604,32 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             assert_ne!(changed, block, "{old}");
             let refused = sequenced(&changed, first).unwrap_err();
             assert!(refused.starts_with(refusal), "{old}: {refused}");
+        }
+    }
+    let run = |first: &str, count: usize| {
+        format!(
+            "a command stands between the {count} lines of the run that opens with `{first}`, or one of them \
+             differs or is missing"
+        )
+    };
+    for (old, planted, opened, count) in [
+        (
+            "exec 7< /dev/fd/7\nunarmed /dev/fd/7\n",
+            "exec 7< /dev/fd/7\n\nunarmed /dev/fd/7\n",
+            r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
+            11,
+        ),
+        (
+            "exec 8< /dev/fd/8\nsecond=",
+            "exec 8< /dev/fd/8\n# a comment\nsecond=",
+            r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
+            9,
+        ),
+    ] {
+        for (block, first) in [(first, true), (later, false)] {
+            let changed = block.replacen(old, planted, 1);
+            assert_ne!(changed, block, "{old}");
+            assert_eq!(sequenced(&changed, first), Err(run(opened, count)), "{old}");
         }
     }
     let early = first.replacen(
