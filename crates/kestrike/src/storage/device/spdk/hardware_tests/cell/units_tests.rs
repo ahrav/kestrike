@@ -2319,14 +2319,15 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 }
 
 /// `marking` returns a shell command whose `pre_exec` hook writes one byte to `mark` between fork and exec, so the
-/// length of `mark` shows whether a child has spawned.
-fn marking(script: &str, mark: &std::fs::File) -> std::process::Command {
+/// length of the file behind `mark` shows whether a child has spawned. The command owns `mark`, so the descriptor
+/// the hook writes stays open for as long as the command can spawn.
+fn marking(script: &str, mark: std::fs::File) -> std::process::Command {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    let descriptor = mark.as_raw_fd();
     let spawned = move || {
-        // SAFETY: The buffer remains valid for a one-byte read throughout `libc::write`. The caller must keep `mark` open through spawn so `descriptor` still refers to `mark`.
-        let wrote = unsafe { libc::write(descriptor, [1_u8].as_ptr().cast(), 1) };
+        // SAFETY: The buffer remains valid for a one-byte read throughout `libc::write`. The hook owns `mark`,
+        // keeping its descriptor open.
+        let wrote = unsafe { libc::write(mark.as_raw_fd(), [1_u8].as_ptr().cast(), 1) };
         if wrote == 1 {
             Ok(())
         } else {
@@ -2346,6 +2347,16 @@ struct Reading {
     read: Option<u64>,
 }
 
+#[test]
+fn a_marking_command_marks_its_spawn_with_no_other_handle_of_its_file_open() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("spawned");
+    let mut command = marking("exit 0", std::fs::File::create_new(&path).unwrap());
+    let status = command.status().unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1);
+}
+
 /// The test thread holds the spawn guard through `ran`'s first clock reading, and the child's `pre_exec` hook writes
 /// a mark. The first three readings record the mark length and the `freed` flag, which the test thread sets just
 /// before `drop(guard)`.
@@ -2355,7 +2366,7 @@ fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the
     for listing in [false, true] {
         let scratch = Scratch::new();
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
-        let command = marking("exit 0", &mark);
+        let command = marking("exit 0", mark.try_clone().unwrap());
         let freed = AtomicBool::new(false);
         let (told, first) = std::sync::mpsc::channel();
         let guard = super::binding::spawn_quiet();
@@ -2411,7 +2422,10 @@ fn a_limit_that_passes_behind_the_spawn_guard_starts_no_child() {
         let scratch = Scratch::new();
         let touched = scratch.path().join("touched");
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
-        let command = marking(&format!("touch '{}'", touched.display()), &mark);
+        let command = marking(
+            &format!("touch '{}'", touched.display()),
+            mark.try_clone().unwrap(),
+        );
         let mut readings = 0_u64;
         let mut clock = || {
             readings += 1;
