@@ -127,9 +127,7 @@ struct Host {
 
 impl Host {
     fn new(name: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("reach-measure-{}-{name}", std::process::id()));
-        std::fs::create_dir(&root).expect("a new root");
+        let root = Self::root(name);
         let host = Self { root, script: None };
         for directory in ["repo", "held", "running", "tmp"] {
             std::fs::create_dir(host.root.join(directory)).expect("a new directory");
@@ -166,6 +164,37 @@ impl Host {
         host.git(&["add", "scripts/tool.sh"]);
         host.git(&["commit", "--quiet", "--message", "fixture"]);
         host
+    }
+
+    /// `mkdir` reports `AlreadyExists` for an existing directory entry, including a symbolic
+    /// link. Success means this call created the directory.
+    fn root(name: &str) -> PathBuf {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let mut random = std::fs::File::open("/dev/urandom").expect("the random source");
+        for _ in 0..16 {
+            let mut drawn = [0u8; 8];
+            random.read_exact(&mut drawn).expect("eight random bytes");
+            let root = std::env::temp_dir().join(format!(
+                "reach-measure-{}-{name}-{:016x}",
+                std::process::id(),
+                u64::from_ne_bytes(drawn)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+                Ok(()) => {
+                    let made = std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                        .open(&root)
+                        .expect("the new root opens as a directory");
+                    made.set_permissions(std::fs::Permissions::from_mode(0o700))
+                        .expect("the new root takes mode 0700");
+                    return root;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", root.display()),
+            }
+        }
+        panic!("16 draws gave no free name for the fixture's root");
     }
 
     fn git(&self, arguments: &[&str]) {
@@ -560,6 +589,22 @@ fn children(parent: u32) -> Vec<u32> {
         );
     }
     children
+}
+
+#[test]
+fn two_hosts_of_one_name_stand_in_roots_of_their_own_with_mode_0700() {
+    let hosts = [Host::new("twin"), Host::new("twin")];
+    assert_ne!(hosts[0].root, hosts[1].root);
+    for host in &hosts {
+        let status = std::fs::symlink_metadata(&host.root).expect("the root's status");
+        assert!(status.is_dir(), "{}", host.root.display());
+        assert_eq!(
+            status.permissions().mode() & 0o7777,
+            0o700,
+            "{}",
+            host.root.display()
+        );
+    }
 }
 
 #[test]
