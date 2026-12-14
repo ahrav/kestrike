@@ -1165,6 +1165,7 @@ where
     };
     let warm = tenure.warm().is_some();
     let link = crate::host::link::Link::default();
+    let mut discarded = std::io::sink();
     let handover = Handover {
         holder,
         shard,
@@ -1172,6 +1173,7 @@ where
         status: &link.status,
         recovery: status,
         tries: 1,
+        sink: &mut discarded,
     };
     let attachment = Attachment {
         storage,

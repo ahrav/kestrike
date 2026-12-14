@@ -70,10 +70,12 @@ use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
 };
+use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, MetadataOutcome, PhysicalClock,
-    Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, FormatId, Labeled, LoadCause, LoadRefusal,
+    MetadataOutcome, PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage,
+    TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -183,6 +185,8 @@ pub struct Handover<'w> {
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
+    /// The caller's sink for the one line of a bring-up held on a warm load refused for the clock ([`clock_line`]).
+    pub sink: &'w mut dyn std::io::Write,
 }
 
 /// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
@@ -270,7 +274,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
-/// HELD-LOAD status if all `held.tries` hand-over attempts fail.
+/// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
+/// refused with cause [`LoadCause::Clock`] attempts one [`clock_line`] write to `held.sink` before the hand-over
+/// when the owner's recovery report holds the load's `ClockReason`, and discards the write's result.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -335,6 +341,14 @@ where
     }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
+    if let (Exit::Held { recovery: tenure }, Some(refused)) = (&unbrought.exit, load)
+        && refused.cause == Some(LoadCause::Clock)
+        && let Custody::Owner(owner) = &unbrought.custody
+        && let Some(reason) = owner.recovery_report().warm.reason
+    {
+        let line = clock_line(&held, *tenure, refused.refusal, reason);
+        let _ = contain(|| held.sink.write_all(line.as_bytes()));
+    }
     let last = held_load_status(
         (&held.holder, held.shard, held.run),
         (&unbrought.exit, load),
@@ -1063,6 +1077,32 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     line
 }
 
+/// `clock_line` returns one LF-terminated record for a clock-related warm-load refusal during held bring-up:
+///
+/// ```text
+/// line=held-load shard=<s> volume=<id> generation=<g> owner=<host> attempts=<E> pid=<pid> incarnation=<n> refusal=<LoadRefusal> cause=Clock reason=<class> sub_reason=<sub-reason>
+/// ```
+#[cold]
+fn clock_line(
+    held: &Handover<'_>,
+    tenure: Target,
+    refusal: LoadRefusal,
+    reason: ClockReason,
+) -> String {
+    let (pid, incarnation) = held.run;
+    format!(
+        "line=held-load shard={} volume={} generation={} owner={} attempts={} pid={pid} incarnation={} \
+         refusal={refusal:?} cause={:?} {reason}\n",
+        held.shard.get(),
+        held.holder.volume.as_str(),
+        tenure.generation.get(),
+        tenure.owner.get(),
+        tenure.attempts,
+        incarnation.get(),
+        LoadCause::Clock,
+    )
+}
+
 /// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
 /// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
 /// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
@@ -1130,6 +1170,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
     }
 }
 
+#[cfg(test)]
+#[path = "serve_clock_line_tests.rs"]
+mod clock_line_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;

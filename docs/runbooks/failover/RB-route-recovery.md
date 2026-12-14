@@ -3,33 +3,35 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device`, or RB-blocker's step 3 sent an owner entry with `entries.metadata` `unloadable` to this guide's row for a refused load. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. The read of the held bring-up's line and of its join to the refusing owner's run, which [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) names: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_owner}` |
-| Entry points | `replacement-exhausted` (page); `load-refused`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row reads (an observation with no alarm); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
+| Entry points | `replacement-exhausted` (page); `load-refused`, `load-refused-clock`, `retention-damage`, `chain-at-cap`, `first-hit-slow`, `suffix-backlog-full`, `publication-stuck`, `owner-attach-ended` (ticket); an owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device` on a host report, which no row reads (an observation with no alarm); the last two at [their section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device); an owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` (a handoff from RB-blocker). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
 
-An owner entry whose `entries.load_refusal` reads `unrestorable`, reached by the `load-refused` row or by
-RB-blocker's step 3, goes to [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable)
-and its step C1 before the escalation.
+An owner entry whose `entries.load_cause` reads `clock`, reached by the `load-refused-clock` row, by the
+`load-refused` row or by RB-blocker's step 3, goes to
+[the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the
+escalation.
 
 ## Decision table
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `replacement-exhausted` | page | An active volume is lost at the last generation a replacement can activate (`ShardState::ReplacementExhausted`). | the shard row's `state` (`ReplacementExhausted`). `zones.budgets.generation` is the zone's highest generation: it names no shard, and only `status.sealed` holds it, whose read is `TBD - BLOCKS EXECUTION` ([reading the reconciler status](README.md#reading-the-reconciler-status)), so step X1 of the procedure records the generation as not confirmed | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
-| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. A bring-up that holds on the refusal hands over one final status before its process ends, and the host agent seals its entry in each report while its latch stands ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) names the code): the entry stands at the tenure the restart's own bump wrote, `entries.tenure` `(g, 2E)`, and reads `entries.phase` held, `entries.ended` `held`, `entries.served` 0 and, where the load's stage recorded one, the account `entries.retention`. A refusal the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). Such a refusal hands over no held final status where its clear commits, since the bring-up takes the fallback's verdict ahead of the hand-over; where the fallback establishes that the clear did not commit, the held final status comes back with the bring-up's result for the supervisor's hand-over, and an unanswered write, a log write that failed behind the commit and a regression put none out. The entry of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner, reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside `entries.metadata` `open` until the record is retired or replaced, and this row fires on a sealed report that carries that entry: the start that follows the acknowledgment of an entry a sealed report carried retires the record, and a later recorded drop replaces it ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). A held load's shard reads class `blocked`, and a cold successor that serves reads `served` while this row fires on its entry; while the record is at `E = 0` the class reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.load_cause`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. `stale-write` on a volume last served by a build of another recovery-block write version, or of an unread one: [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported), which opens RB-blocker at step 1. `unreadable` on such a volume stays this observation: escalate with the label and with the `build.digest` of the present build and of the build that last served the volume, read as [RB-blocker](RB-blocker.md#step-m1-recognise-the-refusal) step M1 reads it for `stale-write`. Each build's recovery-block version belongs in the escalation where it can be read; the tool that prints a build's format set reads `TBD - BLOCKS EXECUTION`, so until it exists say that the versions are unread. A recorded suffix longer than the present build's delta region reads `unreadable` at each warm load whose slot verdict refuses nothing, as the section below states. `other-encoding`: a suffix block at or above the certified end verifies under the encoding of the other block-write verdict; a device verdict that changed between attaches is one cause of such a block, and the check reads no earlier verdict ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)); escalate to `{escalation_owner}` with the label. `unrestorable`: [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation. |
+| `load-refused` | ticket | The warm load ended unloadable with the refusal the label names. A bring-up that holds on the refusal hands over one final status before its process ends, and the host agent seals its entry in each report while its latch stands ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) names the code): the entry stands at the tenure the restart's own bump wrote, `entries.tenure` `(g, 2E)`, and reads `entries.phase` held, `entries.ended` `held`, `entries.served` 0 and, where the load's stage recorded one, the account `entries.retention`. A refusal the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). Such a refusal hands over no held final status where its clear commits, since the bring-up takes the fallback's verdict ahead of the hand-over; where the fallback establishes that the clear did not commit, the held final status comes back with the bring-up's result for the supervisor's hand-over, and an unanswered write, a log write that failed behind the commit and a regression put none out. The entry of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner, reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside `entries.metadata` `open` until the record is retired or replaced, and this row fires on a sealed report that carries that entry: the start that follows the acknowledgment of an entry a sealed report carried retires the record, and a later recorded drop replaces it ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). A held load's shard reads class `blocked`, and a cold successor that serves reads `served` while this row fires on its entry; while the record is at `E = 0` the class reads `fresh`, since the survey's state decides the class before the owner's entry does (ONE-CLASSIFICATION in `failover/report/status/build.rs`). | `entries.load_refusal`, `entries.load_cause`, `entries.metadata` | Observation; escalate to `{escalation_owner}` with the label. `stale-write` on a volume last served by a build of another recovery-block write version, or of an unread one: [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported), which opens RB-blocker at step 1. `unreadable` on such a volume stays this observation: escalate with the label and with the `build.digest` of the present build and of the build that last served the volume, read as [RB-blocker](RB-blocker.md#step-m1-recognise-the-refusal) step M1 reads it for `stale-write`. Each build's recovery-block version belongs in the escalation where it can be read; the tool that prints a build's format set reads `TBD - BLOCKS EXECUTION`, so until it exists say that the versions are unread. A recorded suffix longer than the present build's delta region reads `unreadable` at each warm load whose slot verdict refuses nothing, as the section below states. `other-encoding`: a suffix block at or above the certified end verifies under the encoding of the other block-write verdict; a device verdict that changed between attaches is one cause of such a block, and the check reads no earlier verdict ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)); escalate to `{escalation_owner}` with the label. `unrestorable`: [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable), and its step C1 where `entries.load_cause` reads `clock`, before the escalation. |
+| `load-refused-clock` | ticket | The warm load ended unloadable on the recovery clock: `entries.load_cause` reads `clock` beside `entries.load_refusal` `unrestorable`, the cause the warm stage records for the clock's refused verdict and the warm install for a pair the clock withholds. The row reads the entry that `load-refused` reads and fires at its own onset on the entry's series (writer host, shard, volume), so a held clock refusal fires both rows once. A load that an earlier check refused keeps that check's label and cause under a trusted clock and an untrusted one, and fires `load-refused` alone. The entry names the deciding cause and no sub-reason. | `entries.load_cause`, `entries.load_refusal`, `entries.tenure`, `entries.metadata` | Observation: [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation to `{escalation_owner}`. |
 | `retention-damage` | ticket | The warm load's account names a first damage of the checkpoint slot, at its commit or when it ended after its stage (once per tenure). | `entries.retention` | Observation; escalate to `{escalation_owner}` with the counts. |
 | `chain-at-cap` | ticket | The last accepted shard record retains `MAX_CHAIN` (4) ancestry suffixes. | `entries.pressure.ancestry` across reports of the tenure, with `entries.publication_due`, `entries.suffix.blocks`, `entries.checkpoint_age_us`, `entries.captures.refused`, `entries.store.unavailable`, `entries.store.unknown`, `entries.store.refused` and `entries.roll_due` | Observation. A checkpoint publication drops each leading suffix that ends at or below its cut (`publish` in `storage/checkpoint.rs`), so a publication can shorten the chain. A full chain refuses the suffix reservation of the next tenure (`settle` in `host/duties.rs`). A tenure with a capture policy then keeps its log closed and owes the Publish that reopens it: its entry reads `entries.publication_due` true beside `entries.suffix.blocks` unavailable, it serves hits and refuses every FILL and INVALIDATE of the shard until that Publish commits, and `publication-stuck` fires when the state lasts six reports. An owner with no capture policy cannot publish: the refusal stops its open, its entry reads `entries.publication_due` unavailable, and this row alone reports it. A tenure whose log is open raises the field from the log's own capacity and not from the chain's length (`publication_due` in `storage/recovery/suffix.rs`), so no row reports a chain that stays at its cap under an open log. Compare the gauge and the other fields across reports of the tenure; one full sample does not show a stall. While the gauge stays full across reports: where `entries.publication_due` reads true, read the `publication-stuck` row, which fires when that lasts six reports and finds what holds the Publish; where it reads false or unavailable, escalate to `{escalation_owner}`. |
 | `first-hit-slow` | ticket | The first complete read at live came more than 30 s after the tenure's attach (assumed number, once per tenure). | `entries.times` | Observation. |
@@ -60,8 +62,8 @@ and its step C1 before the escalation.
 - **Action:** open the procedure the row names.
 - **Expected invariant:** every action is that procedure's.
 - **Timeout:** none.
-- **Deviation:** the row reads "Observation": record the reading and escalate as it says. A `load-refused` entry
-  whose `entries.load_refusal` reads `unrestorable` goes to
+- **Deviation:** the row reads "Observation": record the reading and escalate as it says. A `load-refused-clock`
+  entry, or a `load-refused` entry whose `entries.load_cause` reads `clock`, goes to
   [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before
   the escalation.
 - **Retry or reconcile:** none.
@@ -224,16 +226,30 @@ leaves a second cause beside damage: a block-write verdict that changed between 
 
 ## A warm load refused `unrestorable`
 
-The label `unrestorable` can mean an untrusted clock. It reads for an entry the slot decode or the suffix
-withheld, for an entry the warm install cannot restore and for the recovery clock's refused verdict, and the
-label alone tells none apart: where the entry carries the account `entries.retention` and its `slot_withheld`
-reads above 0, the slot decode withheld entries and selected the refusal ahead of the clock's verdict, which
-shows nothing of the clock; a zero leaves the suffix, the install and the clock undistinguished, and an absent
-account leaves all four. The clock's verdict gives the refusal only where no earlier refusal stands at that load, so
-where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`.
+The label `unrestorable` reads for an entry the slot decode or the suffix withheld, for an entry the warm install
+cannot restore and for the recovery clock's refused verdict, and the entry's cause tells them apart:
+`entries.load_cause` reads `clock` where the warm stage refused the load on the recovery clock's verdict or the
+warm install refused a pair the clock withholds, and `saved` or `limit` for every other check; the row
+`load-refused-clock` fires on the cause `clock`. The clock's verdict gives the refusal only where no earlier
+refusal stands at that load, so an earlier refusal keeps its own label and cause, or none, under an untrusted
+clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
+and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
-without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable`, at each start.
+without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable` with the cause
+`clock`, at each start.
+
+A held entry, where one can be obtained, names the deciding cause and no sub-reason. The warm stage records the
+clock's typed reason once, a class and its sub-reason (`ClockReason`), in the attach's recovery report, and the
+open's printed reason carries it behind `cause=Clock`; tests and library callers read both, and no operator's
+command prints them. A bring-up held on a refusal of cause `clock` attempts one line with the reason to a sink its
+caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor of owner processes ships on no tree
+([production reach](README.md#production-reach-on-this-tree)). The read of the line is `TBD - BLOCKS EXECUTION`
+until a shipped supervisor, or an equal caller, wires the sink, states where and how long its output is kept and
+how it is read, and supplies a join that can be checked from the alarm's host, shard and volume and the entry's
+tenure to the refusing owner's run (process id and incarnation); the agent's writer boot, the tenure alone or the
+newest matching line is no such join. Where the line or the join is missing, partial or ambiguous, stop and
+escalate to `{escalation_owner}`.
 
 The refused load leaves admission closed, the bring-up held where its authority carries no flip request, nothing
 written to the device or the shard record by the refused load, and the checkpoint still named. What follows turns
@@ -254,8 +270,8 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 ### Step C1: Record the clock's observations on the refusing host
 
 - **Effect:** READ-ONLY
-- **Precondition:** a `load-refused` entry whose `entries.load_refusal` reads `unrestorable`, reached by step G2
-  or by RB-blocker's step 3.
+- **Precondition:** an entry whose `entries.load_cause` reads `clock`, reached by the `load-refused-clock` row, by
+  step G2 or by RB-blocker's step 3.
 - **Target proof:** the host whose report carries the entry and, on it, the owner process of the entry's volume;
   its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its
@@ -276,10 +292,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   `entries.retention`, record its `slot_withheld` before the clock's candidates: above 0, the slot decode
   selected the refusal ahead of the clock's verdict, which shows nothing of the clock; a zero rules out an entry
   the slot decode withheld and leaves the other candidates standing, and an absent account leaves every candidate
-  standing. This step does not say which reading caused the refusal: the held report keeps the refusal's kind
-  alone, and the refused process has ended. Beside the kind the entry carries the load's retention account where
-  the load reached its deciding result, and nothing of the reading the clock gave. It names the candidate causes
-  that the observations leave, as candidates, and says so in the record:
+  standing. This step does not say which reading caused the refusal: the held report keeps the refusal's kind and
+  its cause `clock` and no sub-reason, and the refused process has ended. Beside them the entry carries the load's
+  retention account where the load reached its deciding result, and nothing of the reading the clock gave. It
+  names the candidate causes that the observations leave, as candidates, and says so in the record:
   - a missing input: an input the reader cannot open at its construction stays absent for the reader's life, and
     a path created behind the process's start but ahead of the reader's construction is read; a segment short at
     a read reads as missing at that read, where one of its attempts was short, none of its attempts refused and
@@ -341,7 +357,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
   lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained
   checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries
-  what the deployment's records hold of those writers, or the words that they hold none or cannot be read.
+  what the deployment's records hold of those writers, or the words that they hold none or cannot be read. The
+  escalation names the held bring-up's line as unread, since its read is `TBD - BLOCKS EXECUTION`; where a line or
+  its join to the refusing owner's run is missing, partial or ambiguous, the escalation says so and names no line.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's

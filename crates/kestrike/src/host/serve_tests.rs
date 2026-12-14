@@ -187,6 +187,7 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
         status: &link.status,
         recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         tries: 1,
+        sink: Box::leak(Box::new(std::io::sink())),
     }
 }
 
@@ -489,7 +490,7 @@ pub(crate) fn restarted<'a>(
 
 /// [`restarted`] as an incarnation that starts at the turn time of `marks` and marks its recovery status, the
 /// volume's.
-fn restarted_at<'a>(
+pub(super) fn restarted_at<'a>(
     (store, registry, media): (&Shared, &Control, &Media),
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Ticking,
@@ -1943,6 +1944,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         at.set(ticks());
         at.get()
     };
+    let mut line = Vec::new();
     let held = Handover {
         holder: holder_of(a_host()),
         shard: shard(),
@@ -1950,6 +1952,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         status: &link.status,
         recovery: attempts,
         tries: 8,
+        sink: &mut line,
     };
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
@@ -1965,6 +1968,10 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         )
     });
     drop(taking);
+    assert!(
+        line.is_empty(),
+        "{block:?}: a load refused for another cause writes no line"
+    );
     assert_eq!(faulted.get(), block == Block::Unreadable, "the fault");
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");

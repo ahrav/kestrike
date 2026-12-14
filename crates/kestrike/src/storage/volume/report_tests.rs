@@ -403,13 +403,17 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
-    for (cause, cold_root) in [
-        (None, true),
-        (Some(LoadCause::Saved), false),
-        (Some(LoadCause::Limit), true),
-        (Some(LoadCause::Clock), false),
+    let clocked = crate::storage::portable::ClockReason::WriterOrder;
+    for (cause, cold_root, reason) in [
+        (None, true, None),
+        (Some(LoadCause::Saved), false, None),
+        (Some(LoadCause::Limit), true, None),
+        (Some(LoadCause::Clock), false, Some(clocked)),
     ] {
         recorder.warm_caused(cause);
+        if let Some(reason) = reason {
+            recorder.warm_clocked(reason);
+        }
         recorder.warm_rooted(cold_root);
         let expected = RecoveryReport {
             peak_jobs: 13,
@@ -431,6 +435,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 omitted: 11,
                 installed: 12,
                 cause,
+                reason,
                 cold_root,
             },
             ..RecoveryReport::default()

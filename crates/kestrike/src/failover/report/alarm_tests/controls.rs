@@ -27,6 +27,7 @@ use crate::failover::standbys::Need;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::LoadCause;
 
 use super::Input;
 
@@ -193,6 +194,15 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     Twin {
         fault: Some(LoadRefusal::Limits),
         clean: None,
+    }
+}
+
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
+/// `LoadCause::Saved`.
+pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
+    Twin {
+        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
     }
 }
 
@@ -673,7 +683,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 64] = [
+    let rows: [(&'static str, Build); 65] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -715,6 +725,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused", |row, f| {
             entries(span(row), |_, e| e.load_refusal = load_refused().pick(f))
+        }),
+        ("load_refused_clock", |row, f| {
+            entries(span(row), |_, e| {
+                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
+            })
         }),
         ("enumeration_foreign", |row, f| {
             entries(span(row), |_, e| {

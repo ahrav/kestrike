@@ -131,7 +131,7 @@ use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
 use super::super::portable::recovery::{Recovery, Withheld};
-use super::super::portable::{ClockContract, PortableExpiry, Reading};
+use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
@@ -424,6 +424,9 @@ pub(super) struct Converted {
     payload: usize,
     refusal: Option<MetadataOutcome>,
     cause: Option<LoadCause>,
+    /// For a `LoadCause::Clock` refusal, `reason` records any `ClockReason` that `ClockReason::of` derives from the
+    /// deadline error and the clock reading.
+    reason: Option<ClockReason>,
     chunks: Vec<Chunk>,
 }
 
@@ -485,6 +488,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         payload: 0,
         refusal: None,
         cause: None,
+        reason: None,
         chunks: Vec::with_capacity(job.chunks.len()),
     };
     for chunk in job.chunks {
@@ -533,6 +537,9 @@ pub(super) fn convert(job: Convert) -> Converted {
                     _ if extents.len() != 1 => LoadCause::Limit,
                     _ => LoadCause::Clock,
                 };
+                if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
+                    out.reason = ClockReason::of(withheld, &reading);
+                }
                 out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
@@ -1269,6 +1276,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         let refused = refused.or(clock.is_err().then_some(clocked));
         if let Some((refusal, cause)) = refused {
+            if let (Some(LoadCause::Clock), Err(withheld)) = (cause, clock)
+                && let Some(reason) = ClockReason::of(withheld, &sample.1)
+            {
+                self.recovery.warm_clocked(reason);
+            }
             return self.refuse(refusal, cause);
         }
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
@@ -1647,6 +1659,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn converted(&mut self, converted: Converted) {
         if let Some(refusal) = converted.refusal {
             let cause = converted.cause;
+            if let Some(reason) = converted.reason {
+                self.recovery.warm_clocked(reason);
+            }
             // The adoption released this job's slot, so the refused output frees on a helper before the pool cancels.
             if let Some(helpers) = self.metadata.helpers.as_mut()
                 && helpers.reserve(Charge::default())
