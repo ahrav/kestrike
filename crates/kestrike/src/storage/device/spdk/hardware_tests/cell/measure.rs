@@ -1362,7 +1362,7 @@ pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> 
     })
 }
 
-/// `rdev` and `block` describe the same open file that `first_block` reads at offset 0. `node_read` calls `first_block` with a `BLOCK`-aligned slice of `BLOCK` bytes only after verifying that the file is a block device and its `rdev` passes the identity check.
+/// The opener defers content reads to `first_block`. `rdev` and `block` must describe the same open file that `first_block` reads at offset 0. `node_read` passes `first_block` a `BLOCK`-aligned slice of `BLOCK` bytes only after `block` identifies a block device, `rdev` matches the namespace's `dev` entry, and the caller's identity check accepts `rdev`.
 pub(crate) struct OpenedNode {
     pub(crate) rdev: u64,
     pub(crate) block: bool,

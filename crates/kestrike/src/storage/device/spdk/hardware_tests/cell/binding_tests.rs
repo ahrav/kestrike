@@ -9233,9 +9233,17 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
         "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
-    let opener = "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n";
+    let opener = concat!(
+        "pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {\n",
+        "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n",
+        "}\n",
+    );
     assert_eq!(source.matches(opener).count(), 1);
-    let whole = "    kernel_node(host, serial, whole)?()\n";
+    let whole = concat!(
+        "pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {\n",
+        "    kernel_node(host, serial, whole)?()\n",
+        "}\n",
+    );
     assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
@@ -9363,6 +9371,10 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             "const SPELLED: &str = stringify!([#] [[path]]);",
         ),
         source(
+            "units.rs",
+            "#![cfg_attr(test, path = \"binding/kinds.rs\")]",
+        ),
+        source(
             "measure_tests.rs",
             "const TEXT: &str = include_str!(\"binding/kinds.rs\");",
         ),
@@ -9376,6 +9388,7 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             source("mod.rs", "#[path"),
             source("device.rs", "#[cfg_attr"),
             source("exercise.rs", "include!"),
+            source("units.rs", "#!["),
         ]
     );
 }

@@ -4619,12 +4619,14 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     use super::measure::{node_serial, shown_attribute};
     let source = include_str!("measure.rs");
     let read = concat!(
+        "pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {\n",
         "    let controller = host.resolved(serial).ok()?;\n",
         "    let open = Box::new(node_opened);\n",
         "    node_read(host.host(), controller.namespace(), open, |rdev| {\n",
         "        let sys = host.host().sys();\n",
         "        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
         "    })\n",
+        "}\n",
     );
     assert_eq!(source.matches(read).count(), 1);
     let settled = include_str!("commands.rs");
@@ -4660,15 +4662,13 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     use super::binding::{held, mappings_path, moved};
     use super::commands::{Owner, settled_on};
     use super::measure::{
-        OpenedNode, Reads, kernel_node_by, node_entry, node_serial, shown_attribute,
+        OpenedNode, Reads, kernel_node_by, node_entry, node_function, node_serial, shown_attribute,
     };
     const ELSEWHERE: &str = "0000:00:1d.0";
     let _quiet = super::binding::spawn_quiet();
     let bound = Bound::on("nvme");
     let binder = bound.binder();
-    let (record, _) = held(&locked(&bound.state), bound.mappings.pair())
-        .unwrap()
-        .unwrap();
+    let record = bound.recorded.clone();
     std::fs::remove_file(mappings_path(&bound.state)).unwrap();
     let rdev = libc::makedev(259, 3);
     std::fs::write(binder.host().sys().join("block/nvme1n1/dev"), "259:3\n").unwrap();
@@ -4684,16 +4684,16 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
         std::fs::write(entry.join("size"), format!("{}\n", bytes / 512)).unwrap();
         std::fs::write(entry.join("device/serial"), format!("{serial:<20}\n")).unwrap();
     };
-    let (blocks, shape) = (
-        Arc::new(AtomicUsize::new(0)),
-        std::cell::Cell::new((true, 4096)),
-    );
+    let (opens, blocks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let shape = std::cell::Cell::new((true, 4096));
     let recorded = |host: &dyn Reads, serial: &str, whole: &Recorded| {
-        let ((block, bytes), blocks) = (shape.get(), blocks.clone());
+        let ((block, bytes), blocks, opens) = (shape.get(), blocks.clone(), opens.clone());
         let open = move |_: &Path| {
-            let first_block = move |_: &mut [u8]| -> std::io::Result<usize> {
+            opens.fetch_add(1, Ordering::Relaxed);
+            let first_block = move |slice: &mut [u8]| -> std::io::Result<usize> {
                 blocks.fetch_add(1, Ordering::Relaxed);
-                Ok(bytes)
+                let fits = (slice.len(), slice.as_ptr().align_offset(4096)) == (4096, 0);
+                Ok(if fits { bytes } else { 0 })
             };
             let first_block = Box::new(first_block);
             Some(OpenedNode {
@@ -4713,13 +4713,22 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
         let mut clock = counting();
         let reads = (&recorded, &unrecorded);
         let (label, settled) = settled_on(binder, SERIAL, whole, (&mut clock, 4), reads);
-        (label, settled.is_ok(), blocks.swap(0, Ordering::Relaxed))
+        let opened = opens.swap(0, Ordering::Relaxed) > 0;
+        (
+            label,
+            settled.is_ok(),
+            opened,
+            blocks.swap(0, Ordering::Relaxed),
+        )
     };
     let (ok, unopened) = (
-        ("ok".to_owned(), true, 1),
-        ("Unopened".to_owned(), false, 0),
+        ("ok".to_owned(), true, true, 1),
+        ("Unopened".to_owned(), false, true, 0),
     );
-    let alone = ("ok".to_owned(), true, 0);
+    let (refused, alone) = (
+        ("Unopened".to_owned(), false, false, 0),
+        ("ok".to_owned(), true, false, 0),
+    );
     let (nsid, bytes) = (record.nsid(), record.capacity());
     node(nsid, bytes, SERIAL);
     assert_eq!(settle(&binder, Some(&record)), ok, "the record's node");
@@ -4730,11 +4739,11 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
         "an opened file that is no block device"
     );
     shape.set((true, 512));
-    let short = ("Short 512".to_owned(), true, 1);
+    let short = ("Short 512".to_owned(), true, true, 1);
     assert_eq!(settle(&binder, Some(&record)), short, "a short first block");
     shape.set((true, 4096));
     let elsewhere = moved(&record, ELSEWHERE);
-    assert_eq!(settle(&binder, Some(&elsewhere)), unopened, "an address");
+    assert_eq!(settle(&binder, Some(&elsewhere)), refused, "an address");
     at(ELSEWHERE);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a node's address");
     at(record.bdf());
@@ -4746,6 +4755,12 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     std::fs::write(subsystem.join("serial"), format!("{SERIAL:<20}\n")).unwrap();
     std::os::unix::fs::symlink(&controller, subsystem.join("nvme1")).unwrap();
     std::os::unix::fs::symlink(&subsystem, &device).unwrap();
+    let sys = binder.host().sys();
+    let shown = shown_attribute(sys, &node_serial(sys, rdev));
+    assert_eq!(
+        (shown.as_deref(), node_function(sys, rdev)),
+        (Some(SERIAL), None)
+    );
     let under = settle(&binder, Some(&record));
     let message = "a node entry under its subsystem beside the controller's listing";
     assert_eq!(under, unopened, "{message}");
@@ -4768,10 +4783,10 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     let (other, _) = held(&locked(renamed.path()), bound.mappings.pair())
         .unwrap()
         .unwrap();
-    assert_eq!(settle(&binder, Some(&other)), unopened, "a record's serial");
+    assert_eq!(settle(&binder, Some(&other)), refused, "a record's serial");
     node(nsid, bytes, THIRD_SERIAL);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a node's serial");
-    assert_eq!(settle(&binder, None), unopened, "no record: a serial");
+    assert_eq!(settle(&binder, None), refused, "no record: a serial");
 
     bound.mappings.write(&bound.state);
     let boot = binder.host().proc().join("sys/kernel/random/boot_id");
@@ -4863,7 +4878,8 @@ fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_ch
             let open = move |_: &Path| {
                 let first_block = move |block: &mut [u8]| -> std::io::Result<usize> {
                     reads.fetch_add(1, Ordering::Relaxed);
-                    Ok(block.len())
+                    let aligned = block.as_ptr().align_offset(4096) == 0;
+                    Ok(if aligned { block.len() } else { 0 })
                 };
                 let first_block = Box::new(first_block);
                 Some(OpenedNode {
