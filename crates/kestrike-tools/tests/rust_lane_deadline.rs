@@ -873,6 +873,71 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
     }
 }
 
+/// The fixture supplies only `self/stat` and `self/status`.
+#[test]
+fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_alone() {
+    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    assert_eq!(bodies.matches("/proc/").count(), 2, "{bodies}");
+    let rows = [
+        (
+            "one entry, the shell's",
+            Some("NStgid:\\t$BASHPID\\n"),
+            true,
+        ),
+        (
+            "two entries, both the shell's",
+            Some("NStgid:\\t$BASHPID\\t$BASHPID\\n"),
+            false,
+        ),
+        ("one entry of another number", Some("NStgid:\\t1\\n"), false),
+        ("no NStgid line", Some("NSpid:\\t$BASHPID\\n"), false),
+        ("no status record", None, false),
+    ];
+    for (name, line, trusted) in rows {
+        let lane = Lane::new();
+        let fix = directory(&lane, "proc");
+        directory(&lane, "proc/self");
+        let root = fix.to_str().expect("the fixture's path is UTF-8");
+        assert_eq!(quoted(root), root, "the fixture's path is one word");
+        let (tool, stopped) = (lane.path("tool"), lane.path("stopped"));
+        let launcher = lane.path("launcher.sh");
+        let standing = format!(
+            "exec > /dev/null 2>&1\necho $$ > {}\nstop() {{ : > {}; exit 143; }}\ntrap stop TERM\n\
+             kill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n",
+            quoted_path(&tool),
+            quoted_path(&stopped)
+        );
+        fs::write(&launcher, standing).expect("the stand-in launcher is written");
+        let status = line.map_or_else(String::new, |line| {
+            format!("printf \"Name:\\tbash\\n{line}NSpgid:\\t1\\n\" > {root}/self/status\n")
+        });
+        let text = format!(
+            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{}trap on_signal TERM INT\n\
+             printf '%s (bash) S 1\\n' \"$BASHPID\" > {root}/self/stat\n{status}\
+             deadline 600 sleep 600\n",
+            quoted_path(lane.dir()),
+            quoted_path(&launcher),
+            bodies.replace("/proc/", &format!("{root}/"))
+        );
+        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
+        assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
+        assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let pid = lane.read("tool");
+        assert!(
+            !fix.join(pid.trim()).exists(),
+            "{name}: a record of the tool"
+        );
+        assert_eq!(stopped.exists(), !trusted, "{name}: the tool got TERM");
+        if trusted {
+            let pid: libc::pid_t = pid.trim().parse().expect("the tool wrote its number");
+            assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
+        } else {
+            await_untracked(&lane, 0);
+            assert_eq!(tracked(&lane), Vec::new(), "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_stop_that_arrives_while_deadline_starts_the_tool_runs_once_child_names_the_tool() {
     if crate::rust_lane::tool::host().is_none() {
