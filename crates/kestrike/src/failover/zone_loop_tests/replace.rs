@@ -75,7 +75,7 @@ pub(super) fn lost_zone() -> (Cell, Lost) {
     (cell, lost)
 }
 
-fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
+pub(super) fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
     cell.shard(1).generation > lost.generation
 }
 
@@ -704,7 +704,7 @@ fn abandon_breach(cell: &Cell, seen_lost: &BTreeSet<VolumeId>) -> Option<VolumeI
 }
 
 /// Runs ticks until shard 1's record names its receipt's created volume spare, and returns that volume.
-fn named(cell: &mut Cell) -> VolumeId {
+pub(super) fn named(cell: &mut Cell) -> VolumeId {
     for _ in 0..60 {
         cell.tick();
         let made = receipt(cell, 1).and_then(|held| held.phase.volume());
@@ -982,7 +982,7 @@ pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// Ticks until shard 1's replacement record holds its attach event, and returns the replacement.
-fn recorded(cell: &mut Cell) -> VolumeId {
+pub(super) fn recorded(cell: &mut Cell) -> VolumeId {
     for _ in 0..40 {
         let (_, outcomes) = cell.tick();
         let recorded = |outcome: &Outcome| outcome.replaced == Some(Replaced::Recorded);
@@ -995,7 +995,7 @@ fn recorded(cell: &mut Cell) -> VolumeId {
     panic!("no attach record within 40 ticks");
 }
 
-fn attached(cell: &mut Cell) -> VolumeId {
+pub(super) fn attached(cell: &mut Cell) -> VolumeId {
     let replacement = recorded(cell);
     for _ in 0..40 {
         let own = cell
@@ -6317,7 +6317,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         cell.tick();
         assert_eq!(flipped(&cell, &lost), flips);
         assert_eq!(record_of(&cell, first).state, VolumeState::Active);
-        assert!(cell.zone.displaced.contains(&(shard(1), first)));
+        assert!(cell.zone.displaced.contains_key(&(shard(1), first)));
         *cell.hook.borrow_mut() = None;
         *cell.after.borrow_mut() = None;
         cell.faults.borrow_mut().at = None;
@@ -6329,7 +6329,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         }
         let written = cell.store().0.borrow().versions(&key).len() - versions;
         let state = record_of(&cell, first).state;
-        let kept = cell.zone.displaced.contains(&(shard(1), first));
+        let kept = cell.zone.displaced.contains_key(&(shard(1), first));
         let expected = match flips {
             true => (VolumeState::Retired, false, 1),
             false => (VolumeState::Active, true, 0),
@@ -6363,7 +6363,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
     }
     assert!(flipped(&cell, &lost));
     assert_eq!(record_of(&cell, first).state, VolumeState::Active);
-    assert!(cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(cell.zone.displaced.contains_key(&(shard(1), first)));
     *cell.hook.borrow_mut() = None;
     *cell.after.borrow_mut() = None;
     cell.faults.borrow_mut().at = None;
@@ -6386,7 +6386,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
             .count();
     }
     assert_eq!(record_of(&cell, first).state, VolumeState::Retired);
-    assert!(!cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(!cell.zone.displaced.contains_key(&(shard(1), first)));
     assert!(waited > 0, "shard 2's kept slot takes its release");
     let census = super::actuate::census_of(cell.store()).unwrap();
     assert_eq!(census.slot(shard(2)), kept);

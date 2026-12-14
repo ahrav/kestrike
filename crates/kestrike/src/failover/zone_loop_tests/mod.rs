@@ -10,6 +10,7 @@ mod held;
 mod loss;
 pub(crate) mod observe;
 mod reclaim;
+mod rejection;
 mod replace;
 mod retention;
 mod single_reach;

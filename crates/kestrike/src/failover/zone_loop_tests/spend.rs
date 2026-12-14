@@ -23,7 +23,7 @@ use super::replace::{
     receipt, record_of,
 };
 use super::turns::{recorded_third, replace_of, sent, two_attaches_requesting};
-use super::world::UNITS;
+use super::world::{Event, UNITS};
 
 /// Sets the tick's call budget of the cell and of its loop to one.
 fn one_call_a_tick(cell: &mut Cell) {
@@ -179,80 +179,166 @@ enum Early {
     VolumeUnread,
 }
 
+type Stepped = (Verdict, Option<Replaced>);
+
+fn early_return(early: Early) -> (Stepped, Stepped, bool, usize) {
+    let gate = StandbyGate::qualified();
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let layout = cell.bounds.config().replacement;
+    let first = open_with(&mut cell, &before[0], layout, true);
+    let second = open_with(&mut cell, &before[1], layout, true);
+    for record in &before {
+        cell.fixture.world.volume(record.active, error());
+    }
+    let survey = survey_admitting(&mut cell, &[1, 2]);
+    let key = Key::Replacement(shard(1));
+    let mut tokens = vec![second.token()];
+    let mut own = vec![key, Key::Shard(shard(1))];
+    match early {
+        Early::ReceiptUnread => cell.faults.borrow_mut().unread = Some(key),
+        Early::ShardUnread => cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1))),
+        Early::Raised => {
+            let next = Receipt {
+                attempt: 2,
+                ..first.clone()
+            };
+            let mut client = reconciler_client(cell.store());
+            let read = client.read::<Receipt>(key).unwrap();
+            client.replace(&read, next).unwrap();
+        }
+        Early::Flipped => {
+            own_spare_of(&cell);
+            let flipped = peer(&cell).flip(&gate, shard(1), Target::of(&before[0]));
+            assert!(flipped.is_ok(), "{flipped:?}");
+        }
+        Early::Created | Early::VolumeUnread => {
+            let admitted = (first.request, first.attempt);
+            let mut other = peer(&cell);
+            let (made, _) = other.create_attempt(&gate, admitted, 0, &mut cell.fixture.world);
+            let made = made.unwrap().value().volume;
+            tokens.insert(0, first.token());
+            own.push(Key::Volume(made));
+            if early == Early::VolumeUnread {
+                cell.faults.borrow_mut().unread = Some(Key::Volume(made));
+            }
+        }
+    }
+    let from = cell.fixture.world.events().len();
+    let outcomes = cell.actuate(&survey);
+    cell.faults.borrow_mut().unread = None;
+    let of = |number: u32| {
+        let step = replace_of(&outcomes, number).unwrap();
+        (step.verdict, step.replaced)
+    };
+    let made = &cell.fixture.world.provider.created;
+    let sent: Vec<String> = made.iter().map(|(token, _)| token.clone()).collect();
+    let events = cell.fixture.world.events();
+    let written = |seen: &&Event| matches!(seen, Event::Write(key) if own.contains(key));
+    let writes = events[from..].iter().filter(written).count();
+    (of(1), of(2), sent == tokens, writes)
+}
+
+const EARLY: [(Early, Verdict); 6] = [
+    (Early::ReceiptUnread, Verdict::Wait(Reason::Store)),
+    (Early::Raised, Verdict::Wait(Reason::Moved)),
+    (Early::ShardUnread, Verdict::Wait(Reason::Store)),
+    (Early::Flipped, Verdict::Wait(Reason::Moved)),
+    (Early::Created, Verdict::Advance),
+    (Early::VolumeUnread, Verdict::Wait(Reason::Store)),
+];
+
 #[test]
 fn a_create_step_that_returns_ahead_of_its_first_store_write_leaves_the_write_to_the_next_create() {
-    let gate = StandbyGate::qualified();
-    let cases = [
-        (Early::ReceiptUnread, Verdict::Wait(Reason::Store)),
-        (Early::Raised, Verdict::Wait(Reason::Moved)),
-        (Early::ShardUnread, Verdict::Wait(Reason::Store)),
-        (Early::Flipped, Verdict::Wait(Reason::Moved)),
-        (Early::Created, Verdict::Advance),
-        (Early::VolumeUnread, Verdict::Wait(Reason::Store)),
-    ];
     let created = (Verdict::Advance, Some(Replaced::Created(Ok(()))));
     let (mut rows, mut creates) = (Vec::new(), Vec::new());
-    for (early, _) in cases {
-        let mut config = config_of(8);
-        config.writes_per_tick = 1;
-        config.replacements_inflight_max = 2;
-        let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
-        cell.run_until(400, Cell::designated);
-        let before = [cell.shard(1), cell.shard(2)];
-        let layout = cell.bounds.config().replacement;
-        let first = open_with(&mut cell, &before[0], layout, true);
-        let second = open_with(&mut cell, &before[1], layout, true);
-        for record in &before {
-            cell.fixture.world.volume(record.active, error());
-        }
-        let survey = survey_admitting(&mut cell, &[1, 2]);
-        let key = Key::Replacement(shard(1));
-        let mut tokens = vec![second.token()];
-        match early {
-            Early::ReceiptUnread => cell.faults.borrow_mut().unread = Some(key),
-            Early::ShardUnread => cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1))),
-            Early::Raised => {
-                let next = Receipt {
-                    attempt: 2,
-                    ..first.clone()
-                };
-                let mut client = reconciler_client(cell.store());
-                let read = client.read::<Receipt>(key).unwrap();
-                client.replace(&read, next).unwrap();
-            }
-            Early::Flipped => {
-                own_spare_of(&cell);
-                let flipped = peer(&cell).flip(&gate, shard(1), Target::of(&before[0]));
-                assert!(flipped.is_ok(), "{flipped:?}");
-            }
-            Early::Created | Early::VolumeUnread => {
-                let admitted = (first.request, first.attempt);
-                let mut other = peer(&cell);
-                let (made, _) = other.create_attempt(&gate, admitted, 0, &mut cell.fixture.world);
-                let made = made.unwrap().value().volume;
-                tokens.insert(0, first.token());
-                if early == Early::VolumeUnread {
-                    cell.faults.borrow_mut().unread = Some(Key::Volume(made));
-                }
-            }
-        }
-        let outcomes = cell.actuate(&survey);
-        cell.faults.borrow_mut().unread = None;
-        let of = |number: u32| {
-            let step = replace_of(&outcomes, number).unwrap();
-            (step.verdict, step.replaced)
-        };
-        rows.push((early, of(1), of(2)));
-        let made = &cell.fixture.world.provider.created;
-        let sent: Vec<String> = made.iter().map(|(token, _)| token.clone()).collect();
-        creates.push((early, sent == tokens));
+    for (early, _) in EARLY {
+        let (first, second, sent, _) = early_return(early);
+        rows.push((early, first, second));
+        creates.push((early, sent));
     }
-    let wanted: Vec<_> = cases
+    let wanted: Vec<_> = EARLY
         .iter()
         .map(|&(early, verdict)| (early, (verdict, None), created))
         .collect();
     assert_eq!(rows, wanted);
-    assert_eq!(creates, cases.map(|(early, _)| (early, true)));
+    assert_eq!(creates, EARLY.map(|(early, _)| (early, true)));
+}
+
+#[test]
+fn a_create_step_that_returns_ahead_of_its_first_store_write_writes_none_of_its_shard_s_records() {
+    let writes = EARLY.map(|(early, _)| (early, early_return(early).3));
+    assert_eq!(writes, EARLY.map(|(early, _)| (early, 0)));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Path {
+    Latched,
+    Opened,
+    Raised,
+    Recorded,
+    Settled,
+    Unanswered,
+    Unread,
+}
+
+#[test]
+fn create_attempt_reports_a_store_write_on_each_path_that_makes_one() {
+    let gate = StandbyGate::qualified();
+    let settled = VolumeId::new("vol-0c9").unwrap();
+    let first = VolumeId::new("vol-0c0").unwrap();
+    let failed = ReconcileError::Create(CreateError::Failed);
+    let unanswered = ReconcileError::Create(CreateError::Unknown);
+    let unread = ReconcileError::Settle(SettleError::Unread);
+    let cases = [
+        (Path::Latched, Err(ReconcileError::Held), true),
+        (Path::Opened, Ok(first), true),
+        (Path::Raised, Err(failed), true),
+        (Path::Recorded, Ok(first), true),
+        (Path::Settled, Ok(settled), true),
+        (Path::Unanswered, Err(unanswered), false),
+        (Path::Unread, Err(unread), false),
+    ];
+    let mut rows = Vec::new();
+    for (path, ..) in cases {
+        let (mut cell, lost) = lost_zone();
+        let layout = cell.bounds.config().replacement;
+        let held = match path {
+            Path::Latched => open_with(&mut cell, &lost, layout, false),
+            Path::Opened => open_with(&mut cell, &lost, layout, true),
+            _ => issued_at(&mut cell, &lost, layout, true),
+        };
+        let provider = &mut cell.fixture.world.provider;
+        match path {
+            Path::Raised => provider.failed.push(held.token()),
+            Path::Settled => {
+                provider.volume_units = Some(layout.units + 1);
+                provider.created.push((held.token(), settled));
+            }
+            Path::Unanswered => provider.lose = 1,
+            Path::Unread => (provider.volume_units, provider.unread) = (Some(layout.units + 1), 1),
+            Path::Latched | Path::Opened | Path::Recorded => {}
+        }
+        let stored = |cell: &Cell| {
+            let store = cell.store().0.borrow();
+            let volumes = [first, settled].map(|volume| store.versions(&Key::Volume(volume)).len());
+            store.versions(&Key::Replacement(shard(1))).len() + volumes[0] + volumes[1]
+        };
+        let before = stored(&cell);
+        let admitted = (held.request, held.attempt);
+        let others = usize::from(path == Path::Latched);
+        let mut other = peer(&cell);
+        let world = &mut cell.fixture.world;
+        let (created, wrote) = other.create_attempt(&gate, admitted, others, world);
+        let created = created.map(|record| record.value().volume);
+        rows.push((path, created, wrote, stored(&cell) > before));
+    }
+    let wanted = cases.map(|(path, created, wrote)| (path, created, wrote, wrote));
+    assert_eq!(rows, wanted);
 }
 
 #[test]
@@ -728,11 +814,11 @@ fn a_rejection_read_on_a_tick_whose_budgets_are_spent_retires_the_replacement_on
     }
 }
 
-fn foreign_instance() -> InstanceId {
+pub(super) fn foreign_instance() -> InstanceId {
     InstanceId::new("i-0000beef").unwrap()
 }
 
-fn third_replacement_recorded() -> (Cell, VolumeId) {
+pub(super) fn third_replacement_recorded() -> (Cell, VolumeId) {
     let (mut cell, before, _) = two_attaches_requesting();
     cell.fixture.world.volume(before.active, error());
     let layout = cell.bounds.config().replacement;
