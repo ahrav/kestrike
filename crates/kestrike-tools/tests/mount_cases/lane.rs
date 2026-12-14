@@ -333,8 +333,14 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(behind < at(read));
     assert!(
         at(
-            "\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") && [ -n \"$MOUNT_LOG_SHA256\" ] \\\n    || fail \""
+            "\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") && [[ $MOUNT_LOG_SHA256 =~ ^[0-9a-f]{64}\\ \\ -$ ]] \\\n    || fail \""
         ) < at(read)
+    );
+    assert!(at("\n  MOUNT_LOG_SHA256=${MOUNT_LOG_SHA256%  -}\n") < at(read));
+    let kept = function(&script, "unheld_kept");
+    assert!(
+        kept.contains("lane-read unheld-kept \"$EVIDENCE/unheld.txt\" \"$MOUNT_LOG_SHA256\" \\\n"),
+        "{kept}"
     );
     assert!(at(read) < at("\n  [ \"$code\" -eq 0 ] || {\n"));
 }
@@ -650,6 +656,47 @@ fn a_digest_read_that_fails_on_the_opened_log_ends_the_lane_with_the_run_s_exit(
         );
         assert_fails_ahead_of_the_suite(&lane, &reason, "");
         assert_eq!(lane.read("evidence/unheld.txt"), Some(green.clone()));
+    }
+}
+
+#[test]
+fn a_digest_record_that_is_not_one_line_of_64_digits_ends_the_lane_ahead_of_the_suite() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let rows = [
+        "printf '%s\\nextra\\n' \"$record\"",
+        "printf '%s\\n%s\\n' \"$record\" \"$record\"",
+        "printf '%sextra  -\\n' \"${record%  -}\"",
+        "printf '%s\\n' \"${record%  -}\"",
+        "printf '%s\\n' \"${record:1}\"",
+        "printf '%s\\n' \"${record^^}\"",
+        "printf ' %s\\n' \"$record\"",
+    ];
+    for form in rows {
+        let before = move |scratch: &Path| {
+            stand_in(
+                scratch,
+                "sha256sum",
+                &format!(
+                    "#!/bin/bash\n[ \"$#\" -eq 0 ] || PATH=${{PATH#*:}} exec sha256sum \"$@\"\n\
+                     record=$(PATH=${{PATH#*:}} sha256sum)\n{form}\n"
+                ),
+            );
+        };
+        let plan = Plan {
+            before: Some(&before),
+            ..Plan::printing(green.clone())
+        };
+        let mut lane = lane(&plan);
+        lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
+        let reason = "the lane could not take the digest of unheld.txt, in a run that exited 0; \
+                      see unheld.txt in the evidence";
+        assert_fails_ahead_of_the_suite(&lane, reason, "");
+        assert_eq!(
+            lane.read("evidence/unheld.txt"),
+            Some(green.clone()),
+            "{form}"
+        );
     }
 }
 
