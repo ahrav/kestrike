@@ -106,27 +106,46 @@ fn the_parent_is_the_directory_above_the_held_one_where_it_stands_and_the_root_i
 #[test]
 fn a_place_is_the_directory_s_device_and_inode_with_the_id_of_its_mount() {
     use std::os::unix::fs::MetadataExt;
+    fn listed(held: &HeldDirectory) -> u64 {
+        let info = held
+            .anchored()
+            .to_str()
+            .unwrap()
+            .replace("/fd/", "/fdinfo/");
+        let info = fs::read_to_string(info).unwrap();
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:\t"));
+        id.unwrap().parse().unwrap()
+    }
     let dir = scratch("place");
     fs::create_dir(dir.join("held")).unwrap();
     let held = HeldDirectory::open(&dir.join("held")).unwrap();
-    let (place, above) = (
+    let other = HeldDirectory::open(Path::new("/proc")).unwrap();
+    let (place, above, elsewhere) = (
         held.place().unwrap(),
         held.parent().unwrap().place().unwrap(),
+        other.place().unwrap(),
     );
     let meta = fs::metadata(dir.join("held")).unwrap();
+    let listed = (listed(&held), listed(&other));
     let root = HeldDirectory::open(Path::new("/")).unwrap();
     let own = root.parent().unwrap().place().unwrap() == root.place().unwrap();
     fs::remove_dir_all(dir).unwrap();
+    assert_ne!(
+        listed.0, listed.1,
+        "the premise: the kernel lists the scratch directory and `/proc` on two mounts"
+    );
     assert_eq!(
         (
             (place.dev, place.ino),
+            (place.mount, elsewhere.mount),
             place.mount == above.mount,
             place == above,
             own
         ),
-        ((meta.dev(), meta.ino()), true, false, true),
-        "((the place's device and inode), it shares its parent's mount ID, it equals its parent's place, \
-         the root's place equals its parent's)"
+        ((meta.dev(), meta.ino()), listed, true, false, true),
+        "((the place's device and inode), (its mount ID, the mount ID of `/proc`'s place) against the IDs \
+         the kernel lists for the two descriptors, it shares its parent's mount ID, it equals its parent's \
+         place, the root's place equals its parent's)"
     );
 }
 
