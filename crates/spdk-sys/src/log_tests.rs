@@ -32,6 +32,9 @@ unsafe extern "C" {
     fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
     fn dup2(from: c_int, to: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
+    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+    fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32)
+    -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -566,7 +569,10 @@ fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
     assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
 }
 
+/// `EINVAL`, `SOL_SOCKET` and `SO_SNDBUF` hold the values of Linux's headers on aarch64 and x86-64.
 const EINVAL: c_int = 22;
+const SOL_SOCKET: c_int = 1;
+const SO_SNDBUF: c_int = 7;
 
 const FAILED_CHILD: &str = "log_tests::a_failed_child_prints_a_line_whose_conversion_fails";
 
@@ -622,6 +628,76 @@ fn a_late_child_starts_a_hold_inside_an_unheld_line_s_format() {
 #[test]
 fn a_hold_that_starts_during_an_unheld_line_s_format_holds_the_line_cut() {
     assert_eq!(converting_child_stderr(LATE_CHILD), "");
+}
+
+const PARTS_CHILD: &str =
+    "log_tests::a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold";
+
+/// `PARTED` is a body length above the largest datagram the child's socket takes.
+const PARTED: usize = 20_000;
+/// `PART` matches Linux's `PIPE_BUF`, the largest pipe write the kernel guarantees is atomic.
+const PART: usize = 4096;
+
+#[test]
+fn a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold() {
+    use std::os::fd::{AsFd, AsRawFd};
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let asked: c_int = 1;
+    let mut buffer: c_int = 0;
+    let mut len: u32 = 4;
+    // SAFETY: `asked` and `buffer` are live four-byte `c_int` values, and `buffer` and `len` are writable.
+    let sized = unsafe {
+        let set = (&raw const asked).cast::<c_void>();
+        let rc = setsockopt(write.as_raw_fd(), SOL_SOCKET, SO_SNDBUF, set, 4);
+        let got = (&raw mut buffer).cast::<c_void>();
+        (
+            rc,
+            getsockopt(write.as_raw_fd(), SOL_SOCKET, SO_SNDBUF, got, &raw mut len),
+        )
+    };
+    assert_eq!(sized, (0, 0));
+    let buffer = usize::try_from(buffer).unwrap();
+    assert!(
+        PART < buffer && buffer < PARTED,
+        "premise: a send buffer of {buffer} bytes takes a part and refuses the line's text"
+    );
+    let reader = std::thread::spawn(move || {
+        let (mut parts, mut part) = (Vec::new(), std::vec![0u8; 2 * PARTED]);
+        loop {
+            let len = read.recv(&mut part).unwrap();
+            if &part[..len] == b"end" {
+                return parts;
+            }
+            parts.push(part[..len].to_vec());
+        }
+    });
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: Both descriptors are open. Descriptor 2 is managed outside `OwnedFd`, so `dup2` can replace it.
+    assert_eq!(unsafe { dup2(write.as_raw_fd(), 2) }, 2);
+    said(ERROR, &CString::new("s".repeat(PARTED)).unwrap());
+    let dpdk = format!("{}\n", "d".repeat(6000));
+    dpdk_said(&dpdk);
+    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { dup2(saved.as_raw_fd(), 2) }, 2);
+    write.send(b"end").unwrap();
+    let parts = reader.join().unwrap();
+    let joined = String::from_utf8(parts.concat()).unwrap();
+    let whole = format!("{SAID}{}\n{dpdk}", "s".repeat(PARTED));
+    assert_eq!(joined.get(STAMP..), Some(&*whole), "the parts joined");
+    let sizes: Vec<usize> = parts.iter().map(Vec::len).collect();
+    assert!(sizes.iter().all(|&size| size <= PART), "{sizes:?}");
+}
+
+/// The child sets its datagram socket's send buffer to Linux's minimum, where one write of a line's text fails whole. Each line reaches standard error in parts of at most `PIPE_BUF` bytes that join to the line.
+#[test]
+fn a_line_above_a_datagram_s_limit_outside_a_hold_reaches_standard_error_in_parts() {
+    assert_eq!(child_stderr(PARTS_CHILD), "");
 }
 
 const CROSS_CHILD: &str =

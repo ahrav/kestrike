@@ -3,6 +3,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -104,6 +105,19 @@ static bool closed(bool *hold)
 	return refused;
 }
 
+static void printed(const char *text, size_t len)
+{
+	while (len > 0) {
+		size_t part = len < PIPE_BUF ? len : PIPE_BUF;
+
+		if (fwrite(text, 1, part, stderr) != part) {
+			return;
+		}
+		text += part;
+		len -= part;
+	}
+}
+
 static size_t rendered(char *text, size_t prefix, bool *cut, char **whole, size_t *size,
 		       const char *format, va_list args)
 {
@@ -168,9 +182,9 @@ static void logged(int level, const char *file, const int line, const char *func
 			text[kept - 1] = '\n';
 		}
 		flockfile(stderr);
-		fwrite(text, 1, kept, stderr);
+		printed(text, kept);
 		if (whole != NULL) {
-			fwrite(whole + (kept - prefix), 1, size - (kept - prefix), stderr);
+			printed(whole + (kept - prefix), size - (kept - prefix));
 		}
 		funlockfile(stderr);
 	}
@@ -194,7 +208,9 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 	}
 	pthread_mutex_unlock(&held_lock);
 	if (!hold) {
-		fwrite(text, 1, size, stderr);
+		flockfile(stderr);
+		printed(text, size);
+		funlockfile(stderr);
 	}
 	return (ssize_t)size;
 }
