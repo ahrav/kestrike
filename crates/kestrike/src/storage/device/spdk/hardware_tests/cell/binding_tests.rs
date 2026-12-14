@@ -2081,9 +2081,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         "chmod 0644 /dev/fd/7",
         "exec 7<&-",
         IGNORED,
-        r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }"#,
-        r#"mv -f -T "$staged" "$copy""#,
-        r#"mv -f -T "$paired" "$kept""#,
+        r#"test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }"#,
+        r#"mv -f -T "$staged" "$copy"; staged="#,
+        r#"mv -f -T "$paired" "$kept"; paired="#,
         r#"rm -f -- ${earlier:+"$earlier"}; earlier="#,
         r#"mv -f -T "$counted" "$copy.units""#,
         r#"mv -f -T "$summed" "$pair""#,
@@ -2201,9 +2201,9 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
     let between = "a command stands between";
     let ignored = format!("{IGNORED}\n");
     let restored = format!("{UNIGNORED}\n");
-    let binder = "mv -f -T \"$paired\" \"$kept\"\n";
-    let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f \"$copy\" \"$earlier\"; }\n";
-    let measure = "mv -f -T \"$staged\" \"$copy\"\n";
+    let binder = "mv -f -T \"$paired\" \"$kept\"; paired=\n";
+    let keep = "test ! -e \"$copy\" || { earlier=\"$(mktemp \"$kind/measure.XXXXXX\")\"; ln -f -T \"$copy\" \"$earlier\"; }\n";
+    let measure = "mv -f -T \"$staged\" \"$copy\"; staged=\n";
     let moved = (
         format!("{ignored}{keep}{measure}{binder}"),
         format!("{keep}{measure}{binder}{ignored}"),
@@ -2293,8 +2293,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             between,
         ),
         (
-            "mv -f -T \"$staged\" \"$copy\"\n",
-            "mv -f -T \"$staged\" \"$copy\"\nsync\n",
+            "mv -f -T \"$staged\" \"$copy\"; staged=\n",
+            "mv -f -T \"$staged\" \"$copy\"; staged=\nsync\n",
             between,
         ),
         (
@@ -3203,7 +3203,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "undo",
         &[
             "undo() {",
-            r#"  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then"#,
+            r#"  if test -z "$staged" && test -n "$paired"; then"#,
             r#"    if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi"#,
             "  fi",
             r#"  rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}"#,
@@ -3215,7 +3215,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "fresh",
         &[
             "fresh() {",
-            r#"  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {"#,
+            r#"  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {"#,
             r#"    printf '%s is not the file this block staged\n' "$1" >&2; return 1; }"#,
             "}",
         ],
@@ -9476,6 +9476,194 @@ fn a_link_planted_at_a_publishing_block_s_staging_name_takes_no_write_and_no_mod
                     "block {at}, {how} at `${name}`: {output}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_publishing_name() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let victim = dir.join("empty");
+    std::fs::write(&victim, "").unwrap();
+    std::fs::set_permissions(&victim, PermissionsExt::from_mode(0o600)).unwrap();
+    let stands = || {
+        let meta = std::fs::symlink_metadata(&victim).ok();
+        let mode = meta.map(|meta| meta.permissions().mode() & 0o7777);
+        (std::fs::read_to_string(&victim).ok(), mode)
+    };
+    let untouched = (Some(String::new()), Some(0o600));
+    assert_eq!(stands(), untouched, "the empty victim of mode 0600");
+    let (measured, binder) = (dir.join("measured"), dir.join("binder"));
+    std::fs::write(&measured, "measure\n").unwrap();
+    std::fs::write(&binder, "binder\n").unwrap();
+    let named = "kind=\"$KIND\" measured=\"$MEASURED\" binder=\"$BINDER\" digest=d copy=c second=s kept=k\n";
+    let looked = "test() {\n  if [ \"$#\" = 3 ] && [ \"$1\" = '!' ] && [ \"$2\" = -L ]; then return 0; fi\n  \
+                  builtin test \"$@\"\n}\n";
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let fresh = function(block, "fresh");
+        for (name, pattern) in [
+            ("staged", "measure"),
+            ("paired", "bind"),
+            ("summed", "pair"),
+            ("counted", "units"),
+        ] {
+            let from = block
+                .find(&format!("\n{name}=\"$(mktemp "))
+                .expect("the staging")
+                + 1;
+            let to = from + block[from..].find("\nchmod 0").expect("the mode") + 1;
+            let end = to + block[to..].find('\n').expect("the mode's line") + 1;
+            let staging = &block[from..end];
+            let made = |planted: &str| {
+                format!(
+                    "mktemp() {{\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
+                     case \"$made\" in */{pattern}.*) rm -f -- \"$made\" && {planted} || return 1 ;; \
+                     esac\n  printf '%s\\n' \"$made\"\n}}\n"
+                )
+            };
+            let linked = [made("ln -s \"$VICTIM\" \"$made\"").as_str(), looked].concat();
+            let piped = made(
+                "mkfifo -m 0600 \"$made\" && { timeout 20 bash -c 'exec 3>\"$0\"; sleep 1' \"$made\" \
+                 </dev/null >/dev/null 2>&1 & }",
+            );
+            for (row, how, stub) in [
+                (
+                    "linked",
+                    "a link to an empty file of one name that one look of the check reads as no link",
+                    linked,
+                ),
+                ("piped", "a FIFO with a writer", piped),
+            ] {
+                let kind = dir.join(format!("kind-{at}-{name}-{row}"));
+                std::fs::create_dir(&kind).unwrap();
+                let set = [
+                    ("KIND", kind.as_os_str()),
+                    ("MEASURED", measured.as_os_str()),
+                    ("BINDER", binder.as_os_str()),
+                    ("VICTIM", victim.as_os_str()),
+                ];
+                let script = [options, fresh, &stub, named, staging].concat();
+                let (ended, output) = ran(dir, &script, &set);
+                assert_eq!(
+                    stands(),
+                    untouched,
+                    "block {at}, {how} at `${name}`: the empty victim keeps its size and mode: {output}"
+                );
+                let staged = format!("{}/{pattern}.", kind.display());
+                let refused = |line: &str| {
+                    line.starts_with(&staged)
+                        && line.ends_with(" is not the file this block staged")
+                };
+                assert_eq!(
+                    (ended, output.lines().any(refused)),
+                    (Some(1), true),
+                    "block {at}, {how} at `${name}`: {output}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_no_directory() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let stub = "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n  \
+                rm -f -- \"$made\" && ln -s \"$OUTSIDE\" \"$made\" || return 1\n  printf '%s\\n' \"$made\"\n}\n";
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let keep = block
+            .lines()
+            .find(|line| line.starts_with("test ! -e \"$copy\" || { earlier="))
+            .expect("the keep line");
+        let (kind, outside) = (
+            dir.join(format!("kind-{at}")),
+            dir.join(format!("outside-{at}")),
+        );
+        std::fs::create_dir(&kind).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let copy = kind.join("measure-t-h");
+        std::fs::write(&copy, "earlier\n").unwrap();
+        let set = [("KIND", kind.as_os_str()), ("OUTSIDE", outside.as_os_str())];
+        let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier=\n";
+        let shown = "\nprintf 'earlier=%s\\n' \"$earlier\"\n";
+        let script = [options, stub, named, keep, shown].concat();
+        let (ended, output) = ran(dir, &script, &set);
+        let entered = std::fs::read_dir(&outside).unwrap().count();
+        assert_eq!(
+            (ended, entered),
+            (Some(0), 0),
+            "block {at}: the directory a link names takes no entry: {output}"
+        );
+        let earlier = output
+            .lines()
+            .find_map(|line| line.strip_prefix("earlier="))
+            .expect("the earlier name");
+        let held = std::fs::symlink_metadata(earlier).unwrap();
+        let linked = std::os::unix::fs::MetadataExt::ino(&held)
+            == std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&copy).unwrap());
+        assert_eq!(
+            (held.file_type().is_file(), linked),
+            (true, true),
+            "block {at}: the staging name holds a hard link of the earlier copy: {output}"
+        );
+    }
+}
+
+#[test]
+fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
+    let blocks = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    for (at, block) in blocks.into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let undo = function(block, "undo");
+        for (row, how, named, kept) in [
+            (
+                "gone",
+                "a measure staging name gone ahead of the renames",
+                "staged=\"$KIND/measure.gone\" paired=\"$KIND/bind.held\" earlier=\n",
+                Some("standing\n"),
+            ),
+            (
+                "none",
+                "the measure rename done with no earlier copy",
+                "staged= paired=\"$KIND/bind.held\" earlier=\n",
+                None,
+            ),
+            (
+                "earlier",
+                "the measure rename done over an earlier copy",
+                "staged= paired=\"$KIND/bind.held\" earlier=\"$KIND/measure.kept\"\n",
+                Some("earlier\n"),
+            ),
+        ] {
+            let kind = dir.join(format!("kind-{at}-{row}"));
+            std::fs::create_dir(&kind).unwrap();
+            std::fs::write(kind.join("measure-t-h"), "standing\n").unwrap();
+            std::fs::write(kind.join("bind.held"), "binder\n").unwrap();
+            if row == "earlier" {
+                std::fs::write(kind.join("measure.kept"), "earlier\n").unwrap();
+            }
+            let set = [("KIND", kind.as_os_str())];
+            let tail = "copy=\"$KIND/measure-t-h\" summed= counted=\nundo\n";
+            let script = [options, undo, named, tail].concat();
+            let (ended, output) = ran(dir, &script, &set);
+            let copy = std::fs::read_to_string(kind.join("measure-t-h")).ok();
+            let left: Vec<_> = std::fs::read_dir(&kind)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|entry| entry != "measure-t-h")
+                .collect();
+            assert_eq!(
+                (ended, copy.as_deref(), left.len()),
+                (Some(0), kept, 0),
+                "block {at}, {how}: {output}"
+            );
         }
     }
 }

@@ -477,11 +477,11 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 fresh() {
-  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
 undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+  if test -z "$staged" && test -n "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
@@ -623,9 +623,9 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
 chmod 0644 /dev/fd/7
 exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$counted" "$copy.units"
 mv -f -T "$summed" "$pair"
@@ -776,11 +776,11 @@ regular() {
   for name; do test -f "$name" && test ! -L "$name" || return 1; done
 }
 fresh() {
-  test ! -L "$1" && test "$1" -ef "/dev/fd/$2" && test "$(stat -L -c %h:%s "/dev/fd/$2")" = 1:0 || {
+  test -f "/dev/fd/$2" && test "$(stat -c %d:%i:%h:%s -- "$1")" = "$(stat -L -c %d:%i "/dev/fd/$2"):1:0" || {
     printf '%s is not the file this block staged\n' "$1" >&2; return 1; }
 }
 undo() {
-  if test -n "$staged" && test ! -e "$staged" && test -e "$paired"; then
+  if test -z "$staged" && test -n "$paired"; then
     if test -n "$earlier"; then mv -f -T "$earlier" "$copy" || earlier=; else rm -f -- "$copy"; fi
   fi
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${earlier:+"$earlier"} ${summed:+"$summed"} ${counted:+"$counted"}
@@ -908,9 +908,9 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >| /dev/fd/7
 chmod 0644 /dev/fd/7
 exec 7<&-
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f "$copy" "$earlier"; }
-mv -f -T "$staged" "$copy"
-mv -f -T "$paired" "$kept"
+test ! -e "$copy" || { earlier="$(mktemp "$kind/measure.XXXXXX")"; ln -f -T "$copy" "$earlier"; }
+mv -f -T "$staged" "$copy"; staged=
+mv -f -T "$paired" "$kept"; paired=
 rm -f -- ${earlier:+"$earlier"}; earlier=
 mv -f -T "$counted" "$copy.units"
 mv -f -T "$summed" "$pair"
@@ -936,10 +936,13 @@ copy of the lock file, where an entry stands at the receipt's name while the kin
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
 the start tree, and the listing's output, hashed from the one stream that it stages. It stages both files
 through descriptors: it opens the lock's staging file on descriptor 7 and the listing's on descriptor 8,
-each once and for reading, since an open for reading neither creates nor truncates the entry at that name;
-it ends with a message where either staging name is then a symbolic link or names another file than its
-open one, or where that file has a second name or holds a byte, as a hard link planted at the name ahead
-of the open gives it, since `mktemp` made it empty with one name; behind both checks it has `cp` write
+each once and for reading, since an open for reading neither creates nor truncates the entry at that name,
+and a link whose target that open cannot read ends the block at the open with the shell's own message;
+it ends with a message where either staging name, read once without following a link, then names another
+entry than the regular file open on its descriptor, which a symbolic link at the name does, or where that
+file has a second name or holds a byte, as a hard link planted at the name ahead of the open gives it,
+since `mktemp` made it empty with one name; the check holds the name to the descriptor at the moment of
+that read; behind both checks it has `cp` write
 the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
 the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
 both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
@@ -1467,13 +1470,20 @@ as no pair.
   ran (the start commit and `head` in the first block, the checkout's `HEAD` twice in a later build), in place
   of an earlier copy of that name, and prints that SHA-256 beside the name.
 - Each block writes the files it stages in `$kind` (the measure copy, the binder's copy, the count file and
-  the pair file, and in a first build the lock file and the listing) through a descriptor. Behind a file's
-  `mktemp` it opens the file once for reading on a descriptor, and the function `fresh` ends the block with
-  the message "<name> is not the file this block staged" where the staging name is then a symbolic link,
-  names another file than the descriptor's, or names a file with a second name or a byte, since `mktemp`
-  made the file empty with one name. The block then writes the file and sets its mode through
-  `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds, and
-  closes the descriptor ahead of the next file. A link planted at a staging name therefore leaves its target
+  the pair file, and in a first build the lock file and the listing) through a descriptor, and both blocks
+  need `/dev/fd/<N>` to resolve, for the shell and for the commands it starts, as Linux's link to
+  `/proc/self/fd` gives it. Behind a file's
+  `mktemp` it opens the file once for reading on a descriptor; a link whose target that open cannot read
+  ends the block at the open with the shell's own message. The function `fresh` then ends the block with
+  the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
+  where the staging name, read once without following a link, names another entry than the descriptor's
+  file, which a symbolic link at the name does, or where that file has a second name or a byte, since
+  `mktemp` made the file empty with one name. The check holds the name to the descriptor at the moment of
+  that read. The block then writes the file and sets its mode through
+  `/dev/fd/<N>`, which on Linux opens the descriptor's file again whatever entry the name then holds. Each
+  of the four publishing files closes its descriptor ahead of the next file; a first build checks the lock
+  file and the listing ahead of either write and closes both descriptors together behind both modes, as
+  the section "The kind's receipt" states. A link planted at a staging name therefore leaves its target
   as it stood, and the probes, the digests and the renames read and move the entries at the names, as the
   bullets around this one state.
 - Each block lists two files with the function `unarmed`: the ordinary `--release` test executable, at the
