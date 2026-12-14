@@ -571,8 +571,9 @@ pub const KINDS: [(&str, &str); 77] = [
             "fn gated_pair() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[cfg(any())] let n = 1; #[cfg_attr(all(), cfg(any()))] let m = 2;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn gated_open() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        #[cfg(any())] { 1 }\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn ungated() {\n    let kept = {\n        let g = spawn_quiet();\n        { g }\n        let n = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn gated_tail() {\n    let kept = {\n        let g = spawn_quiet();\n        #[cfg(all())] { g }\n        #[cfg(any())] let n = 1;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "7|run, 15|run, 23|run, 31|run, 39|run, 47|run, 55|run|crate::exact_child",
+        "7|run, 15|run, 23|run, 31|run, 39|run, 47|run, 55|run|crate::exact_child, 63|run",
     ),
     (
         concat!(
