@@ -234,6 +234,20 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// `child_stderr` returns the child's standard error when `case` passes in isolation and panics when `case` fails.
 fn child_stderr(case: &str) -> String {
+    spawned_stderr(case, None)
+}
+
+/// `check_printf=0` suppresses ASan's printf diagnostics on the stderr these tests inspect.
+fn converting_child_stderr(case: &str) -> String {
+    let mut options = std::env::var_os("ASAN_OPTIONS").unwrap_or_default();
+    if !options.is_empty() {
+        options.push(":");
+    }
+    options.push("check_printf=0");
+    spawned_stderr(case, Some(options))
+}
+
+fn spawned_stderr(case: &str, sanitizer: Option<std::ffi::OsString>) -> String {
     fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut text = Vec::new();
@@ -241,14 +255,17 @@ fn child_stderr(case: &str) -> String {
             text
         })
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args(["--exact", case, "--test-threads=1", "--nocapture"])
         .env(MARKER, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    if let Some(options) = sanitizer {
+        child.env("ASAN_OPTIONS", options);
+    }
+    let mut child = child.spawn().unwrap();
     let out = drained(child.stdout.take().unwrap());
     let err = drained(child.stderr.take().unwrap());
     let began = Instant::now();
@@ -440,7 +457,7 @@ fn a_formatter_child_logs_from_inside_a_held_line_s_format() {
 
 #[test]
 fn a_format_that_logs_is_held_with_its_line_and_a_refused_line_is_not_formatted() {
-    assert_eq!(child_stderr(FORMATTER_CHILD), "");
+    assert_eq!(converting_child_stderr(FORMATTER_CHILD), "");
 }
 
 /// `LONG` is a body length whose line exceeds `LINE` bytes.
@@ -533,7 +550,7 @@ fn a_long_child_prints_a_line_above_the_limit_outside_a_hold() {
 
 #[test]
 fn a_line_above_the_limit_outside_a_hold_is_formatted_once_and_printed_whole() {
-    let stderr = child_stderr(ONCE_CHILD);
+    let stderr = converting_child_stderr(ONCE_CHILD);
     let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
     assert_eq!(stderr.get(STAMP..), Some(&*whole), "{stderr:?}");
 }
@@ -578,7 +595,7 @@ fn a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer() {
 
 #[test]
 fn a_format_that_logs_through_dpdk_outside_a_hold_returns_beside_a_dpdk_writer() {
-    let stderr = child_stderr(CROSS_CHILD);
+    let stderr = converting_child_stderr(CROSS_CHILD);
     let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
     let native = format!("{FROM_WRITER}{FROM_FORMAT}");
     assert_eq!(stderr.get(..native.len()), Some(&*native), "{stderr:?}");
