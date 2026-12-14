@@ -9,8 +9,8 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    SHIPPED_INSTALL_RUN, checked, finished, guarded, load_figures, published, sealed, sealed_by,
-    shed,
+    SHIPPED_INSTALL_RUN, Stopped, checked, concluded, finished, guarded, load_figures, published,
+    sealed, sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
@@ -982,12 +982,11 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let stated = (&record["exit"], &record["measures"], &record["generator"]);
     assert_eq!(stated, (&1.into(), &0.into(), &stated_generator()));
     type Stop = fn(&mut Provenance);
-    let stops: [(&str, Stop); 3] = [
+    let stops: [(&str, Stop); 2] = [
         ("teardown", |run| {
             run.teardown = Some("the environment stands".to_owned())
         }),
         ("limit", |run| run.limit_reached = true),
-        ("unstopped", |run| run.unstopped = true),
     ];
     for (key, stop) in stops {
         let (mut stated, mut stopped) = (provenance(), unmeasured.clone());
@@ -999,6 +998,24 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
             assert_eq!(control[key], "the environment stands");
         }
     }
+    let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let unreleased = || panic!("a release ran behind an unproven stop");
+    let marked = concluded(Ok((whole(&scratch), unproven)), unreleased);
+    let stop = |generator: serde_json::Value| Provenance {
+        teardown: marked.teardown.clone(),
+        unstopped: marked.unstopped,
+        generator,
+        ..provenance()
+    };
+    let (stated, stopped) = (stop(stated_generator()), stop(serde_json::Value::Null));
+    let control = beside("unstopped", stated, stopped, marked.released.clone());
+    let fields = (&control["teardown"], &control["release"]);
+    let written = "no release behind an unproven driver stop";
+    assert_eq!(
+        fields,
+        (&"a driver's stop is unproven".into(), &written.into())
+    );
+    assert!(control["unstopped"].is_string());
 
     let unchanged = |ran: Result<&Ran, String>| {
         let stated = ends(provenance(), ran.clone(), released());
