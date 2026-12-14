@@ -2534,7 +2534,10 @@ The ends:
   member of a group that was not cleared can still run. The TLC and Verus lanes fail at 125 ahead of
   their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
-  (`the Verus run` and `verus.txt` in the Verus lane). The controls of the ThreadSanitizer, Miri and
+  (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the
+  code in `exit.txt` and
+  `the model check ended with <code>, a stop by SIGHUP (129) or SIGKILL (137); the lane judges no run behind it; see tlc.txt`;
+  130 and 143 go to the judges, which read them as an interrupted run. The controls of the ThreadSanitizer, Miri and
   fuzz lanes fail at 124 and 125, and at 129, 130, 137 and 143 with
   `ended with <code>, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143)`: the tool
   returns 129, 130 and 143 for a command it stopped at a signal and for a command the signal ended,

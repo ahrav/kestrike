@@ -1872,6 +1872,12 @@ verus() {
     printf '125\n' > "$EVIDENCE/exit.txt"
     fail "the exit of the Verus run was not read, or its stop did not complete (125); the lane judges no run behind it; see verus.txt"
   fi
+  case $code in
+    129 | 137)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the Verus run ended with $code, a stop by SIGHUP (129) or SIGKILL (137); the lane judges no run behind it; see verus.txt"
+      ;;
+  esac
   cat verification/verus/target/verus/kestrike_verus.d > "$EVIDENCE/verus.d" 2>/dev/null || true
   target_dir
   step check deadline 15m "${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics
@@ -1957,6 +1963,12 @@ tlc() {
     printf '125\n' > "$EVIDENCE/exit.txt"
     fail "the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt"
   fi
+  case $code in
+    129 | 137)
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the model check ended with $code, a stop by SIGHUP (129) or SIGKILL (137); the lane judges no run behind it; see tlc.txt"
+      ;;
+  esac
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
