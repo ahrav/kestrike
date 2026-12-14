@@ -129,6 +129,8 @@ impl OwnerLock {
         };
         let named = std::path::absolute(state_dir)?;
         let state_dir = fs::canonicalize(state_dir)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open_nofollow(&state_dir)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
