@@ -6183,40 +6183,55 @@ fn a_directory_that_takes_the_kept_name_during_a_recovery_is_refused_and_the_kee
     }
 }
 
-/// If a substitute takes `owner::KEPT` during admission of the kept store, `recover_store_with` refuses the substitute before any record step. The substitute retains `owner::KEPT`, `moved-store` holds the admitted store, and the keep marker retains its original bytes.
+/// `recover_store_with` and `keep_store_with` reject a substitute at `from` if it takes that name during admission's mount check. If it takes `from` during the mount check after source identity verification, the rename moves it to `to`, where both functions detect the mismatch. In both cases the keep marker identifies the admitted store at `moved-store`.
 #[test]
-fn a_directory_that_takes_the_kept_name_during_its_admission_is_refused_before_the_install() {
-    let (kept, other) = (b"the kept store".to_vec(), b"another directory".to_vec());
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    kept_at(dir, &kept);
-    store_at(&dir.join("other-store"), &other);
-    let admitted = held_at(dir, owner::KEPT);
-    let substitute = held_at(dir, "other-store");
-    let marker = keep_marker(dir);
-    assert!(marker.is_some(), "premise: the keep marker stands");
-    let taken = std::cell::Cell::new(false);
-    let mounted = |_: &std::fs::File| {
-        if !taken.replace(true) {
-            std::fs::rename(dir.join(owner::KEPT), dir.join("moved-store"))?;
-            std::fs::rename(dir.join("other-store"), dir.join(owner::KEPT))?;
+fn a_directory_that_takes_a_store_s_name_at_a_mount_check_is_refused_at_the_next_check_of_its_rename()
+ {
+    let (live, kept) = (crate::soak::STORE_DIR, owner::KEPT);
+    let rows = [
+        (true, kept, live, 1, 0),
+        (true, kept, live, 2, 0),
+        (false, live, kept, 1, 7),
+        (false, live, kept, 2, 7),
+    ];
+    for (recovery, from, to, swap, steps) in rows {
+        let case = format!("recovery {recovery}, swap at mount check {swap}");
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        match recovery {
+            true => kept_at(dir, b"the admitted store"),
+            false => store_at(&dir.join(live), b"the admitted store"),
         }
-        Ok(false)
-    };
-    let recover = || owner::recover_store_with(dir, &mounted);
-    let (recovered, reached) = scripted(Vec::new(), Box::new(|_| {}), recover);
-    assert_eq!(
-        recovered,
-        Err(Cut::new(
-            "soak-store.kept is another directory than the admitted store"
-        ))
-    );
-    assert_eq!(reached, [], "the refusal precedes every record step");
-    assert!(taken.get(), "premise: the admission's mount check ran");
-    assert_eq!(named(dir), ["moved-store", owner::KEEPING, owner::KEPT]);
-    assert_eq!(held_at(dir, owner::KEPT), substitute);
-    assert_eq!(held_at(dir, "moved-store"), admitted);
-    assert_eq!(keep_marker(dir), marker);
+        store_at(&dir.join("other-store"), b"another directory");
+        let admitted = held_at(dir, from);
+        let substitute = held_at(dir, "other-store");
+        let checks = std::cell::Cell::new(0);
+        let mounted = |_: &std::fs::File| {
+            checks.set(checks.get() + 1);
+            if checks.get() == swap {
+                std::fs::rename(dir.join(from), dir.join("moved-store"))?;
+                std::fs::rename(dir.join("other-store"), dir.join(from))?;
+            }
+            Ok(false)
+        };
+        let call = || match recovery {
+            true => owner::recover_store_with(dir, &mounted),
+            false => owner::keep_store_with(dir, &mounted),
+        };
+        let (done, reached) = scripted(Vec::new(), Box::new(|_| {}), call);
+        let taken = if swap == 1 { from } else { to };
+        let refused = format!("{taken} is another directory than the admitted store");
+        assert_eq!(done, Err(Cut::new(refused)), "{case}");
+        assert_eq!(checks.get(), swap, "the mount checks the call made: {case}");
+        assert_eq!(reached.len(), steps, "{case}");
+        let mut left = ["moved-store", taken, owner::KEEPING];
+        left.sort_unstable();
+        assert_eq!(named(dir), left, "{case}");
+        assert_eq!(held_at(dir, taken), substitute, "{case}");
+        assert_eq!(held_at(dir, "moved-store"), admitted, "{case}");
+        let line = admitted.map(|(_, line)| line);
+        assert_eq!(keep_marker(dir), line, "{case}");
+    }
 }
 
 /// If a substitute takes the live name during any of the seven record steps that publish the keep marker, `keep_store` refuses the substitute. The substitute retains the live name, `moved-store` holds the original live store, and the keep marker records that store's identity.
