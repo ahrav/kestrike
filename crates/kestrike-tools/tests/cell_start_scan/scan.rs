@@ -82,10 +82,9 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
 }
 
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
-/// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`, or that block's tail
-/// `PATH(NAME)` if [`dropped`] accepts `PATH` in tail position. A `let` of the guard's own block
-/// whose pattern binds its name again clears the name, so the hold lasts to the scope's end; a
-/// `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
+/// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
+/// block whose pattern binds its name again clears the name, so the hold lasts to the scope's end;
+/// a `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
 /// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
 /// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
 /// the innermost body (a function's, a closure's or an async block's) as held through its end.
