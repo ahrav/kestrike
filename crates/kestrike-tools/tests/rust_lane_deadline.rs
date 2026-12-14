@@ -805,8 +805,6 @@ fn a_process_that_leaves_between_two_reads_of_it_is_not_listed() {
 /// start.
 const PAUSED: Duration = Duration::from_secs(30);
 
-/// `prelude` is the head of a pause case's program: the evidence directory, the lane's three
-/// variables, `bodies` and the stop trap.
 fn prelude(lane: &Lane, bodies: &str) -> String {
     format!(
         "set -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}trap on_signal TERM INT\n",
@@ -1036,14 +1034,24 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         let launcher = lane.path("launcher.sh");
         let ready = lane.path("ready");
         let (termed, finished) = (lane.path("termed"), lane.path("finished"));
+        let (beat, ahead) = (lane.path("beat"), lane.path("ahead"));
+        let held = if second {
+            format!(
+                "until [ -e {} ]; do sleep 0.01; : > {} || exit; done; ",
+                quoted_path(&ahead),
+                quoted_path(&beat)
+            )
+        } else {
+            String::new()
+        };
         let standing = format!(
-            "exec > /dev/null 2>&1\necho $$ > {}\nstop() {{ : > {}; {pause}: > {}; exit {code}; }}\n\
+            "exec > /dev/null 2>&1\necho $$ > {}\nstop() {{ : > {}; {held}{pause}: > {}; exit {code}; }}\n\
              trap stop TERM\n: > {}\nwhile :; do sleep 0.05; : > {} || exit; done\n",
             quoted_path(&lane.path("tool")),
             quoted_path(&termed),
             quoted_path(&finished),
             quoted_path(&ready),
-            quoted_path(&lane.path("beat"))
+            quoted_path(&beat)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
@@ -1053,8 +1061,9 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
             quoted_path(&launcher),
             if second {
                 format!(
-                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done ) &\n",
-                    quoted_path(&termed)
+                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n",
+                    quoted_path(&termed),
+                    quoted_path(&ahead)
                 )
             } else {
                 String::new()
@@ -1069,13 +1078,9 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        let stands = |path: &Path| {
-            path.try_exists()
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-        };
-        assert!(stands(&termed), "{name}: the tool got no TERM");
+        assert!(present(&termed), "{name}: the tool got no TERM");
         assert!(
-            stands(&finished),
+            present(&finished),
             "{name}: the lane ended ahead of the tool"
         );
         await_untracked(&lane, 0);
