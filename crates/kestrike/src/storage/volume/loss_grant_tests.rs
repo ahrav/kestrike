@@ -156,14 +156,22 @@ struct UnwoundReport {
     unwound: bool,
     window: Window,
     machine: serving::State,
+    withdrawal: Option<serving::Cause>,
     reads_lost: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReportKind {
+    Renewing,
+    Failed,
+    Deposing,
+}
+
 /// When `unwinds` is set, the periodic Report terminal's loss query unwinds. The poll behind the delivering pick asks
-/// the driver first and finds no loss, so the terminal's query is the tick's second. When `deposed` is set, a foreign
-/// holder registers ahead of the Report, and the Report's verdict withdraws the window.
-fn unwound_report(deposed: bool, unwinds: bool) -> UnwoundReport {
+/// the driver first and finds no loss, so the terminal's query is the tick's second.
+fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
     use crate::failover::evidence::Registrant;
+    use crate::storage::device::DeviceStatus;
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
         attach_reserving(&storage, &arena, ServingAuthority::fixture());
@@ -189,14 +197,18 @@ fn unwound_report(deposed: bool, unwinds: bool) -> UnwoundReport {
     now.set(CERTIFIED);
     {
         let mut registry = registry.borrow_mut();
-        if deposed {
-            registry.entries.push(Registrant {
-                cntlid: 20,
-                holder: true,
-                pair: foreign(),
-            });
-            for entry in &mut registry.entries {
-                entry.holder = entry.pair == foreign();
+        match kind {
+            ReportKind::Renewing => {}
+            ReportKind::Failed => registry.report_status = Some(DeviceStatus::Nvme(0x6 << 1)),
+            ReportKind::Deposing => {
+                registry.entries.push(Registrant {
+                    cntlid: 20,
+                    holder: true,
+                    pair: foreign(),
+                });
+                for entry in &mut registry.entries {
+                    entry.holder = entry.pair == foreign();
+                }
             }
         }
         registry.budget = None;
@@ -207,15 +219,15 @@ fn unwound_report(deposed: bool, unwinds: bool) -> UnwoundReport {
     let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1))).is_err();
     assert!(
         volume.authority.report.is_none()
-            && matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED)
             && registry.borrow().lost_unwinds_at.is_none()
             && !volume.table.recorded_loss(),
-        "premise: deposed {deposed}, unwinds {unwinds}: the tick judged the Report, and its poll recorded no loss"
+        "premise: {kind:?}, unwinds {unwinds}: the tick consumed the Report, and its poll recorded no loss"
     );
     UnwoundReport {
         unwound,
         window: volume.serving_window(),
         machine: volume.authority.machine.state(),
+        withdrawal: volume.authority_report().withdrawal,
         reads_lost: volume.is_lost(),
     }
 }
@@ -530,6 +542,9 @@ fn unwound_format() -> Unwound<Formatted> {
 #[test]
 fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
     let mut rows = Rows::default();
+    let foreign_holder =
+        serving::ReportTrigger::new(crate::failover::evidence::NotSole::ForeignHolder)
+            .map(serving::Cause::Report);
     for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
         let ended = Renewal {
             window: (Some(10), Some(CERTIFIED), Some(CERTIFIED)),
@@ -558,28 +573,50 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
         }
         match latched {
             false => {
-                let deposed = unwound_report(true, false);
+                let deposed = unwound_report(ReportKind::Deposing, false);
                 rows.check(
                     row("1 Report deposing the holder", kind),
-                    (deposed.unwound, deposed.machine),
-                    (false, serving::State::Withdrawn),
+                    (deposed.unwound, deposed.machine, deposed.withdrawal),
+                    (false, serving::State::Withdrawn, foreign_holder),
+                );
+                let failed = unwound_report(ReportKind::Failed, false);
+                rows.check(
+                    row("1 Report whose command fails", kind),
+                    (failed.unwound, failed.window),
+                    (false, ended.window),
                 );
             }
             true => {
-                let renewing = unwound_report(false, true);
-                rows.check(
-                    row("1 Report renewal whose loss query unwinds", kind),
-                    (renewing.unwound, renewing.window, renewing.reads_lost),
-                    (true, ended.window, true),
-                );
-                let deposed = unwound_report(true, true);
+                for (site, report) in [
+                    (
+                        "1 Report renewal whose loss query unwinds",
+                        ReportKind::Renewing,
+                    ),
+                    (
+                        "1 Report whose command fails, its loss query unwinding",
+                        ReportKind::Failed,
+                    ),
+                ] {
+                    let seen = unwound_report(report, true);
+                    rows.check(
+                        row(site, kind),
+                        (seen.unwound, seen.window, seen.reads_lost),
+                        (true, ended.window, true),
+                    );
+                }
+                let deposed = unwound_report(ReportKind::Deposing, true);
                 rows.check(
                     row(
                         "1 Report deposing the holder, its loss query unwinding",
                         kind,
                     ),
-                    (deposed.unwound, deposed.machine, deposed.reads_lost),
-                    (true, serving::State::Withdrawn, true),
+                    (
+                        deposed.unwound,
+                        deposed.machine,
+                        deposed.withdrawal,
+                        deposed.reads_lost,
+                    ),
+                    (true, serving::State::Withdrawn, foreign_holder, true),
                 );
             }
         }
