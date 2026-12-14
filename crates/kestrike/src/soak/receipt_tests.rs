@@ -6,14 +6,30 @@
 //! and a receipt that is another file beside one opens.
 
 use std::fs;
+use std::io::{BufRead, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{PoisonError, RwLock};
+use std::time::Duration;
 
 use super::super::store::tests::{remove, state};
 use super::*;
 
+/// A child cloned while a case holds an owner lock inherits the lock's descriptor, which can keep the lock held after
+/// the case drops its copy and until the child executes.
+static SPAWNS: RwLock<()> = RwLock::new(());
+
 /// Opens the receipt under the owner lock of `state`, as the soak does.
 fn open(path: &Path, state: &Path) -> Result<File, String> {
+    let _spawns = SPAWNS.read().unwrap_or_else(PoisonError::into_inner);
     let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     open_receipt(path, &lock)
+}
+
+fn in_child(id: &str, body: impl FnOnce()) {
+    let parent = !crate::exact_child::is_child(id);
+    let _spawns = parent.then(|| SPAWNS.write().unwrap_or_else(PoisonError::into_inner));
+    crate::exact_child::run(id, Duration::from_secs(10), body);
 }
 
 /// The entries of `state` beside the owner lock's file.
@@ -916,4 +932,116 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
         Some(format!("{} cannot be created", receipt.display()))
     );
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
+}
+
+fn make_fifo(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// A blocking write-only open of a FIFO with no reader waits until a reader opens it, and the soak holds the owner
+/// lock across the receipt's open, so the child's deadline bounds how long that open may take.
+#[test]
+fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline",
+        || {
+            let state = state("receipt-no-reader");
+            let (fifo, socket) = (state.join("fifo"), state.join("socket"));
+            make_fifo(&fifo);
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let refusals = [&fifo, &socket].map(|receipt| open(receipt, &state).err());
+            let kinds = [&fifo, &socket].map(|entry| {
+                let kind = fs::symlink_metadata(entry).unwrap().file_type();
+                (kind.is_fifo(), kind.is_socket())
+            });
+            let entries = records(&state);
+            let relocked = OwnerLock::acquire(&state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            drop(listener);
+            remove(&state);
+            let refused =
+                Some("KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket".to_owned());
+            assert_eq!(refusals, [refused.clone(), refused]);
+            assert_eq!(
+                kinds,
+                [(true, false), (false, true)],
+                "each entry keeps its kind"
+            );
+            assert_eq!(
+                entries, 2,
+                "the refused opens create no entry beside the lock"
+            );
+            assert_eq!(relocked, Ok(()), "the refusal frees the owner lock");
+        },
+    );
+}
+
+/// With a reader attached, receipt writes block until the FIFO has room.
+#[test]
+fn a_receipt_at_a_fifo_with_a_reader_opens_with_blocking_writes() {
+    let state = state("receipt-fifo-reader");
+    let fifo = state.join("fifo");
+    make_fifo(&fifo);
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    // SAFETY: `reader` keeps the descriptor valid throughout the call; `F_SETFL` takes an integer flags argument, and
+    // zero clears `O_NONBLOCK`.
+    let reading_blocks = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) };
+    let opened = open(&fifo, &state);
+    let (sent, received) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = std::io::BufReader::new(reader).read_line(&mut line);
+        sent.send(read.map(|_| line).map_err(|error| error.kind()))
+    });
+    let borrowed = || opened.as_ref().map_err(Clone::clone);
+    // SAFETY: the borrowed file owns its descriptor for the call; `F_GETFL` reads its status flags.
+    let flags = borrowed().map(|file| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) });
+    let written = borrowed().map(|mut file| file.write_all(b"a receipt line\n").is_ok());
+    drop(opened);
+    let line = received.recv_timeout(Duration::from_secs(10));
+    let joined = reading.join().is_ok();
+    remove(&state);
+    let flags = flags.unwrap();
+    assert_eq!(reading_blocks, 0, "the reader's reads block");
+    assert!(flags >= 0, "F_GETFL reads the receipt's flags");
+    assert_eq!(flags & libc::O_NONBLOCK, 0, "the receipt's writes block");
+    assert_eq!(written, Ok(true));
+    assert_eq!(line, Ok(Ok("a receipt line\n".to_owned())));
+    assert!(joined, "the reader's thread ends");
+}
+
+/// A process with no controlling terminal fails a write-only `O_NONBLOCK` open of `/dev/tty` with `ENXIO`. For this
+/// character device, receipt `open` reports `ENXIO` as `/dev/tty cannot be created`.
+#[test]
+fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text() {
+    in_child(
+        "soak::receipt::tests::a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_text",
+        || {
+            // SAFETY: `setsid` takes no arguments; this child leads no process group, so it starts a session.
+            let session = unsafe { libc::setsid() };
+            let tty = Path::new("/dev/tty");
+            let direct = (fs::OpenOptions::new().write(true))
+                .custom_flags(libc::O_NONBLOCK)
+                .open(tty)
+                .map(drop)
+                .map_err(|error| error.raw_os_error());
+            let state = state("receipt-no-terminal");
+            let refusal = open(tty, &state).err();
+            remove(&state);
+            assert_ne!(session, -1, "the child starts a session without a terminal");
+            assert_eq!(
+                direct,
+                Err(Some(libc::ENXIO)),
+                "the premise: /dev/tty fails ENXIO"
+            );
+            assert_eq!(refusal, Some("/dev/tty cannot be created".to_owned()));
+        },
+    );
 }
