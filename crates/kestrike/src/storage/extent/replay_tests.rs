@@ -135,7 +135,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     }
     plain(&mut trace);
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as u64 != n(&trace["#meta"]["extent"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["extent"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let mut root = ExtentRoot::default();
@@ -165,10 +166,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             return Err(format!("action {i}: the event names another action"));
         }
         let (start, len) = (n(ev, "start"), n(ev, "len"));
+        let length = u32::try_from(len)
+            .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
         let outcome: String = match act {
             "init" if i == 0 => String::new(),
             "reserve" => {
-                let units = len as u32 + u32::from(driver == Driver::ReservationGrown);
+                let units = length.saturating_add(u32::from(driver == Driver::ReservationGrown));
                 let indexed = allocator
                     .indexed_runs()
                     .iter()
@@ -198,7 +201,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 let bordered = free
                     .iter()
                     .any(|run| run.0 + run.1 == start || run.0 == start + len);
-                let locator = ExtentLocator::new(start, len as u32).expect("inside the limits");
+                let locator = ExtentLocator::new(start, length).expect("inside the limits");
                 match allocator.release(locator, HeldPhase::Reserved, 0) {
                     Ok(()) if bordered => "Joined".into(),
                     Ok(()) => "Alone".into(),
@@ -336,5 +339,23 @@ fn negative_control_an_altered_extent_trace_fails_at_the_altered_state() {
     assert_eq!(
         replay(&trace.to_string(), Driver::Faithful).unwrap_err(),
         "fixture length"
+    );
+    // Both edited lengths truncate to 1 in 32 bits.
+    assert_eq!(
+        altered(2, &|state| state[STATE]["ev"]["len"] =
+            number((1 << 32) + 1)),
+        "reserve at 2: length 4294967297 does not fit a locator"
+    );
+    assert_eq!(
+        altered(8, &|state| state[STATE]["ev"]["len"] =
+            number((1 << 32) + 1)),
+        "release at 8: length 4294967297 does not fit a locator"
+    );
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    trace["states"] = serde_json::json!([]);
+    trace["#meta"]["extent"]["steps"] = u64::MAX.into();
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("fixture length".into())
     );
 }

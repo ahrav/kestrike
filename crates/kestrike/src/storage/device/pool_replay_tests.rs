@@ -133,7 +133,8 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
     }
     plain(&mut trace);
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["pool"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["pool"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let pools = [PoolSpec {
@@ -483,37 +484,67 @@ fn negative_control_a_wrong_pool_driver_fails_at_the_step_it_changes() {
     );
 }
 
-#[test]
-fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
-    // A matched `ret` requires an outstanding raw reference beyond those owned by `kept.lent`.
+/// In `posting`, `drop(0)` at state 4 leaves buffer 0's sole device reference in the kept hold. The matched `ret` replaces the `unlend(0)` that releases that hold at state 5.
+fn posting_returned(buffer: i64) -> String {
     let mut trace: Value = serde_json::from_str(fixture("posting")).unwrap();
     let state = &mut trace["states"][5];
     state["mbt::actionTaken"] = "ret".into();
     state[STATE]["ev"]["act"] = "ret".into();
     state[STATE]["ev"]["res"] = "Matched".into();
+    state[STATE]["ev"]["buf"] = serde_json::json!({ "#bigint": buffer.to_string() });
+    trace.to_string()
+}
+
+#[test]
+fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
+    // A matched `ret` requires an outstanding raw reference beyond those owned by `kept.lent`.
+    let trace = posting_returned(0);
     for base in [0, PLANTED] {
         assert_eq!(
-            replay(&trace.to_string(), base, Driver::Faithful).unwrap_err(),
-            "ret at 5: buffer 0 has 1 references and 1 kept holds"
+            replay(&trace, base, Driver::Faithful),
+            Err("ret at 5: buffer 0 has 1 references and 1 kept holds".into())
         );
     }
 }
 
-/// A raw return whose buffer number exceeds the pool's `u32` index fails before its call. Narrowed, the number 2^32 names buffer 0, whose one device reference the kept hold owns.
+/// Raw-return validation checks `u32` representability before the call. In `step_c`, `u32::MAX` preserves the original replay result.
 #[test]
 fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_call() {
-    // In `posting`, `drop(0)` at state 4 leaves buffer 0's kept hold for `unlend(0)` at state 5.
-    let mut trace: Value = serde_json::from_str(fixture("posting")).unwrap();
-    let state = &mut trace["states"][5];
-    state["mbt::actionTaken"] = "ret".into();
-    state[STATE]["ev"]["act"] = "ret".into();
-    state[STATE]["ev"]["res"] = "Matched".into();
-    state[STATE]["ev"]["buf"] = serde_json::json!({ "#bigint": (1_u64 << 32).to_string() });
-    for base in [0, PLANTED] {
-        assert_eq!(
-            replay(&trace.to_string(), base, Driver::Faithful).unwrap_err(),
-            "ret at 5: buffer 4294967296 does not fit a pool index"
-        );
+    let oversized = [1_i64 << 32, -(1_i64 << 32)];
+    let step_c = fixture("step_c");
+    let reached = replay(step_c, 0, Driver::Faithful).unwrap();
+    let refused = |buffer: i64| {
+        Err(format!(
+            "ret at 6: buffer {buffer} does not fit a pool index"
+        ))
+    };
+    for (buffer, expected) in [
+        (oversized[0], refused(oversized[0])),
+        (oversized[1], refused(oversized[1])),
+        (i64::from(u32::MAX), Ok(reached)),
+    ] {
+        let mut trace: Value = serde_json::from_str(step_c).unwrap();
+        trace["states"][6][STATE]["ev"]["buf"] =
+            serde_json::json!({ "#bigint": buffer.to_string() });
+        let trace = trace.to_string();
+        for base in [0, PLANTED] {
+            assert_eq!(
+                replay(&trace, base, Driver::Faithful),
+                expected,
+                "buffer {buffer} at base {base}"
+            );
+        }
+    }
+    for buffer in oversized {
+        let trace = posting_returned(buffer);
+        for base in [0, PLANTED] {
+            assert_eq!(
+                replay(&trace, base, Driver::Faithful),
+                Err(format!(
+                    "ret at 5: buffer {buffer} does not fit a pool index"
+                ))
+            );
+        }
     }
 }
 
@@ -574,5 +605,12 @@ fn negative_control_an_altered_pool_trace_fails_at_the_altered_state() {
     assert_eq!(
         replay(&trace.to_string(), 0, Driver::Faithful).unwrap_err(),
         "fixture length"
+    );
+    let mut trace: Value = serde_json::from_str(json).unwrap();
+    trace["states"] = serde_json::json!([]);
+    trace["#meta"]["pool"]["steps"] = (-1).into();
+    assert_eq!(
+        replay(&trace.to_string(), 0, Driver::Faithful),
+        Err("fixture length".into())
     );
 }

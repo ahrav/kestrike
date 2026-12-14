@@ -295,9 +295,12 @@ impl Replay {
                 Self::deliver(scene, 1, &header, &[]);
             }
             act @ ("data" | "differ") => {
+                let index = u32::try_from(arg)
+                    .ok()
+                    .filter(|index| *index < 2)
+                    .ok_or("no fragment of that number")?;
                 let object = self.object.clone();
-                let (header, mut body) =
-                    fragment(scene, 1, self.at, self.serial, &object, arg as u32);
+                let (header, mut body) = fragment(scene, 1, self.at, self.serial, &object, index);
                 if act == "differ" {
                     body[0] ^= 1;
                 }
@@ -333,7 +336,11 @@ impl Replay {
                 }
             }
             "terminal" => {
-                let token = self.writes[arg as usize].ok_or("no write command of that range")?;
+                let slot = usize::try_from(arg)
+                    .ok()
+                    .and_then(|range| self.writes.get(range))
+                    .ok_or("no range of that number")?;
+                let token = slot.ok_or("no write command of that range")?;
                 self.end(scene, token, ok);
             }
             "sbegin" => {
@@ -427,7 +434,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     }
     plain(&mut trace);
     let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as u64 != n(&trace["#meta"]["put"], "steps") + 1 {
+    let steps = states.len().checked_sub(1).map(|steps| steps as u64);
+    if steps.is_none() || steps != trace["#meta"]["put"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
     let recipe = trace["#meta"]["put"]["recipe"]
@@ -706,5 +714,37 @@ fn negative_control_an_altered_trace_fails_at_the_altered_state() {
     assert_eq!(
         edited(&|trace| trace["#meta"]["put"]["recipe"][8] = "terminal(0, false)".into()),
         "action 9: recipe"
+    );
+}
+
+#[test]
+fn negative_control_a_number_outside_the_model_fails_the_replay() {
+    let edited = |name: &str, edit: &dyn Fn(&mut Value)| {
+        let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+        edit(&mut trace);
+        replay(&trace.to_string(), Driver::Faithful)
+    };
+    assert_eq!(
+        edited("step_a", &|trace| {
+            trace["states"] = serde_json::json!([]);
+            trace["#meta"]["put"]["steps"] = u64::MAX.into();
+        }),
+        Err("fixture length".into())
+    );
+    // Truncating the edited DATA argument to 32 bits would yield fragment number 1.
+    assert_eq!(
+        edited("step_a", &|trace| {
+            trace["states"][3][STATE]["ev"]["arg"] =
+                serde_json::json!({ "#bigint": ((1_u64 << 32) + 1).to_string() });
+        }),
+        Err("data at 3: no fragment of that number".into())
+    );
+    // Matching the recipe entry to the edited terminal action isolates the range check.
+    assert_eq!(
+        edited("published", &|trace| {
+            trace["states"][6][STATE]["ev"]["arg"] = serde_json::json!({ "#bigint": "2" });
+            trace["#meta"]["put"]["recipe"][5] = "terminal(2, true)".into();
+        }),
+        Err("terminal at 6: no range of that number".into())
     );
 }
