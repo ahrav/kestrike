@@ -1302,34 +1302,49 @@ fn a_listed_attachment_to_a_volume_of_a_shard_the_directory_omits_withholds_the_
 }
 
 /// When the instance of the retired host `BYSTANDER` reads terminated.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Down {
     Never,
     /// From the tick ahead of the one that first holds the host's report of the volume.
     BeforeItsReport,
     /// From the tick behind the one that first holds that report.
     AfterItsReport,
+    /// `BYSTANDER` continues reporting its volumes after the fixture removes its instance from the listing.
+    AbsentAndReporting,
 }
 
-/// The directory retires host `BYSTANDER`. The loop then holds a report of it that lists a volume of shard 2,
-/// which the directory omits, the host reports no more, and the zone listing shows that volume attached to the
-/// handoff's target. The host's instance reads terminated as `down` states.
+/// The directory retires `BYSTANDER`. The loop then holds `BYSTANDER`'s report listing a volume of shard 2.
+/// The directory omits shard 2. The zone listing shows the reported volume attached to the handoff's target. `down`
+/// controls whether and when the loop observes `BYSTANDER` as down relative to its first volume report.
 fn requests_beside_a_retired_reporter(down: Down) -> (usize, Vec<Result<(), Reason>>) {
     requests_beside(|zone| {
         let listing = zone.fixture.listing.as_mut().unwrap();
         listing.version += 1;
         listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
-        if matches!(down, Down::BeforeItsReport) {
-            zone.instance_state(BYSTANDER, InstanceState::Terminated);
+        match down {
+            Down::BeforeItsReport => zone.instance_state(BYSTANDER, InstanceState::Terminated),
+            Down::AbsentAndReporting => {
+                let listed = &mut zone.fixture.world.instances;
+                listed.retain(|listed| listed.instance != instance(BYSTANDER));
+            }
+            Down::Never | Down::AfterItsReport => {}
         }
         zone.step();
         let record = zone.record();
         let (generation, attempts) = (record.generation.get(), record.attempts);
         zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
-        zone.step();
-        zone.silent.push(BYSTANDER);
-        if matches!(down, Down::AfterItsReport) {
-            zone.instance_state(BYSTANDER, InstanceState::Terminated);
+        let survey = zone.step();
+        let views = &survey.observation().zone.as_ref().unwrap().hosts;
+        let view = views.iter().find(|view| view.entry.host == host(BYSTANDER));
+        let ahead = matches!(down, Down::BeforeItsReport | Down::AbsentAndReporting);
+        assert_eq!(view.unwrap().down, ahead, "{down:?}");
+        match down {
+            Down::AbsentAndReporting => {}
+            Down::AfterItsReport => {
+                zone.silent.push(BYSTANDER);
+                zone.instance_state(BYSTANDER, InstanceState::Terminated);
+            }
+            Down::Never | Down::BeforeItsReport => zone.silent.push(BYSTANDER),
         }
         let world = &mut zone.fixture.world;
         world.volume(volume(2), in_use());
@@ -1337,21 +1352,20 @@ fn requests_beside_a_retired_reporter(down: Down) -> (usize, Vec<Result<(), Reas
     })
 }
 
-/// A retired host's held report names the volume while the loop's evidence does not show the host down, and the
-/// gate keeps a name it read: the host's later end releases nothing. A host down ahead of its report names nothing.
+/// The gate withholds the resend on a retired host's held report.
 #[test]
-fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_while_it_is_up() {
+fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_whatever_its_instance_reads()
+ {
     let withheld = (1, vec![Err(Reason::Inventory)]);
-    assert_eq!(requests_beside_a_retired_reporter(Down::Never), withheld);
-    assert_eq!(
-        requests_beside_a_retired_reporter(Down::AfterItsReport),
-        withheld
-    );
-    let sent = (2, vec![Ok(())]);
-    assert_eq!(
-        requests_beside_a_retired_reporter(Down::BeforeItsReport),
-        sent
-    );
+    for down in [
+        Down::Never,
+        Down::AfterItsReport,
+        Down::BeforeItsReport,
+        Down::AbsentAndReporting,
+    ] {
+        let answer = requests_beside_a_retired_reporter(down);
+        assert_eq!(answer, withheld, "{down:?}");
+    }
 }
 
 #[test]

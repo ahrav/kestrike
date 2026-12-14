@@ -1835,8 +1835,8 @@ fn transfer_of_the_third(gate: &Gate, world: &mut World) -> TickOutcome {
 
 /// Host 2's held report, stale, or a retired host's when `retired`, lists shard 6's volume `Active`, host 4's
 /// fresh report reads the volume `Deleted`, and the listing holds no row of it, so a name of the volume refuses
-/// every host. Returns a gate that has ticked once on that view, and the world.
-fn superseded_by_a_fresh_reading(retired: bool) -> (Gate, World) {
+/// every host.
+fn old_beside_fresh(retired: bool) -> World {
     use crate::failover::records::VolumeState::{Active, Deleted};
     let mut world = solo();
     world.put(sixth(2, 4));
@@ -1852,6 +1852,11 @@ fn superseded_by_a_fresh_reading(retired: bool) -> (Gate, World) {
     let mut ended = standby_entry(&world.records[&shard(6)]);
     (ended.volume_state, ended.role) = (Some(Deleted), None);
     world.departed.push((host(4), ended));
+    world
+}
+
+fn superseded_by_a_fresh_reading(retired: bool) -> (Gate, World) {
+    let mut world = old_beside_fresh(retired);
     let mut gate = gate_with(2, 2);
     tick(&mut gate, &mut world, Vec::new());
     (gate, world)
@@ -1882,29 +1887,62 @@ fn an_old_report_names_no_pair_that_a_fresh_report_read_deleted_once_the_fresh_e
     }
 }
 
-/// What ends a superseded pair, and what names beside it. A fresh entry of the pair that may hold a role names
-/// it. Once a tick holds no old report that lists the pair, or lists the shard, the pair is superseded no more:
-/// the old report, held again or with its shard omitted again, names the pair as before.
+/// The pair remains superseded across a one-tick gap in host 2's reports.
 #[test]
-fn a_superseded_pair_ends_with_its_old_reports_or_its_shard_s_listing_and_a_fresh_entry_names_it() {
+fn an_old_report_that_leaves_the_view_for_a_tick_names_no_superseded_pair_on_its_return() {
+    for retired in [false, true] {
+        let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
+        world.departed.clear();
+        world.hosts.get_mut(&host(2)).unwrap().reported = false;
+        world.later(1);
+        assert!(!sixth_reported(&mut world));
+        tick(&mut gate, &mut world, Vec::new());
+        world.hosts.get_mut(&host(2)).unwrap().reported = true;
+        for back in 1..=2 {
+            world.later(1);
+            assert!(sixth_reported(&mut world));
+            let transfer = transfer_of_the_third(&gate, &mut world);
+            assert_eq!(admitted_pairs(&transfer), [(3, 3)], "{back}, {retired}");
+            tick(&mut gate, &mut world, Vec::new());
+        }
+    }
+}
+
+/// The gate retains host 4's fresh `Deleted` reading across host 2's reporting gap.
+#[test]
+fn a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_force() {
+    for retired in [false, true] {
+        let mut world = old_beside_fresh(retired);
+        world.hosts.get_mut(&host(2)).unwrap().reported = false;
+        let mut gate = gate_with(2, 2);
+        tick(&mut gate, &mut world, Vec::new());
+        world.departed.clear();
+        world.hosts.get_mut(&host(2)).unwrap().reported = true;
+        world.later(1);
+        assert!(sixth_reported(&mut world));
+        let transfer = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&transfer), [(3, 3)], "{retired}");
+    }
+}
+
+/// Host 4's fresh entry names the superseded pair while the entry stands. The pair stays superseded once the
+/// entry is gone. A view that lists shard 6 ends the pair: with the shard omitted again, host 2's report names the
+/// volume.
+#[test]
+fn a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_it_meanwhile() {
     let refused = [Decision::Refused(Reason::Inventory)];
     for retired in [false, true] {
-        let (gate, mut world) = superseded_by_a_fresh_reading(retired);
+        let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
         world.departed.clear();
         world.unlisted.clear();
         world.later(1);
         let fresh = transfer_of_the_third(&gate, &mut world);
         assert_eq!(fresh.decisions, refused, "a fresh entry, {retired}");
-
-        let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
-        world.departed.clear();
-        world.hosts.get_mut(&host(2)).unwrap().reported = false;
-        world.later(1);
         tick(&mut gate, &mut world, Vec::new());
-        world.hosts.get_mut(&host(2)).unwrap().reported = true;
+        world.unlisted.push(shard(6));
         world.later(1);
-        let again = transfer_of_the_third(&gate, &mut world);
-        assert_eq!(again.decisions, refused, "held again, {retired}");
+        let gone = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&gone), [(3, 3)], "the entry gone, {retired}");
 
         let (mut gate, mut world) = superseded_by_a_fresh_reading(retired);
         world.departed.clear();
@@ -1916,6 +1954,80 @@ fn a_superseded_pair_ends_with_its_old_reports_or_its_shard_s_listing_and_a_fres
         let again = transfer_of_the_third(&gate, &mut world);
         assert_eq!(again.decisions, refused, "omitted again, {retired}");
     }
+}
+
+fn fifth(world: &mut World) {
+    let hosted = Hosted {
+        placement: placed(5, A),
+        ..world.hosts[&host(1)].clone()
+    };
+    world.hosts.insert(host(5), hosted);
+}
+
+/// Host 5's fresh entry identifies shard 6's volume even when both `volume_state` and `role` are `None`. The kept
+/// name ends with that fresh entry: once the entry leaves or host 5 turns stale, the transfer of shard 3 is
+/// admitted.
+#[test]
+fn a_fresh_entry_beside_the_ended_reading_leaves_no_kept_name_once_it_ends() {
+    let refused = [Decision::Refused(Reason::Inventory)];
+    for (retired, stale) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = old_beside_fresh(retired);
+        fifth(&mut world);
+        let mut lagging = standby_entry(&world.records[&shard(6)]);
+        (lagging.volume_state, lagging.role) = (None, None);
+        world.departed.push((host(5), lagging));
+        let mut gate = gate_with(2, 2);
+        let beside = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(beside.decisions, refused, "{retired}, {stale}");
+        tick(&mut gate, &mut world, Vec::new());
+        world.departed.retain(|(at, _)| *at == host(5) && stale);
+        world.hosts.get_mut(&host(5)).unwrap().fresh = !stale;
+        world.later(1);
+        assert!(sixth_reported(&mut world));
+        let ended = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&ended), [(3, 3)], "{retired}, {stale}");
+    }
+}
+
+fn ended_sevenths(readings: usize) -> World {
+    use crate::failover::records::VolumeState::{Active, Deleted};
+    let mut world = solo();
+    world.inputs.inventory = false;
+    world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let mut entry = standby_entry(&shard_record(7, 2, Some(4)));
+    entry.role = None;
+    for at in 0..readings {
+        entry.volume = seventh(at);
+        entry.volume_state = Some(Active);
+        world.departed.push((host(2), entry));
+        entry.volume_state = Some(Deleted);
+        world.departed.push((host(4), entry));
+    }
+    world
+}
+
+/// The gate retains up to `MAX_HOSTS` superseded pairs.
+#[test]
+fn a_reading_past_the_bound_of_superseded_pairs_is_not_kept_and_displaces_none() {
+    let ticked = |readings: usize| {
+        let mut world = ended_sevenths(readings);
+        let mut gate = gate_with(2, 2);
+        tick(&mut gate, &mut world, Vec::new());
+        world.departed.retain(|(at, _)| *at != host(4));
+        world.later(1);
+        (gate, world)
+    };
+    let (gate, mut world) = ticked(MAX_HOSTS);
+    let kept = transfer_of_the_third(&gate, &mut world);
+    assert_eq!(admitted_pairs(&kept), [(3, 3)], "every reading kept");
+    let (gate, mut world) = ticked(MAX_HOSTS + 1);
+    let past = transfer_of_the_third(&gate, &mut world);
+    let refused = [Decision::Refused(Reason::Inventory)];
+    assert_eq!(past.decisions, refused, "one reading past the bound");
+    let last = (0..=MAX_HOSTS).map(seventh).max().unwrap();
+    world.departed.retain(|(_, entry)| entry.volume != last);
+    let earlier = transfer_of_the_third(&gate, &mut world);
+    assert_eq!(admitted_pairs(&earlier), [(3, 3)], "the earlier readings");
 }
 
 /// The view lists shard 6 again, with its owner's entry back and its owner out of flight: the pair check reads the
@@ -1950,11 +2062,20 @@ fn seventh(at: usize) -> VolumeId {
     volume(&format!("vol-7{at:04x}"))
 }
 
+/// The fixtures pair the condition `Available` with an empty `attachments` list.
+fn available(row: &ListedVolume) -> VolumeCondition {
+    VolumeCondition {
+        state: ListedVolumeState::Available,
+        ..row.condition
+    }
+}
+
 /// The listing with a row of each [`seventh`] volume the bound cases name, attached to no instance.
 fn sevenths_detached(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
     let pattern = rows.first()?.clone();
     rows.extend((0..=MAX_HOSTS).map(|at| ListedVolume {
         volume: seventh(at),
+        condition: available(&pattern),
         attachments: Vec::new(),
         ..pattern.clone()
     }));
@@ -2080,6 +2201,7 @@ fn spare_detached(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
     let pattern = rows.first()?.clone();
     rows.push(ListedVolume {
         volume: volume(SIXTH_SPARE),
+        condition: available(&pattern),
         attachments: Vec::new(),
         ..pattern
     });
@@ -2128,6 +2250,53 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     assert_eq!(listed.decisions, refused, "the standby attached");
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&restart), [(1, 5)], "host 1 detached");
+}
+
+fn sixth_in_use_unattached(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    for row in rows.iter_mut().filter(|row| row.volume == volume(SIXTH)) {
+        row.attachments.clear();
+    }
+    Some(rows)
+}
+
+fn sixth_available(rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    let mut rows = sixth_in_use_unattached(rows)?;
+    for row in rows.iter_mut().filter(|row| row.volume == volume(SIXTH)) {
+        row.condition = available(row);
+    }
+    Some(rows)
+}
+
+/// The gate refuses a transfer onto the standby when the action's volume has an `InUse` row with an empty
+/// attachment list.
+#[test]
+fn an_in_use_row_with_no_attachment_record_counts_as_the_bound_volume_s_attachment() {
+    let named = |relist: Relist| {
+        let (mut world, log) = sixth_restart_logged();
+        let gate = rebuilt(log, world.now_us);
+        world.unreported.clear();
+        world.relist = relist;
+        world.later(1);
+        assert!(sixth_reported(&mut world));
+        (gate, world)
+    };
+    let (mut gate, mut world) = named(sixth_in_use_unattached);
+    let command = handoff(&world, 5, 2);
+    let transfer = tick(&mut gate, &mut world, vec![command]);
+    let refused = [Decision::Refused(Reason::Inventory)];
+    assert_eq!(transfer.decisions, refused, "onto the standby");
+    let mut failures = Vec::new();
+    judged(&gate, &mut world, 2, &mut failures);
+    assert_eq!(failures, [""; 0]);
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new()),
+        "host 1"
+    );
+    let (mut gate, mut world) = named(sixth_available);
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&restart), [(1, 5)], "an available row");
 }
 
 /// An action carries the active volume of its shard's record at admission: a transfer, a wave's restart, and a

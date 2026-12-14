@@ -197,8 +197,9 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
-    /// `listing` returns the attachments of `volume` when at least one row matches, every matching row lists the same
-    /// attachments, and each identifier parses as an instance identifier.
+    /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
+    /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
+    /// `InUse` row lists at least one attachment.
     pub(crate) fn listing(&self, volume: VolumeId) -> Option<&[String]> {
         ListedVolume::attachments_of(self.volumes.as_ref().ok()?, volume)
     }

@@ -486,10 +486,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
-        // A retired host whose evidence shows it down names no volume: its report can change no more. A name the
-        // gate read while the host was up stays kept (NAMED in `rollout::gate`).
+        // The view carries a retired host's report whenever present, regardless of `HostView::down`: that report
+        // can be the only one that names an omitted shard's volume (NAMED in `rollout::gate`).
         let retired = (view.hosts.iter())
-            .filter(|host| host.entry.state == DirectoryState::Retired && !host.down)
+            .filter(|host| host.entry.state == DirectoryState::Retired)
             .filter_map(|host| host.report.as_deref())
             .collect();
         let rows = &survey.status().shards;
