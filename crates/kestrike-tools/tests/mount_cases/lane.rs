@@ -5,6 +5,7 @@ use std::process::Command;
 
 use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
 use crate::pre_push_checks::push::BINARY;
+use crate::rust_lane::tool::supervising;
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
@@ -42,8 +43,7 @@ fn program(script: &str, declared: &str) -> String {
         .map(|name| function(script, name))
         .collect();
     format!(
-        "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= TIMER=\n\
-         stop_group() {{ echo 'the stand-in cargo ran past the deadline' >&2; exit 97; }}\n\
+        "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n"
     )
 }
@@ -130,7 +130,8 @@ fn lane(plan: &Plan<'_>) -> Lane {
         None => declaration(&script).to_owned(),
     };
     fs::create_dir(at("scripts")).expect("the scripts' directory is made");
-    fs::write(at("scripts/tool.sh"), STAND_IN_LAUNCHER).expect("the stand-in launcher is written");
+    fs::write(at("scripts/tool.sh"), supervising(STAND_IN_LAUNCHER))
+        .expect("the stand-in launcher is written");
     fs::write(at("scripts/rust-lane.sh"), format!("{declared}\n"))
         .expect("the declaration is written");
     let path = std::env::var_os("PATH").expect("the host names a PATH");
