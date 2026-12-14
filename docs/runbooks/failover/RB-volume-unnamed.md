@@ -95,8 +95,8 @@ file omits among them.
 `Reconciler::retire` and `Reconciler::retire_spare` refuse a volume that names no shard and that the shard record
 names in no role. `Reconciler::retire_spare` also refuses a spare that the shard record names, short of retired,
 whose record names another shard or none: an admitted request for it returns `ForeignVolume` before any write,
-since a first volume that another shard serves names no shard (ACTIVE-NOT-RETIRED in
-`failover/reconcile.rs`). It removes and retires a named spare only where the volume record names that shard
+since a first volume that another shard serves names no shard until a flip names one on it (ACTIVE-NOT-RETIRED
+in `failover/reconcile.rs`). It removes and retires a named spare only where the volume record names that shard
 too. A named spare whose record already reads retired it clears from the slot whatever the
 volume record names. A shard of single reach takes no spare.
 
