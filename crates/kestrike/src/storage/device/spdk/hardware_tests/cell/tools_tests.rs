@@ -186,6 +186,7 @@ const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_test
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
+const OUTSTAYS: &str = "KESTRIKE_CELL_CASE_OUTSTAYS";
 
 /// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable. The default `SIGCHLD` disposition lets the parent collect the child's exit status even if the parent inherited `SIG_IGN`.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
@@ -837,6 +838,10 @@ fn a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself() {
     }
     let mut stream = io::stderr();
     writeln!(stream, "{STAYS}{}", std::process::id()).unwrap();
+    if std::env::var_os(OUTSTAYS).is_some() {
+        std::thread::sleep(Duration::from_secs(super::commands_tests::CHILD_LIMIT_S));
+        panic!("no launcher ended the fixture inside the child limit");
+    }
     std::thread::sleep(LINGER);
     writeln!(stream, "{ENDS}").unwrap();
 }
@@ -916,7 +921,7 @@ fn a_first_line_that_stands_at_or_past_the_child_limit_starts_no_count() {
 fn unfinished_behind_its_first_line(said: &Path, base: impl FnMut() -> Option<u64>) {
     let (mut since, mut alive) = (super::units_tests::since_the_spawn(base), None);
     let mut clock = || first_line_reading(said, &mut since, &mut alive);
-    let ran = launched_alone(LINGERING, said, None, (&mut clock, 200_000));
+    let ran = launched_alone(LINGERING, said, Some(OUTSTAYS), (&mut clock, 200_000));
     let text = error_stream(said);
     let unfinished = Ran::Unknown(format!("{LINGERING}: unfinished at the limit"));
     assert_eq!(ran, Err(unfinished), "{text}");
