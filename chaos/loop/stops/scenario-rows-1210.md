@@ -3,7 +3,7 @@
 Receipts of record on `main`, read at `820a59653b573fc1045f093382791a5f23c60e3d` on
 2026-12-11. Request: name the run and receipt pairs a session may retire, fifteen pairs
 with 34 receipts, and answer the three questions under "What the remake meets". Written
-by a helper session of #1613 after the commits it asks about: no stop note preceded them.
+by a helper session of cells-start-scan-parses after the commits it asks about: no stop note preceded them.
 
 ## The finding
 
@@ -13,9 +13,9 @@ port of the chaos harness and judges from Python to the tools binary changed
 
 | Commit | Changed in `chaos/ledger.json` | Reached `main` in |
 | --- | --- | --- |
-| `42499a4a2cee` | `probe.identity` and `probe.command` of the five fence rows, from the Python probe and harness to `bash scripts/tool.sh chaos-reach-probe` and `bash scripts/tool.sh chaos-run-scenario` | `756562d4eed7`, the merge of #2389 |
+| `42499a4a2cee` | `probe.identity` and `probe.command` of the five fence rows, from the Python probe and harness to `bash scripts/tool.sh chaos-reach-probe` and `bash scripts/tool.sh chaos-run-scenario` | `756562d4eed7`, the merge of harness-moves-rust |
 | `69a72acafebb` | `enforced_by` of the fence row `ks-run-keeps-earlier-runs` | the same |
-| `951725f4c226` | `judge` of each of the five invariant rows and each of the five scenario rows, from a path under `chaos/judges/` to the name of a tool | `16c8a4336cd7`, the merge of #2402 |
+| `951725f4c226` | `judge` of each of the five invariant rows and each of the five scenario rows, from a path under `chaos/judges/` to the name of a tool | `16c8a4336cd7`, the merge of judges-tests-move-rust |
 | `19ccc6ce024a` | the merge of `951725f4c226` and `69a72acafebb`, which holds both changes | the same |
 
 The ask that started this note names `69a72acafebb` and `19ccc6ce024a`. Read on the
@@ -140,7 +140,7 @@ that worker's identity count for the record until the next freeze words the iden
 again (option 2 of `2075-fix-record.md`), and what the session does when a fence probe
 is not refused.
 
-**2. The fix of #298.** The history `k9-placement-across-close` expects a pass on `main`
+**2. The fix of several-extent-fill-promised.** The history `k9-placement-across-close` expects a pass on `main`
 (`crates/kestrike/src/net/world_tests/histories/keyops.rs`), so a live run of
 `ks-escape-2075` on an archive of the head is expected to hold
 `ks-no-fill-admitted-after-close`, where the three retired runs hold the row's two broken
@@ -248,7 +248,7 @@ each open point to the maintainers before it retires a pair.
 - *The commits.* The answer names `69a72acafebb` and `19ccc6ce024a`. In the table of
   "The finding", the `judge` change was written at `951725f4c226`, the branch merge
   `19ccc6ce024a` carries it, and it reached `main` in `16c8a4336cd7`, the merge of
-  #2402; `69a72acafebb` changed one fence row. So the fifteen pairs are the pairs this
+  judges-tests-move-rust; `69a72acafebb` changed one fence row. So the fifteen pairs are the pairs this
   note names under `19ccc6ce024a`. The acceptance of condition 2 names the ids of two of
   the table's four commits, and `951725f4c226` and `42499a4a2cee` are outside it.
 - *The findings.* At the tip the contract check prints `stale-receipt` for each of the
@@ -428,7 +428,7 @@ receipt, by the SHA-256 of its file as the probe wrote it and by its verdict:
 Each verdict is the receipt's `refused`, true in all four, with its `exit_status`. The
 tree shows the four refusals by the lines above and these digests alone, and it keeps
 the five `stale-probe` findings. The four files stay on the host unchanged, as host
-evidence. Their place: the evidence the campaign keeps for #1613, in the set named
+evidence. Their place: the evidence the campaign keeps for cells-start-scan-parses, in the set named
 `reduced-token-2235`, each file named for its fence. No copy of them is committed,
 since an edited identity line changes the digest: a receipt committed with another
 identity line has another digest than the one above. **The fence record of the remade
@@ -503,7 +503,7 @@ wrote this section, and the owner did not write it. Its points:
 6. Moving the old evidence to a closed record, with the corpora and the test pointed
    at it, is the fallback if the history read cannot pass at that commit.
 
-**What stands.** The edit is on `main` since the merge of #2538 on 12 December 2026,
+**What stands.** The edit is on `main` since the merge of judges-read-recorded-runs on 12 December 2026,
 `4ff792028a0687beeafcc5ad3c843eadc82d903b`, and the branch that holds this note has it
 through its merge of `main`. `retry_tests.rs` and
 `crates/kestrike-tools/tests/chaos_recorded/support.rs` read each path below
@@ -548,18 +548,18 @@ in the entry of 2026-12-12 on the build digest's two projections. Its points:
    reads `frozen-path-changed` under `--freeze-commit`, and the digest change states
    how the claim of record treats that.
 
-**What stands.** The digest change is on `main` since the merge of #2546 on
+**What stands.** The digest change is on `main` since the merge of hash-tools-packages-lock on
 12 December 2026 at 22:25 UTC, `c9a158b2f71091e40afc90c3c6bff23ff7b2cdc7`. The hook's
-comparison is #2542, a draft that `main` does not hold. The maintainers ruled on
+comparison is compare-receipt-replays-diagnostics, a draft that `main` does not hold. The maintainers ruled on
 12 December 2026, relayed to the session that wrote this section, that the runs are
-made again once behind the digest change and that #2542 goes on as a change of its own.
-So point 4 holds for one of its two changes. #2542 changes
+made again once behind the digest change and that compare-receipt-replays-diagnostics goes on as a change of its own.
+So point 4 holds for one of its two changes. The change compare-receipt-replays-diagnostics changes
 `crates/kestrike-tools/src/hook/plan.rs`, a file the judges' digest hashes whole
 (`CHAOS_FILES` of `crates/kestrike-tools/build.rs`), so its merge changes the digest of
 every receipt this remake adds; its description says the same of `main`'s receipts.
 The delegate's answer of 13 December 2026 at 05:56 UTC amends the order of point 4, and
-the remake stands behind #2546 alone: "What rests on the maintainers' words" below
-holds its terms. #2542 was closed on 13 December 2026 without landing, so `main` holds
+the remake stands behind hash-tools-packages-lock alone: "What rests on the maintainers' words" below
+holds its terms. The change compare-receipt-replays-diagnostics was closed on 13 December 2026 without landing, so `main` holds
 the digest change alone and the sentences above describe a merge that did not happen.
 
 ## The remake of 12 December 2026
@@ -571,7 +571,7 @@ each was valid, and each is the run kept. The commit that holds this section add
 twelve runs with their 28 receipts and removes the twelve retired pairs.
 `chaos/loop/log.md` lists every attempt.
 
-**The first make, which the tree does not hold.** A helper session of #1613 made the
+**The first make, which the tree does not hold.** A helper session of cells-start-scan-parses made the
 twelve runs a first time between 2026-12-11T23:56Z and 2026-12-12T00:38Z, under run ids
 that end in `-1211` and `-1212`. Its commit reached no branch of the repository. It
 removed evidence that 33 cases of the tools crate read, and a line that `main` took in
@@ -581,7 +581,7 @@ times, its launcher's exit and its receipts' outcomes: all 28 read as the retire
 receipts read and as the receipts of this section read. So each run kept here is the
 second sweep made for its retired pair. Condition 4 of the first answer keeps the first
 valid run of each; point 4 of the answer of 05:20 UTC orders the runs made again after
-both of its changes, and the runs kept were made again behind #2546 alone, as "What
+both of its changes, and the runs kept were made again behind hash-tools-packages-lock alone, as "What
 rests on the maintainers' words" below states. No run, receipt or build of the first
 make is used here.
 
@@ -707,17 +707,19 @@ pair is no other finding in the sense of condition 1 (11 December, 23:07 UTC; th
 reading speaks of "the same row change", and the correction under "The finding" shows
 that the rows differed from the import on);
 that the control pair of `ks-escape-2075` stays with the two live pairs (11 December,
-23:13 UTC); and that the runs are made again behind #2546 alone, where point 4 of the
+23:13 UTC); and that the runs are made again behind hash-tools-packages-lock alone, where point 4 of the
 answer of 05:20 UTC orders them after both changes (12 December, relayed with the task
 of the session that made the runs). The order of the remake no longer rests on the
 third reading. It rests on
 the answer of the owner's delegate, the side session, of 13 December 2026 at 05:56 UTC, recorded outside the repository,
 which is yes: "The order of the answer of 12 December at 05:20 is amended, and the
-remake stands behind #2546 alone." The maintainers relayed its text to the helper
-session of #1613 that wrote these lines. That session read the relayed text and not
+remake stands behind [hash-tools-packages-lock] alone." The maintainers relayed its text to the helper
+session of cells-start-scan-parses that wrote these lines. That session read the relayed text and not
 the record, and the owner did not write it. The answer was given after the runs were
 made and after the commit `60a70541d764`, which added them. Its five terms follow word
-for word; a bracket stands where the answer names a record of the campaign:
+for word; a bracket stands where the answer names a record of the campaign, and a
+bracket that holds the name of a piece of work stands where the answer, or a report
+quoted below, gives that work's tracker number:
 
 > (1) The order "once after both" was an order of economy: both changes edit inputs of
 > the judges' digest, so one remake behind both would have stayed current. It set no
@@ -732,15 +734,15 @@ for word; a bracket stands where the answer names a record of the campaign:
 > tip stood unmoved between the read and the merge; (b) every evidence file of the
 > remade runs hashes to its receipt.
 >
-> (3) If #2542's final diff changes a digest input and it lands, the remade receipts
+> (3) If [compare-receipt-replays-diagnostics]'s final diff changes a digest input and it lands, the remade receipts
 > read `stale-receipt` from that commit, and a second remake follows its landing under
 > the same conditions, with the `incomplete` term of the answer of 12 December at 23:13
-> among its push terms. `main`'s chaos claim stays unrendered after #2499 in either
+> among its push terms. `main`'s chaos claim stays unrendered after [twelve-stale-runs-record] in either
 > branch, and no record calls a stale receipt current.
 >
-> (4) If #2542 is closed under [a question of the campaign], no second remake is owed
+> (4) If [compare-receipt-replays-diagnostics] is closed under [a question of the campaign], no second remake is owed
 > on its account; the head lead reports in one line whether the push hook still refuses
-> on the lines that remain at #2499's landing.
+> on the lines that remain at [twelve-stale-runs-record]'s landing.
 >
 > (5) Nothing else of the delegate's earlier answers is loosened.
 
@@ -748,10 +750,10 @@ The citing commit of term (2) is the commit that holds these lines. The reads of
 term are made at the head that holds it and are written in the landing line, which the
 tree does not hold.
 
-Term (3) has no case left. The change it names, #2542, the change to the replay row of
+Term (3) has no case left. The change it names, compare-receipt-replays-diagnostics, the change to the replay row of
 the pre-push checks, was closed on 13 December 2026 without landing. It changed no
 digest input on `main`, the remade receipts did not go stale on its account, and no
-second remake is owed for it. Term (4) gives the same result for a #2542 closed under a
+second remake is owed for it. Term (4) gives the same result where compare-receipt-replays-diagnostics is closed under a
 question of the campaign; the pull request reads closed by the maintainers' ruling and
 unmerged, and the question it was closed under is not in this tree. Term (3) also names
 "the `incomplete` term of the answer of 12 December at 23:13" among the push terms of
@@ -761,18 +763,18 @@ log rests on them: the remake they would have governed is not owed, so no push t
 read from an answer the tree does not hold.
 
 Term (4) attaches a report to that closing: the head lead says in one line whether the
-push hook still refuses on the lines that remain at #2499's landing. #2499, the pull
+push hook still refuses on the lines that remain at twelve-stale-runs-record's landing. The change twelve-stale-runs-record, the pull
 request of the remake, merged into `main` on 13 December 2026 at 07:12 UTC as
 `e52c9838623d`. The head lead's report of 13 December 2026 at 09:16 UTC, recorded
 outside the repository, gives it. A lead of the campaign relayed its text to the
-session of #1613 that wrote these lines, and that session read the relayed text and
+session of cells-start-scan-parses that wrote these lines, and that session read the relayed text and
 not the record. Its words:
 
-> at #2499's landing the push hook refuses on none of the lines that remain. Main's
+> at [twelve-stale-runs-record]'s landing the push hook refuses on none of the lines that remain. Main's
 > contract check prints 8 lines, which a range compares as base lines, and its receipt
 > replay prints none. The first plain push under chaos/ after the landing,
 > 53602db04c70 at 08:28, passed the hook, and so did fd590f9bbf2d at about 09:08.
-> #2542 closed under the maintainers' ruling at 07:02, so no second remake is owed on
+> [compare-receipt-replays-diagnostics] closed under the maintainers' ruling at 07:02, so no second remake is owed on
 > its account.
 
 Its times are UTC, and the two commits it names are commits of the change that holds
@@ -793,7 +795,7 @@ fence receipts" below record the answers.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole makes
-all 28 stale again, and the runs are then made again or the finding stands. #2542 would
+all 28 stale again, and the runs are then made again or the finding stands. The change compare-receipt-replays-diagnostics would
 have been such a change; it was closed on 13 December 2026 without landing, so it makes
 none stale. No session is named for a later remake yet. The guide's order asks for its
 stop note before the merge that makes the receipts stale.
@@ -846,13 +848,13 @@ runs, these three among them. Two groups of findings hold it now: the three line
 `ks-escape-2075` and its invariant, which stand until that scenario has runs again or
 its rows change, neither of which the answer orders, and the five `stale-probe` lines,
 under `chaos/loop/stops/app-identity-1212.md`. `chaos/loop/stops/2075-fix-record.md`
-still asks which run records the fix of #298 and has no answer in the tree.
+still asks which run records the fix of several-extent-fill-promised and has no answer in the tree.
 
 ## Answers of 13 December 2026 on the corrected cause and on the fence receipts
 
 This section holds
 the answer of the owner's delegate, the side session, of 13 December 2026 at 04:50 UTC, recorded outside the repository.
-The maintainers relayed its text to the helper session of #1613 that wrote this
+The maintainers relayed its text to the helper session of cells-start-scan-parses that wrote this
 section. That session read the relayed text and not the record, and the owner did not
 write it. The answer takes two questions that followed from this note's correction of
 13 December, and says yes to each. The maintainers had ruled on both that day, in the
@@ -873,7 +875,7 @@ points:
   session knows why. The retirement does not close that. It goes to
   `chaos/loop/findings/` as a finding of its own, with a named owner, each file's
   expected and actual SHA-256 and the commits that hold the bytes:
-  `chaos/loop/findings/retired-evidence-digests.md`, whose owner is the lead of #1613.
+  `chaos/loop/findings/retired-evidence-digests.md`, whose owner is the lead of cells-start-scan-parses.
   It stays open.
 - (c) The verdict carry reads each retired receipt's recorded verdict against its
   replacement's. The table under "The remake of 12 December 2026" has that form: both
@@ -889,7 +891,7 @@ repository.** The answer's points:
 
 - The four fence receipts of 12 December 2026 at 22:35 UTC stay on the host unchanged,
   as host evidence. "Answer on the fence `ks-no-workflow-file-push`" above gives the
-  SHA-256 of each and names their place: the evidence the campaign keeps for #1613, the
+  SHA-256 of each and names their place: the evidence the campaign keeps for cells-start-scan-parses, the
   set named `reduced-token-2235`, each file named for its fence.
 - Hand-edited copies of those four files are not committed, since an edited identity
   line changes the digest.
@@ -897,7 +899,7 @@ repository.** The answer's points:
   receipts that name no role in any field. The role stands in the identity line of
   each of the four receipts of 22:35 UTC and in the recorded refusal line, `output`, of
   three of them, as "A departure from the guide" above states. The follow's owner is the
-  lead of #1613.
+  lead of cells-start-scan-parses.
   The answer asks for "a named owner and minute" for the follow and names neither. So
   the owner, the minute and the due time are no points of the answer: the follow's
   owner named them, and "The follow's owner, minute and due time" below gives each.
