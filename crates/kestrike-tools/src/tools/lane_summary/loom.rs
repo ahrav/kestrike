@@ -3,6 +3,7 @@
 //! the module under its crate's `src`, or the one inline `mod <module> {` block there.
 
 use std::collections::BTreeMap;
+use std::convert::identity;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -84,7 +85,7 @@ fn enters(path: &Path, kind: Kind) -> io::Result<bool> {
 /// `listing` reads the entries of `directory` other than `.` and `..` to the listing's end and
 /// closes the stream before the walk descends. At the turn of an entry of `Kind::Unknown`,
 /// `enters` resolves its type by its whole path.
-fn listing(directory: &Path) -> io::Result<Vec<Entry>> {
+fn listing(directory: &Path, raw: &dyn Fn(u8) -> u8) -> io::Result<Vec<Entry>> {
     let name = CString::new(directory.as_os_str().as_bytes())
         .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
@@ -123,7 +124,7 @@ fn listing(directory: &Path) -> io::Result<Vec<Entry>> {
             continue;
         }
         // SAFETY: `entry` is the live entry that this turn's `readdir` returned.
-        let kind = match unsafe { (*entry).d_type } {
+        let kind = match raw(unsafe { (*entry).d_type }) {
             libc::DT_DIR => Kind::Directory,
             libc::DT_LNK => Kind::Link,
             libc::DT_UNKNOWN => Kind::Unknown,
@@ -136,8 +137,8 @@ fn listing(directory: &Path) -> io::Result<Vec<Entry>> {
     read.map(|()| entries)
 }
 
-fn listed(directory: &Path) -> Result<Vec<Entry>, Stop> {
-    match listing(directory) {
+fn listed(directory: &Path, raw: &dyn Fn(u8) -> u8) -> Result<Vec<Entry>, Stop> {
+    match listing(directory, raw) {
         Ok(entries) => Ok(entries),
         Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
         Err(error) => Err(refused(directory, &error)),
@@ -148,14 +149,14 @@ const DEEPEST: usize = 988;
 
 fn walk(
     tree: &Path,
-    list: &dyn Fn(&Path) -> Result<Vec<Entry>, Stop>,
+    raw: &dyn Fn(u8) -> u8,
     visit: &mut dyn FnMut(&Path) -> Result<(), Stop>,
 ) -> Result<(), Stop> {
     if !is_dir(tree).map_err(|failed| refused(tree, failed.error()))? {
         return Ok(());
     }
     visit(tree)?;
-    let mut open = vec![list(tree)?.into_iter()];
+    let mut open = vec![listed(tree, raw)?.into_iter()];
     while let Some(entries) = open.last_mut() {
         let Some((path, kind)) = entries.next() else {
             open.pop();
@@ -175,7 +176,7 @@ fn walk(
             }
             Step::Enter => {
                 visit(&path)?;
-                open.push(list(&path)?.into_iter());
+                open.push(listed(&path, raw)?.into_iter());
             }
         }
     }
@@ -185,7 +186,7 @@ fn walk(
 fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
     let file = format!("{module}.rs");
     let mut sources = Vec::new();
-    walk(tree, &listed, &mut |directory| {
+    walk(tree, &identity, &mut |directory| {
         let path = directory.join(&file);
         match status(&path) {
             Ok(Some(_)) => sources.push(read_text(&path)?),
@@ -195,8 +196,8 @@ fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
         }
         Ok(())
     })?;
-    walk(tree, &listed, &mut |directory| {
-        for (path, _) in listed(directory)? {
+    walk(tree, &identity, &mut |directory| {
+        for (path, _) in listed(directory, &identity)? {
             let name = path.file_name().unwrap_or_default();
             if name.as_bytes().ends_with(b".rs") {
                 let text = read_text(&path)?;
@@ -506,7 +507,7 @@ mod tests {
         let mut expected = Vec::new();
         preorder(&scratch.0, &mut expected);
         let mut visited = Vec::new();
-        walk(&scratch.0, &listed, &mut |directory| {
+        walk(&scratch.0, &identity, &mut |directory| {
             visited.push(directory.to_path_buf());
             Ok(())
         })
@@ -548,15 +549,10 @@ mod tests {
         );
         let entry = held.join(ENTRY);
         assert_eq!(entry.as_os_str().len(), most);
-        let given = listed(&held).expect("the directory lists");
+        let given = listed(&held, &identity).expect("the directory lists");
         assert_eq!(given.len(), 1, "{given:?}");
-        let unknown = |directory: &Path| {
-            let entries = listed(directory)?;
-            let untyped = entries.into_iter().map(|(path, _)| (path, Kind::Unknown));
-            Ok(untyped.collect())
-        };
-        let untyped = walk(&scratch.0, &unknown, &mut |_| Ok(()));
-        let typed = walk(&scratch.0, &listed, &mut |_| Ok(()));
+        let untyped = walk(&scratch.0, &|_| libc::DT_UNKNOWN, &mut |_| Ok(()));
+        let typed = walk(&scratch.0, &identity, &mut |_| Ok(()));
         fs::rename(&long, &short).expect("the directory takes its shorter name");
         let stop = untyped.expect_err("the lookup of the entry fails");
         let reason = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
