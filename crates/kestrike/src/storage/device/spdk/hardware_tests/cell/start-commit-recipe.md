@@ -1107,8 +1107,11 @@ test "$name" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
   printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }
-cp -- "$held/$measure" "$held/$binder" "$into/" && chmod 0755 "$into/$measure" "$into/$binder" \
-  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
+set -C
+exec 7> "$into/$measure" 8> "$into/$binder" || { set +C; rm -f -- "$into/$measure" "$into/$binder"; false; }
+set +C
+test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \
+  && chmod 0755 /dev/fd/7 /dev/fd/8 && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {
   rm -f -- "$into/$measure" "$into/$binder"; false; }
 cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {
   rm -f -- "$into/$measure" "$into/$binder"
@@ -1143,7 +1146,13 @@ compare, so it ends where either program exits with another status than 0. It en
 where the lock file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
 the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
 below that bound. It copies both files into
-`$into` and takes the SHA-256 of each copy there: it ends, with both copies removed, where a copy fails or
+`$into` and takes the SHA-256 of each copy there. It creates each copy once under its name in `$into`, on
+descriptors 7 and 8, by the shell's open for writing under `set -C`, which ends the block at an entry put
+at either name behind its check of `into`, a link included, and opens a FIFO or a device there as it
+finds it; it ends where the file open on either descriptor is no regular file, and it writes each copy
+with `cat` through its descriptor and sets both modes through `/dev/fd/7` and `/dev/fd/8`, so the target
+of a link put at a copy's name keeps its bytes and its mode. It ends, with both names in `$into` removed,
+where an open, a copy or a mode change fails or
 either digest is not the value the pair file names. Behind that check and under the same lock it compares the
 count file `$held/measure-<T>-<H>.units` with one line, the digest the check verified for the measure copy and
 `codegen-units=1`: it ends, with both copies removed and then a message, where the count file's bytes are not
@@ -1159,7 +1168,7 @@ directory under the block's working directory: the block puts `./` ahead of it, 
 It ends where that name is a symbolic link, and then resolves it once, with `cd -P` and `pwd -P`, to its
 physical path. Its checks, its copy, its `cd` for the digests and its cleanup name that one path, so a value
 that holds a link followed by `..` puts the copies and their digests in one directory. Behind the copy it sets both copies' mode to 0755, so they start under a caller's umask
-that strips execute bits; where that fails it removes both and ends. Behind a pass the reader uses the two
+that strips execute bits; where that fails it removes both names and ends. Behind a pass the reader uses the two
 files in `$into`, and a measured run takes the printed line for its notes.
 
 The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is

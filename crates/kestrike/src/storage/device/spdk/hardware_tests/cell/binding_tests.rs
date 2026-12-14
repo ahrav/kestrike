@@ -3451,8 +3451,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
         r#"  printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }"#,
-        "cp -- \"$held/$measure\" \"$held/$binder\" \"$into/\" && chmod 0755 \"$into/$measure\" \"$into/$binder\" \\",
-        r#"  && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
+        "set -C",
+        r#"exec 7> "$into/$measure" 8> "$into/$binder" || { set +C; rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
+        "set +C",
+        r#"test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- "$held/$measure" >&7 && cat -- "$held/$binder" >&8 \"#,
+        r#"  && chmod 0755 /dev/fd/7 /dev/fd/8 && (cd -- "$into" && sha256sum --strict -c <<<"$rows") || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder"; false; }"#,
         r#"cmp -s -- "$held/$measure.units" - <<<"${rows%% *}  codegen-units=1" || {"#,
         r#"  rm -f -- "$into/$measure" "$into/$binder""#,
@@ -5952,6 +5955,37 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert!(quiet(&output), "a count line behind a refusal: {output}");
     let standing = std::fs::read_to_string(into.join(MEASURE)).unwrap();
     assert_eq!(standing, "the reader's own\n");
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
+    let victims = [dir.join("victim-measure"), dir.join("victim-binder")];
+    for victim in &victims {
+        std::fs::write(victim, "victim\n").unwrap();
+        std::fs::set_permissions(victim, PermissionsExt::from_mode(0o600)).unwrap();
+    }
+    let behind = "flock() {\n  command flock \"$@\" || return\n  \
+                  ln -s \"$VICTIM_MEASURE\" \"$into/$measure\" && ln -s \"$VICTIM_BINDER\" \"$into/$binder\"\n}\n";
+    let set = [
+        ("kind", kind.as_os_str()),
+        ("trees", os(TREES)),
+        ("into", into.as_os_str()),
+        ("receipt", kept.as_os_str()),
+        ("VICTIM_MEASURE", victims[0].as_os_str()),
+        ("VICTIM_BINDER", victims[1].as_os_str()),
+    ];
+    let (code, output) = ran(&renames, &[behind, reader(), "\n"].concat(), &set);
+    let stood = victims.each_ref().map(|victim| {
+        let meta = std::fs::symlink_metadata(victim).ok();
+        let mode = meta.map(|meta| meta.permissions().mode() & 0o7777);
+        (std::fs::read_to_string(victim).ok(), mode)
+    });
+    let untouched = (Some("victim\n".to_owned()), Some(0o600));
+    assert_eq!(
+        (code, stood),
+        (Some(1), [untouched.clone(), untouched]),
+        "a link put at each copy's name in `into` behind the reader's check: each link's target \
+         keeps its bytes and mode: {output}"
+    );
+    assert!(quiet(&output), "a count line behind a refusal: {output}");
     let (local, decoy) = (dir.join("local"), dir.join("decoy"));
     for (row, wrong) in [
         ("copies of other bytes", true),
@@ -10650,7 +10684,7 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         "  test -f \"$held/$name\"",
         "test -f \"$held/$measure.units\"",
         "rows=\"$(head -c 4096 -- \"$held/$pair\"",
-        "cp -- \"$held/$measure\"",
+        "test -f /dev/fd/7 && test -f /dev/fd/8 && cat -- \"$held/$measure\"",
         "cmp -s -- \"$held/$measure.units\"",
     ];
     for read in reads {
@@ -11002,7 +11036,7 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
 
     launched_as(dir, BUILDING);
     let built = dir.join("scripts/tool.sh.built");
-    let said = "cp() { umask >&2; command cp \"$@\"; }\n";
+    let said = "cat() { umask >&2; command cat \"$@\"; }\n";
     for (mask, mode, copying) in [("0022", 0o755, "0022\n"), ("0133", 0o744, "0133\n")] {
         let _ = std::fs::remove_dir_all(&built);
         let masked = format!("umask {mask}\n{said}");
