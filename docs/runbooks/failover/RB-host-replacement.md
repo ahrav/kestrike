@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -455,16 +455,17 @@ For the shard of each role, the named host:
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
    not bound what it charges. Its debt stays on the host of the loop's last attach record write that can commit,
    and the record can name another host. For each such shard, count one debt against each host this proof
-   covers for each replacement volume that a receipt of the shard named as created within the last
-   `debt_max_us`, whatever its record holds and whatever its receipt reads now, unless other evidence shows the
-   host the loop charges for that volume, or stop and hold the pass for `debt_max_us`.
+   covers for each replacement volume that a receipt of the shard has named as created at any time within the
+   last `debt_max_us`, a receipt that reads `Created` now included, whatever its record holds and whatever its
+   receipt reads now, or stop and hold the pass for `debt_max_us`.
    The hold bounds the debts of a shard only while no tick reads that shard's records: a tick that reads them
    can start a debt for the shard, at its survey (`Debts::observe`) or at the attach record write of its step
    (`ZoneLoop::record_replacement`), where that write commits or can still commit. So hold
    only for a shard the directory omits: begin the hold no earlier than a document whose `directory_version`
    reads a version of `{directory_file}` that omits the shard, and keep the shard omitted until the hold has
-   run. For a listed shard that surveys leave unread the hold bounds nothing: count each of its replacements
-   created within the last `debt_max_us` against every host this proof covers, as this item states, or wait
+   run. For a listed shard that surveys leave unread the hold bounds nothing: count each replacement that a
+   receipt of it named as created within that time against every host this proof covers, as this item states,
+   or wait
    until every survey of the last `debt_max_us` has read it. Count the hold from the later of two times: the
    time it began, and the running reconciler's own start. A reconciler that restarts inside the hold starts the
    count again: the new loop's restart read dates each debt it starts to the loop's first survey
