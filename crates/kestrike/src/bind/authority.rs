@@ -116,6 +116,8 @@ fn hold_name(record: &LocalRecord) -> String {
 /// user that passes `private_canonical`, with a canonical form outside
 /// `/run` and `/var/run`, and returns that user's ID, which `host.key`,
 /// `assignment` and `authority` must carry.
+///
+/// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     admitted_directory(state_dir, &meta)
@@ -132,14 +134,67 @@ fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, Admi
     }
     let path = super::binder::private_canonical(state_dir, owner)
         .map_err(|_| AdmissionError::StateDirectory)?;
-    if under_run(&path) {
-        return Err(AdmissionError::StateDirectory);
-    }
+    durable(&path)?;
     Ok(owner)
 }
 
-fn under_run(path: &Path) -> bool {
-    path.starts_with("/run") || path.starts_with("/var/run")
+/// The directories whose contents a reboot discards.
+const VOLATILE_ROOTS: [&str; 2] = ["/run", "/var/run"];
+
+#[cfg(test)]
+thread_local! {
+    /// When set, `STAND_IN_ROOTS` overrides [`VOLATILE_ROOTS`] for the calling test thread.
+    pub(super) static STAND_IN_ROOTS: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn durable(path: &Path) -> Result<(), AdmissionError> {
+    match volatile(path) {
+        Ok(false) => Ok(()),
+        Ok(true) | Err(_) => Err(AdmissionError::StateDirectory),
+    }
+}
+
+/// `volatile` returns whether `path`, an absolute path in canonical form, lies in a volatile root.
+///
+/// The prefix check matches when `path` starts with all path components of a root. The identity check matches
+/// when `path` or one of its ancestors has the same device and inode as a root. Both metadata lookups follow
+/// symbolic links. The identity check recognizes a case variant of a root's name in a case-insensitive directory,
+/// a second mount of a root, and the target of a root that is a link.
+///
+/// The identity check skips roots whose metadata lookup returns `NotFound`.
+///
+/// # Errors
+///
+/// After a miss of the prefix check, `volatile` returns the first root lookup error other than `NotFound`. During
+/// its scan of `path` and the directories above it, it returns the first lookup error it meets.
+pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(roots) = STAND_IN_ROOTS.with_borrow(Clone::clone) {
+        return volatile_under(path, &roots);
+    }
+    volatile_under(path, &VOLATILE_ROOTS)
+}
+
+fn volatile_under(path: &Path, roots: &[impl AsRef<Path>]) -> std::io::Result<bool> {
+    if roots.iter().any(|root| path.starts_with(root)) {
+        return Ok(true);
+    }
+    let mut identities = Vec::with_capacity(roots.len());
+    for root in roots {
+        match fs::metadata(root) {
+            Ok(meta) => identities.push((meta.dev(), meta.ino())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for ancestor in path.ancestors() {
+        let meta = fs::metadata(ancestor)?;
+        if identities.contains(&(meta.dev(), meta.ino())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl OwnerLock {
@@ -334,9 +389,7 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
-        if under_run(self.state_dir()) {
-            return Err(AdmissionError::StateDirectory);
-        }
+        durable(self.state_dir())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
         let owner = admitted_directory(self.state_dir(), &held)?;
