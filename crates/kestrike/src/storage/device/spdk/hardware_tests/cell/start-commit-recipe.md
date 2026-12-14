@@ -534,13 +534,15 @@ else
   trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT
   seeded="$(mktemp "$kind/start-form.XXXXXX")"
   closure="$(mktemp "$kind/closure.XXXXXX")"
-  cp Cargo.lock "$seeded"
-  whole="$(sha256sum < Cargo.lock)"
+  exec 7< "$seeded"
+  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }
   exec 8< "$closure"
   test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }
+  cp Cargo.lock /dev/fd/7
+  whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
-  exec 8<&-
-  chmod 0644 "$seeded" "$closure"
+  chmod 0644 /dev/fd/7 /dev/fd/8
+  exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"
   mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }
   trap - EXIT
@@ -900,13 +902,16 @@ full id of the commit whose recipe seeded the kind; the SHA-256 of `start-form.l
 name; and the SHA-256 of `closure.txt`, two spaces and that name. The first block ends, ahead of its working
 copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
-the start tree, and the listing's output, hashed from the one stream that it stages. It stages that stream
-through a descriptor: it opens the listing's staging file once, for reading, since an open for reading
-neither creates nor truncates the entry at that name; it ends with a message where the staging name is
-then a symbolic link or names another file than the open one; and it has `tee` write to `/dev/fd/8`,
-which on Linux opens the file of descriptor 8 again, for writing, whatever entry the staging name then
-holds. The listing's bytes therefore go to the file the check passed, and the target of a link put at
-the staging name behind the check keeps its bytes. Behind both renames of
+the start tree, and the listing's output, hashed from the one stream that it stages. It stages both files
+through descriptors: it opens the lock's staging file on descriptor 7 and the listing's on descriptor 8,
+each once and for reading, since an open for reading neither creates nor truncates the entry at that name;
+it ends with a message where either staging name is then a symbolic link or names another file than its
+open one; behind both checks it has `cp` write the lock's copy to `/dev/fd/7` and `tee` write the listing
+to `/dev/fd/8`, each of which on Linux opens the file of that descriptor again, for writing, whatever entry
+the staging name then holds; and it sets both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8`
+ahead of its close of the two descriptors. The copy, the listing and both modes therefore go to the files
+the checks passed, and the target of a link put at either staging name behind its check keeps its bytes
+and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
 `bash scripts/tool.sh kind-receipt seed <kind> <commit> <lock's SHA-256> <listing's SHA-256>` of the
 checkout whose recipe runs. The tool writes the three lines into a file with no name in the directory
@@ -1303,7 +1308,9 @@ as no pair.
   lock on the kind's directory ahead of its first write there, `flock` on `$kind/.publish.lock` without
   waiting, and holds it to its end, so one run stages into a kind at a time and a second run ends with a
   message. It stages
-  the adapted file and the listing of the executable's packages under fresh names in `$kind`, then renames
+  the adapted file and the listing of the executable's packages under fresh names in `$kind`, holds each
+  on a descriptor that it checks against the file's name, writes each and sets its mode through that
+  descriptor, then renames
   the listing to `$kind/closure.txt` and the lock file last to `$kind/start-form.lock`, outside every tree,
   creates the kind's receipt beside the kind's directory, as the section "The kind's receipt" states,
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore

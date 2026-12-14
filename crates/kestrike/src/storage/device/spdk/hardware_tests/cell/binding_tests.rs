@@ -1971,11 +1971,15 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"  trap 'rm -f -- ${seeded:+"$seeded"} ${closure:+"$closure"}' EXIT"#,
             r#"  seeded="$(mktemp "$kind/start-form.XXXXXX")""#,
             r#"  closure="$(mktemp "$kind/closure.XXXXXX")""#,
-            r#"  cp Cargo.lock "$seeded""#,
-            r#"  whole="$(sha256sum < Cargo.lock)""#,
+            r#"  exec 7< "$seeded""#,
+            r#"  test ! -L "$seeded" && test "$seeded" -ef /dev/fd/7 || { printf '%s is not the file this block staged\n' "$seeded" >&2; false; }"#,
             r#"  exec 8< "$closure""#,
             r#"  test ! -L "$closure" && test "$closure" -ef /dev/fd/8 || { printf '%s is not the file this block staged\n' "$closure" >&2; false; }"#,
+            "  cp Cargo.lock /dev/fd/7",
+            r#"  whole="$(sha256sum < Cargo.lock)""#,
             r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
+            "  chmod 0644 /dev/fd/7 /dev/fd/8",
+            "  exec 7<&- 8<&-",
             r#"  mv -T "$closure" "$kind/closure.txt""#,
             r#"  mv -T "$seeded" "$kind/start-form.lock" || { rm -f -- "$kind/closure.txt"; false; }"#,
             "  trap - EXIT",
@@ -2684,6 +2688,35 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (first, true, "  exec 8< \"$closure\"\n", "", key),
+        (first, true, "  exec 7< \"$seeded\"\n", "", key),
+        (
+            first,
+            true,
+            "  test ! -L \"$seeded\" && test \"$seeded\" -ef /dev/fd/7 || ",
+            "  : || ",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  cp Cargo.lock /dev/fd/7\n",
+            "  cp Cargo.lock \"$seeded\"\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  chmod 0644 /dev/fd/7 /dev/fd/8\n",
+            "  chmod 0644 \"$seeded\" \"$closure\"\n",
+            key,
+        ),
+        (
+            first,
+            true,
+            "  chmod 0644 /dev/fd/7 /dev/fd/8\n  exec 7<&- 8<&-\n",
+            "  exec 7<&- 8<&-\n  chmod 0644 /dev/fd/7 /dev/fd/8\n",
+            key,
+        ),
         (
             first,
             true,
@@ -9393,6 +9426,15 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         ],
         "the kind holds the lock and the listing"
     );
+    let mode_of = |path: &std::path::Path| {
+        let held = std::fs::symlink_metadata(path);
+        held.map(|held| held.permissions().mode() & 0o7777).ok()
+    };
+    assert_eq!(
+        ["closure.txt", "start-form.lock"].map(|name| mode_of(&kind.join(name))),
+        [Some(0o644); 2],
+        "the seeding sets both staged files' mode to 0644"
+    );
     let seed = dir.join("kestrike-kind.seed");
     std::fs::write(&seed, "an earlier receipt\n").unwrap();
     let standing = first.lines().find(|line| *line == STANDING);
@@ -9476,56 +9518,72 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
     }
     let victim = dir.join("victim");
     std::fs::write(&victim, "victim\n").unwrap();
-    let relinked = concat!(
-        "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n",
-        "  case \"$made\" in */closure.*) rm -f -- \"$made\" && ln -s \"$VICTIM\" \"$made\" || return 1 ;; esac\n",
-        "  printf '%s\\n' \"$made\"\n}\n",
-    );
-    let planted = beside("relinked");
+    std::fs::set_permissions(&victim, PermissionsExt::from_mode(0o600)).unwrap();
+    let stands = || (std::fs::read_to_string(&victim).ok(), mode_of(&victim));
+    let untouched = (Some("victim\n".to_owned()), Some(0o600));
+    assert_eq!(stands(), untouched, "the victim of mode 0600");
     let fenced = ("VICTIM", victim.as_os_str());
-    let given = [("KIND", planted.as_os_str()), set[1], rooted, fenced];
-    let (code, output) = ran(&tree, &[relinked, &seeding("")].concat(), &given);
-    assert_eq!(
-        std::fs::read_to_string(&victim).ok().as_deref(),
-        Some("victim\n"),
-        "a link at the listing's staging name leaves its target's bytes: {output}"
-    );
-    assert!(
-        code == Some(1)
-            && output.contains(" is not the file this block staged\n")
-            && !output.contains(&said),
-        "a link at the listing's staging name: {output}"
-    );
-    assert!(
-        held_by(&planted).is_empty() && calls(dir).is_empty(),
-        "that seeding leaves no staged file and no kept file, and starts no tool"
-    );
-    let late = beside("relinked-late");
-    let behind_the_check = concat!(
-        "tee() {\n  rm -f -- \"$closure\" && ln -s \"$VICTIM\" \"$closure\" || return 1\n",
-        "  command tee \"$@\"\n}\n",
-    );
-    let given = [("KIND", late.as_os_str()), set[1], rooted, fenced];
-    let script = [behind_the_check, &seeding("")].concat();
-    let (code, output) = ran(&tree, &script, &given);
-    assert_eq!(
-        std::fs::read_to_string(&victim).ok().as_deref(),
-        Some("victim\n"),
-        "a link put at the listing's staging name behind the check leaves its target's bytes: {output}"
-    );
-    assert_eq!(
-        (
-            code,
-            std::fs::read_link(late.join("closure.txt")).ok(),
-            calls(dir)
-        ),
-        (
-            Some(0),
-            Some(victim.clone()),
-            vec![seeded(&late), checked(&late)]
-        ),
-        "that seeding installs the link and hands the kind to the tool's check: {output}"
-    );
+    for (staged, pattern) in [("the listing's", "closure"), ("the lock's", "start-form")] {
+        let relinked = [
+            "mktemp() {\n  local made\n  made=\"$(command mktemp \"$@\")\" || return 1\n",
+            &format!("  case \"$made\" in */{pattern}.*) rm -f -- \"$made\" && "),
+            "ln -s \"$VICTIM\" \"$made\" || return 1 ;; esac\n  printf '%s\\n' \"$made\"\n}\n",
+        ]
+        .concat();
+        let planted = beside(&format!("relinked-{pattern}"));
+        let given = [("KIND", planted.as_os_str()), set[1], rooted, fenced];
+        let (code, output) = ran(&tree, &[relinked, seeding("")].concat(), &given);
+        assert_eq!(
+            stands(),
+            untouched,
+            "a link at {staged} staging name leaves its target's bytes and mode: {output}"
+        );
+        let at = format!("{}/{pattern}.", planted.display());
+        let refused = |line: &str| {
+            line.starts_with(&at) && line.ends_with(" is not the file this block staged")
+        };
+        assert!(
+            code == Some(1) && output.lines().any(refused) && !output.contains(&said),
+            "a link at {staged} staging name: {output}"
+        );
+        assert!(
+            held_by(&planted).is_empty() && calls(dir).is_empty(),
+            "that seeding leaves no staged file and no kept file, and starts no tool"
+        );
+    }
+    for stub in ["tee", "cp"] {
+        let late = beside(&format!("relinked-at-{stub}"));
+        let behind_the_checks = format!(
+            "{stub}() {{\n  rm -f -- \"$seeded\" \"$closure\" || return 1\n  \
+             ln -s \"$VICTIM\" \"$seeded\" && ln -s \"$VICTIM\" \"$closure\" || return 1\n  \
+             command {stub} \"$@\"\n}}\n"
+        );
+        let given = [("KIND", late.as_os_str()), set[1], rooted, fenced];
+        let script = [behind_the_checks, seeding("")].concat();
+        let (code, output) = ran(&tree, &script, &given);
+        assert_eq!(
+            stands(),
+            untouched,
+            "links put at both staging names behind the checks, ahead of `{stub}`, leave their \
+             target's bytes and mode: {output}"
+        );
+        let link = |name: &str| std::fs::read_link(late.join(name)).ok();
+        assert_eq!(
+            (
+                code,
+                link("closure.txt"),
+                link("start-form.lock"),
+                calls(dir)
+            ),
+            (
+                Some(0),
+                Some(victim.clone()),
+                Some(victim.clone()),
+                vec![seeded(&late), checked(&late)]
+            ),
+            "that seeding installs the links and hands the kind to the tool's check: {output}"
+        );
+    }
     let stubbed = |stub: &str| {
         let made = "mkdir \"$kind\"\n";
         let listing = function(first, "listing");
