@@ -391,12 +391,16 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// `echo` writes one line at a time to the shim's stream, or writes the full `log` to standard error when `held_stream()` returns null. `echo` ignores write errors because the caller retains the captured log and handles the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
         use std::io::Write;
-        let _ = std::io::stderr().write_all(log.as_bytes());
+        let mut error = std::io::stderr().lock();
+        for part in log.as_bytes().chunks(libc::PIPE_BUF) {
+            if error.write_all(part).is_err() {
+                return;
+            }
+        }
         return;
     }
     // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.

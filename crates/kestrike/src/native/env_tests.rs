@@ -508,6 +508,68 @@ fn an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line() {
     });
 }
 
+const PARTED: &str =
+    "native::env_tests::an_echo_with_no_shim_stream_reaches_a_datagram_standard_error_in_parts";
+
+#[test]
+fn an_echo_with_no_shim_stream_reaches_a_datagram_standard_error_in_parts() {
+    use std::os::fd::{AsFd, AsRawFd};
+    crate::exact_child::run(PARTED, Duration::from_secs(120), || {
+        // SAFETY: `spdk_sys_log_stream` reads the shim's own state.
+        let opened = unsafe { spdk_sys::spdk_sys_log_stream() };
+        assert!(opened.is_null(), "premise: the shim has opened no stream");
+        let lines = (0..762).map(|line| format!("e{line:04}\n"));
+        let log: String = lines.chain([String::from("tail\n")]).collect();
+        assert_eq!(log.len(), 4_577);
+        let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let smallest: libc::c_int = 1;
+        // SAFETY: `smallest` is a live four-byte `c_int`, and the call reads it alone.
+        let sized = unsafe {
+            libc::setsockopt(
+                write.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const smallest).cast(),
+                4,
+            )
+        };
+        assert_eq!(sized, 0, "premise: the send buffer takes its smallest size");
+        let whole = write
+            .send(log.as_bytes())
+            .map_err(|error| error.raw_os_error());
+        assert_eq!(
+            whole,
+            Err(Some(libc::EMSGSIZE)),
+            "premise: the socket refuses the log in one datagram"
+        );
+        let reader = std::thread::spawn(move || {
+            let (mut parts, mut part) = (Vec::new(), vec![0u8; 8192]);
+            loop {
+                let len = read.recv(&mut part).unwrap();
+                if &part[..len] == b"end" {
+                    return parts;
+                }
+                parts.push(part[..len].to_vec());
+            }
+        });
+        let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+        // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+        assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
+        super::env::echo(&log);
+        // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+        assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+        write.send(b"end").unwrap();
+        let parts = reader.join().unwrap();
+        let sizes: Vec<usize> = parts.iter().map(Vec::len).collect();
+        assert_eq!(
+            sizes,
+            [libc::PIPE_BUF, log.len() - libc::PIPE_BUF],
+            "the parts"
+        );
+        assert_eq!(parts.concat(), log.as_bytes(), "the parts joined");
+    });
+}
+
 const BEHIND: &str =
     "native::env_tests::another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress";
 
