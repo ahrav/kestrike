@@ -275,7 +275,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DStop",
       "anchors": [
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "1b602b60347445cb3deaab61ef5d7ab5899d6cac2556986251574db306bef02c"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "e84fd3deae4c9b5f5b4470dececaec4787bebe076f1bf73dde3c4d87f66a526e"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "672bb67bdbe68b11e6f5d1c77a77a04ecc6ae39e871d0192aaa8dadb33f7f744"}
       ],
       "note": "`Volume::close` drives `CommandTable::quiesce`, which the caller repeats until it reports `Quiesced`. Once the driver's quiesce reports `Stopped`, `quiesce` delivers one terminal for each outstanding command: `Abandoned` for a cancelled data command, whose quarantined buffer the table frees, `Reservation` with no status for a reservation command and `Quiesced` with its buffer for every other command. It delivers them in batches bounded by the output's spare room, reporting `Delivering` until none remain, and later `poll_storage` ticks apply them, failing each write set and ending each read; the model's proven stop folds the proof, the delivery and the application into one step. A driver quiesce that reports `Failed` returns `Unproven` and keeps every buffer owned, and a later `close` may still prove the stop; the model's unproven stop stands for a stop that stays unproven."
     },

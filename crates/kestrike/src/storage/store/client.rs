@@ -921,6 +921,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// does not encode as a record of `key`. After the request: the errors of the write and of the watermark check.
     /// For a shard record outside CREATE-WITHIN-WRITES, `create` returns [`StoreError::Codec`] before issuing a
     /// request.
+    /// A shard record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
@@ -945,6 +947,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Unavailable`] when the read of such a page returns no value;
     /// [`StoreError::Regression`], which withdraws the client, when such a page reads below the mark the client holds
     /// for it, or reads absent while the client holds a mark for it.
+    /// The record's named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
