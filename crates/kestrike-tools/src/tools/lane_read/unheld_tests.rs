@@ -1,8 +1,7 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::{gap, kept, kept_within, unheld};
@@ -362,8 +361,13 @@ fn bytes_of_another_sha_256_are_refused_with_both_digests() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_that_is_no_regular_file_is_refused_by_its_kind_whatever_bytes_it_would_give() {
+    use std::fs;
+    use std::io::Read;
+    use std::os::unix::fs::symlink;
+
     let scratch = Scratch::new("kept-kinds");
     let at = |name: &str| scratch.0.join(name).into_os_string();
     let log = written(&scratch, "log.txt", b"abc");
