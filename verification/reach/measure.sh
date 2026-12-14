@@ -69,27 +69,6 @@ if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
 fi
 commit=$(git -C "$checkout" rev-parse HEAD)
 
-# `lane-supervise` receives `$BASH`, the pathname of this shell, as its
-# command. Bash runs pending signal traps after `lane-supervise` returns.
-# An exit of 125 from `lane-supervise` ends the script with 125 ahead of a
-# recorded signal's code.
-signal=
-supervised() {
-  local status=0
-  signal=
-  trap 'signal=129' HUP
-  trap 'signal=130' INT
-  trap 'signal=143' TERM
-  bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-    "$BASH" "$checkout/scripts/tool.sh" reach-measure "$@" || status=$?
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  if ((status == 125)); then exit 125; fi
-  if [[ -n "$signal" ]]; then exit "$signal"; fi
-  return "$status"
-}
-
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)
 sites=$("${reach[@]}" sites "$family")
 if grep -q '^ambiguous ' <<< "$sites"; then
@@ -103,6 +82,8 @@ fi
 # file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
 # bound of `campaign-executable` starts after the `campaign-supervisor`
 # build finishes. `mktemp` creates the output directory with mode 0700.
+# Bash runs a pending `HUP`, `INT` or `TERM` trap after `lane-supervise`
+# returns, and `$?` in that trap holds the exit status of `lane-supervise`.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 answer=
 trap 'exit 129' HUP
@@ -110,7 +91,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap '[[ -z "$answer" ]] || rm -rf -- "$answer"' EXIT
 answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
-supervised campaign-executable <<< "$messages" > "$answer/campaign"
+trap 'exit $(($? == 125 ? 125 : 129))' HUP
+trap 'exit $(($? == 125 ? 125 : 130))' INT
+trap 'exit $(($? == 125 ? 125 : 143))' TERM
+bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$BASH" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
+  <<< "$messages" > "$answer/campaign"
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 campaign=$(< "$answer/campaign")
 rm -rf -- "$answer"
 answer=
@@ -204,7 +193,12 @@ wait "$pool" || status=$?
 if ((status != 0)); then exit "$status"; fi
 pool=
 
-supervised batches "$scratch" "$profiles" "$recovery" "$restarts" \
+trap 'exit $(($? == 125 ? 125 : 129))' HUP
+trap 'exit $(($? == 125 ? 125 : 130))' INT
+trap 'exit $(($? == 125 ? 125 : 143))' TERM
+bash "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+  "$BASH" "$checkout/scripts/tool.sh" reach-measure batches \
+  "$scratch" "$profiles" "$recovery" "$restarts" \
   "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
 trap - EXIT HUP INT TERM
 cat "$scratch/violations.txt" >&2
