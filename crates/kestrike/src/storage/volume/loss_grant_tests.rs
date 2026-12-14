@@ -3,11 +3,12 @@
 //! publication.
 
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use super::super::FillPublishError;
 use super::super::ReceiveError;
-use super::super::device::sim::SimControl;
+use super::super::device::sim::{SimControl, Unwind};
 use super::super::device::{RefusalReason, SubmitRefusal};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
@@ -164,6 +165,7 @@ enum NamingLatch {
     Clear,
     Gone,
     Adoption,
+    Unwound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +220,12 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
         NamingLatch::Clear => {}
         NamingLatch::Gone => control.set_gone(),
         NamingLatch::Adoption => armed.set(Some((0, NAMING_READING))),
+        NamingLatch::Unwound => {
+            control.unwind_next(Some(Unwind::Pick));
+            let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1)));
+            control.unwind_next(None);
+            assert!(unwound.is_err(), "premise: the tick unwound at its pick");
+        }
     }
     let outcome = volume.authority_renewal(naming);
     assert!(
@@ -336,6 +344,39 @@ fn cold_grant(grant: Grant, latched: bool) -> Seen {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct UnwoundReplay {
+    unwound: bool,
+    readiness: State,
+    again: Result<State, ReadinessError>,
+    latched: bool,
+}
+
+/// `begin_replay` on a loaded cold volume whose driver unwinds in the loss query of the call, then `begin_replay` again.
+fn unwound_replay() -> UnwoundReplay {
+    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (disk, control) = device_with(7, BUFFER);
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume
+        .format_from(fixture_format)
+        .expect("premise: formats");
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
+    assert_eq!(volume.readiness(), State::Loaded, "premise: loaded");
+    let feed = storage.feed_contract();
+    control.unwind_next(Some(Unwind::LossQuery));
+    let unwound = catch_unwind(AssertUnwindSafe(|| volume.begin_replay(feed, 0))).is_err();
+    control.unwind_next(None);
+    let readiness = volume.readiness();
+    let again = volume.begin_replay(feed, 0);
+    UnwoundReplay {
+        unwound,
+        readiness,
+        again,
+        latched: volume.lost,
+    }
+}
+
 /// After the driver latches a loss, a Report's terminal ends the window at the latest sample, a naming read leaves
 /// the window in its initial empty state, both replay steps return `Ended(Withheld)`, and format returns
 /// `Unformatted`.
@@ -400,6 +441,10 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                         "2 naming renewal, latched at the deadline sample",
                         NamingLatch::Adoption,
                     ),
+                    (
+                        "2 naming renewal behind an unwound tick",
+                        NamingLatch::Unwound,
+                    ),
                 ] {
                     rows.check(row(site, kind), naming_renewal(latch), refused);
                 }
@@ -461,6 +506,18 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 },
             },
         );
+        if latched {
+            rows.check(
+                row("3 begin_replay whose loss query unwinds", kind),
+                unwound_replay(),
+                UnwoundReplay {
+                    unwound: true,
+                    readiness: State::Withheld,
+                    again: Err(ReadinessError::Ended(State::Withheld)),
+                    latched: true,
+                },
+            );
+        }
     }
     rows.hold();
 }

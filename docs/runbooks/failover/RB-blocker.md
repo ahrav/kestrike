@@ -1003,8 +1003,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   refuses `Closed`. Once the volume consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
-  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query
-  and a reclaim's query behind a preempt the driver accepted that unwinds in the driver's loss query. A loss
+  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query,
+  a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
+  fallback's loss check, a naming read's renewal, a replay step's and a format's) that unwinds in the
+  driver's loss query. A loss
   the driver has not
   latched is not observed where no such call unwinds, and a later report
   or command can meet a loss that the confirming read's pick did not. The attach writes nothing.
