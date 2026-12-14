@@ -26,6 +26,7 @@ use crate::process::{
     exec_last, exit_code, file_size_signal_default, handled_set, leader, stop_group,
 };
 use crate::python::round;
+use crate::tools::lane_supervise::{GRACE, REAP};
 
 /// A loom test's deadline.
 pub(super) const LOOM_DEADLINE: Duration = Duration::from_secs(3600);
@@ -34,8 +35,8 @@ pub(super) const LOOM_DEADLINE: Duration = Duration::from_secs(3600);
 /// 5 minutes for the lane's other steps.
 pub(super) const GENMC_DEADLINE: Duration = Duration::from_secs((5 + 15) * 60);
 pub(super) const GENMC_SETUP: Duration = Duration::from_secs((40 + 5) * 60);
-/// The lane gives a stopped session 30 seconds before SIGKILL; this grace outlasts it.
 pub(super) const STOP_GRACE: Duration = Duration::from_secs(45);
+const _: () = assert!(STOP_GRACE.as_secs() > GRACE.as_secs() + REAP.as_secs());
 /// The longest pause between two checks of a child's exit and of the record.
 pub(super) const POLL: Duration = Duration::from_millis(50);
 
