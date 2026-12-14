@@ -1,6 +1,8 @@
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
@@ -8,7 +10,7 @@ use super::{
     unlisted,
 };
 use crate::ownership::{PathError, SHARED, real_uid, shared_directories};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 
 const USER: u32 = 1000;
 const GROUP: u32 = 100;
@@ -327,15 +329,36 @@ impl Layout {
     fn secluded(label: &str) -> Self {
         let exe = std::env::current_exe().expect("the test executable has a path");
         let beside = exe.parent().expect("the test executable has a directory");
-        let parent = [std::env::temp_dir(), beside.to_path_buf()]
-            .into_iter()
-            .filter_map(|tried| tried.canonicalize().ok())
-            .find(|tried| shared_directories(tried).is_ok_and(|shared| shared.is_empty()))
-            .expect(
-                "premise: this user or root owns each directory on the route of the temporary \
-                 directory or of the test executable's directory, and only its owner writes it",
-            );
-        Self::on(Scratch::under(&parent, label))
+        Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+    }
+
+    fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for tried in candidates {
+            let Ok(parent) = tried.canonicalize() else {
+                continue;
+            };
+            if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
+                continue;
+            }
+            for _ in 0..64 {
+                let at = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = parent.join(format!(
+                    "kestrike-tools-{label}-{}-secluded-{at}",
+                    std::process::id()
+                ));
+                match private_dir(&path) {
+                    Ok(()) => return Self::on(Scratch(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        panic!(
+            "premise: this user or root owns each directory on the route of the temporary \
+             directory or of the test executable's directory, only its owner writes it, and \
+             this user can make a directory in it"
+        );
     }
 
     fn on(scratch: Scratch) -> Self {
@@ -1003,6 +1026,28 @@ fn a_linked_entry_is_named_for_a_list_on_its_route_or_under_its_own_name() {
     assert_eq!(
         layout.faults_with(&[("elsewhere", allow)]),
         named("top/rust-toolchain", Fault::Linked)
+    );
+}
+
+#[test]
+fn a_secluded_layout_stands_in_the_next_candidate_where_a_creation_fails() {
+    let base = Layout::secluded("place-candidates");
+    base.file("taken", 0o644);
+    base.directory("free", 0o700);
+    assert_eq!(
+        shared_directories(&base.at("taken")).ok(),
+        Some(Vec::new()),
+        "premise: the lineage of the first candidate, a regular file, passes"
+    );
+    let layout = Layout::among([base.at("taken"), base.at("free")], "place-candidate");
+    let free = base
+        .at("free")
+        .canonicalize()
+        .expect("the directory resolves");
+    assert!(
+        layout.scratch.0.starts_with(&free),
+        "{}",
+        layout.scratch.0.display()
     );
 }
 
