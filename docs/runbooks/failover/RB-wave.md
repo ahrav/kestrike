@@ -44,12 +44,16 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   gate still reads the listing for the volume and still refuses the standby the listing shows attached. The
   gate keeps at most 4,096 such names (`MAX_HOSTS`) and drops none to make room: from the tick that reads a
   name beyond them it refuses `inventory` every restart and handoff of the zone for its life, and a new gate,
-  of a reopened phase or of a successor, is the way on once the reports name fewer. The names live in the
-  gate's memory: a new gate holds none, and `Gate::rebuild` restores none. A gate knows one omitted shard
-  without a report, the shard of an unreleased action, whose row names the shard and no volume. While such an
-  action stands and no volume of its shard is named, the gate refuses `inventory` every restart and handoff of
-  the zone, until a held report names a volume of the shard, the directory lists the shard again or the action
-  ends. That refusal is bounded: the action reads no evidence while the directory omits its shard, so the gate
+  of a reopened phase or of a successor, is the way on once every named volume is read retired or deleted, or
+  its shard is listed again. Fewer names in the reports are no such condition: a report can drop the entry of
+  a volume that still stands, and a new gate keeps no name of it. The names live in the gate's memory: a new
+  gate holds none, and `Gate::rebuild` restores none. A gate knows one omitted shard
+  without a report, the shard of an unreleased action, whose row names the shard and the volume its record
+  named active at the admission (BOUND in `failover/rollout/gate.rs`). While such an action stands and no held
+  report names that volume under the shard, the gate refuses `inventory` every restart and handoff of the
+  zone, until a held report names that volume, the directory lists the shard again or the action ends; a name
+  of another volume of the shard, a spare's included, ends nothing. That refusal is bounded: the action reads
+  no evidence while the directory omits its shard, so the gate
   halts `progress-unverified` once the action stands unverified past `{wave_progress_us}` (step 5), unless a
   tick read the action resumed in place while the directory listed the shard. The residual: the reports and the
   gate's own unreleased actions alone tell the gate of a shard the directory omits, so a volume of such a shard
@@ -57,8 +61,12 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   sources, and the gate admits the restart of a host attached to it, and a handoff onto that host, beside the
   shard's owner in flight. A new gate stands so toward each volume whose entry left the reports before its
   first tick. The listing is read as the control plane returned it on that tick: an attachment it
-  does not yet show, on a host whose report lists no entry of the volume, reads as detached. A stale entry, and a retired host's, stops naming a volume once a fresh report reads
-  the same shard's volume retired or deleted. The gate also holds no evidence of a device's reach for such a
+  does not yet show, on a host whose report lists no entry of the volume, reads as detached. A stale entry,
+  and a retired host's, stops naming a volume once a fresh report reads the same shard's volume retired or
+  deleted. The gate keeps that reading of the volume (SUPERSEDED in `failover/rollout/gate.rs`), so the old
+  entry names the volume no more once the fresh entry leaves, until the directory lists the shard or the loop
+  holds no stale or retired report that lists the volume; a fresh entry that may hold a role names it again.
+  The gate also holds no evidence of a device's reach for such a
   shard: the zone listing never holds an instance-store device, so while a device of an omitted
   shard of `Instance` reach is named, the gate refuses `inventory` every restart and handoff of the zone,
   until the directory lists the shard again or a fresh report reads the device retired or deleted.
@@ -678,13 +686,16 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   report lists the volume, until the directory lists the shard again or a fresh report reads that shard's
   volume `retired` or `deleted`. A host whose own fresh report lists that volume with every entry `retired` or
   `deleted` is outside the second cause. Three: the gate holds an unreleased action on a shard the directory
-  omits and no volume of that shard is named, which refuses every host until a held report names a volume of
-  the shard, the directory lists the shard again or the action ends; the gate halts `progress-unverified` once
+  omits and no held report names, under that shard, the volume the action was admitted on, which refuses every
+  host until a held report names that volume, the directory lists the shard again or the action ends, a name
+  of another volume of the shard ending nothing; the gate halts `progress-unverified` once
   that action stands unverified past `{wave_progress_us}` (step 5), unless a tick read it resumed in place
   while the directory listed the shard. Four: a tick read a name while the gate already kept 4,096 of them
-  (`MAX_HOSTS`), which refuses every host for the gate's life; a new gate, of a
-  reopened phase or of a successor, is the way on once the reports name fewer, and that reopen is the
-  controller's owner's. Read the report the loop holds of each of the zone's hosts, fresh or stale, a host the directory
+  (`MAX_HOSTS`), which refuses every host for the gate's life; a new gate, of a reopened phase or of a
+  successor, is the way on once every named volume is read retired or deleted, or its shard is listed again,
+  and that reopen is the controller's owner's. Fewer names in the reports are no such condition: a report can
+  drop the entry of a volume that still stands, and a new gate keeps no name of it. Read the report the loop
+  holds of each of the zone's hosts, fresh or stale, a host the directory
   retired included, for an entry whose
   `entries.shard` the directory's shard list lacks and whose `entries.volume_state` reads neither `retired` nor
   `deleted`, and read the attachments of each volume such an entry names

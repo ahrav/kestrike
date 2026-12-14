@@ -126,7 +126,7 @@
   host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this
   gate, which keeps the name, and the zone's volume listing shows the owner host's instance or the
   target's attached to that volume, or cannot show that volume's attachments; or the gate holds an unreleased
-  action on a shard the directory omits with no volume of that shard named, or its names passed their bound,
+  action on a shard the directory omits with that action's volume unnamed, or its names passed their bound,
   each of which refuses every handoff ([RB-wave](RB-wave.md) step 4 states the four causes). Record the decision, release
   `{directory_lock}`, read the reports and the attachment listings and escalate as [RB-wave](RB-wave.md) step 4
   states for `inventory`, and once the directory lists the shard again or a fresh report reads the volume
@@ -213,8 +213,9 @@
   of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`
   (`Gate::check`), and under each other cause of step 2's `inventory`: the volume listing shows the owner host's
   instance or the target's attached to a volume named under such a shard, or cannot show that volume's
-  attachments, the gate holds an unreleased action on such a shard with no volume of it named, or its names
-  passed their bound. The published `gate` pair is the zone's one answer for the tick and names no action: a latched
+  attachments, the gate holds an unreleased action on such a shard with that action's volume unnamed, or its
+  names passed their bound. The published `gate` pair is the zone's one answer for the tick and names no
+  action: a latched
   halt and a zone input read ahead of every retry, and of several resumed actions the pair reads the refusal of
   the first in admission order (`Gate::advance`), so `Held` with `inventory` alone does not show that this
   handoff's retry was refused. Read it from the gate's record of step 2's action and from nothing else: the
