@@ -2094,11 +2094,14 @@ fn a_directory_put_at_the_state_path_behind_the_host_local_read_hides_no_retirem
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
     let path = setup.state.as_path();
     let stand_in = std::sync::OnceLock::new();
     let ticks_ns = || {
-        stand_in.get_or_init(|| StandIn::new(path));
+        stand_in.get_or_init(|| {
+            let stand_in = StandIn::new(path);
+            let marked = state::publish(&stand_in.held, "soak-store.retiring", marker.as_bytes());
+            (stand_in, marked.is_ok())
+        });
         boot_ticks()
     };
     let run = Run {
@@ -2114,9 +2117,10 @@ fn a_directory_put_at_the_state_path_behind_the_host_local_read_hides_no_retirem
     );
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
     assert_eq!((drivers.get(), sim.stops), (0, 0));
-    let stand_in = stand_in
+    let (stand_in, marked) = stand_in
         .get()
         .expect("the stand-in behind the host-local read");
+    assert!(marked, "the marker's publish in the held directory");
     assert!(stand_in.holds(&setup.lock));
     let refused = record_in(&stand_in.held, "cell-open.2");
     assert_eq!(refused["reason_code"], "store", "{refused}");
@@ -2181,7 +2185,7 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
         if name.starts_with("cell-gated.") {
             stand_in.get_or_init(|| {
-                placed_by.get_or_init(|| std::thread::current().id());
+                placed_by.get_or_init(|| (std::thread::current().id(), bytes.to_vec()));
                 StandIn::new(path)
             });
         }
@@ -2203,8 +2207,12 @@ fn a_directory_put_at_the_state_path_inside_the_first_start_publish_receives_no_
     assert!(!tenured.start_unsettled, "{tenured:?}");
     assert_eq!((drivers.get(), sim.stops), (0, 0));
     let stand_in = stand_in.get().expect("the stand-in at the start record");
+    let (placed_by, placing) = placed_by.get().expect("the placing publish");
     let tenure_s = std::thread::current().id();
-    assert_eq!(placed_by.get(), Some(&tenure_s), "the placement's thread");
+    assert_eq!(*placed_by, tenure_s, "the placement's thread");
+    let placing: serde_json::Value = serde_json::from_slice(placing).expect("the placing line");
+    let unseeded = serde_json::json!([]);
+    assert_eq!(placing.get("seeded"), Some(&unseeded), "{placing}");
     assert!(stand_in.holds(&setup.lock));
     let start = record_in(&stand_in.held, "cell-gated.1");
     assert!(start["first_publish"].is_null(), "{start}");
