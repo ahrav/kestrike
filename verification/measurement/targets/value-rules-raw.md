@@ -33,6 +33,9 @@ The raw figures come from the raw mode of the measured run: the workload's objec
 
 ## The value of a row
 
+- On both kinds a `refill-time` row of a cell enters the kind's targets file only where M of `raw-write-rate` on the cell is above 0, since F's first term divides by that M, and where the row's rounded value less its rounded F stands below `refill_cap_s` of the kind's workload file. A refill that passes the cap prints no `refill-time` line and gives its run no value, so a value less F at or above the cap would read every judged median `met`. The report names each row this rule leaves out, with its value less F and the cap.
+  - If P on `nvme` is 600 s and F is 21 s, 15 s of the first term and 6 s of the second, the value is 642 s and the value less F is 621 s, below a cap of 1,800 s, so a judged median above 621 s and within the cap reads other than `met`. On `hdd`, if R of `raw-write-rate` on the cell is a fifth of R on the `ebs` cell and B of `refill-time` on the `ebs` cell is 400 s, P is 2,000 s, so the value less F stands past a cap of 1,800 s and the row is left out.
+
 ### `nvme`: the level `ebs` delivers today, capped by the ceilings
 
 - P = B of the same row on the `ebs` cell, for every row.
