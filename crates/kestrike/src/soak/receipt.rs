@@ -8,12 +8,13 @@
 //!   the path is compared with the records it can reach.
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
-//! - FIRST-OPEN-NONBLOCKING: `open_receipt` uses `O_NONBLOCK` for its first open of an existing receipt. A
-//!   write-only `O_NONBLOCK` open returns `ENXIO` for a FIFO with no reader or a socket, and `open_receipt` returns
-//!   the `NO_READER` text when the entry is a FIFO or a socket. For a file under a conflicting lease, the open
-//!   starts the lease break, which signals the lease holder, and fails at once with `EWOULDBLOCK`; `open_receipt`
-//!   returns that error with the path. On success, `open_receipt` clears `O_NONBLOCK` so receipt writes use
-//!   blocking I/O.
+//! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
+//!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
+//!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
+//!   `EWOULDBLOCK`, and the break that the open starts continues after the refusal. `open_receipt` returns the
+//!   refusal immediately, so the lock holder waits for neither the lease break nor a reader on a replacement FIFO.
+//!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
+//!   device's driver receives `O_NONBLOCK` at open.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
@@ -31,18 +32,16 @@ use crate::bind::{
 
 /// `open_receipt` resolves every state-record lookup through the directory `state` holds. After those lookups and
 /// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
-/// directory. It uses `O_NONBLOCK` for its first open of an existing entry and clears the flag on success, so the
-/// receipt's writes use blocking I/O.
+/// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
 ///
 /// # Errors
 ///
-/// Returns an error if the receipt names a block device, a FIFO with no reader or a socket, cannot be opened or
-/// created, or aliases a state record, if clearing `O_NONBLOCK`, inspecting metadata or truncating the file
-/// fails, and if the state directory's path names another directory than the held one. State-directory read
-/// errors also propagate. Cleanup failures are appended to the original error.
-///
-/// `open_receipt` uses `O_NONBLOCK` on the first open of an existing receipt, so that open returns `EWOULDBLOCK`
-/// if it would wait for a lease break.
+/// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
+/// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, and if the state directory's path names
+/// a different directory. A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
+/// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
+/// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
+/// state-directory read errors and appends cleanup failures to the original error.
 pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
@@ -160,9 +159,9 @@ impl<'p> Entry<'p> {
         self.directory.entry(self.name, flags, 0o666)
     }
 
-    /// `fifo_or_socket` follows a final symbolic link at the entry's name and answers `true` for a FIFO or a
-    /// socket. A write-only `O_NONBLOCK` open returns `ENXIO` for a socket or for a FIFO with no reader. A failed
-    /// lookup answers `false`.
+    /// `fifo_or_socket` follows a final symbolic link and answers `true` for a FIFO or a socket. The lookup follows
+    /// the failed open, so replacing the entry between open and lookup can change the refusal text; the caller
+    /// refuses the open either way. A failed lookup answers `false`.
     fn fifo_or_socket(&self) -> bool {
         self.directory
             .target_metadata(self.name)
