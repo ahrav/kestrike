@@ -3911,7 +3911,8 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
             record["samples_sha256"] = "a".repeat(63).into();
         }),
         ("exit 1 beside a digest", |record| {
-            (record["exit"], record["refusal"]) = (1.into(), "refused".into());
+            let refusal = "cell-samples: PermissionDenied";
+            (record["exit"], record["refusal"]) = (1.into(), refusal.into());
         }),
         ("a unit of a number", |record| record["units"][0] = 5.into()),
         ("a unit of another member", |record| {
@@ -4256,7 +4257,8 @@ fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes
     let mut differed = unshaped;
     differed["units"][1]["shape_sha256"] = "b".repeat(64).into();
     (differed["phases"], differed["samples_sha256"]) = (json!([]), Value::Null);
-    let refusal = "unit 2 differs from unit 1 in shape";
+    let state = differed["units"][1]["state"].as_str().unwrap();
+    let refusal = format!("unit 2 {state}: differs from unit 1 in shape");
     (differed["exit"], differed["refusal"]) = (1.into(), refusal.into());
     cleared_over(&differed, "a null shape beside unit 2's shape digest");
 }
@@ -4548,15 +4550,178 @@ fn a_run_s_record_of_exit_1_beside_an_empty_refusal_removes_nothing() {
     let mut phased = merged.clone();
     (phased["exit"], phased["samples_sha256"]) = (1.into(), Value::Null);
     let records = [
-        ("no unit", unitless),
-        ("two units and no phase", unit_listing(&merged, 2)),
-        ("two units and five phases", phased),
+        ("no unit", unitless, "x"),
+        (
+            "two units and no phase",
+            unit_listing(&merged, 2),
+            "units 1 and 2 hold one device",
+        ),
+        (
+            "two units and five phases",
+            phased,
+            "cell-samples: PermissionDenied",
+        ),
     ];
-    for (name, mut record) in records {
+    for (name, mut record, written) in records {
         record["refusal"] = "".into();
         let text = format!("{record}\n");
         refused_keeping(&Pair::golden(), &text, b"earlier samples\n", name);
-        record["refusal"] = "x".into();
+        record["refusal"] = written.into();
+        cleared_over(&record, name);
+    }
+}
+
+fn refusing(record: &Value, refusal: &str) -> Value {
+    let mut record = record.clone();
+    (record["phases"], record["samples_sha256"]) = (json!([]), Value::Null);
+    (record["exit"], record["refusal"]) = (1.into(), refusal.into());
+    record
+}
+
+fn unit_of(record: &Value, at: usize) -> String {
+    let state = record["units"][at]["state"].as_str().unwrap();
+    format!("unit {} {state}: ", at + 1)
+}
+
+/// The merge accepts a refusal record only if its `refusal` text matches a failure the merge can report at the step
+/// indicated by `units` and `phases`.
+#[test]
+fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases_name_removes_nothing()
+ {
+    let merged = golden_merged();
+    let mut phased = merged.clone();
+    (phased["exit"], phased["samples_sha256"]) = (1.into(), Value::Null);
+    let with = |record: &Value, refusal: &str| {
+        let mut record = record.clone();
+        record["refusal"] = refusal.into();
+        record
+    };
+    let one_device = unit_listing(&merged, 2);
+    let mut one_owner = merged.clone();
+    one_owner["units"][1]["cpus"] = merged["units"][0]["cpus"].clone();
+    let owner = merged["units"][0]["cpus"]["owner"].as_u64().unwrap();
+    let owned = format!("units 1 and 2 hold one owner CPU, {owner}");
+    let one_owner = refusing(&one_owner, &owned);
+    let unit_2 = unit_of(&merged, 1);
+    let kind = format!("{unit_2}differs from unit 1 in kind");
+    let mut unpaged = merged.clone();
+    unpaged["units"][0]["hugepages"] = json!({"share": 4, "arena": 1, "free": 8});
+    let pages_differ =
+        format!("{unit_2}hugepages set in one unit and not another, or shares that differ");
+    let refused = [
+        (
+            "five phases beside one device",
+            with(&phased, "units 1 and 2 hold one device"),
+        ),
+        ("five phases beside a text of no step", with(&phased, "x")),
+        (
+            "five phases beside a note and a text of no step",
+            with(&phased, "cell-samples: PermissionDenied; x"),
+        ),
+        (
+            "five phases beside a note of a kind in lowercase",
+            with(&phased, "cell-samples: permission denied"),
+        ),
+        (
+            "units of one device beside a text of no step",
+            with(&one_device, "x"),
+        ),
+        (
+            "units of one device beside another pair",
+            with(&one_device, "units 1 and 3 hold one device"),
+        ),
+        (
+            "units of one device beside one owner CPU",
+            with(&one_device, &owned),
+        ),
+        (
+            "units of one device beside a later step's refusal",
+            with(&one_device, &kind),
+        ),
+        (
+            "units of one owner CPU beside one device",
+            with(&one_owner, "units 1 and 2 hold one device"),
+        ),
+        (
+            "units apart beside one device",
+            refusing(&merged, "units 1 and 2 hold one device"),
+        ),
+        (
+            "units apart beside a refusal that names no unit's path",
+            refusing(&merged, "unit 2 differs from unit 1 in kind"),
+        ),
+        (
+            "units apart beside a note alone",
+            refusing(&merged, "cell-record: PermissionDenied"),
+        ),
+        (
+            "units of one setting of hugepages beside the refusal of two",
+            refusing(&merged, &pages_differ),
+        ),
+    ];
+    let pair = Pair::rows();
+    for (name, record) in refused {
+        assert_ne!(record, merged, "{name}");
+        let text = format!("{record}\n");
+        refused_keeping(&pair, &text, b"earlier samples\n", name);
+    }
+    drop(pair);
+    let noted =
+        "cell-samples: PermissionDenied; cell-samples: its removal failed: PermissionDenied";
+    let rewritten = "cell-record: StorageFull; cell-record: its rewrite failed: Other";
+    let state = merged["units"][0]["state"].as_str().unwrap();
+    let stepped = format!(
+        "the units were not in step: {state} begins steady at 1, before {state} ended load at 2"
+    );
+    let load =
+        format!("{unit_2}its load holds 2 fills of 3 bytes, and unit 1's 1 fills of 3 bytes");
+    let admitted = [
+        ("five phases beside two notes", with(&phased, noted)),
+        (
+            "five phases beside a rewrite's notes",
+            with(&phased, rewritten),
+        ),
+        (
+            "five phases beside a failed print",
+            with(&phased, "standard output: BrokenPipe"),
+        ),
+        (
+            "units of one device beside its refusal and a note",
+            with(
+                &one_device,
+                "units 1 and 2 hold one device; cell-record: its removal failed: PermissionDenied",
+            ),
+        ),
+        ("units of one owner CPU beside its refusal", one_owner),
+        (
+            "units apart beside a compared key's refusal",
+            refusing(&merged, &kind),
+        ),
+        (
+            "units apart beside a load's refusal",
+            refusing(&merged, &load),
+        ),
+        (
+            "units apart beside a step's refusal",
+            refusing(&merged, &stepped),
+        ),
+        (
+            "units apart beside the merged file's limit",
+            refusing(
+                &merged,
+                &format!("the merged file would pass {FILE_LIMIT} bytes"),
+            ),
+        ),
+        (
+            "units apart beside a sum past u64",
+            refusing(&merged, "the sums of steady pass u64"),
+        ),
+        (
+            "units of two settings of hugepages beside their refusal",
+            refusing(&unpaged, &pages_differ),
+        ),
+    ];
+    for (name, record) in admitted {
         cleared_over(&record, name);
     }
 }

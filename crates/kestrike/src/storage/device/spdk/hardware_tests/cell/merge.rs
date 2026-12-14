@@ -89,8 +89,17 @@ and for each saturation entry the hit_bytes of its unit's generator and a span f
 that generator's span_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
-hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
-empty, and whose exit is 0 where units lists a unit, with no refusal and a samples_sha256 of 64 lowercase
+hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or a text the merge
+writes at the step its units and phases name: beside phases, failure notes alone, each cell-samples: or
+cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
+with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
+and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
+the one-device and owner CPU rule over the listed units under the record's kind where that rule refuses them,
+and otherwise a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
+bytes, hugepages, a load, the step rule, the merged file's limit or a sum past 64 bits; a load and a step refusal
+are read by their opening alone, since their figures stand in no such record), either one followed by such
+notes; and beside no unit, any text that is not empty; and whose exit is 0 where units lists a unit, with no
+refusal and a samples_sha256 of 64 lowercase
 hexadecimal digits, or 1 with a refusal and a samples_sha256 of null; with any other cell-record the run's
 directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
@@ -769,7 +778,10 @@ impl Merged {
             None => exit == 1,
         };
         let listed = !self.units.is_empty();
-        let stated = self.refusal.as_deref() != Some("");
+        let stated = self
+            .refusal
+            .as_deref()
+            .is_none_or(|refusal| self.caused(refusal));
         let copied = |Keyed(unit): &Keyed<MergedUnit>| unit.copied(self.bound_ppm);
         let mut paths = HashSet::new();
         let units = self.units.len() <= UNITS_MAX
@@ -858,6 +870,51 @@ impl Merged {
         let shaped = units().all(|unit| unit.shape_sha256.is_some() == self.shape.is_some());
         let pages: Vec<_> = units().map(MergedUnit::pages).collect();
         distinct(&self.devices()).is_ok() && shaped && paged(&pages).is_ok()
+    }
+
+    fn caused(&self, refusal: &str) -> bool {
+        if self.units.is_empty() {
+            return !refusal.is_empty();
+        }
+        let mut cause = refusal;
+        while let Some((ahead, note)) = cause.rsplit_once("; ")
+            && noted(note)
+        {
+            cause = ahead;
+        }
+        if !self.phases.is_empty() {
+            return noted(cause);
+        }
+        match distinct(&self.devices()) {
+            Err(why) => cause == why,
+            Ok(()) => self.later(cause),
+        }
+    }
+
+    fn later(&self, cause: &str) -> bool {
+        let states: Vec<&Path> = (self.units.iter())
+            .map(|Keyed(unit)| Path::new(&unit.state))
+            .collect();
+        let keyed = COMPARED.iter().copied().chain(["bytes"]);
+        let unlikes = (states.iter().enumerate().skip(1))
+            .flat_map(|(k, dir)| keyed.clone().map(move |key| named(k, dir)(unlike(key))));
+        let loads = (states.iter().enumerate().skip(1))
+            .map(|(k, dir)| named(k, dir)(LOAD_DIFFERS.to_owned()));
+        let pages: Vec<_> = (self.units.iter())
+            .map(|Keyed(unit)| unit.pages())
+            .collect();
+        let paging = paged(&pages).err().map(|(k, why)| match k {
+            Some(k) => named(k, states[k])(why),
+            None => why,
+        });
+        let closed = [passes(FILE_LIMIT), NO_MEMORY.to_owned()].into_iter();
+        let summed = WORDS.iter().map(|phase| unsummed(phase));
+        let whole = (unlikes.chain(paging).chain(closed).chain(summed)).any(|text| text == cause);
+        let opened = loads.chain([NOT_IN_STEP.to_owned()]);
+        whole
+            || opened
+                .into_iter()
+                .any(|opening| cause.starts_with(&opening))
     }
 
     fn phased(&self) -> bool {
@@ -1418,20 +1475,16 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
     };
     for (k, unit) in units.iter().enumerate().skip(1) {
         if let Some(key) = COMPARED.iter().find(|&&key| differs(unit, key)) {
-            return Err(named(k, &unit.listed.dir)(format!(
-                "differs from unit 1 in {key}"
-            )));
+            return Err(named(k, &unit.listed.dir)(unlike(key)));
         }
         if unit.bytes != first.bytes {
-            return Err(named(k, &unit.listed.dir)(
-                "differs from unit 1 in bytes".to_owned(),
-            ));
+            return Err(named(k, &unit.listed.dir)(unlike("bytes")));
         }
         let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
         let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));
         if (rows, bytes) != (first_rows, first_bytes) {
             return Err(named(k, &unit.listed.dir)(format!(
-                "its load holds {rows} fills of {bytes} bytes, and unit 1's {first_rows} fills of {first_bytes} bytes"
+                "{LOAD_DIFFERS}{rows} fills of {bytes} bytes, and unit 1's {first_rows} fills of {first_bytes} bytes"
             )));
         }
     }
@@ -1440,6 +1493,18 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
         Some(k) => named(k, &units[k].listed.dir)(why),
         None => why,
     })
+}
+
+fn unlike(key: &str) -> String {
+    format!("differs from unit 1 in {key}")
+}
+
+const LOAD_DIFFERS: &str = "its load holds ";
+const NOT_IN_STEP: &str = "the units were not in step: ";
+const NO_MEMORY: &str = "no memory for the merged file";
+
+fn unsummed(phase: &str) -> String {
+    format!("the sums of {phase} pass u64")
 }
 
 pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
@@ -1452,7 +1517,7 @@ pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
         let (end_us, begin_us) = (ended(&late), begun(&early));
         if begin_us < end_us {
             return Err(format!(
-                "the units were not in step: {} begins {} at {begin_us}, before {} ended {} at {end_us}",
+                "{NOT_IN_STEP}{} begins {} at {begin_us}, before {} ended {} at {end_us}",
                 early.listed.dir.display(),
                 pair[1],
                 late.listed.dir.display(),
@@ -1497,7 +1562,7 @@ pub(crate) fn merged(units: &[Unit], limit: u64) -> Result<String, String> {
     let mut merged = String::new();
     merged
         .try_reserve_exact(size)
-        .map_err(|_| "no memory for the merged file".to_owned())?;
+        .map_err(|_| NO_MEMORY.to_owned())?;
     merged.push_str(header);
     for (k, phase) in lines.chunks(2).enumerate() {
         merged.push_str(&phase[0]);
@@ -1517,7 +1582,7 @@ pub(crate) fn summed(units: &[Unit]) -> Result<Value, String> {
         let mut each = Vec::with_capacity(units.len());
         for unit in units {
             let part = &unit.parts[k];
-            let past = || format!("the sums of {phase} pass u64");
+            let past = || unsummed(phase);
             rows = rows.checked_add(part.rows).ok_or_else(past)?;
             hit_bytes = hit_bytes.checked_add(part.hit_bytes).ok_or_else(past)?;
             fill_bytes = fill_bytes.checked_add(part.fill_bytes).ok_or_else(past)?;
@@ -1657,6 +1722,55 @@ pub(crate) fn prepared(
 type Remove<'r> = dyn FnMut(&Path, &str) -> io::Result<()> + 'r;
 type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> io::Result<()> + 'p;
 
+#[derive(Clone, Copy)]
+enum Note<'n> {
+    Put(&'n str),
+    Print,
+    Removal(&'n str),
+    Rewrite,
+}
+
+const NOTES: [Note<'static>; 6] = [
+    Note::Put(SAMPLES),
+    Note::Put(RECORD),
+    Note::Print,
+    Note::Removal(SAMPLES),
+    Note::Removal(RECORD),
+    Note::Rewrite,
+];
+
+struct Unnamed;
+
+impl fmt::Debug for Unnamed {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl Note<'_> {
+    fn text(self, kind: &dyn fmt::Debug) -> String {
+        match self {
+            Note::Put(name) => format!("{name}: {kind:?}"),
+            Note::Print => format!("standard output: {kind:?}"),
+            Note::Removal(name) => format!("{name}: its removal failed: {kind:?}"),
+            Note::Rewrite => format!("{RECORD}: its rewrite failed: {kind:?}"),
+        }
+    }
+}
+
+/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter.
+fn noted(text: &str) -> bool {
+    let kind = |name: &str| {
+        let alphanumeric = name.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        name.starts_with(|first: char| first.is_ascii_uppercase()) && alphanumeric
+    };
+    let of = |note: &Note<'_>| {
+        text.strip_prefix(note.text(&Unnamed).as_str())
+            .is_some_and(kind)
+    };
+    NOTES.iter().any(of)
+}
+
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
     let names = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
     for name in names.as_flattened() {
@@ -1706,8 +1820,7 @@ impl Closing<'_, '_> {
             Ok(()) => true,
             Err(error) => {
                 let kind = error.kind();
-                self.left
-                    .push(format!("{name}: its removal failed: {kind:?}"));
+                self.left.push(Note::Removal(name).text(&kind));
                 false
             }
         }
@@ -1777,8 +1890,7 @@ impl Closing<'_, '_> {
             && let Err(error) = self.put()
         {
             let kind = error.kind();
-            self.left
-                .push(format!("{RECORD}: its rewrite failed: {kind:?}"));
+            self.left.push(Note::Rewrite.text(&kind));
             self.written["refusal"] = self.refusal().into();
         }
     }
@@ -1856,7 +1968,7 @@ pub(crate) fn command(
                 if !state::replaced(&error) {
                     closing.discard(SAMPLES);
                 }
-                closing.why.push(format!("{SAMPLES}: {:?}", error.kind()));
+                closing.why.push(Note::Put(SAMPLES).text(&error.kind()));
                 (phases, None)
             }
         },
@@ -1869,11 +1981,11 @@ pub(crate) fn command(
     closing.written = record(&given, &listed, phases, (samples_sha256, refusal));
     let first = closing.put();
     if let Err(error) = first {
-        closing.retract(format!("{RECORD}: {:?}", error.kind()));
+        closing.retract(Note::Put(RECORD).text(&error.kind()));
     }
     let mut unprinted = None;
     if let Err(error) = tagged(out, "RECORD", &closing.written.to_string()) {
-        let failure = format!("standard output: {:?}", error.kind());
+        let failure = Note::Print.text(&error.kind());
         let refused = closing.written["exit"] == 1 && closing.stands();
         if !refused {
             closing.retract(failure.clone());
