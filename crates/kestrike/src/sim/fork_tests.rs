@@ -7,8 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use super::fork::{
-    Boundary, Classified, REPORT_FD, Refusal, Report, Spawned, Verdict, close_above_report,
-    collect, descriptors, eligible, exit, frame, spawn, unframe,
+    Boundary, Classified, REPORT_FD, Refusal, Report, SETUP_FAILED, Spawned, Verdict,
+    close_above_report, collect, descriptors, eligible, exit, frame, spawn, unframe,
 };
 use crate::bind::tool_tests::{MATCHED, answer_words};
 
@@ -156,7 +156,9 @@ pub(crate) fn credited_only_on_framed_success() -> Result<(), String> {
 
 /// A child holds its standard streams and its report and nothing else: a
 /// file and a pipe the parent opened before the fork are closed in the
-/// child and stay open in the parent.
+/// child and stay open in the parent. A child whose `close_range` fails
+/// exits [`SETUP_FAILED`] before its body runs: the outer child installs a
+/// `close_range` filter, and the inner child inherits it during setup.
 pub(crate) fn inherited_descriptors_close() -> Result<(), String> {
     let file = std::fs::File::open("/dev/null").map_err(|error| error.to_string())?;
     let (reader, writer) = std::io::pipe().map_err(|error| error.to_string())?;
@@ -173,6 +175,19 @@ pub(crate) fn inherited_descriptors_close() -> Result<(), String> {
     }
     if descriptors()? != before {
         return Err("the parent's descriptors changed".into());
+    }
+    let refused = child(Duration::from_secs(20), |report| {
+        answer_words(libc::SYS_close_range, [4, 0xffff_ffff, 0, 0, 0, 0], MATCHED);
+        let inner = child(Duration::from_secs(10), |inner| {
+            i32::from(!inner.send(Verdict::Success, b"ran"))
+        });
+        i32::from(!report.send(Verdict::Success, format!("{inner:?}").as_bytes()))
+    })?;
+    let expected = format!("{:?}", Ok::<_, String>(Classified::Silent(SETUP_FAILED)));
+    if refused != Classified::Success(expected.clone().into_bytes()) {
+        return Err(format!(
+            "a child whose close was refused ended {refused:?}, not {expected}"
+        ));
     }
     drop((file, reader, writer));
     Ok(())

@@ -431,8 +431,11 @@ impl LaunchedJava {
     ///
     /// After a signal failure for which [`java_ended`] is false, `end` returns the signal's
     /// error when the id names no child of this process, and otherwise an error of the kill or
-    /// the reap by the id. If [`process::polled`] returns `None`, [`reaped_within`] calls `step`
-    /// once more and accepts a reap found after the deadline.
+    /// the reap of [`ended_by_id`].
+    /// After [`process::killed_through`] succeeds, `end` propagates a [`reaped_by_id`] error if the
+    /// poll has retained no descriptor wait error.
+    /// With no retained descriptor wait error, `end` returns `TimedOut` if the final wait in
+    /// [`reaped_within`] finds Java unreaped.
     /// With a retained descriptor wait error, `end` returns that error once `child` reaps Java,
     /// and the error of [`unreaped`] when that reap fails or times out.
     fn end(&mut self) -> io::Result<()> {
