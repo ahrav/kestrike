@@ -1075,7 +1075,6 @@ pub(crate) fn tenures<T>(
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
     };
-    // The stop mark, the store's recovery and the tenure's close act on the directory the tenure's lock holds.
     let of = &Tenures {
         state: &held,
         ..*of
