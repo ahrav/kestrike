@@ -87,8 +87,11 @@ and hugepages in every unit or in none, of one share, whose shares sum to at mos
 phases are none beside exit 1, or, where units
 lists a unit, the five phases in order, each an object of the members the record states for a phase with one
 entry for each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
-each entry's hit_bytes and fill_bytes at most 536870912 bytes together for each of its rows, hit_bytes of 0 in
-each load and refill entry, rows of 1 or more in each load entry and the rows and fill_bytes of unit 1's,
+each entry's hit_bytes and fill_bytes as its rows count them in a samples file, where each row adds 1 to
+536870912 bytes to hit_bytes or to fill_bytes or adds to neither, hit_bytes of 0 in
+each load and refill entry, rows of 1 or more and fill_bytes of at least its rows in each load entry and the rows
+and fill_bytes of unit 1's, rows whose sum over the phases takes at most 8 GiB in lines of the shortest row's
+24 bytes,
 and for each saturation entry the hit_bytes of its unit's generator and a span from begin_us to end_us of
 that generator's span_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
@@ -252,6 +255,17 @@ fn unit_path(path: &Path) -> bool {
 fn listable(unit: &str) -> bool {
     !unit.contains(':') && unit_path(Path::new(unit))
 }
+
+/// `counted` accepts byte totals achievable with `rows` rows: each row adds from 1 to `ROW_BYTES_MAX` bytes to
+/// `hit_bytes` or to `fill_bytes`, or adds to neither.
+fn counted(rows: u64, hit_bytes: u64, fill_bytes: u64) -> bool {
+    let least = |bytes: u64| bytes.div_ceil(ROW_BYTES_MAX);
+    least(hit_bytes)
+        .checked_add(least(fill_bytes))
+        .is_some_and(|least| least <= rows)
+}
+
+pub(crate) const ROW_LINE_MIN: u64 = "[0,0,0,\"get\",0,1,\"hit\"]\n".len() as u64;
 
 /// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns `Err("KESTRIKE_CELL_UNITS")`. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
 pub(crate) fn given_by(
@@ -952,7 +966,12 @@ impl Merged {
         let saturated = |Keyed(saturation): &Keyed<MergedPhase>| {
             saturation.units.iter().zip(&self.units).all(generated)
         };
-        formed && self.phases.get(SATURATION).is_some_and(saturated)
+        let rows = (self.phases.iter())
+            .map(|Keyed(phase)| phase.rows)
+            .try_fold(0, u64::checked_add);
+        let lined = rows.and_then(|rows| rows.checked_mul(ROW_LINE_MIN));
+        let bounded = lined.is_some_and(|bytes| bytes <= FILE_LIMIT);
+        formed && bounded && self.phases.get(SATURATION).is_some_and(saturated)
     }
 }
 
@@ -1048,16 +1067,14 @@ impl MergedPhase {
             sum(|entry| entry.fill_bytes),
         ];
         let stated = [self.rows, self.hit_bytes, self.fill_bytes].map(Some);
-        let held = |entry: &Spanned| {
-            let bytes = u128::from(entry.hit_bytes) + u128::from(entry.fill_bytes);
-            bytes <= u128::from(entry.rows) * u128::from(ROW_BYTES_MAX)
-        };
+        let held = |entry: &Spanned| counted(entry.rows, entry.hit_bytes, entry.fill_bytes);
         let hitless = |entry: &Spanned| entry.hit_bytes == 0;
         let first = entries().next().map(|entry| (entry.rows, entry.fill_bytes));
         let loaded = match word {
             "load" => {
                 let alike = entries().all(|entry| Some((entry.rows, entry.fill_bytes)) == first);
-                alike && first.is_some_and(|(rows, _)| rows > 0) && entries().all(hitless)
+                let filled = first.is_some_and(|(rows, fill_bytes)| rows > 0 && fill_bytes >= rows);
+                alike && filled && entries().all(hitless)
             }
             "refill" => entries().all(hitless),
             _ => true,

@@ -4043,6 +4043,25 @@ fn begun_at(record: &mut Value, phase: usize, at: u64) {
     }
 }
 
+fn loaded_as(record: &mut Value, rows: u64, fill_bytes: u64) {
+    for unit in 0..2 {
+        entry_set(record, (0, unit), "rows", rows);
+        entry_set(record, (0, unit), "fill_bytes", fill_bytes);
+    }
+}
+
+fn steadied(record: &mut Value, rows: u64, hit_bytes: u64, fill_bytes: u64) {
+    entry_set(record, (1, 0), "rows", rows);
+    entry_set(record, (1, 0), "hit_bytes", hit_bytes);
+    entry_set(record, (1, 0), "fill_bytes", fill_bytes);
+}
+
+fn lined_rows(record: &Value) -> u64 {
+    (0..WORDS.len())
+        .map(|phase| figure(record, phase, "rows"))
+        .sum()
+}
+
 #[test]
 fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_nothing() {
     let merged = golden_merged();
@@ -4053,7 +4072,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
         }
     }
     type Change = fn(&mut Value);
-    let refused: [(&str, Change); 26] = [
+    let refused: [(&str, Change); 31] = [
         ("a load of a command_us", |record| {
             record["phases"][0]["command_us"] = figure(record, 0, "begin_us").into();
         }),
@@ -4164,6 +4183,40 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
                 }
             },
         ),
+        (
+            "a load of 8 rows and 7 fill bytes in each entry",
+            |record| {
+                loaded_as(record, 8, 7);
+            },
+        ),
+        (
+            "a steady entry of one row of one hit byte and one fill byte",
+            |record| steadied(record, 1, 1, 1),
+        ),
+        (
+            "a steady entry one byte above its rows' largest objects beside its fill bytes",
+            |record| {
+                let [rows, fill_bytes] =
+                    ["rows", "fill_bytes"].map(|key| entry_figure(record, 1, 0, key));
+                let filled = fill_bytes.div_ceil(super::merge::ROW_BYTES_MAX);
+                let most = (rows - filled) * super::merge::ROW_BYTES_MAX;
+                entry_set(record, (1, 0), "hit_bytes", most + 1);
+            },
+        ),
+        ("steady entries of 2^63 - 1 rows", |record| {
+            for unit in 0..2 {
+                entry_set(record, (1, unit), "rows", (1 << 63) - 1);
+            }
+        }),
+        (
+            "rows whose shortest lines pass the merged file's limit by one",
+            |record| {
+                let rows = lined_rows(record);
+                let room = FILE_LIMIT / super::merge::ROW_LINE_MIN - rows;
+                let at = entry_figure(record, 1, 0, "rows");
+                entry_set(record, (1, 0), "rows", at + room + 1);
+            },
+        ),
     ];
     let pair = Pair::rows();
     for (name, change) in refused {
@@ -4174,7 +4227,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
         refused_keeping(&pair, &text, b"earlier samples\n", name);
     }
     drop(pair);
-    let admitted: [(&str, Change); 5] = [
+    let admitted: [(&str, Change); 8] = [
         ("a restart's command_us at its begin_us", |record| {
             record["phases"][3]["command_us"] = figure(record, 3, "begin_us").into();
         }),
@@ -4195,12 +4248,32 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
             record["phases"][1]["units"][0]["begin_us"] = end_us.into();
         }),
         (
-            "a steady entry whose bytes take its rows' largest objects",
+            "a steady entry whose hit bytes take the largest objects of every row its fill bytes leave",
             |record| {
                 let [rows, fill_bytes] =
                     ["rows", "fill_bytes"].map(|key| entry_figure(record, 1, 0, key));
-                let most = rows * super::merge::ROW_BYTES_MAX;
-                entry_set(record, (1, 0), "hit_bytes", most - fill_bytes);
+                let filled = fill_bytes.div_ceil(super::merge::ROW_BYTES_MAX);
+                let most = (rows - filled) * super::merge::ROW_BYTES_MAX;
+                entry_set(record, (1, 0), "hit_bytes", most);
+            },
+        ),
+        (
+            "a load of 8 rows and 8 fill bytes in each entry",
+            |record| {
+                loaded_as(record, 8, 8);
+            },
+        ),
+        (
+            "a steady entry of two rows of one hit byte and one fill byte",
+            |record| steadied(record, 2, 1, 1),
+        ),
+        (
+            "rows whose shortest lines fill the merged file's limit",
+            |record| {
+                let rows = lined_rows(record);
+                let room = FILE_LIMIT / super::merge::ROW_LINE_MIN - rows;
+                let at = entry_figure(record, 1, 0, "rows");
+                entry_set(record, (1, 0), "rows", at + room);
             },
         ),
     ];
