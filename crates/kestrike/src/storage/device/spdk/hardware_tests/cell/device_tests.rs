@@ -2774,11 +2774,10 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-/// If retirement stops after marker publication, the marked store refuses sessions; draws and recovery preserve the state directory. A draw after zeroing completes retirement and returns the replacement store's first sessions even if the replacement repeats the marked identity. If the directory sync fails after the retry republishes `RETIRING`, the marked store retains its live name, and the new marker inode contains the same identity line. The next draw completes retirement.
+/// If retirement stops after `RETIRING` publication, the marked store refuses sessions; draws and recovery preserve the state directory. A draw after zeroing completes retirement and returns the replacement store's first sessions even if the replacement repeats the marked identity. If directory sync fails after the retry republishes `RETIRING`, the marked store retains its live name, the new marker file holds the same identity line, and draws still classify the store as condemned. The next draw completes retirement.
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
-    let sync = RecordStep::DirectorySync;
     for (fails, repeats) in [(false, false), (false, true), (true, false)] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -2824,14 +2823,14 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         if fails {
             let inode = || std::fs::symlink_metadata(dir.join(RETIRING)).unwrap().ino();
             let published = inode();
-            let script = vec![(sync, Scripted::Errno(libc::EIO))];
+            let script = cut_script(SYNC_BEHIND_MARKER);
             let (again, reached) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
             assert_eq!(again, Err(Cut::new("soak-store InputOutputError")));
             let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
             assert_eq!(
                 steps,
                 RETIREMENT[..=SYNC_BEHIND_MARKER],
-                "the retry republishes the marker ahead of the store's rename"
+                "the retry's record steps end at the republished marker's directory sync"
             );
             assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
             assert_eq!(
@@ -2845,6 +2844,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
                 "the marker stands behind the retry that failed"
             );
             assert_ne!(inode(), published, "the retry republished the marker");
+            assert_eq!(condemned_at_draw(dir), Ok(true), "draws stay refused");
         }
         let repeating = repeats.then(|| Repeating::of(&marked));
         assert_eq!(sessions.draw(1), Ok(()), "{fails} {repeats}");
