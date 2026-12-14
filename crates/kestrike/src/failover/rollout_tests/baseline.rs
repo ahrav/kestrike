@@ -2,7 +2,7 @@
 //! omitted shards.
 
 use super::gate::{admitted_pairs, solo, tick};
-use super::rules::{handoff, logged};
+use super::rules::{gate_with, handoff, logged};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -323,4 +323,42 @@ fn a_target_named_owner_at_the_admitted_attempt_count_reads_as_a_takeover() {
     world.omitted.clear();
     let listed = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&listed), TAKEOVER);
+}
+
+/// A resumed transfer's retry that the gate holds `Inventory` for an omitted shard keeps that shard's baseline, and
+/// the tick that lists the shard again compares its owner ahead of the retry: under another owner the tick halts
+/// `Takeover` and admits no retry, and the tick that takes the `Resume` admits it.
+#[test]
+fn a_retry_held_for_an_omitted_shard_waits_behind_the_takeover_check_of_its_listing() {
+    for taken in [true, false] {
+        let mut world = World::new();
+        world.put(shard_record(6, 3, Some(4)));
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 2, 1);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        world.entry(2).exit = exit(action.id, resumed());
+        let resumed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&resumed), (State::Held, Some(Reason::Resumed)));
+        world.inputs.inventory = false;
+        world.omitted.push(shard(6));
+        world.later(100);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&held), (State::Held, Some(Reason::Inventory)));
+        if taken {
+            take(&mut world, 6);
+        }
+        world.omitted.clear();
+        world.later(1);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        let retried = if taken {
+            assert_eq!((read(&listed), listed.admitted.len()), (TAKEOVER, 0));
+            world.later(1);
+            tick(&mut gate, &mut world, vec![Command::Resume])
+        } else {
+            listed
+        };
+        assert_eq!(admitted_pairs(&retried), [(2, 2)], "{taken}");
+        assert_eq!(retried.admitted[0].retry, 1, "{taken}");
+    }
 }

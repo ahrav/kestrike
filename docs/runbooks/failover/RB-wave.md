@@ -664,6 +664,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   owner of record with the owner it recorded at the shard's last listing (BASELINE, What the code does): where
   the record names another owner and no transfer of the gate explains the change, the gate halts `takeover` on
   that tick ([step 5](#step-5-a-halted-wave)) and refuses the new `Start` `halted` until step 6's `Resume`. The
+  comparison comes ahead of the tick's admissions (`Gate::tick`): while a handoff whose retry the gate refused
+  `inventory` stands unreleased, the gate keeps that owner through the omission, and on a tick that halts
+  `takeover` it admits no retry of that handoff; the retry waits for that `Resume`, and the gate checks it again
+  on each tick from the tick that takes the `Resume`. The
   gate keeps that owner for one wave at most. Where another release id or another color replaced the installed
   wave while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
   color with no action unreleased, or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares
