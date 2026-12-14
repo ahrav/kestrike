@@ -202,6 +202,10 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         ("CARGO_BUILD_JOBS", "4"),
         ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
         ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
+        ("CARGO_HOST_RUSTFLAGS", "--cfg x"),
+        ("CARGO_HOST_LINKER", "/elsewhere/ld"),
+        ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
+        ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "false"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
@@ -231,11 +235,16 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     );
     let dump = lane.read("cargo-env-dump.txt");
     assert!(dump.lines().any(|line| line == lines[1]), "{dump}");
-    let lock: Vec<_> = dump
+    let cleared = [
+        "CARGO_RESOLVER_LOCKFILE_PATH=",
+        "CARGO_HOST_",
+        "CARGO_UNSTABLE_",
+    ];
+    let reached: Vec<_> = dump
         .lines()
-        .filter(|line| line.starts_with("CARGO_RESOLVER_LOCKFILE_PATH="))
+        .filter(|line| cleared.iter().any(|family| line.starts_with(family)))
         .collect();
-    assert_eq!(lock, Vec::<&str>::new(), "{dump}");
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
     assert!(lane.read("evidence/failure.txt").contains("failed"));
     let recorded = lane.read("evidence/run.txt");
     assert!(
@@ -264,6 +273,46 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     );
     let selected = format!("{prefix}{EXACT} {failing} --test-threads=1");
     assert!(lines.contains(&selected.as_str()), "{replay}");
+}
+
+/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}` and
+/// `${!CARGO_UNSTABLE_@}` expand to shell identifiers alone, so a dotted name of either family
+/// survives the lane's `unset`.
+#[test]
+fn the_miri_lane_refuses_a_host_or_unstable_variable_that_its_unset_leaves_in_the_environment() {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8]); 4] = [
+        ("CARGO_HOST_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"1"),
+        ("CARGO_UNSTABLE_A.B", b"\xff"),
+        ("CARGO_PROFILE_A.B", b"\xff"),
+    ];
+    for (name, value) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        let mut command = step(&lane, "miri");
+        command.env(name, OsStr::from_bytes(value));
+        command.env("LC_ALL", "C.UTF-8");
+        command.env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        assert_eq!(got.code, Some(1), "{name} {value:?}: {got:?}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            "ambient Miri, rustc flag, profile, host, unstable or lock file variables survived clearing\n",
+            "{name} {value:?}"
+        );
+        let calls = match fs::read_to_string(lane.path("cargo-env.txt")) {
+            Ok(calls) => calls,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("{name}: the stand-in's calls do not read: {error}"),
+        };
+        let miri: Vec<_> = calls
+            .lines()
+            .filter(|line| line.split(' ').any(|word| word == "miri"))
+            .collect();
+        assert_eq!(miri, Vec::<&str>::new(), "{name} {value:?}: {calls}");
+    }
 }
 
 /// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.
