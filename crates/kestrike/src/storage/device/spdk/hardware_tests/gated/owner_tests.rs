@@ -1655,6 +1655,130 @@ fn an_open_record_that_fails_behind_its_rename_leaves_no_accepted_record_beside_
     assert!(tenured.ended.is_some() && opens.load(Ordering::Acquire) >= 3);
 }
 
+/// `StandIn` replaces `setup.state` with a fresh directory and moves the locked original to `held`. The drop
+/// restores the original at the path.
+struct StandIn<'s> {
+    path: &'s std::path::Path,
+    aside: std::path::PathBuf,
+    held: std::path::PathBuf,
+}
+
+impl<'s> StandIn<'s> {
+    fn new(setup: &'s Setup) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let aside = crate::scratch::own_dir(setup.state.parent().unwrap(), "held", 0o700);
+        let held = aside.join("state");
+        std::fs::rename(&setup.state, &held).unwrap();
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&setup.state);
+        let stand_in = Self {
+            path: &setup.state,
+            aside,
+            held,
+        };
+        made.unwrap_or_else(|error| panic!("the fresh directory: {error}"));
+        assert!(
+            setup
+                .lock
+                .directory()
+                .is(&stand_in.held_metadata())
+                .unwrap()
+        );
+        stand_in
+    }
+
+    fn held_metadata(&self) -> std::fs::Metadata {
+        std::fs::metadata(&self.held).unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.path).unwrap();
+        let mut names: Vec<String> = (entries.map(|entry| entry.unwrap().file_name()))
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for StandIn<'_> {
+    /// A panicking test keeps its own panic: the restoration's error is checked only outside an unwind.
+    fn drop(&mut self) {
+        let restored = std::fs::remove_dir_all(self.path)
+            .and_then(|()| std::fs::rename(&self.held, self.path))
+            .and_then(|()| std::fs::remove_dir(&self.aside));
+        if !std::thread::panicking() {
+            restored.unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_directory_put_at_the_state_path_receives_no_refusal_record_and_loses_no_entry_to_its_removal()
+{
+    let arena = shape().arena(TestPlatform::heap(4096));
+
+    let setup = owner_setup();
+    let stand_in = StandIn::new(&setup);
+    let (mut sim, drivers) = rig(&arena);
+    let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Refused, "local", Recorded::Written),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), sim.stops), (0, 0));
+    let held = stand_in.held_metadata();
+    assert!(setup.lock.directory().is(&held).unwrap());
+    let landed = state::read(&stand_in.held, "cell-open.1").unwrap();
+    let landed = landed.expect("the refusal record in the held directory");
+    let landed: serde_json::Value = serde_json::from_str(landed.trim_end()).unwrap();
+    let (run, cycle) = sim.scope();
+    assert_eq!(
+        (&landed["open"], &landed["reason_code"], &landed["run"]),
+        (&"refused".into(), &"local".into(), &run.into()),
+        "{landed}"
+    );
+    assert_eq!(
+        (&landed["cycle"], &landed["ordinal"]),
+        (&cycle.into(), &1.into())
+    );
+    assert_eq!(
+        stand_in.names(),
+        Vec::<String>::new(),
+        "the state path's directory"
+    );
+    drop(stand_in);
+
+    let setup = owner_setup();
+    let stand_in = StandIn::new(&setup);
+    let seeded = b"the row's own entry\n";
+    let mut own = std::fs::File::create_new(setup.state.join("cell-open.1")).unwrap();
+    io::Write::write_all(&mut own, seeded).unwrap();
+    drop(own);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let published = state::publish(dir, name, bytes);
+        match name.starts_with("cell-open.") {
+            true => published.and(Err(io::Error::other("behind the rename"))),
+            false => published,
+        }
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let (mut sim, _) = rig(&arena);
+    let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Refused, "local", Recorded::Removed),
+        "{tenured:?}"
+    );
+    assert!(absent(&stand_in.held.join("cell-open.1")), "{tenured:?}");
+    let kept = std::fs::read(setup.state.join("cell-open.1")).unwrap();
+    assert_eq!(kept, seeded, "the seeded entry at the state path");
+    assert_eq!(stand_in.names(), ["cell-open.1"]);
+}
+
 #[test]
 fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_start_record() {
     let setup = owner_setup();

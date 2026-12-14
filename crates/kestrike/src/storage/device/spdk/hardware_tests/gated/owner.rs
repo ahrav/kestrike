@@ -376,7 +376,7 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 }
 
 struct Scope<'d> {
-    dir: &'d Path,
+    dir: std::path::PathBuf,
     run: String,
     cycle: u64,
     ordinal: u64,
@@ -389,13 +389,13 @@ impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let start = name == self.start_name();
         let kept = &self.kept[usize::from(start)];
-        if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
+        if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let publish = || (self.publish)(self.dir, name, bytes);
+        let publish = || (self.publish)(&self.dir, name, bytes);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-        if written.is_err() && state::staged(self.dir, name) {
+        if written.is_err() && state::staged(&self.dir, name) {
             kept.store(true, Ordering::Release);
         }
         if start {
@@ -410,7 +410,8 @@ impl Scope<'_> {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
         };
-        match self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name)
+        match self.kept[usize::from(start)].load(Ordering::Acquire)
+            && state::staged(&self.dir, name)
         {
             true => {
                 format!("{why}; {name} left unwritten: another entry stands at its staging name")
@@ -470,10 +471,12 @@ impl Scope<'_> {
         let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
-        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
-            let why = self.failure(&name, &error);
-            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
-        })
+        commands::published(&self.dir, &name, published, &mut publish, &mut notes).map_err(
+            |error| {
+                let why = self.failure(&name, &error);
+                (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+            },
+        )
     }
 
     fn refused(&self, code: &str) -> (Recorded, Option<String>) {
@@ -483,7 +486,7 @@ impl Scope<'_> {
             return (Recorded::Written, None);
         };
         let why = self.failure(&name, &error);
-        match state::remove(self.dir, &name) {
+        match state::remove(&self.dir, &name) {
             Ok(()) => (Recorded::Removed, Some(why)),
             Err(kept) => {
                 let why = format!("{why}, its removal {:?}", kept.kind());
@@ -580,7 +583,7 @@ where
 {
     let (run, cycle) = rig.scope();
     let scope = Scope {
-        dir: gated.local.lock.state_dir(),
+        dir: gated.local.lock.directory().anchored(),
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
@@ -1471,7 +1474,7 @@ impl Serving<'_, '_> {
             return Ok(());
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
-        let bound = Server::bind(scope.dir, desk);
+        let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
         Ok(())
     }
