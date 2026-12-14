@@ -945,6 +945,28 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let mut checked = end.clone();
     checked.record["samples_sha256"] = serde_json::Value::Null;
     assert_eq!(ends(unkept, Ok(&freed), released()), checked);
+    let unpublished = Provenance {
+        samples_sha256: None,
+        ..provenance()
+    };
+    let kept = unpublished.samples_sha256.is_some();
+    let mut after = || Some(0);
+    let unrun = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let judge = || guarded(kept, unrun, &mut after, 1);
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&freed),
+        released(),
+        judge,
+        unpublished,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let record = &end.record;
+    let unset = (record.get("cut"), record.get("samples_sha256"));
+    assert_eq!(unset, (null, null));
+    assert_eq!(record["judge"], "the samples file was not published");
+    let stated = (&record["exit"], &record["measures"], &record["generator"]);
+    assert_eq!(stated, (&1.into(), &0.into(), &stated_generator()));
     type Stop = fn(&mut Provenance);
     let stops: [(&str, Stop); 3] = [
         ("teardown", |run| {
