@@ -75,6 +75,13 @@ enum Plant {
     LatchedWord,
     /// `lost` latches the word that `loss_word` returns when the simulated device reports a loss.
     WordByQuery,
+    /// Every call to `lost` latches the word that `loss_word` returns.
+    LatchedByQuery,
+    /// While the simulated device is gone, `loss_word` returns `None` until quiesce first returns `Stopped`.
+    WithdrawnAtFault,
+    /// While the simulated device is gone, `loss_word` returns the word of a fresh latch until quiesce first returns
+    /// `Stopped`.
+    FreshAtFault,
 }
 
 /// The simulated device behind one [`Plant`].
@@ -124,7 +131,7 @@ impl Broken {
     }
 }
 
-// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). `Whole` forwards `lost` and `loss_word`; `DropsLost`, `DropsLossWord`, `OwnWord`, `FreshAfterStop`, `WithdrawnAfterStop`, `LostAhead`, `LatchedWord` and `WordByQuery` change those answers, which no guarantee covers. `PendingFor` answers its first quiesce calls `Pending` and `Fails` answers its first quiesce `Failed(None)`, which I6 permits and which prove nothing. The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
+// SAFETY: The simulated device upholds the `Disk` guarantees. On the first refusal with `refusal.reason == reason`, `AcceptRefused(reason)` reports acceptance and fabricates a `Success` for the refused token (I7). `Duplicate` repeats a completion; `Foreign` reports a token outside the submitted set (I2). `DropRefused` discards a completion when the sink is full (I5). After `Stopped`, `AfterStop` reports a completion and `AcceptAfterStop` accepts submissions (I6). `Geometry` changes the reported geometry (I7). `Whole` forwards `lost` and `loss_word`; `DropsLost`, `DropsLossWord`, `OwnWord`, `FreshAfterStop`, `WithdrawnAfterStop`, `LostAhead`, `LatchedWord`, `WordByQuery`, `LatchedByQuery`, `WithdrawnAtFault` and `FreshAtFault` change those answers, which no guarantee covers. `PendingFor` answers its first quiesce calls `Pending` and `Fails` answers its first quiesce `Failed(None)`, which I6 permits and which prove nothing. The contract forms byte views only after refusal, delivery, or a proven stop, or for buffers the simulated device never received. The simulated device alone accesses buffers synchronously on the test thread during driver and control calls. Those accesses end before the contract unwinds.
 unsafe impl Disk for Broken {
     fn geometry(&self) -> DeviceGeometry {
         let geometry = self.disk.geometry();
@@ -220,18 +227,25 @@ unsafe impl Disk for Broken {
             Plant::LostAhead => true,
             _ => self.disk.lost(),
         };
-        if lost && matches!(self.plant, Plant::WordByQuery) {
+        if matches!(self.plant, Plant::LatchedByQuery)
+            || (lost && matches!(self.plant, Plant::WordByQuery))
+        {
             self.own.borrow_mut().latch();
         }
         lost
     }
 
     fn loss_word(&self) -> Option<super::LossWord> {
+        let faulted = self.control.gone() && !self.stopped;
         match self.plant {
             Plant::DropsLossWord => None,
-            Plant::OwnWord | Plant::WordByQuery => Some(self.own.borrow().word()),
+            Plant::OwnWord | Plant::WordByQuery | Plant::LatchedByQuery => {
+                Some(self.own.borrow().word())
+            }
             Plant::FreshAfterStop if self.stopped => Some(LossLatch::default().word()),
             Plant::WithdrawnAfterStop if self.stopped => None,
+            Plant::WithdrawnAtFault if faulted => None,
+            Plant::FreshAtFault if faulted => Some(LossLatch::default().word()),
             Plant::LatchedWord => {
                 let mut latch = LossLatch::default();
                 latch.latch();
@@ -288,7 +302,7 @@ fn a_wrapper_whose_word_no_loss_sets_fails_the_loss_pairing() {
 }
 
 #[test]
-#[should_panic(expected = "no proven stop")]
+#[should_panic(expected = "no proven stop: Pending")]
 fn a_wrapper_that_never_proves_its_stop_fails_the_loss_pairing() {
     pairing(Plant::PendingFor(4));
 }
@@ -332,6 +346,24 @@ fn a_wrapper_whose_word_reads_a_loss_ahead_of_the_fault_fails_the_loss_pairing()
 #[should_panic(expected = "the word misses the loss")]
 fn a_wrapper_whose_word_only_its_loss_query_sets_fails_the_loss_pairing() {
     pairing(Plant::WordByQuery);
+}
+
+#[test]
+#[should_panic(expected = "a loss query sets the word ahead of the fault")]
+fn a_wrapper_whose_healthy_loss_query_sets_its_word_fails_the_loss_pairing() {
+    pairing(Plant::LatchedByQuery);
+}
+
+#[test]
+#[should_panic(expected = "the fault withdraws the word")]
+fn a_wrapper_that_withdraws_its_word_behind_the_fault_fails_the_loss_pairing() {
+    pairing(Plant::WithdrawnAtFault);
+}
+
+#[test]
+#[should_panic(expected = "a word taken behind the fault misses the loss")]
+fn a_wrapper_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing() {
+    pairing(Plant::FreshAtFault);
 }
 
 #[test]
