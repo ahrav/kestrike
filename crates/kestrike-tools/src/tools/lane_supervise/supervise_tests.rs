@@ -515,6 +515,34 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
     }
 }
 
+/// `cleared` requires a successful state reading before each signal, even when the leader remains
+/// unreaped.
+#[test]
+fn a_state_reading_that_fails_at_both_signals_sends_neither_and_names_the_failed_reading() {
+    let mut child = leader("sleep", &["600"]);
+    let sends = RefCell::new(Vec::new());
+    let signal = |group: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(group, signal)
+    };
+    let kernel = Kernel {
+        held: &|_| Err(io::Error::from_raw_os_error(libc::EIO)),
+        signal: &signal,
+        ..Kernel::REAL
+    };
+    let unsent = cleared(&kernel, child.id(), &|| false).map_err(|error| error.to_string());
+    child.kill().expect("the leader takes its KILL");
+    child.wait().expect("the leader is reaped");
+    let failed = "Input/output error (os error 5)";
+    assert_eq!(
+        unsent.map(|cleared| format!("{cleared:?}")),
+        Err(format!(
+            "the state reading ahead of the TERM failed: {failed}; the KILL was not sent: {failed}"
+        ))
+    );
+    assert_eq!(*sends.borrow(), [] as [libc::c_int; 0]);
+}
+
 /// The leader remains unreaped through both signal attempts, so `cleared` counts `ESRCH` for its
 /// group as a refusal: after `SIGTERM` returns `ESRCH`, `cleared` attempts `SIGKILL`; if `SIGKILL`
 /// returns `ESRCH`, `cleared` propagates the error.
@@ -638,10 +666,11 @@ fn a_refused_ignore_of_sigxfsz_is_reported_without_a_signal_from_the_full_standa
     assert_eq!(held, 4096, "the file took a byte past its limit");
 }
 
-/// Which state reading of a row fails: the one ahead of the TERM.
+/// Each `Guard` variant identifies a path to the same failing read before `SIGTERM`.
 #[derive(Clone, Copy)]
 enum Guard {
-    /// A limit of zero: the wait's reading, the reading behind the expired clock, then the guard.
+    /// With a zero limit, the wait reads the state once and the timeout path reads it again before
+    /// the third read reaches the guard.
     Limit,
     /// The first reading records SIGTERM, and the guard follows it.
     Signal,
@@ -649,10 +678,8 @@ enum Guard {
     Drain,
 }
 
-/// The state reading ahead of the TERM fails with `EIO` and every other reading answers. Each
-/// row sends SIGKILL alone behind a reading of its own, reaps the command and returns `UNREAD`
-/// with a line that names the failed reading: a stop at the limit, a stop by a signal and a
-/// drain.
+/// The state reading ahead of the TERM fails with `EIO`, and every other reading is the kernel's
+/// own.
 #[test]
 fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of_an_unread_exit() {
     let rows: [(&[&str], Guard); 3] = [
@@ -664,6 +691,7 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
         let interrupt = Interrupt::new();
         let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let (group, armed, ended) = (Cell::new(0), Cell::new(false), Cell::new(false));
+        let passed_behind_the_kill = Cell::new(false);
         let held = behind_the_probe(|pid, given| {
             let fails = match guard {
                 Guard::Limit => given == 2,
@@ -687,9 +715,16 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             sends.borrow_mut().push(signal);
             (Kernel::REAL.signal)(to, signal)
         };
+        let live = |leader: u32| {
+            if sends.borrow().contains(&libc::SIGKILL) {
+                passed_behind_the_kill.set(true);
+            }
+            (Kernel::REAL.live)(leader)
+        };
         let kernel = Kernel {
             held: &held,
             signal: &signal,
+            live: &live,
             say: &|line| lines.borrow_mut().push(line),
             ..Kernel::REAL
         };
@@ -711,7 +746,8 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
             .iter()
             .map(|line| line.replace(&named, "(ID)"))
             .collect();
-        (code, sends.into_inner(), lines, left == Held::Gone)
+        let passed = passed_behind_the_kill.get();
+        (code, sends.into_inner(), lines, passed, left == Held::Gone)
     });
     let unread = |name: &str| {
         format!(
@@ -727,7 +763,7 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
     ];
     assert_eq!(
         ends,
-        said.map(|lines| (UNREAD, vec![libc::SIGKILL], lines, true))
+        said.map(|lines| (UNREAD, vec![libc::SIGKILL], lines, true, true))
     );
 }
 

@@ -186,8 +186,8 @@ pub(super) enum Cleared {
     Unread(String),
     /// The TERM was refused and the group got its KILL without a grace.
     TermRefused(io::Error),
-    /// The state reading ahead of the TERM failed, so no TERM went out, and the group got its
-    /// KILL without a grace.
+    /// The pre-SIGTERM check failed. A later check found the child unreaped, so `sent` sent
+    /// SIGKILL to the group.
     TermUnread(io::Error),
     /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
     /// `pid` as its group ID.
@@ -196,8 +196,8 @@ pub(super) enum Cleared {
 
 /// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits up to [`GRACE`] until the
 /// child has ended and a pass finds no other running member, and sends SIGKILL. `early` ends the
-/// wait. A refused SIGTERM, and a SIGTERM whose state reading failed, skips the wait and the
-/// SIGKILL still goes out behind a reading of its own.
+/// wait. When the kernel refuses the SIGTERM, or the state reading ahead of it fails and `sent`
+/// stops before signalling, `cleared` skips the wait and attempts the SIGKILL.
 ///
 /// # Errors
 ///
@@ -273,14 +273,13 @@ fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> Option<u8> {
     }
 }
 
-/// What [`clear`] reports of a clearing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Clearing {
-    /// The group got its KILL, behind a TERM that went out or that the kernel refused.
+    /// `clear` attempted SIGTERM and sent SIGKILL to the group.
     Complete,
-    /// The group got its KILL and no TERM: the state reading ahead of the TERM failed.
+    /// `clear` sent SIGKILL after the pre-SIGTERM child-state check failed.
     Unread,
-    /// The group got no KILL.
+    /// `cleared` returned `Cleared::Gone` or an error.
     Unsent,
 }
 
