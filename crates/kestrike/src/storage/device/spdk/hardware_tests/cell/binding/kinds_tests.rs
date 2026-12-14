@@ -904,8 +904,12 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         measure,
         "\nfn measured(",
         &[
-            "return usage(\"measure runs as root in the host's PID namespace\");",
-            "match kind_gate(var, host, &inputs.state, &workload.kind, kind) {",
+            concat!(
+                "if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {\n",
+                "        return usage(\"measure runs as root in the host's PID namespace\");\n",
+                "    }\n",
+                "    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {",
+            ),
             "Err(reason) => return usage(&reason),\n    };\n    let manifest",
             "settled(&inputs.state, 0)",
         ],
@@ -918,6 +922,9 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "binder.attached(word)",
         ],
     );
+    let gate = &measure[measure.find("\npub(crate) fn kind_gate(").unwrap()..];
+    let gate = &gate[..gate.find("\n}\n").unwrap()];
+    assert_eq!(gate.matches("publish").count(), 0, "{gate}");
     let commands = include_str!("../commands.rs");
     ordered(
         commands,
@@ -974,10 +981,6 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
 }
 
 const KIND_GATE: &str = "KESTRIKE_CELL_CASE_KIND_GATE";
-const KIND_GATE_CASE: &str = concat!(
-    "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
-    "the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written",
-);
 
 #[test]
 fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written()
@@ -985,6 +988,9 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
     use super::super::super::commands_tests::{child_of, full_device};
     use super::super::super::inputs::USAGE;
     use super::super::super::measure::{kind_gate, queued, usage};
+    use super::super::super::tools_tests::KIND_GATE_ROWS;
+    use std::io::{Read, Seek};
+    use std::os::unix::fs::MetadataExt;
     type Pairs = Vec<(&'static str, &'static str)>;
     let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
     let eni = "KESTRIKE_CELL_ENI: the measure command binds no ENI";
@@ -1014,6 +1020,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
             (kind, own.clone(), "ebs", Some(alone("ebs"))),
             (kind, own.clone(), other, Some(crossed.to_owned())),
             (kind, own.clone(), "made", Some(alone("made"))),
+            (kind, with_eni(&own), word, Some(eni.to_owned())),
             (kind, with_eni(&unmade), "ebs", Some(eni.to_owned())),
             (kind, unmade, "ebs", Some(why.to_owned())),
             (kind, own, word, None),
@@ -1027,48 +1034,74 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
             };
             let cell = Planted::new(&record, serial, identity);
             record.write(&cell.state);
-            let before = (listing(&cell.state), cell.record());
-            assert!(before.1.is_some(), "{kind:?}: {word}: the planted record");
+            let identity = |path: &Path| {
+                let meta = std::fs::symlink_metadata(path);
+                meta.map(|meta| (meta.file_type(), meta.dev(), meta.ino()))
+                    .ok()
+            };
+            let mappings = mappings_path(&cell.state);
+            let snapshot = || {
+                let record = (cell.record(), identity(&mappings));
+                (listing(&cell.state), identity(&cell.state), record)
+            };
+            let before = snapshot();
+            assert!(before.2.0.is_some(), "{kind:?}: {word}: the planted record");
             let read = var(pairs);
-            let gated = kind_gate(&read, cell.host.clone(), &cell.state, word, &|binder| {
-                super::measuring(&read, binder)
-            });
-            match (gated, refused) {
-                (Ok(binder), None) => {
-                    assert_eq!(binder.state_dir(), cell.state, "{word}");
-                    assert_eq!(binder.host().sys(), cell.host.sys(), "{word}");
-                }
-                (Err(reason), Some(refused)) => {
-                    assert_eq!(&reason, refused, "{kind:?}: {word}");
-                    assert_eq!(queued(|| usage(&reason)), 2, "{kind:?}: {word}");
-                }
-                (gated, refused) => panic!(
-                    "{kind:?}: {word}: {:?} where {refused:?} was expected",
-                    gated.err()
-                ),
+            let calls = usize::from(!pairs.iter().any(|(name, _)| *name == "ENI"));
+            let unmade = cell.state.with_file_name("unmade");
+            for state in [&cell.state, &unmade] {
+                let made = std::cell::Cell::new(0);
+                let factory = |binder: Binder| {
+                    made.set(made.get() + 1);
+                    super::measuring(&read, binder)
+                };
+                let (gated, steps) = scripted(Vec::new(), Box::new(|_| {}), || {
+                    kind_gate(&read, cell.host.clone(), state, word, &factory)
+                });
+                let gated = gated.map(|binder| {
+                    let host = binder.host().sys().to_owned();
+                    (binder.state_dir().to_owned(), host)
+                });
+                let expected = match refused {
+                    Some(refused) => Err(refused.clone()),
+                    None => Ok((state.clone(), cell.host.sys().to_owned())),
+                };
+                let seen = (gated, made.get(), steps);
+                assert_eq!(seen, (expected, calls, Vec::new()), "{kind:?}: {word}");
             }
-            let after = (listing(&cell.state), cell.record());
-            assert_eq!(after, before, "{kind:?}: {word}");
+            let absent = std::fs::symlink_metadata(&unmade).map_err(|error| error.kind());
+            assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound), "{word}");
+            if let Some(refused) = refused {
+                assert_eq!(queued(|| usage(refused)), 2, "{kind:?}: {word}");
+            }
+            assert_eq!(snapshot(), before, "{kind:?}: {word}");
         }
         return;
     }
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let gate = |stderr: std::fs::File| {
-        child_of(KIND_GATE_CASE, |child| {
+        child_of(KIND_GATE_ROWS, |child| {
             child.env(KIND_GATE, "1").stderr(stderr);
         })
     };
     let scratch = Scratch::new();
-    let said = scratch.path().join("said");
-    let ended = gate(std::fs::File::create_new(&said).unwrap());
+    let mut options = std::fs::OpenOptions::new();
+    let options = options.read(true).write(true).create_new(true);
+    let mut said = options.open(scratch.anchored().join("said")).unwrap();
+    let ended = gate(said.try_clone().unwrap());
     let refused = rows
         .iter()
         .filter_map(|(_, _, _, refused)| refused.as_ref());
     let lines: String = refused
         .map(|why| format!("measure: {why}\n{USAGE}\n"))
         .collect();
-    let told = std::fs::read_to_string(&said).unwrap();
-    assert_eq!((ended.success(), told), (true, lines), "{ended}");
+    said.rewind().unwrap();
+    let mut told = Vec::new();
+    said.take(lines.len() as u64 + 1)
+        .read_to_end(&mut told)
+        .unwrap();
+    let told = String::from_utf8_lossy(&told);
+    assert_eq!((ended.success(), &*told), (true, &*lines), "{ended}");
     let unwritten = gate(full_device());
     assert!(
         unwritten.success(),

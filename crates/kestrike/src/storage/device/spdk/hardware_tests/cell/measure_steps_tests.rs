@@ -3893,6 +3893,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
     let command = body("fn measured(");
     let gate = [
         concat!(
+            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
             "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
             "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
             "Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};letmanifest",
@@ -3908,7 +3909,9 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
         "kind(Binder::new(host,state.to_owned()))",
         "binder.attached(word)",
     ];
-    ordered(&body("\npub(crate) fn kind_gate("), &steps);
+    let gate = body("\npub(crate) fn kind_gate(");
+    ordered(&gate, &steps);
+    assert_eq!(gate.matches("publish").count(), 0, "{gate}");
     assert_eq!(source.matches("kind_gate(").count(), 2, "measure.rs");
 }
 
