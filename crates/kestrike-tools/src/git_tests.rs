@@ -2123,7 +2123,17 @@ mod communicate {
         let linked = scratch.0.join("tests");
         let own = std::env::current_exe().expect("the test executable");
         if std::fs::hard_link(&own, &linked).is_err() {
-            std::fs::copy(&own, &linked).expect("the test executable is copied");
+            // The kernel refuses to execute a file that a process holds open for writing, and a
+            // child another case forks during a write by this process inherits that descriptor.
+            // Only `/bin/cp` holds the writable descriptor. `bounded` reaps that child before
+            // `rerun` executes `linked`.
+            let mut copy = Command::new("/bin/cp");
+            copy.arg("--").arg(&own).arg(&linked);
+            let copied = crate::restart::bounded(copy, Duration::from_secs(300));
+            assert!(
+                copied.status.success(),
+                "the test executable is copied: {copied:?}"
+            );
         }
         crate::restart::rerun(Command::new(&linked), module_path!(), NOCAPTURE, EQUALS);
     }
