@@ -223,5 +223,13 @@
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"step": "4"}],
-   "in": ["after this procedure go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6"]}
+   "in": ["after this procedure go to [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6"]},
+  {"case": "a_committed_handoff_routes_an_inventory_refusal_to_the_wave_s_held_step",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "2", "field": "Deviation"}],
+   "in": ["`Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted` (`Gate::check`), so the gate cannot read that shard's pair; read the reports and take the way on as [RB-wave](RB-wave.md) step 4 states for `inventory`, then send again."]},
+  {"case": "a_committed_document_of_the_handoff_rows_holds_no_html_comment",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [],
+   "out": ["<!--"]}
 ]}

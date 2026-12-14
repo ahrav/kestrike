@@ -201,11 +201,13 @@ abandoned action is accounted for.
   Under any other status (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `restarting-*`) the request
   is running or has moved the record: wait for 1 or 2. Elapsed time is no proof: a request's deadline counts from
   its receipt. For an abandoned transfer, the proof also accounts for the transfer write its former owner may have
-  submitted, as [RB-wave](RB-wave.md) step 7 states: proof 1 ends the request in place before its withdrawal and so
-  before any transfer write, and proof 2's record at another generation or attempt counter than the action's shows
-  that write committed or fenced, since it is an exact-version compare-and-swap at the action's `(g, E)`. Proof 3
-  counts for a transfer only together with a shard-record read issued after it that names another generation or
-  attempt counter than the action's, or with the owner's report naming the operation id with
+  submitted, as [RB-wave](RB-wave.md) step 7 states for its own proofs: the `resumed-*` report of proof 1 above ends
+  the request in place before its withdrawal and so before any transfer write, and the record of proof 2 above, at
+  another generation or attempt counter than the action's, shows that the write can no longer commit, since it is
+  an exact-version compare-and-swap on the record version its certify read at the action's `(g, E)` and every
+  later write raises that version. The instance read of proof 3 above, RB-wave step 7's proof 1, counts for a
+  transfer only together with a shard-record read issued after it that names another generation or attempt
+  counter than the action's, or with the owner's report naming the operation id with
   `restarting-transfer-refused`: the instance's state shows nothing of a write already in transit to the store.
   Then choose: a new wave of another release id, or a rollback ([RB-rollback](RB-rollback.md)). A
   `Start` of the same release with a new authorization continues the stopped wave only when no action was
@@ -219,13 +221,15 @@ abandoned action is accounted for.
   the send where a check fails or a stop holds. A `Resume` of an installed wave goes behind RB-wave step 6's
   two checks and its read of the same two lists and of the shard records.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
-  sent in the zone while an abandoned action's request can still withdraw its owner. The gate itself would accept
+  sent in the zone while an abandoned action's request can still withdraw its owner or an abandoned transfer's
+  write can still commit. The gate itself would accept
   a command after the abandons: the controller's stop is the hold.
 - **Timeout:** none for the three proofs. The bound on a copy that never arrives: `TBD - BLOCKS EXECUTION` (no
   production request transport exists on this tree; `RequestSink` in `failover/zone_loop/sources.rs`).
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound) keeps the production gate
   closed until one is stated.
-- **Deviation:** an abandoned action shows none of the three. A request the gate never sent and a copy its owner
+- **Deviation:** an abandoned action shows none of the three, or an abandoned transfer shows proof 3 with no read
+  that accounts for its write. A request the gate never sent and a copy its owner
   refused leave no mark on a report, so they read the same as a copy still in transit: keep the dispatch stopped
   and escalate to `{escalation_owner}`.
 - **Retry or reconcile:** read again; each proof is a read.
