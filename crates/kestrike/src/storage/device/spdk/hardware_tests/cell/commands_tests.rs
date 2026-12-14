@@ -1709,7 +1709,12 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         let first = matches!(row, Row::FirstReplaced);
         assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
         match row {
-            Row::FirstReplaced | Row::SpareReplaced => {}
+            Row::FirstReplaced => {}
+            Row::SpareReplaced => assert_eq!(
+                error.to_string(),
+                "ahead of the rename",
+                "{row:?}: the first error"
+            ),
             Row::StagedBehindFailedSync => {
                 let returned = (error.raw_os_error(), state::foreign_staging(&error));
                 assert_eq!(returned, (Some(libc::EIO), false), "{row:?}: {error}");
@@ -1741,7 +1746,12 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     planted,
                     "{row:?}: the staging entry by its inode"
                 );
-                let stays = "'s staging name holds another writer's entry, which stays";
+                let stays = match row {
+                    Row::StagedBehindFailedSync => {
+                        "'s staging name holds an entry or could not be read, so no spare follows"
+                    }
+                    _ => "'s staging name holds another writer's entry, which stays",
+                };
                 assert_eq!(notes, note(stays), "{row:?}");
             }
             Row::SpareFailedOverOwnLine => {

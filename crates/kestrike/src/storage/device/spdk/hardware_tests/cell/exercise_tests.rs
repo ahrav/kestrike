@@ -1692,12 +1692,24 @@ fn a_removal_s_aside_name_beside_the_open_records_is_passed_over_by_the_ordinal_
         "cell-open.1.7x.aside",
         "cell-open.1.7.aside.tmp",
         "cell-open.1.7.aside.aside",
+        "cell-open.1.0.aside",
+        "cell-open.1.0007.aside",
+        "cell-open.1.4294967296.aside",
     ] {
         std::fs::write(dir.join(name), "").unwrap();
         let refused = ordinals(dir, "open").unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
+    let directory = dir.join("cell-open.1.7.aside");
+    std::fs::create_dir(&directory).unwrap();
+    let refused = ordinals(dir, "open").unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        directory.is_dir(),
+        "the scan leaves the directory at the aside name"
+    );
+    std::fs::remove_dir(&directory).unwrap();
     assert_eq!(ordinals(dir, "open").unwrap(), [2]);
 }
 

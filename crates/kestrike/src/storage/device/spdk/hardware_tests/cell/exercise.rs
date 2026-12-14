@@ -483,14 +483,17 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
     Ok(())
 }
 
-/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
-/// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
+/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
+/// name `cell-<kind>.<ordinal>.tmp` and each regular file with an aside name `cell-<kind>.<ordinal>.<pid>.aside`.
+/// Both the ordinal and the pid of an aside name are canonical, and the pid fits `u32`. Skipped entries count
+/// toward the budget.
 ///
 /// # Errors
 ///
-/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
-/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
-/// with `QuotaExceeded`, whose text names the budget.
+/// Each name under the prefix must match the ordinal, staging or aside form, and each entry at an ordinal or aside
+/// name must be a regular file; any other entry under the prefix ends the walk with `InvalidData`. An entry's own
+/// error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`, whose text names
+/// the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -526,8 +529,17 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     let Some(rest) = name.as_bytes().strip_prefix(prefix.as_bytes()) else {
         return Ok(None);
     };
-    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() || aside_of(rest).is_some() {
+    if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
+    }
+    if is_aside(rest) {
+        return match entry.file_type()?.is_file() {
+            true => Ok(None),
+            false => Err(invalid(format!(
+                "{prefix}{} is no regular file",
+                String::from_utf8_lossy(rest)
+            ))),
+        };
     }
     let ordinal = canonical(rest)
         .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
@@ -540,13 +552,15 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     Ok(Some(ordinal))
 }
 
-/// `aside_of` returns the ordinal from the `<ordinal>.<pid>.aside` suffix following `cell-<kind>.`.
-fn aside_of(rest: &[u8]) -> Option<u64> {
-    let rest = rest.strip_suffix(b".aside")?;
-    let at = rest.iter().rposition(|byte| *byte == b'.')?;
-    let pid = &rest[at + 1..];
-    let digits = !pid.is_empty() && pid.iter().all(u8::is_ascii_digit);
-    digits.then(|| canonical(&rest[..at])).flatten()
+fn is_aside(rest: &[u8]) -> bool {
+    let Some(rest) = rest.strip_suffix(b".aside") else {
+        return false;
+    };
+    let Some(at) = rest.iter().rposition(|byte| *byte == b'.') else {
+        return false;
+    };
+    let pid = canonical(&rest[at + 1..]).is_some_and(|pid| u32::try_from(pid).is_ok());
+    pid && canonical(&rest[..at]).is_some()
 }
 
 fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io::Result<u64> {

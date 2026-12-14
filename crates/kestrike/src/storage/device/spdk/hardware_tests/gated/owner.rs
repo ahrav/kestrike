@@ -255,8 +255,10 @@ pub(crate) enum Recorded {
     /// The refused line's write failed and the entry's removal succeeded.
     Removed,
     /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`; or a publish reported another writer's entry at the record name or staging name; or the
-    /// refused line's link failed.
+    /// `Opened::Refused`. If a publish reports another writer's entry at the record name or its staging name, an
+    /// entry stood at the record name when `state::lodged` tried to link the refused line, or the link returned an
+    /// error, which can leave the refused line linked but unconfirmed. If the refused line's own write reports
+    /// another writer's entry at the record name, that entry stays.
     Unresolved,
 }
 
@@ -491,19 +493,21 @@ impl Scope<'_> {
     fn refused(&self, code: &str) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None);
+        let stays = || format!("{name} holds another writer's entry, which stays");
         if self.foreign.load(Ordering::Acquire) {
             return match state::lodged(self.dir, &name, line.as_bytes()) {
                 Ok(true) => (Recorded::Written, None),
-                Ok(false) => {
-                    let why = format!("{name} holds another writer's entry, which stays");
-                    (Recorded::Unresolved, Some(why))
-                }
+                Ok(false) => (Recorded::Unresolved, Some(stays())),
+                Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays())),
                 Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
             };
         }
         let Err(error) = self.written(&name, line.as_bytes()) else {
             return (Recorded::Written, None);
         };
+        if state::replaced(&error) {
+            return (Recorded::Unresolved, Some(stays()));
+        }
         let why = self.failure(&name, &error);
         match state::remove(self.dir, &name) {
             Ok(()) => (Recorded::Removed, Some(why)),

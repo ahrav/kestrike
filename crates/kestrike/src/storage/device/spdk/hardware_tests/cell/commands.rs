@@ -1300,6 +1300,8 @@ pub(crate) fn published(
         return Err(error);
     }
     let staged = state::staged(dir, name);
+    // A failed file sync can leave another writer's file at the staging name. The spare publish proceeds only if
+    // this point-in-time lookup observes the staging name vacant.
     let failed = match staged {
         true => None,
         false => match publish(dir, name, spare.as_bytes()) {
@@ -1311,8 +1313,12 @@ pub(crate) fn published(
         notes.push(stays);
         return Err(error);
     }
-    if staged || failed.as_ref().is_some_and(state::foreign_staging) {
+    if failed.as_ref().is_some_and(state::foreign_staging) {
         notes.push(staging);
+    } else if staged {
+        notes.push(format!(
+            "{name}'s staging name holds an entry or could not be read, so no spare follows"
+        ));
     }
     let mut other = false;
     let own = |bytes: &[u8]| {

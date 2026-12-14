@@ -1666,7 +1666,7 @@ fn a_refused_open_behind_a_replaced_open_record_leaves_the_other_writer_s_entry(
         let meta = std::fs::symlink_metadata(path).unwrap();
         (meta.dev(), meta.ino())
     };
-    for replaced_at in [0, 1] {
+    for replaced_at in [0, 1, 2] {
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
         let planted = std::sync::Mutex::new(None);
