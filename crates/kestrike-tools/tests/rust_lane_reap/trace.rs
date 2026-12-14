@@ -1,5 +1,5 @@
-//! [`stop_as_the_shell_s_wait_takes_the_timer_s_exit`] stops a lane's shell at the exit of the
-//! `wait4` that reaped the timer of its command's deadline, by tracing the shell.
+//! [`stop_as_the_shell_s_wait_takes_the_tool_s_exit`] stops a lane's shell at the exit of the
+//! `wait4` that reaped the tool that runs its command, by tracing the shell.
 //!
 //! The calling thread is the tracer from the seize to the detach, so every trace request and every
 //! read of a stop comes from that thread. From the seize to the detach the tracer is the sole
@@ -7,7 +7,7 @@
 //! shell's stops alone, so the shell's termination report stays for the process that reaps it.
 //!
 //! The helper traces only the shell and holds a pidfd it opened before the seize. The shell is the
-//! parent of the command recorded in the lane's scratch directory. The shell is the step or the
+//! parent of the tool that started the command recorded in the lane's scratch directory. The shell is the step or the
 //! step's child. A shell that is the step's child keeps its id from the pidfd's check to the
 //! seize, since the step, its only reaper, stands stopped for that time. The helper sends the
 //! shell `SIGTERM` through the pidfd. A helper that returns an error or unwinds after the seize
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crate::fis_support::process::report;
 use crate::pre_push_checks::validated::{SYSCALL_STOP, trace, try_trace};
 use crate::process_support::{Pinned, Stat, marker};
-use crate::rust_lane::{Lane, scanned};
+use crate::rust_lane::{Lane, cancel, scanned};
 
 /// `HANG` bounds each event wait, measured from a monotonic clock reading taken before the wait.
 pub(super) const HANG: Duration = Duration::from_secs(120);
@@ -119,8 +119,15 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Err(reason) = cancel::stopped(&mut self.child) else {
+            return;
+        };
+        // A panic raised while the thread already unwinds aborts the test process.
+        if std::thread::panicking() {
+            eprintln!("the step {} is not stopped: {reason}", self.id);
+        } else {
+            panic!("the step {} is not stopped: {reason}", self.id);
+        }
     }
 }
 
@@ -158,10 +165,10 @@ impl Drop for Paused {
     }
 }
 
-/// What [`stop_as_the_shell_s_wait_takes_the_timer_s_exit`] came to.
+/// What [`stop_as_the_shell_s_wait_takes_the_tool_s_exit`] came to.
 #[derive(Debug)]
 pub(super) enum Stop {
-    /// The shell got its `SIGTERM` at the reap of the timer and runs on untraced. The id is the
+    /// The shell got its `SIGTERM` at the reap of the tool and runs on untraced. The id is the
     /// command's.
     AtTheReap(libc::pid_t),
     /// The kernel refused the trace of the shell; the text is the refusal.
@@ -247,7 +254,7 @@ fn record(pid: libc::pid_t) -> Result<Option<Stat>, String> {
 }
 
 /// `child_of` takes `read`, the result of reading `/proc/<pid>/stat`, and returns the record and
-/// whether its command name is `sleep` where the process is a child of `shell` in the process
+/// whether its command name is [`TOOL`] where the process is a child of `shell` in the process
 /// group `group`. The name stands between the first `(` and the last `)` of the record.
 /// `child_of` returns `None` for a read that failed with `ENOENT` or `ESRCH`, the errors of a
 /// process that has gone, or with `EACCES` or `EPERM`, the errors of a record closed to the test
@@ -285,11 +292,11 @@ fn child_of(
         .and_then(|(open, close)| record.get(open + 1..close));
     let name = name.ok_or_else(malformed)?;
     let child = (stat.parent, stat.group) == (shell, group);
-    Ok(child.then_some((stat, name == b"sleep")))
+    Ok(child.then_some((stat, name == TOOL)))
 }
 
 /// `children` scans `/proc` once for the children of `shell` in the process group `group`, each
-/// with a flag indicating whether its command name is `sleep`. `children` reads each stat record
+/// with a flag indicating whether its command name is [`TOOL`]. `children` reads each stat record
 /// and passes the read result to [`child_of`].
 ///
 /// # Errors
@@ -311,15 +318,16 @@ fn children(shell: libc::pid_t, group: libc::pid_t) -> Result<Vec<(Stat, bool)>,
     Ok(found)
 }
 
-/// `timer_among` is the timer of the command's deadline among `children`, the shell's children
-/// in its process group: the only child, named `sleep`, started at tick `since` or later, where
-/// `since` is the command's start. The shell forks the timer after the command. A timer of an
-/// earlier deadline that the shell has yet to reap, and a fork of the shell that has yet to become
-/// `sleep`, each stand as a second child or as a child of another name, so `timer_among` selects
-/// none beside either.
-fn timer_among(children: &[(Stat, bool)], since: u64) -> Option<Stat> {
+/// The command name of the tools' binary, which the kernel records for the tool `lane-supervise`.
+const TOOL: &[u8] = b"kestrike-tools";
+
+/// `tool_among` is the tool that runs the command among `children`, the shell's children in its
+/// process group: the only child, named [`TOOL`], started at tick `until` or earlier, where
+/// `until` is the command's start. The tool starts the command. A launcher that has yet to become
+/// the tool stands as a child of another name, so `tool_among` selects none beside it.
+fn tool_among(children: &[(Stat, bool)], until: u64) -> Option<Stat> {
     match children {
-        [(timer, true)] if timer.start >= since => Some(*timer),
+        [(tool, true)] if tool.start <= until => Some(*tool),
         _ => None,
     }
 }
@@ -367,18 +375,18 @@ fn stopped(shell: libc::pid_t, limit: Instant) -> Result<libc::c_int, String> {
 }
 
 /// The processes [`located`] found for a step: the command, the shell that waits for it, the
-/// shell's process group and the timer of the command's deadline.
+/// shell's process group and the tool that runs the command.
 struct Located {
     command: libc::pid_t,
     shell: libc::pid_t,
     group: libc::pid_t,
-    timer: Stat,
+    tool: Stat,
 }
 
 /// `located` reads the command's id from the first line of the record `pids` in `lane`'s scratch
 /// directory, waits until the scan for `lane`'s marker lists that id, requires that the command's
-/// parent, the shell, is `step` or a child of `step`, and waits until the shell sleeps and
-/// [`timer_among`] selects its timer. A command that replaces itself with another program shows
+/// parent is the tool and the tool's parent, the shell, is `step` or a child of `step`, and waits
+/// until the shell sleeps and [`tool_among`] selects that tool. A command that replaces itself with another program shows
 /// an empty environment while the kernel builds the new image, and a scan made in that moment
 /// passes over it, so the listing is a wait inside `limit`.
 ///
@@ -408,7 +416,8 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
     }
     let left = |pid: libc::pid_t| format!("the process {pid} left ahead of the trace");
     let started = record(command)?.ok_or_else(|| left(command))?;
-    let shell = started.parent;
+    let launched = started.parent;
+    let shell = record(launched)?.ok_or_else(|| left(launched))?.parent;
     let led = record(shell)?;
     if step.id != shell && led.map(|stat| stat.parent) != Some(step.id) {
         return Err(format!(
@@ -418,40 +427,71 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
     }
     let group = led.ok_or_else(|| left(shell))?.group;
     let asleep = || Ok(record(shell)?.filter(|stat| stat.state == b'S'));
-    let name = "the shell's sleep in its wait for the command and the timer";
+    let name = "the shell's sleep in its wait for the tool";
     awaited_of(step, limit, name, asleep)?;
-    let name = "the timer of the command's deadline as the shell's one timer";
-    let selected = || Ok(timer_among(&children(shell, group)?, started.start));
-    let timer = awaited_of(step, limit, name, selected)?;
+    let name = "the tool that runs the command as the shell's one child";
+    let selected = || {
+        let tool = tool_among(&children(shell, group)?, started.start);
+        Ok(tool.filter(|tool| tool.pid == launched))
+    };
+    let tool = awaited_of(step, limit, name, selected)?;
     Ok(Located {
         command,
         shell,
         group,
-        timer,
+        tool,
     })
 }
 
-/// `stop_as_the_shell_s_wait_takes_the_timer_s_exit` stops the shell of a lane whose command still
+/// `run_to_the_reap` holds `tool`, a pidfd, across every stop, so the probe reads the tool's reap
+/// whatever process takes the tool's ID afterwards.
+fn run_to_the_reap(shell: libc::pid_t, tool: &Pinned, limit: Instant) -> Result<(), String> {
+    let exited = || Ok(record(tool.pid)?.filter(|stat| stat.state == b'Z'));
+    awaited(limit, "the tool's exit", exited)?;
+    trace(libc::PTRACE_SYSCALL, shell, 0);
+    loop {
+        let code = stopped(shell, limit)?;
+        let signal = code & 0xff;
+        let held = || {
+            let probed = tool.signal(0);
+            probed.map_err(|error| format!("the probe of the tool {}: {error}", tool.pid))
+        };
+        let reaped = signal == SYSCALL_STOP && !held()?;
+        within(limit, "the shell's reap of the tool")?;
+        if reaped {
+            return Ok(());
+        }
+        let event = code >> 8 != 0;
+        let passed = if event || signal == SYSCALL_STOP || signal == libc::SIGTERM {
+            0
+        } else {
+            usize::try_from(signal).expect("a stop's signal is a byte")
+        };
+        trace(libc::PTRACE_SYSCALL, shell, passed);
+    }
+}
+
+/// `stop_as_the_shell_s_wait_takes_the_tool_s_exit` stops the shell of a lane whose command still
 /// runs at the one point where the shell's `wait` drops an exit. Bash leaves a `wait` for a trapped
 /// signal by a jump out of its signal handler. Where the kernel has ended the shell's `wait4` with
-/// the timer's exit and delivers the shell's `SIGTERM` as that call returns, the jump drops the
-/// call's result: the kernel has reaped the timer, and the shell's job table holds it as running.
+/// the tool's exit and delivers the shell's `SIGTERM` as that call returns, the jump drops the
+/// call's result: the kernel has reaped the tool, and the shell's job table holds it as running.
 ///
-/// 1. [`located`] finds the command, the shell and the timer.
+/// 1. [`located`] finds the command, the shell and the tool.
 /// 2. If the shell is a child of `step`, the helper pauses `step` through the seize attempt. After
 ///    a successful seize, the helper resumes `step` before interrupting the shell.
 /// 3. The helper opens a pidfd on the shell, which requires `lane`'s marker in the shell's
 ///    environment. After opening the shell's pidfd and before attempting the seize, the helper
 ///    rechecks that the paused `step` is the shell's parent. A refusal of the seize with `EPERM`,
 ///    `EACCES` or `ENOSYS` on a shell that still runs is the kernel's refusal of the trace.
-/// 4. The helper interrupts the shell and reads its stop. It opens a pidfd on the timer, reads the
-///    timer again to verify its parent, process group, and start time, and calls `stop` with the
-///    pidfd. The caller must supply a `stop` callback that has `SIGTERM` sent to the timer while
-///    the shell remains stopped. The helper waits until the timer becomes a zombie that only the
+/// 4. The helper interrupts the shell and reads its stop. It opens a pidfd on the tool, reads the
+///    tool again to verify its parent, process group, and start time, and calls `stop` with the
+///    pidfd. The caller must supply a `stop` callback that has `SIGTERM` sent to the tool while
+///    the shell remains stopped. The helper waits until the tool becomes a zombie that only the
 ///    shell can reap.
 /// 5. The shell runs from one stop to the next. The helper suppresses `SIGTERM` and forwards every
 ///    other signal to the shell.
-/// 6. At the system call stop where `/proc` shows no process at the timer's id, the exit of the
+/// 6. At the first system call stop where the pidfd of step 4 reports the tool reaped, the exit of the
 ///    `wait4` that reaped it, the helper sends the shell `SIGTERM` and detaches.
 ///
 /// [`HANG`] from the call bounds the waits of all steps together.
@@ -464,7 +504,7 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
 /// # Panics
 ///
 /// The helper panics where the kernel refuses a trace request after the seize.
-pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
+pub(super) fn stop_as_the_shell_s_wait_takes_the_tool_s_exit(
     lane: &Lane,
     step: &mut Step,
     stop: impl FnOnce(&Pinned) -> Result<(), String>,
@@ -474,7 +514,7 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
         command,
         shell,
         group,
-        timer,
+        tool,
     } = located(lane, step, limit)?;
     let marker = OsStr::new(lane.marker());
     let paused = match shell == step.id {
@@ -515,40 +555,22 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_timer_s_exit(
     }
     trace(libc::PTRACE_INTERRUPT, shell, 0);
     stopped(shell, limit)?;
-    let pinned = Pinned::carrying(timer.pid, "RUNNER_TRACKING_ID", marker)
-        .map_err(|error| format!("the timer {} is held by a pidfd: {error}", timer.pid))?;
+    let pinned = Pinned::carrying(tool.pid, "RUNNER_TRACKING_ID", marker)
+        .map_err(|error| format!("the tool {} is held by a pidfd: {error}", tool.pid))?;
     let same = |stat: Stat| {
-        (stat.parent, stat.group, stat.start) == (shell, group, timer.start) && stat.state != b'Z'
+        (stat.parent, stat.group, stat.start) == (shell, group, tool.start) && stat.state != b'Z'
     };
-    let sent = match record(timer.pid) {
+    let sent = match record(tool.pid) {
         Ok(found) if found.is_some_and(same) => stop(&pinned),
         Ok(_) => Err(format!(
-            "the timer {} is no running child of the stopped shell {shell}",
-            timer.pid
+            "the tool {} is no running child of the stopped shell {shell}",
+            tool.pid
         )),
         Err(error) => Err(error),
     };
+    let reaped = sent.and_then(|()| run_to_the_reap(shell, &pinned, limit));
     pinned.released();
-    sent?;
-    let exited = || Ok(record(timer.pid)?.filter(|stat| stat.state == b'Z'));
-    awaited(limit, "the timer's exit", exited)?;
-    trace(libc::PTRACE_SYSCALL, shell, 0);
-    loop {
-        let code = stopped(shell, limit)?;
-        let signal = code & 0xff;
-        let reaped = signal == SYSCALL_STOP && record(timer.pid)?.is_none();
-        within(limit, "the shell's reap of the timer")?;
-        if reaped {
-            break;
-        }
-        let event = code >> 8 != 0;
-        let passed = if event || signal == SYSCALL_STOP || signal == libc::SIGTERM {
-            0
-        } else {
-            usize::try_from(signal).expect("a stop's signal is a byte")
-        };
-        trace(libc::PTRACE_SYSCALL, shell, passed);
-    }
+    reaped?;
     match held.signal(libc::SIGTERM) {
         Ok(true) => {}
         sent => return Err(format!("the stopped shell {shell} takes SIGTERM: {sent:?}")),
@@ -583,15 +605,26 @@ fn stat_record(pid: i32, name: &str, parent: i32, group: i32, start: u64) -> Vec
 fn a_stat_record_gives_a_child_of_the_shell_and_its_name_or_is_refused() {
     let found = |pid, name, parent, group| {
         child_of(pid, Ok(stat_record(pid, name, parent, group, 9)), 40, 40)
-            .map(|child| child.map(|(stat, sleep)| (stat.pid, stat.start, sleep)))
+            .map(|child| child.map(|(stat, tool)| (stat.pid, stat.start, tool)))
     };
-    assert_eq!(found(41, "sleep", 40, 40), Ok(Some((41, 9, true))));
+    assert_eq!(found(41, "kestrike-tools", 40, 40), Ok(Some((41, 9, true))));
     assert_eq!(found(41, "bash", 40, 40), Ok(Some((41, 9, false))));
-    assert_eq!(found(41, "sleep) (x", 40, 40), Ok(Some((41, 9, false))));
-    assert_eq!(found(41, "sleep", 39, 40), Ok(None), "another parent");
-    assert_eq!(found(41, "sleep", 40, 41), Ok(None), "another group");
+    assert_eq!(
+        found(41, "kestrike-tools) (x", 40, 40),
+        Ok(Some((41, 9, false)))
+    );
+    assert_eq!(
+        found(41, "kestrike-tools", 39, 40),
+        Ok(None),
+        "another parent"
+    );
+    assert_eq!(
+        found(41, "kestrike-tools", 40, 41),
+        Ok(None),
+        "another group"
+    );
     let refused = Err("/proc/41/stat holds no stat record of 41".to_owned());
-    let other = stat_record(42, "sleep", 40, 40, 9);
+    let other = stat_record(42, "kestrike-tools", 40, 40, 9);
     assert_eq!(child_of(41, Ok(other), 40, 40), refused, "another id");
     let reversed = b"41 ) S 40 40 40 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9 0 0 (\n".to_vec();
     assert_eq!(
@@ -599,7 +632,7 @@ fn a_stat_record_gives_a_child_of_the_shell_and_its_name_or_is_refused() {
         refused,
         "`)` before `(`"
     );
-    let cut = b"41 (sleep".to_vec();
+    let cut = b"41 (kestrike-tools".to_vec();
     assert_eq!(child_of(41, Ok(cut), 40, 40), refused, "a cut record");
     for code in [libc::ENOENT, libc::ESRCH, libc::EACCES, libc::EPERM] {
         let read = Err(io::Error::from_raw_os_error(code));
@@ -611,36 +644,76 @@ fn a_stat_record_gives_a_child_of_the_shell_and_its_name_or_is_refused() {
 }
 
 #[test]
-fn the_timer_is_the_one_child_named_sleep_that_started_no_earlier_than_the_command() {
-    let child = |pid, start, sleep| {
-        let name = if sleep { "sleep" } else { "bash" };
+fn the_tool_is_the_one_child_of_its_name_that_started_no_later_than_the_command() {
+    let child = |pid, start, tool| {
+        let name = if tool { "kestrike-tools" } else { "bash" };
         let record = stat_record(pid, name, 40, 40, start);
         child_of(pid, Ok(record), 40, 40)
             .expect("the record parses")
             .expect("a child of the shell")
     };
-    let selected = |children: &[(Stat, bool)]| timer_among(children, 100).map(|timer| timer.pid);
+    let selected = |children: &[(Stat, bool)]| tool_among(children, 100).map(|tool| tool.pid);
     assert_eq!(selected(&[child(41, 100, true)]), Some(41));
-    assert_eq!(selected(&[child(41, 101, true)]), Some(41));
+    assert_eq!(selected(&[child(41, 99, true)]), Some(41));
     assert_eq!(selected(&[]), None, "no child");
     assert_eq!(
-        selected(&[child(41, 99, true)]),
+        selected(&[child(41, 101, true)]),
         None,
-        "a timer older than the command"
+        "a tool younger than the command"
     );
     assert_eq!(
         selected(&[child(41, 100, false)]),
         None,
-        "a fork of the shell that has yet to become sleep"
+        "a launcher that has yet to become the tool"
     );
     assert_eq!(
         selected(&[child(38, 90, true), child(41, 100, false)]),
         None,
-        "an earlier timer beside a fork that has yet to become sleep"
+        "an earlier tool beside a launcher that has yet to become the tool"
     );
     assert_eq!(
         selected(&[child(38, 90, true), child(41, 100, true)]),
         None,
-        "an earlier timer beside the command's timer"
+        "an earlier tool beside the command's tool"
     );
+}
+
+/// The environment variable that marks the run of the case below in a process of its own.
+const UNKILLED: &str = "KESTRIKE_REAP_STEP_UNKILLED";
+
+/// A seccomp filter answers `kill` with `EPERM` on the case's thread, so the case runs in a
+/// process of its own. The step's child sleeps 5 seconds and its drop must fail within 1 second.
+#[test]
+fn a_step_whose_kill_is_refused_fails_its_drop_without_a_wait_for_the_child() {
+    const NAME: &str = "a_step_whose_kill_is_refused_fails_its_drop_without_a_wait_for_the_child";
+    if std::env::var_os(UNKILLED).is_none() {
+        let module = module_path!()
+            .split_once("::")
+            .map_or("", |(_, module)| module);
+        let executable = std::env::current_exe().expect("the test executable has a path");
+        let mut again = Command::new(executable);
+        again
+            .args(["--exact", &format!("{module}::{NAME}")])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(UNKILLED, "1")
+            .stdin(Stdio::null());
+        let output = crate::restart::bounded(again, HANG);
+        let passed = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
+        assert!(output.status.success() && passed, "{output:?}");
+        return;
+    }
+    let mut sleeper = Command::new("sleep");
+    sleeper.arg("5");
+    let step = Step::started(sleeper);
+    crate::process_support::call_answered(libc::SYS_kill, libc::EPERM);
+    let begun = Instant::now();
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(step)));
+    let took = begun.elapsed();
+    let failure = dropped.expect_err("the drop of a step whose SIGKILL is refused fails");
+    let reason = failure.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(
+        reason.ends_with("SIGKILL: Operation not permitted (os error 1)"),
+        "{reason}"
+    );
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }

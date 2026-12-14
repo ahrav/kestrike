@@ -109,8 +109,13 @@ The campaign binary, SHA-256
 `c948fcfa86a0408965ecccda9755efeb50cad7c417e9d750215a04c958b0a3fe`, is
 `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` at the same commit, the archive of
 `reach-live-1125b` and `reach-control-1125b`. Those two were the contract's reach runs until
-12 December 2026 and stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, where
-`reach-live-1212b` and `reach-control-1212b` replaced them. The sweep ran 28
+12 December 2026 and stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`. Each later
+make of the runs of record has a dated note in `chaos/loop/log.md` that lists its runs, the
+runs they replaced, and its archives and binaries. The make of the note of 2026-12-13T18:15Z
+gave the live run `reach-live-1213c` and the control run `reach-control-1213c`, which the
+commit `52660988ada0abd4aada40ed3bb6b3fe367a3381` holds, on `main` since the merge
+`2154563934f775d1e61478be73748efd30c89f6c`. The newest note of that kind names the reach
+runs of record that stand. The sweep ran 28
 workers, `--batch 30` and `--for 120` at default counts and took 123 s of wall clock: cluster-swarm
 14,111 runs and 10,903 covered passes, cluster-broad 84,395 and 70,955, cluster-pressure 33,889 and
 33,478. Both judges held it. Its receipts were removed and the directory moved here, as for the
@@ -162,11 +167,14 @@ ks-ordering-figure` in that commit's checkout, each in a delegated scope of its 
 root under `/data/tsw/campaigns/2082t/roots/`. They replaced `ordering-live-r7` and
 `ordering-premise-unmet-r7`, which stand at commit `5755aacea`
 (`chaos/loop/stops/escape-restoration-text.md`). They stand at `main`
-`d05a6694032da241f4e1bc9c7f2b60374734ea69`, where `ordering-live-1212b` and
-`ordering-premise-unmet-1212b` replaced them (`chaos/loop/stops/scenario-rows-1210.md`); the
-note of 2026-12-12T23:30Z in `chaos/loop/log.md` names the archives and the binary of the
-replacements. The archives, the counts and the times below are those of the runs of
-25 November:
+`d05a6694032da241f4e1bc9c7f2b60374734ea69`. Each later make of the runs of record has a
+dated note in `chaos/loop/log.md` that lists its runs, the runs they replaced, and its
+archives and binaries. The make of the note of 2026-12-13T18:15Z gave the live run
+`ordering-live-1213c` and the control run `ordering-premise-unmet-1213c`, which the commit
+`52660988ada0abd4aada40ed3bb6b3fe367a3381` holds, on `main` since the merge
+`2154563934f775d1e61478be73748efd30c89f6c`. The newest note of that kind names the ordering
+runs of record that stand. The archives, the counts and the times
+below are those of the runs of 25 November:
 
 | Archive | Tree | Build digest | `Cargo.lock` SHA-256 |
 | --- | --- | --- | --- |
