@@ -1252,7 +1252,8 @@ A run goes through these steps:
    the run with exit 4 with nothing written or removed: no step of a
    swap leaves the replaced corpus there, so the merged directory at
    `corpus/` does not show that the swap installed it. Under a record of the merged
-   directory alone, which a swap writes where it finds no `corpus/`,
+   directory alone, which a swap writes where it finds no `corpus/` or
+   reads the merged directory itself at `corpus/`,
    that directory alone at `corpus/` is kept. Under a record of one
    corpus alone, `original <inode>`, which a restore, a start that ends
    with exit 4 or a swap that keeps the corpus it meant to replace
@@ -1328,7 +1329,10 @@ A run goes through these steps:
    did not fail and the write succeeded, it then syncs the root and
    removes the record where `corpus.old/` is vacant and `corpus/`, read
    last, still gives that corpus; where the read or the write failed,
-   it removes no record. A
+   it removes no record. A swap whose first read of `corpus/` gives the
+   merged directory itself has written no record and renamed nothing:
+   it writes `merged <inode>` of that directory and ends, so the next
+   start ends with exit 4 where a directory stands at `corpus.old/`. A
    symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4

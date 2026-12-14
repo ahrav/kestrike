@@ -765,7 +765,9 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let original = held.directory(&current)?;
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
-        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
+        let pin = written(&held, Swap::Merged(merged.identity().1));
+        return Err(beside(refused, pin));
     }
     let record = match &original {
         Some(original) => Swap::Full {
