@@ -799,17 +799,82 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the `gated` record for `ordinal`.
+/// A gated start's record holds ten members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
+/// `checkpoint_named`, `seeded`, `played` and `first_publish`.
+const GATED_MEMBERS: usize = 10;
+
+/// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
+/// as the start began, and whether the record names the turn of a committed first Publish.
+struct Gated {
+    owner: &'static str,
+    named: bool,
+    published: bool,
+}
+
+/// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
+/// at that name.
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` returns an error when `held` returns `Err` for the `gated` record, and
-/// when it returns `Ok(None)` for a warm or cold open; a refused open with no such record returns unchanged.
-/// When `held` returns `Ok(Some(value))`, `composed` requires a string `owner` equal to
-/// `opening.composition.words().0`, a boolean `checkpoint_named` and a `first_publish` member of the open's form:
-/// for a refused open, `first_publish` is null or an object whose `cause` is `time-ceiling` and whose `turn_us`
-/// is a `u64` or null, and for a warm or cold open it is such an object with a `u64` `turn_us`. Otherwise it
-/// returns an error.
+/// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
+/// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; or whose `first_publish`
+/// is neither null nor an object of two members, `cause` with the string `time-ceiling` and `turn_us` with null
+/// or a `u64`. It returns an error for such a record whose `owner` is another word than the cache's own.
+fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
+    let name = record_name("gated", ordinal);
+    let Some(value) = held(dir, "gated", ordinal, base)? else {
+        return Ok(None);
+    };
+    let strings = |member: &str| {
+        (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
+    };
+    let published = match value.get("first_publish") {
+        Some(Value::Null) => Some(false),
+        Some(Value::Object(first))
+            if first.len() == 2 && first.get("cause") == Some(&Value::from("time-ceiling")) =>
+        {
+            match first.get("turn_us") {
+                Some(Value::Null) => Some(false),
+                Some(turn) if turn.is_u64() => Some(true),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
+        && value["why"].as_str().is_some_and(|why| !why.is_empty())
+        && strings("seeded")
+        && strings("played");
+    let stated = (
+        value["owner"].as_str(),
+        value["checkpoint_named"].as_bool(),
+        published.filter(|_| whole),
+    );
+    let (Some(owner), Some(named), Some(published)) = stated else {
+        return Err(format!(
+            "{name} lacks a member of its form or holds one outside it"
+        ));
+    };
+    let own = Composition::Cache { named }.words().0;
+    if owner != own {
+        return Err(format!("{name} names another owner than {own}"));
+    }
+    Ok(Some(Gated {
+        owner: own,
+        named,
+        published,
+    }))
+}
+
+/// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
+/// `ordinal`. An opening of `Composition::Fixture` returns unchanged, with no record read.
+///
+/// # Errors
+///
+/// For `Composition::Cache`, `composed` returns `gated`'s error for the record. Beside a warm or cold open it
+/// returns an error where no record stands and where the record names no turn of a committed first Publish. A
+/// refused open with no record returns unchanged.
 pub(crate) fn composed(
     dir: &Path,
     ordinal: u64,
@@ -821,48 +886,34 @@ pub(crate) fn composed(
     };
     let name = record_name("gated", ordinal);
     let refused = opening.open == Opened::Refused;
-    let value = match held(dir, "gated", ordinal, base)? {
-        Some(value) => value,
-        None if refused => return Ok(opening),
-        None => return Err(format!("{name} stands nowhere")),
-    };
-    let strings = |member: &str| {
-        (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
-    };
-    let published = match value.get("first_publish") {
-        Some(Value::Null) => refused,
-        Some(first @ Value::Object(_)) => {
-            let turn = first.get("turn_us");
-            first["cause"].as_str() == Some("time-ceiling")
-                && (turn.is_some_and(Value::is_u64) || (refused && turn == Some(&Value::Null)))
-        }
-        _ => false,
-    };
-    let whole = value["why"].as_str().is_some_and(|why| !why.is_empty())
-        && strings("seeded")
-        && strings("played")
-        && published;
-    let named = match (value["owner"].as_str(), value["checkpoint_named"].as_bool()) {
-        (Some(owner), Some(named)) if whole && owner == opening.composition.words().0 => named,
-        _ => {
+    let named = match gated(dir, ordinal, base)? {
+        Some(Gated {
+            named, published, ..
+        }) if published || refused => named,
+        Some(_) => {
             return Err(format!(
-                "{name} names another owner, holds no checkpoint_named or lacks a member of its form"
+                "{name} names no committed first Publish beside a warm or cold open"
             ));
         }
+        None if refused => return Ok(opening),
+        None => return Err(format!("{name} stands nowhere")),
     };
     opening.composition = Composition::Cache { named };
     Ok(opening)
 }
 
+/// `unopened` is the refusal of a last start that left no open record. Where the gated start's record of
+/// `ordinal` stands whole, the refusal names the owner that record names. Where that record is refused, the
+/// refusal carries the record's own refusal and names no owner.
 pub(crate) fn unopened(dir: &Path, ordinal: u64, base: &Base) -> String {
     let why = "the last start left no open record";
-    let gated = held(dir, "gated", ordinal, base).ok().flatten();
-    match gated.as_ref().and_then(|value| value["owner"].as_str()) {
-        Some(owner) => format!(
+    match gated(dir, ordinal, base) {
+        Ok(Some(Gated { owner, .. })) => format!(
             "{why}; {} names the owner {owner}",
             record_name("gated", ordinal)
         ),
-        None => why.to_owned(),
+        Ok(None) => why.to_owned(),
+        Err(unread) => format!("{why}; {unread}"),
     }
 }
 

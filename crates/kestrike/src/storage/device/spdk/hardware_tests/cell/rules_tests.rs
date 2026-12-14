@@ -807,6 +807,90 @@ fn the_control_arm_drops_the_event_s_rule_and_keeps_the_event_s_shaping_of_rule_
     );
 }
 
+/// `admitted` gates `check`'s refills. It holds for a cold open that rule 3 takes: no recorded clean stop, owner-file
+/// note or named checkpoint owes a warm open, or the event is `replace`.
+#[test]
+fn a_cold_open_is_admitted_to_refills_exactly_where_rule_3_takes_it() {
+    use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
+    let pattern = pattern();
+    let empty = ledger_of(Vec::new());
+    let misses = misses();
+    let cold = opening(Opened::Cold, session(3, 2));
+    let noted = Opening {
+        owner_file: true,
+        reason_code: "OwnerFile".to_owned(),
+        ..cold.clone()
+    };
+    let cache = |open, code: &str, named| Opening {
+        open,
+        reason_code: code.to_owned(),
+        owner_file: false,
+        composition: Composition::Cache { named },
+        ..cold.clone()
+    };
+    let opens = [
+        ("the fixture's cold open", cold.clone(), false),
+        ("a cold open beside an owner file", noted, true),
+        (
+            "the cache's cold open, no checkpoint named",
+            cache(Opened::Cold, OPENED_COLD, false),
+            false,
+        ),
+        (
+            "the cache's cold open behind a named checkpoint",
+            cache(Opened::Cold, OPENED_COLD, true),
+            true,
+        ),
+    ];
+    let events = [
+        Event::Plain,
+        Event::Replace,
+        Event::Return,
+        Event::Successor,
+        Event::Cut,
+    ];
+    for (what, open, noted) in &opens {
+        assert!(open.consistent(), "{what}");
+        for clean in [false, true] {
+            for event in events {
+                let owed = (clean || *noted) && event != Event::Replace;
+                let row = format!("{what}, clean {clean}, {event:?}");
+                assert_eq!(admitted(open, clean, event), !owed, "{row}");
+                let case = Case {
+                    pattern: &pattern,
+                    ledger: &empty,
+                    open,
+                    clean,
+                    answers: &misses,
+                    event,
+                    peer: None,
+                    boundary: None,
+                };
+                assert_eq!(
+                    case.verdict_under(Arm::Control),
+                    Ok(owed.then_some("3")),
+                    "{row}: rule 3 over a ledger with no filled key"
+                );
+            }
+        }
+    }
+    let others = [
+        opening(Opened::Warm, session(3, 2)),
+        opening(Opened::Refused, session(3, 2)),
+        cache(Opened::Warm, OPENED_WARM, false),
+        cache(Opened::Warm, OPENED_WARM, true),
+        cache(Opened::Refused, "Exit::Stopped", true),
+    ];
+    for open in &others {
+        assert!(open.consistent(), "{open:?}");
+        for clean in [false, true] {
+            for event in events {
+                assert!(!admitted(open, clean, event), "{open:?} {clean} {event:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_case_refuses_answers_and_ledgers_outside_its_preconditions() {
     let pattern = pattern();

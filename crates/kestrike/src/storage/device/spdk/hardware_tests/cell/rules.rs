@@ -442,8 +442,10 @@ fn warm_owed(open: &Opening, clean: bool, event: Event) -> bool {
     (clean || open.owner_file || named) && event != Event::Replace
 }
 
+/// `admitted` is true for a cold open that rule 3 takes: neither a recorded clean stop, an owner-file note nor a
+/// named checkpoint owes a warm open, or the event is `replace`. `check` refills behind such an open alone.
 pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
-    open.open == Opened::Cold && !demanded(open, clean, event)
+    open.open == Opened::Cold && !warm_owed(open, clean, event)
 }
 
 fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'l Line>> {

@@ -11,9 +11,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, clean, end_record, end_status, identity_serial,
-    in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
-    serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, composed, end_record, end_status,
+    identity_serial, in_host_time, last_start, last_start_of_all, open_record, opening,
+    record_name, serial_held, serial_named, serve, start_reading, start_record, started,
+    successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -2513,7 +2514,7 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
             "start {last} holds an open record and no tenure record"
@@ -2965,6 +2966,7 @@ pub(crate) fn checked<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        let opening = composed(dir, last, opening, base)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;

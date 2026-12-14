@@ -6221,12 +6221,14 @@ fn ruled_refuses_unicode_noncharacters_before_reading_the_state_directory() {
 const OWN: u64 = (3 << 32) + 2;
 
 /// `Mem` models the owner identified by `session`. A key's stored version and `pattern` determine its hit payload.
+/// With `versioned` false a hit carries those bytes under version 0, as the cache's own owner answers.
 struct Mem {
     pattern: Pattern,
     held: HashMap<u64, u64>,
     asked: usize,
     granted: usize,
     session: u64,
+    versioned: bool,
 }
 
 impl Mem {
@@ -6237,6 +6239,7 @@ impl Mem {
             asked: 0,
             granted: usize::MAX,
             session: OWN,
+            versioned: true,
         }
     }
 }
@@ -6258,7 +6261,7 @@ impl Call for &mut Mem {
             Op::Get if request.class != self.pattern.class(key) => Replied::Error,
             Op::Get => match self.held.get(&key) {
                 Some(&version) => Replied::Hit {
-                    version,
+                    version: if self.versioned { version } else { 0 },
                     bytes: self.pattern.content(key, version),
                     at_us: Some(3_000_000),
                     judged_error: false,
@@ -14607,4 +14610,338 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
         "{body}"
     );
     assert_eq!(body.matches(" checked(").count(), 0, "{body}");
+}
+
+/// `gated_cell` is a `Cell` whose start 1 the cache's own owner opened: the open record carries the words `gated`
+/// and `store` with the cache's open code, and the owner it returns answers each hit with version 0 and the bytes.
+fn gated_cell(open: Opened) -> (Cell, Mem) {
+    use super::exercise::composing;
+    use super::rules::{Composition, OPENED_COLD, OPENED_WARM};
+    let cell = Cell::new(open);
+    let code = match open {
+        Opened::Warm => OPENED_WARM,
+        Opened::Cold => OPENED_COLD,
+        Opened::Refused => "Exit::Stopped",
+    };
+    let record = OpenRecord {
+        reason_code: code.to_owned(),
+        owner_file: false,
+        ..opened(open)
+    };
+    let _words = composing(Composition::Cache { named: false });
+    let line = open_record(&cell.exercise.base, 1, &record);
+    state::publish(cell.dir(), &record_name("open", 1), line.as_bytes()).unwrap();
+    let mem = Mem {
+        versioned: false,
+        ..Mem::new()
+    };
+    (cell, mem)
+}
+
+/// The gated start's record of start 1, whole, with its first Publish committed.
+fn gated_start(cell: &Cell, named: bool) -> Value {
+    serde_json::json!({
+        "form": 1,
+        "run": cell.exercise.base.run,
+        "cycle": cell.exercise.base.cycle,
+        "ordinal": 1,
+        "owner": "gated",
+        "why": "both owners stand",
+        "checkpoint_named": named,
+        "seeded": ["shard-0"],
+        "played": ["attachment-listing"],
+        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+    })
+}
+
+fn gated_noted(cell: &Cell, record: &Value) {
+    let line = format!("{record}\n");
+    state::publish(cell.dir(), &record_name("gated", 1), line.as_bytes()).unwrap();
+}
+
+fn check_reported(cell: &Cell) -> Value {
+    let text = state::read(cell.dir(), &record_name("check", 1));
+    serde_json::from_str(text.unwrap().unwrap().trim_end()).unwrap()
+}
+
+fn ledger_lines(cell: &Cell) -> usize {
+    let held = Book::open(cell.dir(), &cell.exercise.header()).unwrap();
+    held.map_or(0, |(ledger, _)| ledger.lines.len())
+}
+
+/// Under the words `gated` and `store` a hit carries version 0, and `check` gives it the issued version of its key
+/// whose content its bytes equal. A warm open behind a named checkpoint then passes with each hit counted, bytes of
+/// no issued version read `check:1`, and the report holds the RESULT that `check` prints. Under the fixture's
+/// words the same version-0 hits stay unmatched.
+#[test]
+fn check_of_a_gated_open_matches_each_hit_s_bytes_and_publishes_the_judgment_it_prints() {
+    let (cell, mut mem) = gated_cell(Opened::Warm);
+    gated_noted(&cell, &gated_start(&cell, true));
+    assert_eq!(cell.fill(&mut mem), 0);
+    let judged = |cell: &Cell, mem: &mut Mem| {
+        let (exit, out) = cell.check(&seen("b1", true), Some(mem));
+        assert_eq!(exit, 0, "{out}");
+        let result = tagged(&out, "RESULT").unwrap();
+        let report = check_reported(cell);
+        assert_eq!(report["result"], result, "{report}");
+        assert_eq!(
+            (&report["ordinal"], &report["missed_fills"]),
+            (&1.into(), &0.into())
+        );
+        [
+            &result["ok"],
+            &result["reason_code"],
+            &result["first_hit_ms"],
+        ]
+        .map(Value::clone)
+    };
+    let passed: [Value; 3] = [true.into(), "opened warm".into(), 2_000.into()];
+    assert_eq!(judged(&cell, &mut mem), passed, "each hit at its last fill");
+    let key = *mem.held.keys().min().unwrap();
+    let issued = mem.held.insert(key, 99).unwrap();
+    let unmatched = judged(&cell, &mut mem);
+    assert_eq!(unmatched[..2], [Value::from(false), "check:1".into()]);
+    mem.held.insert(key, issued);
+    assert_eq!(judged(&cell, &mut mem), passed);
+
+    let fixture = Cell::beside(Opened::Warm);
+    let mut unversioned = Mem {
+        versioned: false,
+        ..Mem::new()
+    };
+    assert_eq!(fixture.fill(&mut unversioned), 0);
+    let (exit, out) = fixture.check(&seen("b1", true), Some(&mut unversioned));
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(result["reason_code"], "check:1", "{out}");
+}
+
+/// A gated cold open with no clean stop on record is a kill's next open. Where the start's record names no
+/// checkpoint, rule 3 admits it: `check` refills each filled key that missed, appends each refill to the ledger
+/// and passes. Where the record names a checkpoint a warm open was owed: `check` sends no refill, leaves the
+/// ledger as it stood and reads `check:3`. The report counts the filled keys that missed in both.
+#[test]
+fn check_behind_a_kill_refills_a_gated_cold_open_unless_its_start_s_record_names_a_checkpoint() {
+    for named in [false, true] {
+        let (cell, mut mem) = gated_cell(Opened::Cold);
+        gated_noted(&cell, &gated_start(&cell, named));
+        assert_eq!(cell.fill(&mut mem), 0);
+        let filled = mem.held.len();
+        assert!(filled > 0, "the pattern leaves a filled key");
+        mem.held.clear();
+        let (written, asked) = (ledger_lines(&cell), mem.asked);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "named {named}: {out}");
+        let result = tagged(&out, "RESULT").unwrap();
+        let report = check_reported(&cell);
+        assert_eq!(report["result"], result, "named {named}");
+        assert_eq!(report["missed_fills"], filled, "named {named}: {report}");
+        let read = [&result["ok"], &result["reason_code"], &result["refill_s"]].map(Value::clone);
+        let requests = mem.asked - asked;
+        let observed = (read, mem.held.len(), ledger_lines(&cell), requests);
+        let keys = KEYS as usize;
+        let expected: ([Value; 3], usize, usize, usize) = match named {
+            true => (
+                [false.into(), "check:3".into(), Value::Null],
+                0,
+                written,
+                keys,
+            ),
+            false => (
+                [true.into(), "opened cold".into(), 2.0.into()],
+                filled,
+                written + filled,
+                keys + 2 * filled,
+            ),
+        };
+        assert_eq!(observed, expected, "named {named}: {out}");
+    }
+}
+
+/// With no open record of the last start, `fill` and `check` exit 2 ahead of any connect, and their refusal names
+/// the owner that the start's whole gated record names. A gated record that is not whole, or that names another
+/// owner than the cache's own, names no owner: the refusal carries that record's own refusal.
+#[test]
+fn fill_and_check_name_the_owner_of_the_gated_start_s_record_where_the_last_start_left_no_open_record()
+ {
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let workload = cell.exercise.snapshot().unwrap();
+    let refusal = |cell: &Cell| last_open(&cell.exercise, &workload).unwrap_err();
+    let left = "the last start left no open record";
+    assert_eq!(refusal(&cell), left);
+    let mut record = gated_start(&cell, false);
+    record["first_publish"] = Value::Null;
+    gated_noted(&cell, &record);
+    assert_eq!(
+        refusal(&cell),
+        format!("{left}; cell-gated.1 names the owner gated")
+    );
+    let before = tree(cell.dir());
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 2);
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("check connected with no open record")
+    };
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    assert_eq!((exit, out.as_slice()), (2, &b""[..]));
+    assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
+    let whole = format!("{record}\n");
+    for (row, line, unread) in [
+        (
+            "no reason both owners stand",
+            whole.replace("\"why\":\"both owners stand\"", "\"why\":\"\""),
+            "cell-gated.1 lacks a member of its form or holds one outside it",
+        ),
+        (
+            "the fixture's word",
+            whole.replace("\"owner\":\"gated\"", "\"owner\":\"fixture\""),
+            "cell-gated.1 names another owner than gated",
+        ),
+        (
+            "a later start's record",
+            whole.replace("\"ordinal\":1", "\"ordinal\":2"),
+            "cell-gated.1 is of another form, run, cycle or ordinal",
+        ),
+    ] {
+        assert_ne!(line, whole, "{row}");
+        state::publish(cell.dir(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        assert_eq!(refusal(&cell), format!("{left}; {unread}"), "{row}");
+    }
+}
+
+/// `check` judges a gated open by the gated start's record of the judged start, read whole. Beside a warm or cold
+/// open it exits 2, ahead of any connect and with the state directory as it stood, where that record is absent,
+/// lacks a member of its form, holds a member outside it, names another owner or names no committed first
+/// Publish. Beside a refused open an absent record, or a whole one with no committed first Publish, is judged.
+#[test]
+fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_names_its_owner() {
+    let members = [
+        "form",
+        "run",
+        "cycle",
+        "ordinal",
+        "owner",
+        "why",
+        "checkpoint_named",
+        "seeded",
+        "played",
+        "first_publish",
+    ];
+    let ceiling = |turn_us: Value| serde_json::json!({"cause": "time-ceiling", "turn_us": turn_us});
+    let changed: [(&str, Value); 22] = [
+        ("form", 2.into()),
+        ("run", "made-run-2".into()),
+        ("cycle", 5.into()),
+        ("ordinal", 2.into()),
+        ("owner", "fixture".into()),
+        ("owner", 7.into()),
+        ("why", "".into()),
+        ("why", 7.into()),
+        ("checkpoint_named", "true".into()),
+        ("checkpoint_named", Value::Null),
+        ("seeded", "shard-0".into()),
+        ("seeded", serde_json::json!([1])),
+        ("played", "attachment-listing".into()),
+        ("played", serde_json::json!([1])),
+        ("first_publish", serde_json::json!({})),
+        ("first_publish", "time-ceiling".into()),
+        (
+            "first_publish",
+            serde_json::json!({"cause": "another", "turn_us": 7}),
+        ),
+        (
+            "first_publish",
+            serde_json::json!({"cause": "time-ceiling"}),
+        ),
+        ("first_publish", ceiling((-1).into())),
+        ("first_publish", ceiling(1.5.into())),
+        (
+            "first_publish",
+            serde_json::json!({"cause": "time-ceiling", "turn_us": 7, "at": 1}),
+        ),
+        ("extra", 1.into()),
+    ];
+    fn refused(cell: &Cell, mem: &mut Mem, row: &str) {
+        let before = (tree(cell.dir()), mem.asked, cell.connects.get());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut *mem));
+        assert_eq!((exit, out.as_str()), (2, ""), "{row}");
+        let after = (tree(cell.dir()), mem.asked, cell.connects.get());
+        assert_eq!(after, before, "{row}");
+    }
+    fn judged(cell: &Cell, mem: &mut Mem, row: &str) -> Value {
+        let (exit, out) = cell.check(&seen("b1", true), Some(mem));
+        assert_eq!(exit, 0, "{row}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{row}: {out}"));
+        assert_eq!(check_reported(cell)["result"], result, "{row}");
+        result["reason_code"].clone()
+    }
+    for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let whole = gated_start(&cell, false);
+        let line = |record: &Value| format!("{record}\n");
+        let noted = |bytes: &[u8]| {
+            state::publish(cell.dir(), &record_name("gated", 1), bytes).unwrap();
+        };
+        let accepted = open != Opened::Refused;
+        let row = |what: &str| format!("{open:?}: {what}");
+        match accepted {
+            true => refused(&cell, &mut mem, &row("no gated start's record")),
+            false => {
+                let unrecorded = judged(&cell, &mut mem, &row("no gated start's record"));
+                assert_eq!(unrecorded, "check:open");
+            }
+        }
+        for member in members {
+            let mut record = whole.clone();
+            record.as_object_mut().unwrap().remove(member);
+            noted(line(&record).as_bytes());
+            refused(&cell, &mut mem, &row(&format!("no member {member}")));
+        }
+        for member in &members[4..] {
+            let mut record = whole.clone();
+            let stated = record.as_object_mut().unwrap();
+            stated.remove(*member);
+            stated.insert("extra".to_owned(), Value::Null);
+            noted(line(&record).as_bytes());
+            let what = format!("another member in the place of {member}");
+            refused(&cell, &mut mem, &row(&what));
+        }
+        for (member, value) in &changed {
+            let mut record = whole.clone();
+            record[*member] = value.clone();
+            noted(line(&record).as_bytes());
+            refused(&cell, &mut mem, &row(&format!("{member} of {value}")));
+        }
+        let doubled = line(&whole).replacen("{\"", "{\"cycle\":4,\"", 1);
+        for (what, text) in [
+            ("no line feed", whole.to_string()),
+            ("a second line", format!("{whole}\n{whole}\n")),
+            ("a member stated twice", doubled),
+        ] {
+            noted(text.as_bytes());
+            refused(&cell, &mut mem, &row(what));
+        }
+        for first in [Value::Null, ceiling(Value::Null)] {
+            let mut record = whole.clone();
+            record["first_publish"] = first.clone();
+            noted(line(&record).as_bytes());
+            let what = row(&format!("first_publish of {first}"));
+            match accepted {
+                true => refused(&cell, &mut mem, &what),
+                false => assert_eq!(judged(&cell, &mut mem, &what), "check:open"),
+            }
+        }
+        noted(line(&whole).as_bytes());
+        let code = judged(&cell, &mut mem, &row("the whole record"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            Opened::Cold => "opened cold",
+            Opened::Refused => "check:open",
+        };
+        assert_eq!(code, expected, "{open:?}");
+    }
 }
