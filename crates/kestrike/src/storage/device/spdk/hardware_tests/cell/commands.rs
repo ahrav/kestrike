@@ -1183,10 +1183,13 @@ pub(crate) fn relinquished(
 }
 
 fn untook(dir: &Path, ordinal: u64, boot: &str, early: bool) -> bool {
-    let name = record_name("took", ordinal);
+    let (name, took) = (record_name("took", ordinal), took_record(ordinal, boot));
     let read = state::read(dir, &name);
-    let own = read.is_ok_and(|text| text.as_deref() == Some(took_record(ordinal, boot).as_str()));
-    if own && let Err(error) = state::remove(dir, &name) {
+    let own = read.is_ok_and(|text| text.as_deref() == Some(took.as_str()));
+    // `remove_read` removes the file it read the took record from, so an entry that takes the name behind the
+    // read above stays.
+    let removed = || state::remove_read(dir, &name, took.len(), |held| held == took.as_bytes());
+    if own && let Err(error) = removed() {
         told(format_args!("{name}: {:?}", error.kind()));
         return false;
     }

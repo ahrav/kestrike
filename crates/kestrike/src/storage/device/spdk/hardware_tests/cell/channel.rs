@@ -282,12 +282,13 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`.
+    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`. The dead owner's socket is removed by `retired`, so an entry that takes the name behind the check of that socket is not unlinked.
     pub(crate) fn bind(dir: &Path, desk: Desk) -> std::io::Result<Self> {
         let path = dir.join(SOCKET);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => std::fs::remove_file(&path)?,
-            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+        let socket = |path: &Path| Ok(std::fs::symlink_metadata(path)?.file_type().is_socket());
+        match retired(&path, &socket) {
+            Ok(true) => {}
+            Ok(false) => return Err(ErrorKind::AlreadyExists.into()),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -397,8 +398,48 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if same_entry(&self.path, &self.entry).unwrap_or(false) {
-            let _ = std::fs::remove_file(&self.path);
+        let _ = retired(&self.path, &|path| same_entry(path, &self.entry));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `RETIRING` runs in `retired`: with `false` between the first check of the entry at the socket's name and
+    /// the rename of that entry, and with `true` between that rename and the check of the moved entry.
+    pub(crate) static RETIRING: std::cell::RefCell<Option<Box<dyn FnMut(bool)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `retired` removes the entry at `path` where `own` reads true for it and returns whether it removed one. It
+/// never unlinks `path`. Behind a first check it renames the entry to `<path>.<pid>.aside` by `state::aside`,
+/// which replaces nothing, checks the moved entry and unlinks it at that name. A moved entry that `own` reads
+/// false for, or cannot read, returns to `path` by the same rename; where another entry took `path` meanwhile,
+/// the moved entry stays at the aside name and the call returns that rename's error.
+fn retired(path: &Path, own: &dyn Fn(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
+    if !own(path)? {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    let hook = |moved: bool| {
+        RETIRING.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(moved);
+            }
+        });
+    };
+    #[cfg(test)]
+    hook(false);
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(".{}.aside", std::process::id()));
+    let aside = PathBuf::from(aside);
+    super::state::aside(path, &aside)?;
+    #[cfg(test)]
+    hook(true);
+    match own(&aside) {
+        Ok(true) => std::fs::remove_file(&aside).map(|()| true),
+        unowned => {
+            super::state::aside(&aside, path)?;
+            unowned
         }
     }
 }

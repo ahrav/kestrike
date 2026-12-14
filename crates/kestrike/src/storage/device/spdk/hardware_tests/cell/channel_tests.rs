@@ -1868,3 +1868,118 @@ fn a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_en
         );
     }
 }
+
+/// The server's drop and the bind's removal of a stale socket never unlink `owner.sock` by its name. An entry
+/// that takes the name behind the removal's first check, a regular file or another socket, keeps its inode at
+/// the name. An entry that takes the name while the checked entry is moved aside stays too: the server's own
+/// socket is unlinked at the aside name, and another writer's entry that cannot return stays at the aside name.
+#[test]
+fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_check() {
+    use super::channel::RETIRING;
+    use std::os::unix::fs::MetadataExt;
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<(u64, u64)>>>;
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let entries = |dir: &Path| {
+        let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // Each plant is `(at the first check, while moved aside)`: a regular file, a socket, or nothing.
+    let hooked = |dir: &Path, plants: (Option<bool>, Option<bool>)| -> Seen {
+        let seen = Seen::default();
+        let (path, moved, planted) = (dir.join(SOCKET), dir.join("moved.sock"), seen.clone());
+        let mut sockets = Vec::new();
+        let hook = move |aside: bool| {
+            let plant = match aside {
+                false => plants.0,
+                true => plants.1,
+            };
+            let Some(socket) = plant else {
+                return;
+            };
+            if !aside {
+                std::fs::rename(&path, &moved).unwrap();
+            }
+            match socket {
+                true => sockets.push(UnixListener::bind(&path).unwrap()),
+                false => std::fs::write(&path, b"kept").unwrap(),
+            }
+            planted.borrow_mut().push(identity(&path));
+        };
+        RETIRING.with_borrow_mut(|slot| *slot = Some(Box::new(hook)));
+        seen
+    };
+    let unhooked = || assert!(RETIRING.with_borrow_mut(|slot| slot.take().is_some()));
+    let aside = format!("{SOCKET}.{}.aside", std::process::id());
+    for socket in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (Some(socket), None));
+        drop(server);
+        unhooked();
+        let row = format!("at the first check, a socket {socket}");
+        assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+        assert_eq!(entries(dir), ["moved.sock", SOCKET], "{row}");
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (None, Some(socket)));
+        drop(server);
+        unhooked();
+        let row = format!("while the server's socket is aside, a socket {socket}");
+        assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+        assert_eq!(
+            entries(dir),
+            [SOCKET],
+            "{row}: the server's own socket is gone"
+        );
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        let server = Server::bind(dir, Desk::new("run", 4, 9)).unwrap();
+        let seen = hooked(dir, (Some(socket), Some(!socket)));
+        drop(server);
+        unhooked();
+        let row = format!("at both, a socket {socket} and then a socket {}", !socket);
+        let stand = [identity(&dir.join(&aside)), identity(&path)];
+        assert_eq!(
+            seen.borrow().as_slice(),
+            stand,
+            "{row}: neither is unlinked"
+        );
+        assert_eq!(
+            entries(dir),
+            ["moved.sock", SOCKET, aside.as_str()],
+            "{row}"
+        );
+
+        let scratch = Scratch::new();
+        let (dir, path) = (scratch.path(), scratch.path().join(SOCKET));
+        drop(UnixListener::bind(&path).unwrap());
+        let seen = hooked(dir, (Some(socket), None));
+        let bound = Server::bind(dir, Desk::new("run", 4, 9));
+        unhooked();
+        let row = format!("at a stale socket's removal, a socket {socket}");
+        match socket {
+            // Another socket at the name reads as a dead owner's, as any socket there does.
+            true => assert!(bound.is_ok(), "{row}"),
+            false => {
+                let refused = bound.map(drop).map_err(|error| error.kind());
+                assert_eq!(refused, Err(std::io::ErrorKind::AlreadyExists), "{row}");
+                assert_eq!(seen.borrow().as_slice(), [identity(&path)], "{row}");
+                assert_eq!(std::fs::read(&path).unwrap(), b"kept", "{row}");
+            }
+        }
+    }
+    let scratch = Scratch::new();
+    drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
+    assert!(server.is_ok(), "a stale socket is replaced");
+}

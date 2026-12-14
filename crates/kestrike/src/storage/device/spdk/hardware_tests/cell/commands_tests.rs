@@ -15136,3 +15136,39 @@ fn a_publish_that_another_writer_s_entry_refused_gets_no_spare_and_no_removal() 
         Some("the spare\n")
     );
 }
+
+/// The removal of a took record behind a refused custody step removes the file whose bytes it read. Another
+/// file with the same bytes that takes the name behind that read keeps its inode, and the custody mark this
+/// call's attempt wrote is still cleared.
+#[test]
+fn a_took_record_s_removal_leaves_another_file_that_took_its_name_behind_the_read() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let took = record_name("took", 1);
+    let line = super::commands::took_record(1, BOOT);
+    super::measure::mark(dir, BOOT).unwrap();
+    state::publish(dir, &took, line.as_bytes()).unwrap();
+    let (at, aside, text) = (dir.join(&took), dir.join("the-attempt-s-own"), line.clone());
+    state::TAKING.with_borrow_mut(|hook| {
+        *hook = Some(Box::new(move || {
+            std::fs::rename(&at, &aside).unwrap();
+            super::owner_tests::put(&at, text.as_bytes()).unwrap();
+        }));
+    });
+    let unpublished = Untaken::Took("the took record: Other".to_owned());
+    let cleared = relinquished(dir, (1, BOOT, true), &unpublished, Ok(()));
+    let ran = state::TAKING.with_borrow_mut(|hook| hook.take().is_none());
+    assert!(ran, "the removal reached the interval behind its read");
+    let (planted, own) = (dir.join(&took), dir.join("the-attempt-s-own"));
+    assert_ne!(
+        std::fs::metadata(&planted).unwrap().ino(),
+        std::fs::metadata(&own).unwrap().ino()
+    );
+    assert_eq!(
+        state::read(dir, &took).unwrap(),
+        Some(line),
+        "the entry stays"
+    );
+    assert!(cleared && !custody_held(dir, BOOT), "the mark is cleared");
+}
