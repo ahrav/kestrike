@@ -2888,7 +2888,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
         "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
         "Where that end has passed or is unread at the owner's check ahead of its release, the owner makes no device step, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.",
-        "Where the end passes during a release that returns, the record is gone and the owner exits 1 with the block node unread.",
+        "Where the end passes during a release that returns its record, the record is gone and the owner exits 1 with the block node unread.",
         "An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's stop timeout, while the service manager can list the unit as failed.",
         "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit.",
     ];

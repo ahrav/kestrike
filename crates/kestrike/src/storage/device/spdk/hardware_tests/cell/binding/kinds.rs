@@ -902,7 +902,7 @@ end. The end has no time left where the owner reads the stop request first ahead
 and is unread where the clock cannot be read. Where that end has passed or is unread at the owner's check
 ahead of its release, the owner makes no device step, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Where the end passes
-during a release that returns, the record is gone and the owner exits 1 with the block node unread.
+during a release that returns its record, the record is gone and the owner exits 1 with the block node unread.
 An open or read of the block node that the kernel still holds at that end stays on a thread of its own: the
 owner stops waiting for it, and its process lasts until the kernel returns it, which can be past the unit's
 stop timeout, while the service manager can list the unit as failed.
