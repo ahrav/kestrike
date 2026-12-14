@@ -505,7 +505,7 @@ impl Scope<'_> {
             let other = |held: &Vec<u8>| held != line.as_bytes() && held != spare.as_bytes();
             let held = state::read_bounded(self.dir, &name, state::TEXT_LIMIT);
             let staged = self.kept[0].load(Ordering::Acquire) && state::staged(self.dir, &name);
-            if staged || held.is_ok_and(|held| held.as_ref().is_some_and(other)) {
+            if staged || held.map_or(true, |held| held.as_ref().is_some_and(other)) {
                 self.foreign.store(true, Ordering::Release);
             }
             let why = self.failure(&name, &error);
@@ -517,19 +517,23 @@ impl Scope<'_> {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
         let stays = || format!("{name} holds another writer's entry, which stays");
+        let lodged = || match state::lodged(self.dir, &name, line.as_bytes()) {
+            Ok(true) => (Recorded::Written, None),
+            Ok(false) => (Recorded::Unresolved, Some(stays())),
+            Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays())),
+            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
+        };
         if self.foreign.load(Ordering::Acquire) {
-            return match state::lodged(self.dir, &name, line.as_bytes()) {
-                Ok(true) => (Recorded::Written, None),
-                Ok(false) => (Recorded::Unresolved, Some(stays())),
-                Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays())),
-                Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
-            };
+            return lodged();
         }
         let Err(error) = self.written(&name, line.as_bytes()) else {
             return (Recorded::Written, None);
         };
         if state::replaced(&error) {
             return (Recorded::Unresolved, Some(stays()));
+        }
+        if state::foreign_staging(&error) || state::staged(self.dir, &name) {
+            return lodged();
         }
         let why = self.failure(&name, &error);
         match state::remove(self.dir, &name) {
