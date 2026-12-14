@@ -442,6 +442,14 @@ fn tenure(
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + Send>;
 
+#[cfg(test)]
+thread_local! {
+    /// `ADMITTED` runs once on the ready record's writer, between a granted admission and the confirmed
+    /// publication. `Readying::start` takes it on the thread that starts the writer.
+    pub(crate) static ADMITTED: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -476,18 +484,29 @@ impl Readying {
             Arc::new(AtomicBool::new(false)),
         );
         let (readied, withdrawn) = (Arc::clone(&confirmed), Arc::clone(&cancelled));
+        #[cfg(test)]
+        let mut between = ADMITTED.take();
         let writer = move |held: std::fs::File| {
             move || {
                 let within = commands::pinned(&held);
                 let mut notes = Vec::new();
                 let published = (&base, ordinal, digest.as_str());
+                let admitted = std::cell::Cell::new(false);
                 let mut guarded = |dir: &Path, name: &str, bytes: &[u8]| {
-                    if withdrawn.load(Ordering::Acquire) {
+                    if !admitted.get() && withdrawn.load(Ordering::Acquire) {
                         return Err(std::io::ErrorKind::Interrupted.into());
                     }
                     publish(dir, name, bytes)
                 };
-                let mut admission = || !withdrawn.load(Ordering::Acquire);
+                let mut admission = || {
+                    let granted = !withdrawn.load(Ordering::Acquire);
+                    admitted.set(granted);
+                    #[cfg(test)]
+                    if let Some(between) = between.take().filter(|_| granted) {
+                        between();
+                    }
+                    granted
+                };
                 let write = || {
                     let writer: (commands::Publish<'_>, commands::Admission<'_>) =
                         (&mut guarded, &mut admission);

@@ -1402,6 +1402,62 @@ fn a_writer_withdrawn_inside_its_pending_write_refuses_where_another_file_holds_
 }
 
 #[test]
+fn a_writer_withdrawn_behind_its_admission_publishes_its_own_confirmed_record() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    super::commands::ADMITTED.set(Some(Box::new(move || {
+        let _ = enter.send(());
+        let _ = held.recv_timeout(Duration::from_secs(60));
+    })));
+    let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&inodes);
+    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        state::publish(dir, name, bytes)?;
+        let inode = std::fs::metadata(dir.join(name))?.ino();
+        seen.lock().unwrap().push((bytes.to_vec(), inode));
+        Ok(())
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert!(
+        super::commands::ADMITTED.take().is_none(),
+        "premise: the start took the seam"
+    );
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    state::publish(&dir, &name, confirmed.as_bytes()).unwrap();
+    let planted = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    drop(release);
+    assert_eq!(
+        started.finished(),
+        Ok(Vec::new()),
+        "an admitted writer runs its confirmed publication to its end"
+    );
+    assert!(!stop.load(Ordering::Acquire));
+    let inodes = inodes.lock().unwrap();
+    let lines: Vec<&[u8]> = inodes.iter().map(|(line, _)| line.as_slice()).collect();
+    assert_eq!(lines, [pending.as_bytes(), confirmed.as_bytes()]);
+    let stands = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    assert_eq!(
+        (stands == inodes[1].1, stands == planted),
+        (true, false),
+        "the record that stands is the one the writer published"
+    );
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
 fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
     use super::super::cell::exercise::{composing, composition};
     let earlier = Composition::Cache { named: true };
