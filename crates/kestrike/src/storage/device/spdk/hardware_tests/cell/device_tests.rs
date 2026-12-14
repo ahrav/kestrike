@@ -2136,18 +2136,40 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
 
 /// `cut_script` fails the step at `place` of `RETIREMENT` with `EIO` and passes each earlier occurrence of that step's kind. Steps of every other kind make their calls unscripted.
 fn cut_script(place: usize) -> Vec<(RecordStep, Scripted)> {
+    cut_with(place, Scripted::Errno(libc::EIO))
+}
+
+fn cut_with(place: usize, outcome: Scripted) -> Vec<(RecordStep, Scripted)> {
     let failed = RETIREMENT[place];
     let ahead = RETIREMENT[..place].iter();
     let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
-    script.push((failed, Scripted::Errno(libc::EIO)));
+    script.push((failed, outcome));
     script
 }
 
+fn eio_on(dir: &Path) -> Scripted {
+    let meta = std::fs::metadata(dir).unwrap();
+    Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    }
+}
+
 fn cut_at<T>(place: usize, observe: Box<dyn FnMut(RecordStep)>, act: impl FnOnce() -> T) -> T {
-    let (done, reached) = scripted(cut_script(place), observe, act);
+    cut_by(place, Scripted::Errno(libc::EIO), observe, act)
+}
+
+fn cut_by<T>(
+    place: usize,
+    outcome: Scripted,
+    observe: Box<dyn FnMut(RecordStep)>,
+    act: impl FnOnce() -> T,
+) -> T {
+    let (done, reached) = scripted(cut_with(place, outcome), observe, act);
     let (steps, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
     assert_eq!(steps, RETIREMENT[..=place], "the record steps of the cut");
-    let failed = Some(Scripted::Errno(libc::EIO));
+    let failed = Some(outcome);
     assert_eq!(outcomes.last(), Some(&failed), "the cut at step {place}");
     done
 }
@@ -2900,7 +2922,11 @@ fn cut_retry(dir: &Path, sessions: &mut Sessions<'_>, place: usize, staged: bool
         let names = (found("soak-store"), found("soak-store.removed"));
         notes.borrow_mut().push((names, descriptors_on(&state)));
     });
-    let again = cut_at(place, observe, || sessions.draw(1));
+    let outcome = match RETIREMENT[place] {
+        RecordStep::DirectorySync => eio_on(dir),
+        _ => Scripted::Errno(libc::EIO),
+    };
+    let again = cut_by(place, outcome, observe, || sessions.draw(1));
     let cut = Cut::new("soak-store InputOutputError");
     assert_eq!(again, Err(cut), "{fails}");
     let seen = seen.take();
