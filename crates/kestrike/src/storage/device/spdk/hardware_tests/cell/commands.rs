@@ -1295,7 +1295,8 @@ fn confirmed(
 }
 
 /// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
-/// no driver runs.
+/// no driver runs. Behind a publish whose error `state::replaced` reads true for, the entry at `name` is another
+/// writer's: `published` returns that error, publishes no spare and removes nothing.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1306,6 +1307,9 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
+    if state::replaced(&error) {
+        return Err(error);
+    }
     // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
     // another file there.
     let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();

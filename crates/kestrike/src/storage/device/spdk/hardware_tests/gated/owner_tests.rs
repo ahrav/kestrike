@@ -2610,6 +2610,52 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line
     assert_eq!(opens.load(Ordering::Acquire), 3);
 }
 
+/// A publish that ends on another writer's entry at the open record's name returns the error `state::replaced`
+/// reads true for, and that write is the tenure's last act at the name. The accepted line's spare, the refusal
+/// behind it and the removal all leave the entry, and the tenure reads `Recorded::Unresolved`.
+#[test]
+fn an_open_record_s_name_that_another_writer_took_keeps_that_writer_s_entry() {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::AtomicU64;
+    for accepted in [true, false] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (opens, inode) = (AtomicU32::new(0), AtomicU64::new(0));
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if !name.starts_with("cell-open.") {
+                return state::publish(dir, name, bytes);
+            }
+            opens.fetch_add(1, Ordering::AcqRel);
+            state::publish(dir, name, bytes)?;
+            let other = dir.join("another-writer");
+            std::fs::write(&other, FOREIGN)?;
+            inode.store(std::fs::metadata(&other)?.ino(), Ordering::Release);
+            std::fs::rename(&other, dir.join(name))?;
+            Err(state::another(dir, name))
+        };
+        let run = Run {
+            stopped: !accepted,
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let row = format!("an accepted open {accepted}: {tenured:?}");
+        let entry = setup.state.join("cell-open.1");
+        let held = std::fs::read(&entry).ok();
+        assert_eq!(held.as_deref(), Some(FOREIGN), "{row}");
+        let kept = std::fs::metadata(&entry).unwrap().ino();
+        assert_eq!(kept, inode.load(Ordering::Acquire), "{row}");
+        assert_eq!(opens.load(Ordering::Acquire), 1, "one write: {row}");
+        assert_eq!(
+            (tenured.open, tenured.record),
+            (Opened::Refused, Recorded::Unresolved),
+            "{row}"
+        );
+        assert_eq!(rig.stops, 1, "{row}");
+    }
+}
+
 #[test]
 fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
     let arena = shape().arena(TestPlatform::heap(4096));

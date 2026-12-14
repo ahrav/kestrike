@@ -15105,3 +15105,52 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
         (filled, written + filled)
     );
 }
+
+/// A publish that ends on another writer's entry at the record's name returns the error `state::replaced` reads
+/// true for. `published` then makes no second write and no removal, so that entry keeps its inode and its bytes;
+/// behind any other failed publish it publishes the spare.
+#[test]
+fn a_publish_that_another_writer_s_entry_refused_gets_no_spare_and_no_removal() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let name = record_name("open", 1);
+    let (mut writes, mut inode) = (Vec::new(), 0);
+    let mut taken = |dir: &Path, name: &str, bytes: &[u8]| {
+        writes.push(String::from_utf8_lossy(bytes).into_owned());
+        state::publish(dir, name, bytes)?;
+        let other = dir.join("another-writer");
+        std::fs::write(&other, b"another writer's\n")?;
+        inode = std::fs::metadata(&other)?.ino();
+        std::fs::rename(&other, dir.join(name))?;
+        Err(state::another(dir, name))
+    };
+    let mut notes = Vec::new();
+    let lines = ("the line\n", "the spare\n");
+    let refused = super::commands::published(dir, &name, lines, &mut taken, &mut notes);
+    assert!(refused.is_err_and(|error| state::replaced(&error)));
+    assert_eq!(
+        (writes.as_slice(), notes.len()),
+        (&["the line\n".to_owned()][..], 0)
+    );
+    let entry = dir.join(&name);
+    assert_eq!(std::fs::read(&entry).unwrap(), b"another writer's\n");
+    assert_eq!(std::fs::metadata(&entry).unwrap().ino(), inode);
+
+    let mut writes = Vec::new();
+    let mut failing = |dir: &Path, name: &str, bytes: &[u8]| {
+        writes.push(String::from_utf8_lossy(bytes).into_owned());
+        match writes.len() {
+            1 => Err(std::io::Error::other("ahead of the rename")),
+            _ => state::publish(dir, name, bytes),
+        }
+    };
+    let other = record_name("open", 2);
+    let failed = super::commands::published(dir, &other, lines, &mut failing, &mut notes);
+    assert!(failed.is_err_and(|error| !state::replaced(&error)));
+    assert_eq!(writes, ["the line\n", "the spare\n"]);
+    assert_eq!(
+        state::read(dir, &other).unwrap().as_deref(),
+        Some("the spare\n")
+    );
+}

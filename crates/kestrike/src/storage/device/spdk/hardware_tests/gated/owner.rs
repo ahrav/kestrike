@@ -271,7 +271,7 @@ pub(crate) enum Recorded {
     /// The refused line's write failed and the entry's removal succeeded.
     Removed,
     /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`.
+    /// `Opened::Refused`, or a write ended on another writer's entry at the name, which stays as it stands.
     Unresolved,
 }
 
@@ -401,19 +401,31 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     launch: Option<String>,
     kept: [AtomicBool; 2],
+    /// `taken[0]` is set for the open record's name and `taken[1]` for the start record's once a write at that
+    /// name ends on another writer's entry. `written` then publishes nothing further at the name.
+    taken: [AtomicBool; 2],
     unsettled: AtomicBool,
 }
 
 impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let start = name == self.start_name();
-        let kept = &self.kept[usize::from(start)];
+        let (kept, taken) = (
+            &self.kept[usize::from(start)],
+            &self.taken[usize::from(start)],
+        );
+        if taken.load(Ordering::Acquire) {
+            return Err(state::another(&self.dir, name));
+        }
         if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let publish = || (self.publish)(&self.dir, name, bytes);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
+        if written.as_ref().is_err_and(state::replaced) {
+            taken.store(true, Ordering::Release);
+        }
         if written.is_err() && state::staged(&self.dir, name) {
             kept.store(true, Ordering::Release);
         }
@@ -514,6 +526,10 @@ impl Scope<'_> {
             return (Recorded::Written, None);
         };
         let why = self.failure(&name, &error);
+        if state::replaced(&error) {
+            let why = format!("{why}; {name} holds another writer's entry, which stays");
+            return (Recorded::Unresolved, Some(why));
+        }
         match state::remove(&self.dir, &name) {
             Ok(()) => (Recorded::Removed, Some(why)),
             Err(kept) => {
@@ -618,6 +634,7 @@ where
         publish: gated.publish,
         launch: gated.launch.clone(),
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
+        taken: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
