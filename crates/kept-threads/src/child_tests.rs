@@ -3359,11 +3359,19 @@ fn a_launch_waits_for_no_child_that_another_launch_created() {
 /// `forged_start` answers a start's `clone3` through a listener with the
 /// process ID of another supervised child and writes that child's
 /// descriptor number into the call's descriptor word, and with `thread`
-/// the ID into the parent's thread ID word. The start fails with
-/// `InvalidData` and the text `told` gives for the ID and the number. The
+/// the ID into the parent's thread ID word. With `refused_poll`, a filter
+/// returns `EPERM` for each call in [`POLLS`] that the starting thread
+/// makes, so the start's read of the thread ID fails. The start fails
+/// with `kind` and the text `told` gives for the ID and the number. The
 /// descriptor table and the signal count are unchanged, and the other
 /// supervisor still kills and reaps its child through its own descriptor.
-fn forged_start(id: &str, thread: bool, told: fn(u32, RawFd) -> String) {
+fn forged_start(
+    id: &str,
+    thread: bool,
+    refused_poll: bool,
+    kind: io::ErrorKind,
+    told: fn(u32, RawFd) -> String,
+) {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         let (pid, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
@@ -3383,6 +3391,10 @@ fn forged_start(id: &str, thread: bool, told: fn(u32, RawFd) -> String) {
             1,
             forging(caller(), pid, held, thread),
         );
+        if refused_poll {
+            let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+            answered(POLLS, refusal);
+        }
 
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
         let answered = forger.join().unwrap();
@@ -3391,10 +3403,7 @@ fn forged_start(id: &str, thread: bool, told: fn(u32, RawFd) -> String) {
             panic!("a start owns descriptor {held}, which another supervisor owns");
         };
         let after = (open_descriptors(), signals_sent());
-        assert_eq!(
-            (error.kind(), error.to_string()),
-            (io::ErrorKind::InvalidData, told(pid, held))
-        );
+        assert_eq!((error.kind(), error.to_string()), (kind, told(pid, held)));
         assert_eq!(after, before, "{error}");
         let outcome = stalled.kill();
         assert!(
@@ -3415,6 +3424,8 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id(
     forged_start(
         "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_without_the_childs_thread_id",
         false,
+        false,
+        io::ErrorKind::InvalidData,
         |pid, held| {
             format!(
                 "`clone3` returned {pid} and left the descriptor word at {held} and the thread \
@@ -3432,10 +3443,33 @@ fn a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id() {
     forged_start(
         "child::tests::a_start_owns_no_descriptor_that_an_answer_wrote_with_the_childs_thread_id",
         true,
+        false,
+        io::ErrorKind::InvalidData,
         |pid, held| {
             format!(
                 "the creation of child {pid} wrote the descriptor {held}, and no child of it \
                  reported its thread ID: the report ended after 0 bytes"
+            )
+        },
+    );
+}
+
+/// The answer writes the descriptor word and the parent's thread ID word,
+/// and the start's first poll of the report returns `EPERM`. The start
+/// fails with `PermissionDenied` and preserves the descriptor table and
+/// the signal count. The other supervisor then kills and reaps its child.
+#[test]
+fn a_start_whose_thread_id_read_fails_kills_no_child_through_a_descriptor_that_an_answer_wrote() {
+    forged_start(
+        "child::tests::a_start_whose_thread_id_read_fails_kills_no_child_through_a_descriptor_that_an_answer_wrote",
+        true,
+        true,
+        io::ErrorKind::PermissionDenied,
+        |pid, held| {
+            let eperm = io::Error::from_raw_os_error(libc::EPERM);
+            format!(
+                "the creation of child {pid} wrote the descriptor {held}, and the read of its \
+                 child's thread ID failed: {eperm}"
             )
         },
     );
@@ -5859,6 +5893,101 @@ fn a_launch_whose_first_poll_is_refused_kills_and_reaps_its_child() {
         );
         drop(hold);
         assert_eq!(open_descriptors(), before.0);
+    });
+}
+
+/// A filter returns `EPERM` for each call in [`POLLS`] that the launching
+/// thread makes, and a listener holds the child's write of its thread ID
+/// for `hold`, past `bound`. The launch returns `PermissionDenied` with
+/// `bound <= took && took < hold` and the signal count unchanged. The
+/// creation's process descriptor is the one descriptor the launch leaves
+/// open, and the case takes that descriptor and reaps the child.
+#[test]
+fn a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound() {
+    let id = "child::tests::a_launch_whose_first_poll_is_refused_owns_no_child_that_reports_nothing_inside_the_bound";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let counted = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let filter = reporting(&[(libc::SYS_write, &counted)]);
+        let bound = Duration::from_millis(500);
+        let hold = bound + Duration::from_secs(1);
+        let mut held = false;
+        let attended = attending_after(id, filter, move |notice| {
+            if notice.pid != this && !std::mem::replace(&mut held, true) {
+                std::thread::sleep(hold);
+            }
+            Ok(continued())
+        });
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(POLLS, refusal);
+        let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let began = Instant::now();
+        let launched = launch.spawn_within(bound);
+        let took = began.elapsed();
+        let Err(error) = launched else {
+            panic!("a launch returns the child whose thread ID no report gave it");
+        };
+        let told = error.to_string();
+        let eperm = io::Error::from_raw_os_error(libc::EPERM);
+        let failed = format!("and the read of its child's thread ID failed: {eperm}");
+        assert!(
+            error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&failed),
+            "{told}"
+        );
+        assert!(took >= bound && took < hold, "{took:?}");
+        assert_eq!(
+            signals_sent(),
+            before.1,
+            "the launch sent a signal to the child that reported no thread ID: {told}"
+        );
+        let created = told
+            .strip_prefix("the creation of child ")
+            .and_then(|told| told.split(' ').next())
+            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+            .unwrap_or_else(|| panic!("the error names no created child: {told}"));
+        drop(writer);
+        assert_eq!(attended.ended(), Ok(()));
+        let after = open_descriptors();
+        let left: Vec<RawFd> = after.difference(&before.0).copied().collect();
+        let [written] = left[..] else {
+            panic!("the refused launch left the descriptors {left:?} open");
+        };
+        assert!(
+            after.is_superset(&before.0),
+            "the refused launch closed a descriptor"
+        );
+        let names = fs::read_link(format!("/proc/thread-self/fd/{written}"));
+        assert!(
+            names
+                .as_ref()
+                .is_ok_and(|names| names.as_os_str() == "anon_inode:[pidfd]"),
+            "{names:?}"
+        );
+        // SAFETY: `written` names the process descriptor that the kernel
+        // wrote for the creation and that the refused launch left unowned.
+        // The new `OwnedFd` takes sole ownership of `written`.
+        let written = unsafe { OwnedFd::from_raw_fd(written) };
+        // After the listener releases the child's write, the report has
+        // no reader, the write fails and the child exits, so the
+        // `SIGKILL` can reach a child that has already exited.
+        let _ = send(written.as_raw_fd(), libc::SIGKILL);
+        let mut left = Unreaped {
+            case: id,
+            pid: created,
+            status: None,
+        };
+        let reaped = left.reap();
+        assert!(
+            reaped.is_ok(),
+            "premise: the case reaps the created child: {reaped:?}"
+        );
     });
 }
 

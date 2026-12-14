@@ -22,12 +22,22 @@
 //! through `/proc/self/exe`. Each wait goes through that descriptor with
 //! `waitid`, and `signal` sends each `SIGKILL` through it with
 //! `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has released
-//! fails with `ESRCH`. The launch owns that descriptor once a wait through
-//! it has found a process and the created child has reported its own
-//! thread ID through the launch's report pipe; a descriptor number whose
-//! report ends or times out with an incomplete thread ID stays open and
-//! unowned, and the supervisor sends signals only through descriptors it
-//! owns. A launch that owns the descriptor of a child that
+//! fails with `ESRCH`. The launch takes ownership of that descriptor once
+//! a wait on the descriptor has found a process and the launch has read
+//! the child's thread ID from the report pipe. A launch that
+//! reads the complete thread ID within 60 seconds confirms the child: the
+//! launch owns the descriptor and then reads the child's setup report. A
+//! failed launch takes ownership only to kill and reap the child before
+//! the launch returns its error. That cleanup happens in two cases: the
+//! complete thread ID arrives after the 60 seconds, or the launch's poll
+//! or read of the report fails and a second read of the report returns
+//! the thread ID. During confirmation and cleanup, a descriptor
+//! that the kernel's `PIDFD_GET_INFO` request names as another process
+//! stays open and unowned. If the launch's read of the report ends, times
+//! out or fails with an incomplete thread ID, the descriptor also stays
+//! open and unowned, and the child can keep running: the launch and the
+//! supervisor send signals only through descriptors they own. A launch
+//! that owns the descriptor of a child that
 //! executes nothing inside 60
 //! seconds kills and reaps it, and keeps it in the module's list of
 //! unreaped children where the kernel refuses the kill or where no exit

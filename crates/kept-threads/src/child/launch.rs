@@ -14,8 +14,15 @@
 //! The checks detect simulated success when only the syscall return value
 //! changes. A tracer or a signal handler of the process can also write the
 //! caller's output words. The launch requires a thread ID equal to the
-//! `clone3` result from its report pipe before it claims the descriptor.
-//! The report check accepts any writer's thread ID if it matches the
+//! `clone3` result from its report pipe before it claims the descriptor,
+//! both to confirm the child of a launch that succeeds and to clean up
+//! the child of a launch that fails. [`confirmed`] claims the descriptor
+//! to kill and reap the child when [`filled`] returns [`Filled::Late`]
+//! with a whole thread ID equal to the `clone3` result, and when
+//! [`filled`] returns an error and [`retold`] then returns that thread
+//! ID. When [`filled`] returns an error and [`retold`] returns another
+//! result, the launch leaves descriptor ownership unchanged. The
+//! report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
 //!
 //! The module builds for x86-64 and for AArch64 with
@@ -682,6 +689,22 @@ impl Launch {
     /// the creation's descriptor, kills the child through
     /// `Launched::abandoned`, and returns `TimedOut`.
     ///
+    /// Where `filled` returns an error for the thread ID, the launch
+    /// returns an error of that kind, which is `TimedOut` for a poll or a
+    /// read that fails at or past the deadline, and `retold` reads the
+    /// report again. If `retold` returns a thread ID equal to the
+    /// creation's result, `confirmed` returns `InvalidData` if `named`
+    /// reports another process, and otherwise owns the creation's
+    /// descriptor and kills the child through `Launched::abandoned`. For
+    /// every other `retold` result, the launch leaves descriptor ownership
+    /// unchanged, as for an incomplete thread ID.
+    ///
+    /// A thread ID that `filled` reads before the deadline confirms the
+    /// child: only then can the launch return `Ok`, and the returned
+    /// [`Launched`] owns the descriptor. The descriptor that `confirmed`
+    /// owns after a late or failed read serves the failed launch's cleanup
+    /// alone, and the launch returns the error.
+    ///
     /// After `confirmed` owns the descriptor, the launch sends `SIGKILL`
     /// to a child that reaches the deadline before executing the program
     /// and to a child that still runs at the deadline after
@@ -1198,11 +1221,15 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// or when [`filled`] returns `TimedOut`. For any other error of
 /// [`filled`], `confirmed` preserves the error kind.
 ///
-/// On a read failure, and on a whole thread ID equal to `pid` that
-/// [`filled`] reads past `until`: if [`named`] returns a pair other than
-/// `(pid, pid)`, `confirmed` returns `InvalidData`. Otherwise, `confirmed`
-/// takes ownership of `descriptor` and passes [`Launched::abandoned`] a new
-/// error with the read error's kind or, for the late match, `TimedOut`.
+/// Where [`filled`] reads a whole thread ID equal to `pid` past `until`,
+/// or fails and [`retold`] then reads that ID from `report`: if [`named`]
+/// returns a pair other than `(pid, pid)`, `confirmed` returns
+/// `InvalidData`. Otherwise, `confirmed` takes ownership of `descriptor`
+/// and passes [`Launched::abandoned`] a new error with the read error's
+/// kind or, for the late match, `TimedOut`. Where [`filled`] fails, for
+/// every other [`retold`] result `confirmed` returns a new error with the
+/// read error's kind, and `descriptor` remains open with unchanged
+/// ownership.
 fn confirmed(
     report: &mut File,
     pid: u32,
@@ -1231,8 +1258,10 @@ fn confirmed(
             return misnamed;
         }
         // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership
-        // of the open descriptor. This conversion assumes that `clone3`
-        // gave this launch exclusive ownership of `descriptor`.
+        // of the open descriptor. Each caller holds a thread ID equal to
+        // `pid` that it read from `report`, and `misnamed` returned
+        // `None` for `descriptor`. As in the confirmation below, these
+        // checks assume that `clone3` created `descriptor`.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         let unconfirmed = Launched {
             pid,
@@ -1272,10 +1301,15 @@ fn confirmed(
             ));
         }
         Err(error) => {
-            return Err(abandoned(refused(
+            let failed = refused(
                 error.kind(),
                 format!("and the read of its child's thread ID failed: {error}"),
-            )));
+            );
+            let retold = retold(report, until).map(u32::try_from);
+            return Err(match retold {
+                Some(Ok(thread)) if thread == pid => abandoned(failed),
+                _ => failed,
+            });
         }
     }
     // Where the kernel or a seccomp policy refuses the request, `named`
@@ -1298,6 +1332,67 @@ fn confirmed(
     // report's write end satisfies the same checks; constructing the
     // `OwnedFd` requires that `clone3` created the descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
+/// `retold` sets `O_NONBLOCK` on the open file description of `report`
+/// and accumulates four bytes from `report`, which `retold` returns as a
+/// native-endian thread ID. After a read that returns `WouldBlock` or
+/// `Interrupted`, `retold` sleeps at most [`PACE`] through [`paused`] and
+/// reads again.
+///
+/// `retold` returns `None` when a read returns 0, more bytes than the
+/// room the read was offered, or an error other than `WouldBlock` and
+/// `Interrupted`. `retold` returns `None` if `until` has arrived when
+/// `retold` checks the clock after `WouldBlock` or `Interrupted`, if the
+/// sleep fails, and if `fcntl` returns a result other than 0.
+fn retold(report: &mut File, until: Instant) -> Option<libc::pid_t> {
+    // SAFETY: `fcntl` takes the descriptor, the command and the status
+    // flags by value, and `report` keeps the descriptor open across the
+    // call. The call changes the status flags of the report's read end,
+    // which the launch reads through this function alone from here on.
+    let set = unsafe {
+        called(
+            libc::SYS_fcntl,
+            [
+                Word::from(report.as_raw_fd()),
+                Word::from(libc::F_SETFL),
+                Word::from(libc::O_NONBLOCK),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    if set != Ok(0) {
+        return None;
+    }
+    let mut thread = [0_u8; size_of::<libc::pid_t>()];
+    let mut count = 0;
+    loop {
+        let room = thread.get_mut(count..).unwrap_or_default();
+        let offered = room.len();
+        match report.read(room) {
+            Ok(read) if read == 0 || read > offered => return None,
+            Ok(read) => {
+                count = count.saturating_add(read);
+                if count == thread.len() {
+                    return Some(libc::pid_t::from_ne_bytes(thread));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() || !paused(left.min(PACE)) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// `NAMES` encodes `PIDFD_GET_INFO` as `_IOWR(0xFF, 11, struct
