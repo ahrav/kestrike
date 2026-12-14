@@ -1684,6 +1684,43 @@ fn a_relative_state_and_scratch_take_the_working_directory_s_whole_name() {
 }
 
 #[test]
+fn the_script_reads_the_answer_of_campaign_executable_with_no_child() {
+    let mut host = Host::new("answer-read");
+    let path = std::env::var_os("PATH").expect("a search path");
+    let cat = std::env::split_paths(&path)
+        .map(|entry| entry.join("cat"))
+        .find(|cat| cat.is_file())
+        .expect("premise: the search path holds a cat");
+    assert!(
+        !cat.display().to_string().contains('\''),
+        "{}",
+        cat.display()
+    );
+    host.stand_in(
+        "cat",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REACH_FIXTURE/cats\"\nexec '{}' \"$@\"\n",
+            cat.display()
+        ),
+    );
+    let mut command = host.measure("count", None);
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let cats = std::fs::read_to_string(host.root.join("cats")).unwrap_or_default();
+    assert!(
+        cats.contains("violations.txt"),
+        "premise: the script's `cat` is the stand-in: {cats:?}: {stderr}"
+    );
+    assert!(
+        !cats
+            .lines()
+            .any(|line| line.contains("/tmp/measure.") && line.ends_with("/campaign")),
+        "the script read the answer through a child: {cats:?}"
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
+#[test]
 fn a_script_started_with_job_control_on_keeps_its_first_supervisor_in_its_process_group() {
     let mut host = Host::new("monitor");
     host.ahead_of("campaign-executable", HELD_120);
