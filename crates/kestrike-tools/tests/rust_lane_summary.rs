@@ -647,6 +647,88 @@ fn the_loom_summary_reads_inline_models_without_sibling_bounds() {
     );
 }
 
+/// `names` returns directory names that, nested and each behind one `/`, hold `bytes` bytes.
+fn names(bytes: usize) -> Vec<String> {
+    assert_ne!(bytes, 1, "a name holds a byte behind its `/`");
+    let mut names = Vec::new();
+    let mut left = bytes;
+    while left > 0 {
+        let taken = if left == 257 { 255 } else { left.min(256) };
+        names.push("d".repeat(taken - 1));
+        left -= taken;
+    }
+    names
+}
+
+/// `nested` creates `under/<names in order>/<file>` with contents `text`. It builds the chain
+/// from its last directory outward by renames, so each path it passes to a call holds the path
+/// of the lane's scratch directory or of `under` and at most one name of `names` behind it.
+fn nested(lane: &Lane, under: &Path, names: &[String], file: &str, text: &str) {
+    let private = |path: &Path| {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    };
+    let moved = |from: &Path, to: &Path| {
+        fs::rename(from, to).unwrap_or_else(|error| panic!("{}: {error}", to.display()));
+    };
+    let (inner, outer) = (lane.path("inner"), lane.path("outer"));
+    private(&inner);
+    write(&inner.join(file), text);
+    for name in names.iter().rev() {
+        private(&outer);
+        moved(&inner, &outer.join(name));
+        moved(&outer, &inner);
+    }
+    let first = names.first().expect("a chain holds a directory");
+    moved(&inner.join(first), &under.join(first));
+    fs::remove_dir(&inner).unwrap_or_else(|error| panic!("{}: {error}", inner.display()));
+}
+
+/// The summary names the module's tree `crates/<crate>/src` from its working directory. It reads
+/// a source whose path from there holds one or two bytes fewer than `PATH_MAX`. For a source
+/// path of `PATH_MAX` bytes, the summary command fails with `File name too long`.
+#[test]
+fn the_loom_summary_reads_a_source_whose_path_from_the_checkout_is_the_longest_a_lookup_takes() {
+    const TREE: &str = "crates/kestrike/src";
+    const FILE: &str = "authority_model.rs";
+    let most = usize::try_from(libc::PATH_MAX).expect("a length fits");
+    for length in [most - 2, most - 1, most] {
+        let lane = Lane::new();
+        let root = checkout(&lane, &[]);
+        let chain = names(length - TREE.len() - 1 - FILE.len());
+        let source: PathBuf = [TREE]
+            .into_iter()
+            .chain(chain.iter().map(String::as_str))
+            .chain([FILE])
+            .collect();
+        assert_eq!(source.as_os_str().len(), length);
+        let tree = root.join(TREE);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&tree)
+            .unwrap_or_else(|error| panic!("{}: {error}", tree.display()));
+        let model = "builder.preemption_bound = Some(2);\n";
+        nested(&lane, &tree, &chain, FILE, model);
+        let evidence = evidence_dir(&lane);
+        write(
+            &evidence.join("report.json"),
+            &loom_report("authority_model", 2),
+        );
+        let words = ["loom", "authority_model"];
+        if length == most {
+            failed(&lane, &root, &words, "File name too long");
+            continue;
+        }
+        let summary = summarized_as(&lane, &root, &words, &format!("{length} bytes"));
+        holds(&summary, "### Loom authority_model: selection credited");
+        holds(&summary, "preemption bounds: 2 at 1 sites");
+        absent(&evidence.join("failure.txt"));
+    }
+}
+
 #[test]
 fn the_genmc_summary_names_the_records_its_receipt_credits() {
     let lane = Lane::new();

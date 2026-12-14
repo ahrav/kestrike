@@ -2176,7 +2176,9 @@ files: `run.txt` for a qualified lane, whose lines print where a row's `witnesse
 found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
 `guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
 named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
-preemption bound, with `$LOOM` as the version. It walks that tree as the program's `rglob` did: a
+preemption bound, with `$LOOM` as the version. It names that tree `crates/<crate>/src`, from the
+working directory and with nothing ahead, as the program did, so it reads a source whose path from
+there holds `PATH_MAX - 1` bytes. It walks that tree as the program's `rglob` did: a
 directory ahead of the directories it holds, those in the order of the directory's listing, through no
 link, and it reads a file at the visit of its directory. A link's target is looked up: a lookup that
 fails with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` passes the link by, one that a permission denies ends
