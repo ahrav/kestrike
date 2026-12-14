@@ -630,26 +630,34 @@ impl<'ast> Visit<'ast> for Scan {
                     let named = |guard: &&mut (String, bool, bool)| {
                         sure.holds(&guard.0) || opaque.holds(&guard.0)
                     };
-                    let mut kept = 0;
+                    let mut kept = false;
                     for guard in own.filter(named) {
                         if !gated(&local.attrs) && sure.holds(&guard.0) {
                             guard.0.clear();
                         } else {
-                            kept += usize::from(guard.2);
+                            kept |= guard.2;
                         }
                     }
                     let hold = (String::new(), false, true);
-                    body.1.extend(std::iter::repeat_n(hold, kept));
+                    if kept && !body.1[base..].contains(&hold) {
+                        body.1.push(hold);
+                    }
                 } else if let Some(dropped) = dropped(stmt, self.dropping || self.globbed) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
                 }
             }
             if let Stmt::Local(local) = stmt
-                && let (Some(bound), Some(body)) = (held(local), self.bodies.last_mut())
+                && let (Some(base), Some(bound)) = (base, held(local))
+                && let Some(body) = self.bodies.last_mut()
             {
                 body.3 = called;
-                body.1.push((bound, guard(local).is_some(), true));
+                let credits = guard(local).is_some();
+                let kept = body.1[base..].iter_mut().find(|guard| guard.0 == bound);
+                match kept.filter(|_| !credits) {
+                    Some(kept) => kept.2 = true,
+                    None => body.1.push((bound, credits, true)),
+                }
             }
         }
         if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
