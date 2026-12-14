@@ -1300,20 +1300,34 @@ fn a_listed_attachment_to_a_volume_of_a_shard_the_directory_omits_withholds_the_
     assert_eq!(detached, (2, vec![Ok(())]));
 }
 
-/// Host `BYSTANDER` reports a volume of shard 2, which the directory omits. The directory then retires the host,
-/// which reports no more, and the zone listing shows that volume attached to the handoff's target. With `down`,
-/// the retired host's instance reads terminated.
-fn requests_beside_a_retired_reporter(down: bool) -> (usize, Vec<Result<(), Reason>>) {
+/// When the instance of the retired host `BYSTANDER` reads terminated.
+#[derive(Clone, Copy)]
+enum Down {
+    Never,
+    /// From the tick ahead of the one that first holds the host's report of the volume.
+    BeforeItsReport,
+    /// From the tick behind the one that first holds that report.
+    AfterItsReport,
+}
+
+/// The directory retires host `BYSTANDER`. The loop then holds a report of it that lists a volume of shard 2,
+/// which the directory omits, the host reports no more, and the zone listing shows that volume attached to the
+/// handoff's target. The host's instance reads terminated as `down` states.
+fn requests_beside_a_retired_reporter(down: Down) -> (usize, Vec<Result<(), Reason>>) {
     requests_beside(|zone| {
+        let listing = zone.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
+        if matches!(down, Down::BeforeItsReport) {
+            zone.instance_state(BYSTANDER, InstanceState::Terminated);
+        }
+        zone.step();
         let record = zone.record();
         let (generation, attempts) = (record.generation.get(), record.attempts);
         zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
         zone.step();
-        let listing = zone.fixture.listing.as_mut().unwrap();
-        listing.version += 1;
-        listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
         zone.silent.push(BYSTANDER);
-        if down {
+        if matches!(down, Down::AfterItsReport) {
             zone.instance_state(BYSTANDER, InstanceState::Terminated);
         }
         let world = &mut zone.fixture.world;
@@ -1322,11 +1336,21 @@ fn requests_beside_a_retired_reporter(down: bool) -> (usize, Vec<Result<(), Reas
     })
 }
 
+/// A retired host's held report names the volume while the loop's evidence does not show the host down, and the
+/// gate keeps a name it read: the host's later end releases nothing. A host down ahead of its report names nothing.
 #[test]
 fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_while_it_is_up() {
     let withheld = (1, vec![Err(Reason::Inventory)]);
-    assert_eq!(requests_beside_a_retired_reporter(false), withheld);
-    assert_eq!(requests_beside_a_retired_reporter(true), (2, vec![Ok(())]));
+    assert_eq!(requests_beside_a_retired_reporter(Down::Never), withheld);
+    assert_eq!(
+        requests_beside_a_retired_reporter(Down::AfterItsReport),
+        withheld
+    );
+    let sent = (2, vec![Ok(())]);
+    assert_eq!(
+        requests_beside_a_retired_reporter(Down::BeforeItsReport),
+        sent
+    );
 }
 
 #[test]

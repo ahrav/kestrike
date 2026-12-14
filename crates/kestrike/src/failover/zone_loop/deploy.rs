@@ -486,7 +486,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
-        // A retired host whose evidence shows it down names no volume: its report can change no more.
+        // A retired host whose evidence shows it down names no volume: its report can change no more. A name the
+        // gate read while the host was up stays kept (NAMED in `rollout::gate`).
         let retired = (view.hosts.iter())
             .filter(|host| host.entry.state == DirectoryState::Retired && !host.down)
             .filter_map(|host| host.report.as_deref())

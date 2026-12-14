@@ -150,6 +150,8 @@ pub(crate) struct World {
     pub(crate) relist: Relist,
     /// Hosts the directory retired: the view lists none of them, and the observation carries their reports.
     pub(crate) retired: Vec<Host>,
+    /// Shards whose owner's report holds no entry of them, as the report of a restarted owner process can.
+    pub(crate) unreported: Vec<Shard>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -261,6 +263,7 @@ impl World {
             omitted: Vec::new(),
             relist: Some,
             retired: Vec::new(),
+            unreported: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -289,6 +292,7 @@ impl World {
         };
         let owned = (self.records.values())
             .filter(|record| record.owner == number)
+            .filter(|record| !self.unreported.contains(&record.shard))
             .map(|record| self.entries[&record.shard]);
         let standing = (self.records.values())
             .filter(|record| record.standby == Some(number))

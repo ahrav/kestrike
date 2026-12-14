@@ -1,6 +1,7 @@
 use super::rules::{gate_with, handoff};
 use super::*;
 use crate::failover::sim::instance_of_host;
+use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(crate) const EXCLUSION: &str =
     "an admission put a shard's owner host and standby host in flight together";
@@ -1686,28 +1687,337 @@ fn a_retired_host_s_held_report_names_an_omitted_shard_s_volume() {
     assert_admitted(&standby_outcomes(None, owner_alone, retired), "detached");
 }
 
-/// The stated residual: host 2's report lists shard 6's volume no more, no held report names it, and the gate
-/// reads no listing for it while the listing still shows host 1 attached.
+/// Whether the tick's listing shows host 1's instance attached to shard 6's volume.
+fn listed_on_host_1(world: &mut World) -> bool {
+    let attached = instance_of_host(host(1));
+    let observation = world.observation();
+    let rows = observation.volumes.expect("the listing read");
+    let mut rows = rows.iter().filter(|row| row.volume == volume(SIXTH));
+    rows.any(|row| row.attachments.iter().any(|id| id == attached.as_str()))
+}
+
+/// Whether a held report of the tick, a retired host's included, holds an entry of shard 6's volume.
+fn sixth_reported(world: &mut World) -> bool {
+    let observation = world.observation();
+    let held = (observation.hosts.iter()).filter_map(|fact| fact.report);
+    let mut entries =
+        (held.chain(observation.retired.iter().copied())).flat_map(|report| &report.entries);
+    entries.any(|entry| entry.volume == volume(SIXTH))
+}
+
+/// Host 2's report names shard 6's volume on the gate's first tick, and from the second tick no held report lists
+/// the volume while the listing still shows host 1 attached. The gate that read the name reads the listing for
+/// the volume still. A gate built anew holds no name and reads no listing for it: the stated limit.
 #[test]
-fn a_volume_no_held_report_lists_is_read_in_no_listing() {
-    let named = standby_outcomes(None, Some, |_| {});
-    assert_refused_inventory(&named, "host 2's report lists the volume");
-    let dropped: Spoil = |world| world.records.get_mut(&shard(6)).unwrap().owner = host(9);
+fn a_volume_no_held_report_lists_is_read_in_the_listing_by_the_gate_that_kept_its_name() {
+    let refused = (State::Held, Some(Reason::Inventory), Vec::new());
     let (mut gate, mut world) = owner_in_flight(false);
     world.unlisted.push(shard(6));
-    dropped(&mut world);
+    let named = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!((named.state, named.reason, named.admitted), refused);
+    world.records.get_mut(&shard(6)).unwrap().owner = host(9);
+    world.later(1);
+    assert!(!sixth_reported(&mut world));
+    assert!(listed_on_host_1(&mut world));
+    let kept = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((kept.state, kept.reason, kept.admitted), refused);
+    world.relist = owner_alone;
+    let mut detached = gate.clone();
+    let restart = tick(&mut detached, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&restart), [(1, 1)], "the listing decides");
+    world.relist = Some;
+    let mut anew = gate_with(2, 2);
+    let restart = tick(&mut anew, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&restart), [(1, 1)], "a gate built anew");
+}
+
+/// The gate's first tick refuses `first` beside shard 6's owner in flight: host 2's report holds the one entry
+/// that names the shard's volume, host 1's report holds none, and the listing shows host 1 attached. Host 2's next
+/// accepted report, of a higher sequence, holds no entry of the shard, as a restarted owner process's can, and
+/// host 2 stays in flight by its exit on shard 2. Returns the gate and the world as that report left them.
+fn entry_dropped(first: fn(&World) -> Command) -> (Gate, World) {
+    let (mut gate, mut world) = owner_in_flight(false);
+    world.unlisted.push(shard(6));
+    let naming = (world.observation().hosts.iter())
+        .filter_map(|fact| fact.report)
+        .flat_map(|report| {
+            report
+                .entries
+                .iter()
+                .map(|entry| (report.writer.host, *entry))
+        })
+        .filter(|(_, entry)| entry.volume == volume(SIXTH))
+        .map(|(host, _)| host)
+        .collect::<Vec<_>>();
+    assert_eq!(naming, [host(2)]);
+    let command = first(&world);
+    let named = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(named.admitted, []);
+    let refused = match named.decisions[..] {
+        [Decision::Accepted] => {
+            (named.state, named.reason) == (State::Held, Some(Reason::Inventory))
+        }
+        [Decision::Refused(reason)] => reason == Reason::Inventory,
+        _ => false,
+    };
+    assert!(refused, "{named:?}");
+    let before = world.report(host(2)).sequence;
+    world.unreported.push(shard(6));
+    world.entry(2).exit = exit(operation(9), ExitStatus::Draining);
+    world.later(1);
+    assert!(world.report(host(2)).sequence > before);
+    assert!(world.hosts[&host(2)].fresh);
+    assert!(!sixth_reported(&mut world));
+    assert!(listed_on_host_1(&mut world));
     let observation = world.observation();
-    let attached = instance_of_host(host(1));
-    let row = (observation.volumes.unwrap().iter()).find(|row| row.volume == volume(SIXTH));
-    assert!(
-        row.unwrap()
-            .attachments
-            .contains(&attached.as_str().to_owned())
-    );
+    assert_eq!(gate.flight(&observation).hosts, [host(2)]);
     drop(observation);
-    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    (gate, world)
+}
+
+/// The owner's next report drops the entry that named shard 6's volume. The gate keeps the name, so host 1's
+/// restart stays refused and the owner and its standby do not stand in flight together.
+#[test]
+fn the_standby_s_restart_stays_refused_once_the_owner_s_next_report_drops_the_entry() {
+    let (mut gate, mut world) = entry_dropped(|_| start(A, release(1, NEW)));
+    let restart = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (restart.state, restart.reason, restart.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    let mut failures = Vec::new();
+    judged(&gate, &mut world, 2, &mut failures);
+    assert_eq!(failures, [""; 0]);
+}
+
+/// The transfer of shard 3 onto host 1 stays refused as well.
+#[test]
+fn a_transfer_onto_the_standby_stays_refused_once_the_owner_s_next_report_drops_the_entry() {
+    let (mut gate, mut world) = entry_dropped(|world| handoff(world, 3, 1));
+    let command = handoff(&world, 3, 2);
+    let transfer = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        (&transfer.decisions[..], &transfer.admitted),
+        (&[Decision::Refused(Reason::Inventory)][..], &Vec::new())
+    );
+}
+
+/// What ends a kept name, read on the transfer of shard 3 onto host 1 once host 2's report dropped its entry of
+/// shard 6's volume: a fresh report that reads the shard's volume retired or deleted, and no stale one.
+#[test]
+fn a_kept_name_ends_on_a_fresh_reading_of_its_volume_retired_or_deleted() {
+    use crate::failover::records::VolumeState::{Active, Deleted, Retired};
+    let outcome = |state, fresh: bool| {
+        let (mut gate, mut world) = entry_dropped(|world| handoff(world, 3, 1));
+        let mut entry = standby_entry(&world.records[&shard(6)]);
+        (entry.volume_state, entry.role) = (Some(state), None);
+        world.departed.push((host(4), entry));
+        world.hosts.get_mut(&host(4)).unwrap().fresh = fresh;
+        let command = handoff(&world, 3, 2);
+        tick(&mut gate, &mut world, vec![command])
+    };
+    for state in [Retired, Deleted] {
+        assert_eq!(admitted_pairs(&outcome(state, true)), [(3, 3)], "{state:?}");
+        let refused = [Decision::Refused(Reason::Inventory)];
+        assert_eq!(outcome(state, false).decisions, refused, "stale {state:?}");
+    }
+    let refused = [Decision::Refused(Reason::Inventory)];
+    assert_eq!(outcome(Active, true).decisions, refused);
+}
+
+/// The view lists shard 6 again, with its owner's entry back and its owner out of flight: the pair check reads the
+/// record and the gate drops the name. Omitted again with no held report naming the volume, the shard is the
+/// stated limit's.
+#[test]
+fn a_kept_name_ends_when_the_view_lists_its_shard_again() {
+    let (mut gate, mut world) = entry_dropped(|_| start(A, release(1, NEW)));
+    world.omitted.clear();
+    world.unreported.clear();
+    world.entry(2).exit = None;
+    world.entry(6).exit = None;
+    world.later(1);
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&listed), [(1, 1)]);
+    let (mut gate, mut world) = entry_dropped(|world| handoff(world, 3, 1));
+    world.omitted.clear();
+    world.later(1);
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(listed.admitted, []);
+    world.omitted.push(shard(6));
+    world.later(1);
+    assert!(!sixth_reported(&mut world));
+    assert!(listed_on_host_1(&mut world));
+    let command = handoff(&world, 3, 2);
+    let transfer = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&transfer), [(3, 3)]);
+}
+
+/// A volume of shard 7, which no record holds, so the view omits it.
+fn seventh(at: usize) -> VolumeId {
+    volume(&format!("vol-7{at:04x}"))
+}
+
+/// The listing with a row of each [`seventh`] volume the bound cases name, attached to no instance.
+fn sevenths_detached(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    let pattern = rows.first()?.clone();
+    rows.extend((0..=MAX_HOSTS).map(|at| ListedVolume {
+        volume: seventh(at),
+        attachments: Vec::new(),
+        ..pattern.clone()
+    }));
+    Some(rows)
+}
+
+/// Host 4's report names `names` volumes under shard 7, and the listing shows each attached to no instance.
+fn naming(names: usize) -> World {
+    let mut world = solo();
+    world.inputs.inventory = false;
+    world.relist = sevenths_detached;
+    let mut entry = standby_entry(&shard_record(7, 2, Some(4)));
+    entry.role = None;
+    for at in 0..names {
+        entry.volume = seventh(at);
+        world.departed.push((host(4), entry));
+    }
+    world
+}
+
+/// The kept names are bounded at `MAX_HOSTS`. A gate that keeps every name the reports give decides by the
+/// listing, which shows hosts 1 and 3 attached to none of the volumes. One name more has no place: the gate
+/// refuses the restart and the transfer, and goes on refusing once no report names any volume, since the name it
+/// could not keep left the reports unseen. A gate built anew holds none of the names.
+#[test]
+fn a_name_past_the_bound_refuses_every_restart_and_transfer_for_the_gate_s_life() {
+    let outcomes = |names: usize, later: bool| {
+        let run = |first: fn(&World) -> Command, second: fn(&World) -> Command| {
+            let mut world = naming(names);
+            let mut gate = gate_with(2, 2);
+            let command = first(&world);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            if !later {
+                return outcome;
+            }
+            world.departed.clear();
+            world.later(1);
+            let command = second(&world);
+            tick(&mut gate, &mut world, vec![command])
+        };
+        let again = |_: &World| start(A, release(1, NEW));
+        (
+            run(again, again),
+            run(|world| handoff(world, 3, 1), |world| handoff(world, 3, 2)),
+        )
+    };
+    assert_admitted(&outcomes(MAX_HOSTS, false), "every name kept");
+    assert_refused_inventory(&outcomes(MAX_HOSTS + 1, false), "one name past the bound");
+    assert_refused_inventory(&outcomes(MAX_HOSTS + 1, true), "the names left the reports");
+    let mut world = naming(MAX_HOSTS + 1);
+    let mut gate = gate_with(2, 2);
+    let past = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(past.reason, Some(Reason::Inventory));
+    let mut anew = gate_with(2, 2);
+    world.departed.clear();
+    let restart = tick(&mut anew, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&restart), [(1, 1)]);
-    assert_admitted(&standby_outcomes(None, Some, dropped), "no report lists it");
+}
+
+/// A first gate admits and verifies host 1's restart of shard 1, the canary of release 1, then admits host 2's
+/// restart of shard 6, which names host 4 standby on a volume of its own. Host 1 then gains shard 5, the view
+/// omits shard 6 and no held report lists its volume. Returns the world and the two actions as the controller
+/// logged them.
+fn sixth_restart_logged() -> (World, Vec<Action>) {
+    let mut world = World::new();
+    world.records.remove(&shard(2));
+    world.records.remove(&shard(5));
+    world.put(sixth(2, 4));
+    world.inputs.inventory = false;
+    let mut first = gate_with(2, 2);
+    let canary = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary.admitted[0]);
+    let sixth = tick(&mut first, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&sixth), [(2, 6)]);
+    world.put(shard_record(5, 1, Some(4)));
+    world.omitted.push(shard(6));
+    world.unreported.push(shard(6));
+    world.unlisted.push(shard(6));
+    world.later(20);
+    assert!(!sixth_reported(&mut world));
+    (world, vec![canary.admitted[0], sixth.admitted[0]])
+}
+
+fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    gate.rebuild(log, [], now_us).unwrap();
+    gate
+}
+
+/// A rebuilt gate holds no kept name. Its restored restart of shard 6 names a shard the view omits and no
+/// volume, so the gate refuses host 1's restart of shard 5 and the transfer of shard 3 `Inventory` until a held
+/// report names the shard's volume. From then on the listing decides: it shows hosts 2 and 4 attached to the
+/// volume and host 1 detached.
+#[test]
+fn a_rebuilt_gate_refuses_a_restart_beside_a_restored_action_on_an_omitted_shard_until_a_report_names_its_volume()
+ {
+    let (mut world, log) = sixth_restart_logged();
+    let mut gate = rebuilt(log, world.now_us);
+    let command = handoff(&world, 3, 2);
+    let transfer = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(transfer.decisions, [Decision::Refused(Reason::Inventory)]);
+    let unnamed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(unnamed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (unnamed.state, unnamed.reason, unnamed.admitted),
+        (State::Held, Some(Reason::Inventory), Vec::new())
+    );
+    world.unreported.clear();
+    world.later(1);
+    assert!(sixth_reported(&mut world));
+    assert!(!listed_on_host_1(&mut world));
+    let named = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&named), [(1, 5)]);
+}
+
+/// The stated limit and the rule's two other ends. A rebuilt gate whose log holds no action on shard 6 knows
+/// nothing of the shard, one whose view lists shard 6 reads its record, and one whose action on shard 6 ended by
+/// an `Abandon` holds no unreleased action there: each admits host 1's restart of shard 5.
+#[test]
+fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_action_on() {
+    let first = || vec![start(A, release(1, NEW))];
+    let (mut world, log) = sixth_restart_logged();
+    let mut gate = rebuilt(log[..1].to_vec(), world.now_us);
+    let unknown = tick(&mut gate, &mut world, first());
+    assert_eq!(admitted_pairs(&unknown), [(1, 5)], "no action on shard 6");
+    let (mut world, log) = sixth_restart_logged();
+    world.omitted.clear();
+    let mut gate = rebuilt(log, world.now_us);
+    let listed = tick(&mut gate, &mut world, first());
+    assert_eq!(admitted_pairs(&listed), [(1, 5)], "shard 6 listed");
+    let (mut world, log) = sixth_restart_logged();
+    let abandon = Command::Abandon { id: log[1].id };
+    let mut gate = rebuilt(log, world.now_us);
+    let ended = tick(&mut gate, &mut world, vec![abandon, first().remove(0)]);
+    assert_eq!(admitted_pairs(&ended), [(1, 5)], "the action abandoned");
+}
+
+/// The refusal beside a restored action on an omitted shard is bounded: the action reads no evidence, so past the
+/// progress bound the gate halts `ProgressUnverified`.
+#[test]
+fn a_restored_action_on_an_omitted_shard_halts_past_the_progress_bound() {
+    let (mut world, log) = sixth_restart_logged();
+    let mut gate = rebuilt(log, world.now_us);
+    let held = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Inventory))
+    );
+    world.later(10_001);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason, halted.admitted),
+        (State::Halted, Some(Reason::ProgressUnverified), Vec::new())
+    );
 }
 
 /// The stated zone-wide hold: shard 6 has `Instance` reach, its owner reports its device `Active`, and the zone

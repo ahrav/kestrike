@@ -8,10 +8,25 @@
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
 //!   that shard that may hold a role ([`Reason::Inventory`]), on either of two sources. The first is the host's own
 //!   fresh report, which lists such a volume. The second is the survey's volume listing
-//!   ([`Observation::volumes`]), read for each volume that [`omitted_volumes`] names from the held reports under
-//!   such a shard. [`attached`] counts the volume as attached if the listing names the host's
-//!   instance or the listing rows are unreadable. The gate skips the listing for a volume that the host's own
-//!   fresh report lists with each entry retired or deleted.
+//!   ([`Observation::volumes`]), read for each volume named under such a shard (NAMED). [`attached`] counts the
+//!   volume as attached if the listing names the host's instance or the listing rows are unreadable. The gate
+//!   skips the listing for a volume that the host's own fresh report lists with each entry retired or deleted.
+//! - NAMED: a volume once named under a shard the view omits stays named until the view lists the shard or the
+//!   volume ends. A held report names a volume ([`named`]), and the gate keeps each named `(shard, volume)` across
+//!   ticks, so an entry that leaves the reports ends no naming. A tick releases a kept pair only when its view
+//!   lists the shard, which the gate then judges as it judges every listed shard, or a fresh report reads that
+//!   shard's volume retired or deleted ([`released`]). The gate keeps at most [`MAX_HOSTS`] pairs and evicts none:
+//!   from the tick that reads a name the full set has no place for, it refuses every restart and transfer
+//!   [`Reason::Inventory`] for its life. The pairs live in the gate alone: a gate built anew holds none and
+//!   [`Gate::rebuild`] restores none. An unreleased action tells the gate of an omitted shard with no report: its
+//!   row names the shard and no volume. While an unreleased action stands on a shard the view omits and no volume
+//!   of that shard is named, the gate refuses every restart and transfer [`Reason::Inventory`]
+//!   ([`Gate::unnamed`]), until a held report names a volume of the shard, the view lists the shard, or the action
+//!   ends. That refusal is bounded: an action on an omitted shard reads no evidence and no resume, so it halts
+//!   the gate `ProgressUnverified` once it stands unverified past the progress bound. An action that a tick read
+//!   resumed while the view listed its shard has no such bound and ends by an `Abandon`. A shard the view omits
+//!   that no held report and no unreleased action makes known stays outside both rules, and the gate reads no
+//!   listing for its volume.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
 //!   nothing.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
@@ -368,8 +383,9 @@ pub enum Reason {
     /// A `HostMove` requires the view to hold a verified inventory of the zone's shard records
     /// ([`Inputs::inventory`]). For a restart or transfer, the view must include `entry.shard` for each entry in the
     /// host's report whose `volume_state` is `None`, `Provisioning`, `Fresh`, or `Active`, and for a transfer in the
-    /// target's report too. The volume listing must also show each of those hosts detached from every volume that
-    /// a report of a zone host lists under a shard outside the view in such a state ([`Gate::check`]).
+    /// target's report too. The volume listing must also show each of those hosts detached from every volume
+    /// named under a shard outside the view, the gate must hold every such name, and each shard of an unreleased
+    /// action that the view omits must have a named volume (NAMED, [`Gate::check`]).
     Inventory,
 }
 
@@ -659,7 +675,7 @@ pub struct Observation<'a> {
     pub shards: Vec<ShardFact<'a>>,
     /// `volumes` holds the zone listing from the tick's survey. `None` indicates a failed listing.
     pub volumes: Option<&'a [ListedVolume]>,
-    /// The held reports of the zone hosts the directory retired, for the naming of [`omitted_volumes`] alone.
+    /// The held reports of the zone hosts the directory retired, for the naming of [`named`] alone.
     pub retired: Vec<&'a HostReport>,
     pub inputs: Inputs,
 }
@@ -914,7 +930,7 @@ pub struct TickOutcome {
 /// The gate of one zone.
 ///
 /// A new gate admits nothing until [`Gate::rebuild`] takes the controller's action log and its standing moves.
-/// The module's CAPS, APART, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
+/// The module's CAPS, APART, NAMED, POSITIVE-RELEASE, PER-TICK, SERIAL and OUTSIDE rules hold for it.
 #[derive(Debug, Clone)]
 pub struct Gate {
     bounds: Bounds,
@@ -927,6 +943,12 @@ pub struct Gate {
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
+    /// Each `(shard, volume)` that a tick of this gate read named under a shard its view omitted ([`named`]), kept
+    /// until a tick releases it ([`released`]): at most [`MAX_HOSTS`] of them (NAMED).
+    named: BTreeSet<(Shard, VolumeId)>,
+    /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
+    /// gate refuses every restart and transfer [`Reason::Inventory`] from that tick on.
+    unkept: bool,
 }
 
 /// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
@@ -959,6 +981,8 @@ impl Gate {
             owners: BTreeMap::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
+            named: BTreeSet::new(),
+            unkept: false,
         }
     }
 
@@ -1197,6 +1221,7 @@ impl Gate {
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
         let mut admitted = Vec::new();
+        self.name(observation);
         self.read_moves(observation);
         self.grade_all(observation);
         self.latch(observation);
@@ -1271,6 +1296,39 @@ impl Gate {
                 held.read_us = Some(observation.now_us);
             }
         }
+    }
+
+    /// Drops each kept name the tick releases, then keeps each name the tick's reports give (NAMED). A name the
+    /// full set has no place for sets [`Gate::unkept`] and displaces none.
+    fn name(&mut self, observation: &Observation<'_>) {
+        (self.named).retain(|&name| !released(observation, name));
+        for name in named(observation) {
+            if self.named.len() < MAX_HOSTS {
+                self.named.insert(name);
+            } else if !self.named.contains(&name) {
+                self.unkept = true;
+            }
+        }
+    }
+
+    /// The names the admission checks read on `observation`, ascending and without repeats: each kept name that
+    /// `observation` does not release, and each name its reports give. [`Gate::deliverable`] may read a view that
+    /// no tick of the gate read, so the names of that view's reports count beside the kept ones.
+    fn names(&self, observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
+        let kept = (self.named.iter().copied()).filter(|&name| !released(observation, name));
+        let mut names: Vec<(Shard, VolumeId)> = kept.chain(named(observation)).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Whether an unreleased action stands on a shard that the view omits and that `names` holds no volume of
+    /// (NAMED). The action's row names the shard and no volume, so the listing cannot show which hosts hold it.
+    fn unnamed(&self, observation: &Observation<'_>, names: &[(Shard, VolumeId)]) -> bool {
+        (self.unreleased()).any(|action| {
+            let (shard, ..) = action.shard;
+            observation.shard(shard).is_none() && names.iter().all(|&(named, _)| named != shard)
+        })
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
@@ -2432,7 +2490,8 @@ impl Gate {
     /// spacing, the caps and the owner and standby exclusion, the exclusion of unreleased transfers' targets, the
     /// host's own report and the owner entry at the record's tenure, then each shard the host owns and each shard it
     /// stands by for. The gate checks fresh reports from the host and any transfer target for volumes that may hold a
-    /// role on shards the view omits ([`Reason::Inventory`]).
+    /// role on shards the view omits, then the listing's rows of each volume named under such a shard, then the
+    /// gate's own names (NAMED): each of the three refuses [`Reason::Inventory`].
     fn check(
         &self,
         action: &Action,
@@ -2570,11 +2629,10 @@ impl Gate {
         };
         let sides = [Some((fact.instance, report)), target_side];
         let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
+        let names = self.names(observation);
         let listed = || {
-            let volumes = omitted_volumes(observation);
-            (sides.iter().flatten()).any(|&(instance, report)| {
-                attached(observation.volumes, &volumes, instance, report)
-            })
+            (sides.iter().flatten())
+                .any(|&(instance, report)| attached(observation.volumes, &names, instance, report))
         };
         // With `Plant::ListingUnread`, the gate uses only reports to detect omitted shards on either side of the
         // action.
@@ -2586,6 +2644,11 @@ impl Gate {
         let omitted =
             !super::tests::replaces(super::tests::Plant::OmittedUnread, || omitted) && omitted;
         if omitted {
+            return Err(Reason::Inventory);
+        }
+        // A name the gate could not keep, and an unreleased action's omitted shard with no named volume, each
+        // leave a volume the listing read above does not cover.
+        if self.unkept || self.unnamed(observation, &names) {
             return Err(Reason::Inventory);
         }
         Ok(())
@@ -2647,10 +2710,11 @@ fn may_hold_role(entry: &VolumeEntry) -> bool {
     )
 }
 
-/// A stale report still counts as evidence of possible volume ownership, and so does the report of a host the
-/// directory retired. A fresh report that reads the same shard's volume retired or deleted ends that evidence: a
-/// volume record's state only advances, so the fresh reading is the later one.
-fn omitted_volumes(observation: &Observation<'_>) -> Vec<VolumeId> {
+/// The `(shard, volume)` pairs that the held reports name under the shards the view omits. A stale report still
+/// counts as evidence of possible volume ownership, and so does the report of a host the directory retired. A
+/// fresh report that reads the same shard's volume retired or deleted ends that evidence: a volume record's state
+/// only advances, so the fresh reading is the later one.
+fn named(observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
     let omitted = |entry: &&VolumeEntry| observation.shard(entry.shard).is_none();
     let reports = |fresh: bool| {
         let hosts = (observation.hosts.iter()).filter(move |fact| fact.fresh == fresh);
@@ -2669,21 +2733,31 @@ fn omitted_volumes(observation: &Observation<'_>) -> Vec<VolumeId> {
         .map(|entry| (entry.shard, entry.volume))
         .collect();
     let standing = |entry: &&VolumeEntry| !ended.contains(&(entry.shard, entry.volume));
-    let mut volumes: Vec<VolumeId> = fresh()
+    fresh()
         .chain(stale.filter(standing))
         .filter(|entry| may_hold_role(entry))
-        .map(|entry| entry.volume)
-        .collect();
-    volumes.sort_unstable();
-    volumes.dedup();
-    volumes
+        .map(|entry| (entry.shard, entry.volume))
+        .collect()
 }
 
-/// For each volume in `open`, `attached` treats unavailable attachment rows as evidence of attachment to
-/// `instance`.
+/// Whether `observation` releases the kept name `(shard, volume)`: its view lists the shard, which the gate then
+/// judges as it judges every listed shard, or a fresh report reads that shard's volume retired or deleted. A stale
+/// report's reading releases nothing, as it counts toward no admission.
+fn released(observation: &Observation<'_>, (shard, volume): (Shard, VolumeId)) -> bool {
+    let ended = |entry: &VolumeEntry| {
+        (entry.shard, entry.volume) == (shard, volume) && !may_hold_role(entry)
+    };
+    let mut fresh = (observation.hosts.iter())
+        .filter(|fact| fact.fresh)
+        .filter_map(|fact| fact.report);
+    observation.shard(shard).is_some() || fresh.any(|report| report.entries.iter().any(ended))
+}
+
+/// For each volume of `names` in `open`, `attached` treats unavailable attachment rows as evidence of attachment
+/// to `instance`.
 fn attached(
     listed: Option<&[ListedVolume]>,
-    volumes: &[VolumeId],
+    names: &[(Shard, VolumeId)],
     instance: InstanceId,
     report: &HostReport,
 ) -> bool {
@@ -2692,8 +2766,8 @@ fn attached(
         own.next().is_some_and(|first| !may_hold_role(first))
             && own.all(|entry| !may_hold_role(entry))
     };
-    let open = volumes.iter().filter(|&&volume| !settled(volume));
-    open.into_iter().any(|&volume| {
+    let open = (names.iter().map(|&(_, volume)| volume)).filter(|&volume| !settled(volume));
+    open.into_iter().any(|volume| {
         let rows = listed.and_then(|listed| ListedVolume::attachments_of(listed, volume));
         rows.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
     })
