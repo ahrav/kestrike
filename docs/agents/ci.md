@@ -2879,7 +2879,13 @@ it classifies as foreign, and one whose mode, or the mode of a
 directory its path is reached through, from the root down and through links,
 gives its group or every user write access without the sticky bit: such a
 user could swap a worktree or a directory on the way between the
-steps that name them. A directory in which the path looks up only `..` is
+steps that name them. The scratch check reads owner, mode, link and mount,
+and no access control list on any system: a scratch directory, or a
+directory above it, that a list opens to another user passes it. On macOS
+a worktree made below such a directory inherits each entry of the list that
+is marked for inheritance, whatever mode the tool gives the worktree; the
+Cargo row's read of a list, stated under that row, covers the directories
+that row trusts. A directory in which the path looks up only `..` is
 not judged by its mode: `..` resolves to that directory's parent whatever
 its entries are, and moving the directory takes write access to that
 parent, which is judged. So `TMPDIR=BASE/shared/../private` passes where
