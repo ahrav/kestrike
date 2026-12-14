@@ -1972,11 +1972,15 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
 
     let setup = owner_setup();
     let path = setup.state.as_path();
-    let stand_in = std::sync::OnceLock::new();
+    let (stand_in, own) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
     let bound = Cell::new(None);
     let opened = |_: &Setup| {
         bound.set(Some(socket_in(path).is_some()));
-        stand_in.get_or_init(|| StandIn::new(path));
+        stand_in.get_or_init(|| {
+            let stand_in = StandIn::new(path);
+            own.get_or_init(|| bound_at(path).map(|()| socket_in(path)));
+            stand_in
+        });
     };
     let run = Run {
         opened: &opened,
@@ -1997,12 +2001,12 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
     assert_eq!(bound.get(), Some(true), "the socket at the open");
     let stand_in = stand_in.get().expect("the stand-in behind the bind");
     assert!(stand_in.holds(&setup.lock));
+    let own = own.get().expect("the row's own bind");
+    let own = *own.as_ref().expect("the row's own bind at the state path");
+    assert!(own.is_some(), "the row's own socket at the state path");
     assert!(absent(&stand_in.held.join(socket)), "the server's drop");
-    assert_eq!(
-        stand_in.names(),
-        Vec::<String>::new(),
-        "the state path's directory"
-    );
+    assert_eq!(socket_in(path), own, "the row's own socket");
+    assert_eq!(stand_in.names(), [socket], "the state path's directory");
 
     let setup = owner_setup();
     let path = setup.state.as_path();
