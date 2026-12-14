@@ -335,10 +335,10 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(behind < at(read));
     assert!(
         at(
-            "\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\") && [[ $MOUNT_LOG_SHA256 =~ ^[0-9a-f]{64}\\ \\ -$ ]] \\\n    || fail \""
+            "\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\" | LC_ALL=C tr '\\000' '?' && printf .) \\\n    && [[ $MOUNT_LOG_SHA256 =~ ^([0-9a-f]{64})\\ \\ -$'\\n'\\.$ ]] \\\n    || fail \""
         ) < at(read)
     );
-    assert!(at("\n  MOUNT_LOG_SHA256=${MOUNT_LOG_SHA256%  -}\n") < at(read));
+    assert!(at("\n  MOUNT_LOG_SHA256=${BASH_REMATCH[1]}\n") < at(read));
     let kept = function(&script, "unheld_kept");
     assert!(
         kept.contains("lane-read unheld-kept \"$EVIDENCE/unheld.txt\" \"$MOUNT_LOG_SHA256\" \\\n"),
@@ -663,6 +663,10 @@ fn a_digest_read_that_fails_on_the_opened_log_ends_the_lane_with_the_run_s_exit(
 
 #[test]
 fn a_digest_record_that_is_not_one_line_of_64_digits_ends_the_lane_ahead_of_the_suite() {
+    // A command substitution drops each NUL and every trailing line feed, so the last five rows
+    // differ from the record of `sha256sum` in bytes or in exit status that the substitution's
+    // text does not show: a second line feed, no line feed, a NUL ahead of the line feed and
+    // behind it, and the record from a `sha256sum` that exits 1.
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let rows = [
@@ -673,6 +677,11 @@ fn a_digest_record_that_is_not_one_line_of_64_digits_ends_the_lane_ahead_of_the_
         "printf '%s\\n' \"${record:1}\"",
         "printf '%s\\n' \"${record^^}\"",
         "printf ' %s\\n' \"$record\"",
+        "printf '%s\\n\\n' \"$record\"",
+        "printf '%s' \"$record\"",
+        "printf '%s\\0\\n' \"$record\"",
+        "printf '%s\\n\\0' \"$record\"",
+        "printf '%s\\n' \"$record\"; exit 1",
     ];
     for form in rows {
         let before = move |scratch: &Path| {

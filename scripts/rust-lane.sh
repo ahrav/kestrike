@@ -637,9 +637,12 @@ unheld_case() {
     echo "unheld: $shown; the lane prints none of its lines"
     fail "$shown, in a run that exited $code; see unheld.txt in the evidence"
   }
-  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log") && [[ $MOUNT_LOG_SHA256 =~ ^[0-9a-f]{64}\ \ -$ ]] \
+  # A command substitution drops each NUL and every trailing line feed, so `tr` marks a NUL and the sentinel `.`
+  # keeps the record's last bytes for the match.
+  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log" | LC_ALL=C tr '\000' '?' && printf .) \
+    && [[ $MOUNT_LOG_SHA256 =~ ^([0-9a-f]{64})\ \ -$'\n'\.$ ]] \
     || fail "the lane could not take the digest of unheld.txt, in a run that exited $code; see unheld.txt in the evidence"
-  MOUNT_LOG_SHA256=${MOUNT_LOG_SHA256%  -}
+  MOUNT_LOG_SHA256=${BASH_REMATCH[1]}
   gap=$(bash scripts/tool.sh lane-read unheld "/proc/self/fd/$log") || {
     tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
