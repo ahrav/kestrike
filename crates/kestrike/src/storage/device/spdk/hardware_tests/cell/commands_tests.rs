@@ -653,23 +653,25 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
         assert!(end.record["kernel_read"].is_null(), "{why}");
     }
 
-    let bound = Bound::on("nvme");
-    let (record, _) = super::binding::held(&locked(&bound.state), bound.mappings.pair())
-        .unwrap()
-        .unwrap();
     let held = [
-        (
-            Binding::Bind,
-            None,
-            Standing::Misbound(Box::new(record.clone())),
-        ),
-        (Binding::Reuse, Some(record), Standing::Unrestored),
+        (SERIAL, Binding::Bind),
+        (THIRD_SERIAL, Binding::Bind),
+        (SERIAL, Binding::Reuse),
     ];
-    for (step, reused, standing) in held {
+    for (probed, step) in held {
+        let bound = Bound::on("nvme");
+        let (record, _) = super::binding::held(&locked(&bound.state), bound.mappings.pair())
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.serial(), SERIAL);
+        let (reused, standing) = match step {
+            Binding::Reuse => (Some(record), Standing::Unrestored),
+            _ => (None, Standing::Misbound(Box::new(record))),
+        };
         let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let binder = Told(bound.binder(), Ok(None), steps.clone(), Seams::default());
         let device = Device {
-            serial: SERIAL.to_owned(),
+            serial: probed.to_owned(),
             namespace: "nvme1n1".to_owned(),
             size: 0,
             step,
@@ -679,11 +681,11 @@ fn a_fresh_bind_that_returned_no_record_is_unwound_by_no_release_of_a_replacemen
         };
         let limit_us = clock_us().unwrap() + 200_000;
         let released = unwound(&device, standing, &binder, limit_us);
-        assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{step:?}");
-        let released_by: Vec<&str> = (steps.borrow().iter().copied())
-            .filter(|step| step.starts_with("release"))
-            .collect();
-        assert_eq!(released_by, ["release whole"], "{step:?}");
+        assert_ne!(released, Err(UNHELD_BIND.to_owned()), "{probed} {step:?}");
+        let whole = ["release whole"];
+        assert_eq!(released_steps(&steps), whole, "{probed} {step:?}");
+        assert_eq!(bound.record(), None, "{probed} {step:?}");
+        assert_eq!(bound.overrides().0, RESTORED, "{probed} {step:?}");
     }
 }
 

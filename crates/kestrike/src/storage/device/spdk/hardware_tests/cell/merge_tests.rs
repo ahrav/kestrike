@@ -2422,10 +2422,23 @@ fn the_merge_of_two_units_that_differ_holds_each_phase_s_span_and_rows_and_each_
 }
 
 #[test]
-fn a_third_unit_of_the_second_unit_s_device_or_owner_cpu_is_refused_and_three_units_apart_merge() {
+fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_units_apart_merge() {
     type Plant = fn(&Path, &mut Value);
-    let cases: [(&str, &str, Plant); 4] = [
+    let cases: [(&str, &str, Plant); 7] = [
         ("", "vol0c", |_, _| {}),
+        ("units 1 and 3 hold one device", "vol0a", |_, _| {}),
+        ("units 1 and 3 hold one device", "vol0c", |dir, _| {
+            let line = identity(&inputs(dir).base(), "vol0c", "nvme0n1");
+            state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
+        }),
+        (
+            "units 1 and 3 hold one owner CPU, 0",
+            "vol0c",
+            |dir, record| {
+                record["cpus"] = json!({"owner": 0, "recovery": 1});
+                rewritten(dir, record);
+            },
+        ),
         ("units 2 and 3 hold one device", "vol0b", |_, _| {}),
         ("units 2 and 3 hold one device", "vol0c", |dir, _| {
             let line = identity(&inputs(dir).base(), "vol0c", "nvme2n1");
@@ -3768,9 +3781,18 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         changed.push((format!("unitless {key} {value}"), record));
     }
     type Change = fn(&mut Value);
-    let nested: [(&str, Change); 11] = [
+    let nested: [(&str, Change); 18] = [
         ("exit 0 beside a null digest", |record| {
             record["samples_sha256"] = Value::Null;
+        }),
+        ("exit 0 beside a digest of other characters", |record| {
+            record["samples_sha256"] = "x".repeat(64).into();
+        }),
+        ("exit 0 beside a digest of capital digits", |record| {
+            record["samples_sha256"] = "A".repeat(64).into();
+        }),
+        ("exit 0 beside a digest of 63 digits", |record| {
+            record["samples_sha256"] = "a".repeat(63).into();
         }),
         ("exit 1 beside a digest", |record| {
             (record["exit"], record["refusal"]) = (1.into(), "refused".into());
@@ -3785,6 +3807,15 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         ("a phase of a number", |record| {
             record["phases"][0] = 5.into()
         }),
+        ("a phase of another member", |record| {
+            record["phases"][0]["other"] = 1.into();
+        }),
+        ("a phase's unit of a number", |record| {
+            record["phases"][0]["units"][0] = 5.into();
+        }),
+        ("a phase's unit of another member", |record| {
+            record["phases"][0]["units"][0]["other"] = 1.into();
+        }),
         ("phases out of order", |record| {
             record["phases"].as_array_mut().unwrap().swap(0, 1);
         }),
@@ -3793,6 +3824,10 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         }),
         ("four phases", |record| {
             drop(record["phases"].as_array_mut().unwrap().pop());
+        }),
+        ("six phases", |record| {
+            let phases = record["phases"].as_array_mut().unwrap();
+            phases.push(phases[4].clone());
         }),
         ("no phases beside exit 0", |record| {
             record["phases"] = json!([])
@@ -3806,10 +3841,45 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         change(&mut record);
         changed.push((name.to_owned(), record));
     }
+    for key in super::merge::COMPARED.iter().filter(|&&key| key != "form") {
+        let stated = &merged[*key];
+        let mut record = merged.clone();
+        record[*key] = match stated {
+            Value::String(_) => 5.into(),
+            _ => "x".into(),
+        };
+        changed.push((format!("units beside a {key} of another type"), record));
+        let stated = match *key {
+            "shape" => shape("a", 0),
+            _ => stated.clone(),
+        };
+        assert!(!stated.is_null(), "{key}");
+        let mut record = unitless.clone();
+        record[*key] = stated;
+        changed.push((format!("no unit beside a stated {key}"), record));
+        if *key != "shape" {
+            let mut record = merged.clone();
+            record[*key] = Value::Null;
+            changed.push((format!("units beside a null {key}"), record));
+        }
+    }
     for (name, record) in changed {
         assert_eq!(keys_of(&record), keys_of(&unitless), "{name}");
         let text = format!("{record}\n");
         refused_keeping(&Pair::golden(), &text, b"earlier samples\n", &name);
+    }
+}
+
+#[test]
+fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
+    for (bound, exit) in [("1", 1), ("1000000", 0)] {
+        let pair = Pair::golden();
+        let first = pair.merged(Some(bound));
+        assert_eq!(first.0, exit, "{bound}: {}", first.1);
+        let stated = first.1["bound_ppm"].as_u64();
+        assert_eq!(stated, bound.parse().ok(), "{bound}");
+        let again = pair.merged(Some(bound));
+        assert_eq!(again, first, "{bound}: the earlier record is a merge's");
     }
 }
 

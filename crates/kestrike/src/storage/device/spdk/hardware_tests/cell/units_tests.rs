@@ -1904,6 +1904,20 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     std::fs::write(&live, "").unwrap();
     let units = Systemd::new(600);
     let started = dir.join("started");
+    let mark = ["-c".to_owned(), format!(": > '{}'", started.display())];
+    let unstarted = Err("sh: the limit passed ahead of its start".to_owned());
+    let passed = clock_us().unwrap() - 1;
+    assert_eq!(
+        units.ran("sh", &mark, (false, passed)),
+        unstarted,
+        "an enclosing limit one microsecond back, under a deadline 600 s ahead"
+    );
+    assert_eq!(
+        Systemd::new(0).ran("sh", &mark, (false, u64::MAX)),
+        unstarted,
+        "a deadline of now, under the largest enclosing limit"
+    );
+    assert!(!started.exists(), "no child starts past the lesser limit");
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
     let words = ["-c".to_owned(), script];
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.
