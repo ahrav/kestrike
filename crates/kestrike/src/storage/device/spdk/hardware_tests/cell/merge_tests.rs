@@ -3665,9 +3665,9 @@ fn units_whose_identities_differ_in_bytes_are_refused() {
     }
 }
 
-/// A shared device or owner CPU takes refusal precedence over unit 2's samples_sha256 mismatch, and the run's record
-/// lists each unit's serial and namespace from its identity and its cpus, samples_sha256, generator and hugepages
-/// from its record.
+/// A shared device or owner CPU takes refusal precedence over each unit's samples_sha256 mismatch, and the run's
+/// record lists each unit's serial and namespace from its identity and its cpus, samples_sha256, shape_sha256,
+/// generator and hugepages from its record.
 #[test]
 fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_and_listed() {
     type Change = fn(&mut Pair);
@@ -3683,18 +3683,43 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
             set(pair, 1, "cpus", cpus);
         }),
     ];
+    let shapes = [shape("a", 0), shape("b", 1)];
+    let arenas = shapes.each_ref().map(|shape| {
+        let read: super::merge::Shaped = serde_json::from_value(shape.clone()).unwrap();
+        read.charged().unwrap()
+    });
+    let pages = [(0, 2, 6), (1, 3, 7)].map(|(at, more, free)| {
+        let arena = arenas[at];
+        json!({"share": arena + more, "arena": arena, "free": arena + free})
+    });
+    let values = [
+        ("shape", shapes),
+        ("hugepages", pages),
+        ("generator", [share(1000), share(2000)]),
+        (
+            "samples_sha256",
+            [sha256_of(b"one\n"), sha256_of(b"two\n")].map(Value::from),
+        ),
+    ];
     for (why, change) in cases {
         let mut pair = Pair::golden();
         change(&mut pair);
-        for at in 0..2 {
-            set(
-                &mut pair,
-                at,
-                "hugepages",
-                json!({"share": 4, "arena": 1, "free": 8}),
-            );
-            state::publish(pair.units[at].path(), CELL_SAMPLES, b"overwritten\n").unwrap();
+        for (key, both) in &values {
+            for (at, value) in both.iter().enumerate() {
+                set(&mut pair, at, key, value.clone());
+            }
         }
+        let samples = pair
+            .units
+            .each_ref()
+            .map(|unit| unit.path().join(CELL_SAMPLES));
+        for (at, body) in [b"overwritten one\n", b"overwritten two\n"]
+            .iter()
+            .enumerate()
+        {
+            state::publish(pair.units[at].path(), CELL_SAMPLES, *body).unwrap();
+        }
+        let reads = Reads::of(&samples);
         let (exit, record) = pair.merged(None);
         assert_eq!(
             (exit, record["refusal"].as_str()),
@@ -3712,11 +3737,69 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
             for key in ["cpus", "samples_sha256", "generator", "hugepages"] {
                 assert_eq!(unit[key], written[key], "{why}: unit {at} {key}");
             }
-            assert!(!unit["hugepages"].is_null(), "{why}: unit {at}");
+            assert_eq!(
+                unit["shape_sha256"], written["shape"]["sha256"],
+                "{why}: unit {at}"
+            );
             assert_eq!(unit["state"].as_str(), pair.units[at].path().to_str());
+        }
+        for key in ["samples_sha256", "shape_sha256", "generator", "hugepages"] {
+            let [first, second] = [0, 1].map(|at| &units[at][key]);
+            assert!(!first.is_null(), "{why}: {key}");
+            assert_ne!(first, second, "{why}: the units differ in {key}");
         }
         let again = pair.merged(None);
         assert_eq!(again, (exit, record), "the refusal record is a merge's");
+        assert_eq!(reads.queued(), 0, "{why}: no samples file's bytes are read");
+        let body = std::fs::read(&samples[1]).unwrap();
+        assert_eq!(body, b"overwritten two\n");
+        assert!(
+            reads.queued() > 0,
+            "{why}: the watch reads the case's own read"
+        );
+    }
+}
+
+/// `Reads` owns an inotify descriptor whose watches queue `IN_ACCESS` events for reads of the watched files.
+struct Reads(std::os::fd::OwnedFd);
+
+impl Reads {
+    fn of(paths: &[std::path::PathBuf]) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: `inotify_init1` takes no memory arguments.
+        let made = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let error = std::io::Error::last_os_error();
+        assert!(made >= 0, "inotify_init1: {error}");
+        // SAFETY: `made` is the open descriptor that `inotify_init1` returned, and no other owner holds it.
+        let reads = Self(unsafe { std::os::fd::OwnedFd::from_raw_fd(made) });
+        for path in paths {
+            let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let descriptor = reads.0.as_raw_fd();
+            // SAFETY: `name` is a NUL-terminated string that outlives the call.
+            let watch =
+                unsafe { libc::inotify_add_watch(descriptor, name.as_ptr(), libc::IN_ACCESS) };
+            let error = std::io::Error::last_os_error();
+            assert!(watch >= 0, "{}: {error}", path.display());
+        }
+        reads
+    }
+
+    /// `queued` returns the byte count from one queue read, or 0 if the queue is empty.
+    fn queued(&self) -> usize {
+        use std::os::fd::AsRawFd;
+        let mut events = [0_u8; 4096];
+        let (descriptor, room) = (self.0.as_raw_fd(), events.len());
+        // SAFETY: `events` is valid for writes of `room` bytes through the call.
+        let read = unsafe { libc::read(descriptor, events.as_mut_ptr().cast(), room) };
+        match usize::try_from(read) {
+            Ok(read) => read,
+            Err(_) => {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
+                0
+            }
+        }
     }
 }
 
