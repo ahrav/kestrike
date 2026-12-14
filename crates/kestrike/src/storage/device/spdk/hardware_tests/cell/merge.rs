@@ -996,7 +996,7 @@ fn admitted_header(run: &str, header: &Header, class: &str, commit: &str) -> boo
         && hex(commit, 40)
 }
 
-fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
+fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
     let record = written(read_text(dir, RECORD)?, RECORD)?;
     // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
@@ -1084,7 +1084,7 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
         ));
     }
     let listed = Listed {
-        dir: dir.to_owned(),
+        dir: given.to_owned(),
         record,
         serial: identity.serial,
         namespace: identity.namespace,
@@ -1171,7 +1171,7 @@ fn unlisted(why: String) -> Refusal {
     (why, Vec::new())
 }
 
-type Heads = (Vec<OwnerLock>, Vec<(PathBuf, Head)>);
+type Heads = (Vec<OwnerLock>, Vec<Head>);
 
 /// `built` is the merge executable's SHA-256, which `read_units` compares with each unit's `executable_sha256`.
 /// After reading all unit records and identities, `read_units` checks for a shared device or owner CPU before
@@ -1184,10 +1184,7 @@ pub(crate) fn read_units(
 ) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
     let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
     if let Err(why) = distinct(&heads) {
-        let listed = (given.units.iter().zip(heads)).map(|(dir, (_, head))| Listed {
-            dir: dir.clone(),
-            ..head.listed
-        });
+        let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
     let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
@@ -1195,18 +1192,11 @@ pub(crate) fn read_units(
         head.len
             .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
     };
-    let read = heads.iter().map(|(_, head)| rows(head));
-    if read.fold(0, u64::saturating_add) > limit {
+    if heads.iter().map(rows).fold(0, u64::saturating_add) > limit {
         return Err(unlisted(passes(limit)));
     }
     let units = (given.units.iter().zip(heads).enumerate())
-        .map(|(k, (dir, (_, head)))| {
-            let read = unit(head).map(|mut unit| {
-                unit.listed.dir.clone_from(dir);
-                unit
-            });
-            read.map_err(named(k, dir))
-        })
+        .map(|(k, (dir, head))| unit(head).map_err(named(k, dir)))
         .collect::<Result<Vec<_>, _>>();
     Ok((locks, units.map_err(unlisted)?))
 }
@@ -1238,7 +1228,7 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
         if let Some(behind) = UNIT_LOCKED.take() {
             behind();
         }
-        let head = head(&held, given.bound_ppm, built).map_err(named(k, dir))?;
+        let head = head(&held, dir, given.bound_ppm, built).map_err(named(k, dir))?;
         if head.len > limit {
             let over = format!(
                 "{SAMPLES} holds {} bytes, above a samples file's limit of {limit}",
@@ -1246,12 +1236,12 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
             );
             return Err(named(k, dir)(over));
         }
-        heads.push((held, head));
+        heads.push(head);
     }
     Ok((locks, heads))
 }
 
-fn distinct(heads: &[(PathBuf, Head)]) -> Result<(), String> {
+fn distinct(heads: &[Head]) -> Result<(), String> {
     let serial = |listed: &Listed| {
         let kind = &listed.record["kind"];
         match VOLUME_KINDS.iter().any(|volume| kind == *volume) {
@@ -1259,9 +1249,9 @@ fn distinct(heads: &[(PathBuf, Head)]) -> Result<(), String> {
             false => listed.serial.clone(),
         }
     };
-    let serials: Vec<String> = heads.iter().map(|(_, head)| serial(&head.listed)).collect();
-    for (k, (_, unit)) in heads.iter().enumerate() {
-        for (j, (_, other)) in heads.iter().enumerate().take(k) {
+    let serials: Vec<String> = heads.iter().map(|head| serial(&head.listed)).collect();
+    for (k, unit) in heads.iter().enumerate() {
+        for (j, other) in heads.iter().enumerate().take(k) {
             let one = serials[j] == serials[k] || unit.listed.namespace == other.listed.namespace;
             let (j, k) = (j + 1, k + 1);
             if one {
