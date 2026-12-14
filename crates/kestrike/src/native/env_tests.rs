@@ -535,6 +535,18 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
         let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
         read.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
+        let smallest: libc::c_int = 1;
+        // SAFETY: `smallest` is a live four-byte `c_int`, and the call reads it alone.
+        let sized = unsafe {
+            libc::setsockopt(
+                write.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const smallest).cast(),
+                4,
+            )
+        };
+        assert_eq!(sized, 0, "premise: the send buffer takes its smallest size");
         let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
         let (found, drain) = std::sync::mpsc::channel::<()>();
         let (echoed, finished) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -547,9 +559,12 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
                 let _ = drain.recv();
                 let (mut parts, mut part) = (Vec::new(), vec![0u8; 4096]);
                 loop {
+                    let done = finished.load(Ordering::Acquire);
                     match read.recv(&mut part) {
                         Ok(len) => parts.push(part[..len].to_vec()),
-                        Err(_) if finished.load(Ordering::Acquire) => return parts,
+                        Err(error) if done && error.kind() == std::io::ErrorKind::WouldBlock => {
+                            return parts;
+                        }
                         Err(_) => {}
                     }
                 }
