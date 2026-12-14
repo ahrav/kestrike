@@ -260,6 +260,8 @@ pub(crate) struct Tenured {
 pub(crate) enum Recorded {
     /// The line that matches `Tenured::open` stands.
     Written,
+    /// When `state::lodged` tries to link the refused line, it preserves any existing entry at the record name. A
+    /// link error can leave the refused line linked but unconfirmed.
     Unresolved,
 }
 
@@ -389,7 +391,10 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
+    /// `accepted` sets `foreign` when either `state::replaced` or `state::foreign_staging` matches the publication
+    /// error.
     foreign: AtomicBool,
+    /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
 }
 
@@ -494,35 +499,25 @@ impl Scope<'_> {
         })
     }
 
+    /// `refused` links its line at the record name through `state::lodged`, which preserves any existing entry.
+    /// When `offered` is set and `foreign` is clear, `refused` attempts removal before linking the refused line,
+    /// limiting removal to entries whose bytes match the accepted line or the spare.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let (failed, stands) = match self.offered.get() {
-            None => match self.written(&name, line.as_bytes()) {
-                Ok(()) => return (Recorded::Written, None),
-                Err(error) if state::replaced(&error) => {
-                    return (Recorded::Unresolved, Some(stays));
-                }
-                Err(error) => {
-                    let why = record_error(&error);
-                    let stands = format!(
-                        "{why}, {name} holds an entry of no confirmed publication, which stays"
-                    );
-                    (Some(why), stands)
-                }
-            },
-            Some(_) if self.foreign.load(Ordering::Acquire) => (None, stays.clone()),
-            Some((accepted, spare)) => {
+        let stands = match self.offered.get() {
+            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
                 let own = |bytes: &[u8]| bytes == accepted.as_bytes() || bytes == spare.as_bytes();
                 match state::remove_read(self.dir, &name, state::TEXT_LIMIT, own) {
-                    Ok(_) => (None, stays.clone()),
-                    Err(kept) => (None, format!("{name}'s removal {:?}", kept.kind())),
+                    Ok(_) => stays.clone(),
+                    Err(kept) => format!("{name}'s removal {:?}", kept.kind()),
                 }
             }
+            _ => stays.clone(),
         };
         match state::lodged(self.dir, &name, line.as_bytes()) {
-            Ok(true) => (Recorded::Written, failed),
+            Ok(true) => (Recorded::Written, None),
             Ok(false) => (Recorded::Unresolved, Some(stands)),
             Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays)),
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),

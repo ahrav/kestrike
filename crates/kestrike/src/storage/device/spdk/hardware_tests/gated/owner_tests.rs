@@ -1629,26 +1629,21 @@ fn names_a_publish(name: &str, bytes: &[u8]) -> bool {
 }
 
 #[test]
-fn a_refusal_ahead_of_any_accepted_line_links_its_line_behind_a_failed_publish_where_the_name_is_vacant()
- {
+fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_vacant() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Left {
         Vacant,
-        OwnLine,
+        StagingStands,
+        Link,
         Other,
         OverLimit,
-        Replaced,
-        StagingVacant,
-        StagingSameBytes,
     }
     let rows = [
+        Left::Vacant,
+        Left::StagingStands,
+        Left::Link,
         Left::Other,
         Left::OverLimit,
-        Left::Vacant,
-        Left::OwnLine,
-        Left::Replaced,
-        Left::StagingVacant,
-        Left::StagingSameBytes,
     ];
     let long = vec![b'x'; state::TEXT_LIMIT + 1];
     for row in rows {
@@ -1659,94 +1654,82 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_behind_a_failed_publish_w
         let (mut rig, drivers) = rig(&arena);
         rig.driver_refused = Some(Refused::new("driver-start"));
         let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-            if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) > 0 {
+            if name.starts_with("cell-open.") {
+                opens.fetch_add(1, Ordering::AcqRel);
+            }
+            if !name.starts_with("cell-gated.") {
                 return state::publish(dir, name, bytes);
             }
-            let plain = || Err(io::Error::other("the refused line's publish"));
+            let at = dir.join("cell-open.1");
             match row {
-                Left::Vacant => plain(),
-                Left::OwnLine => {
-                    state::publish(dir, name, bytes)?;
-                    *planted.lock().unwrap() = Some(identity(&dir.join(name)));
-                    plain()
+                Left::Vacant => {}
+                Left::StagingStands => std::fs::write(dir.join("cell-open.1.tmp"), FOREIGN)?,
+                Left::Link if absent(&at) => {
+                    std::os::unix::fs::symlink("cell-tenure.1", &at)?;
+                    *planted.lock().unwrap() = Some(identity(&at));
                 }
-                Left::Other => {
-                    arrival(dir, OTHER, &planted)();
-                    plain()
-                }
+                Left::Link => {}
+                Left::Other => state::PLACING.set(Some(Box::new(arrival(dir, OTHER, &planted)))),
                 Left::OverLimit => {
-                    arrival(dir, &long, &planted)();
-                    plain()
-                }
-                Left::Replaced => {
-                    arrival(dir, OTHER, &planted)();
-                    Err(state::another(dir, name))
-                }
-                Left::StagingVacant => staged(Staged::Refused, dir, name, bytes),
-                Left::StagingSameBytes => {
-                    arrival(dir, bytes, &planted)();
-                    staged(Staged::Refused, dir, name, bytes)
+                    state::PLACING.set(Some(Box::new(arrival(dir, &long, &planted))));
                 }
             }
+            state::publish(dir, name, bytes)
         };
         let run = Run {
             publish: &publish,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let unrun = state::PLACING.take().is_some();
         let label = format!("{row:?}: {tenured:?}");
         assert_eq!(
             (tenured.open, tenured.code.as_str(), drivers.get()),
             (Opened::Refused, "driver-start", 0),
             "{label}"
         );
-        assert_eq!(
-            opens.load(Ordering::Acquire),
-            1,
-            "{label}: one publisher call for the open record"
-        );
+        if row == Left::StagingStands {
+            let staging = state::read_bounded(&setup.state, "cell-open.1.tmp", FOREIGN.len());
+            assert_eq!(staging.unwrap().as_deref(), Some(FOREIGN), "{label}");
+        }
         let path = setup.state.join("cell-open.1");
-        let ended = tenured.ended.as_deref().unwrap_or_default();
-        let refused = |open: serde_json::Value| {
-            assert_eq!(
-                (&open["open"], &open["reason_code"]),
-                (&"refused".into(), &"driver-start".into()),
-                "{label}"
-            );
-        };
         match row {
-            Left::Vacant | Left::StagingVacant => {
-                refused(record(&setup, "cell-open.1"));
+            Left::Vacant | Left::StagingStands => {
+                let open = record(&setup, "cell-open.1");
+                assert_eq!(
+                    (&open["open"], &open["reason_code"]),
+                    (&"refused".into(), &"driver-start".into()),
+                    "{label}"
+                );
                 assert_eq!(tenured.record, Recorded::Written, "{label}");
-                assert!(ended.starts_with("open record "), "{label}");
             }
             _ => {
-                assert!(!absent(&path), "{label}: the entry stands");
                 let planted =
                     (planted.lock().unwrap()).expect("the premise: an entry stood at the name");
                 assert_eq!(identity(&path), planted, "{label}: the entry by its inode");
                 match row {
-                    Left::OwnLine | Left::StagingSameBytes => {
-                        refused(record(&setup, "cell-open.1"));
+                    Left::Link => {
+                        let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+                        assert!(kind.is_symlink(), "{label}");
                     }
-                    Left::OverLimit => {
-                        let held = std::fs::metadata(&path).unwrap().len();
-                        assert_eq!(held, long.len() as u64, "{label}");
-                    }
+                    Left::OverLimit => assert_eq!(std::fs::read(&path).unwrap(), long, "{label}"),
                     _ => assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{label}"),
                 }
                 assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
-                let stays = match row {
-                    Left::Replaced => "cell-open.1 holds another writer's entry, which stays",
-                    _ => "cell-open.1 holds an entry of no confirmed publication, which stays",
-                };
+                let stays = "cell-open.1 holds another writer's entry, which stays";
+                let ended = tenured.ended.as_deref().unwrap_or_default();
                 assert!(ended.contains(stays), "{label}");
             }
         }
-        if matches!(row, Left::StagingVacant | Left::StagingSameBytes) {
-            let staging = state::read_bounded(&setup.state, "cell-open.1.tmp", FOREIGN.len());
-            assert_eq!(staging.unwrap().as_deref(), Some(FOREIGN), "{label}");
-        }
+        assert!(
+            !unrun,
+            "{label}: the arrival runs inside the refusal's install"
+        );
+        assert_eq!(
+            opens.load(Ordering::Acquire),
+            0,
+            "{label}: no publisher call for the open record"
+        );
     }
 }
 
@@ -2921,10 +2904,11 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
             (&"refused".into(), &expected.0.into()),
             "{which}: {tenured:?}"
         );
+        let calls = u32::from(which == "each open record");
         assert_eq!(
             opens.load(Ordering::Acquire),
-            1,
-            "{which}: one publisher call for the open record"
+            calls,
+            "{which}: the accepted line alone takes a publisher call for the open record"
         );
         assert_eq!(rig.stops, drivers.get(), "{which}");
     }
