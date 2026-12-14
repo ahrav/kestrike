@@ -24,7 +24,11 @@
 //!   `Reason::Attempts`, and a stored receipt of another request or attempt sends nothing. A
 //!   retry of the same request and attempt waits `create_settle_us` after the loop's previous call for that pair; a
 //!   create of a later attempt waits `backoff_us(create_backoff_us, create_backoff_max_us, failures - 1)` over the
-//!   request's failed creates. A create spends one write and one call of the tick's budget.
+//!   request's failed creates. `failures` counts an attempt once where a call of it got a `Failed` create or a
+//!   confirming empty settling read, also where the raise write behind that answer commits with its reply lost.
+//!   A create spends one write and one call of the tick's budget. The create step spends neither and raises
+//!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses, and for an open
+//!   receipt's layout that `Provider::admits` refuses, whose refusal the loop keeps in `Unissued`.
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
@@ -135,8 +139,10 @@
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
 //!   token and records the volume it made, and `Reconciler::retire` retires that volume.
 //!
-//! The create times, the displaced volumes and the rejected volumes live in this loop's memory. A restarted loop
-//! repeats an issued token at once. A displaced volume whose retirement the earlier process left unfinished stays
+//! The create times and failure counts, the kept provider refusals, the displaced volumes and the rejected volumes
+//! live in this loop's memory. A restarted loop repeats an issued token at once, counts failures from zero, and
+//! asks `Provider::admits` for an open receipt's layout ahead of its first spend. A displaced volume whose
+//! retirement the earlier process left unfinished stays
 //! recorded active and named by no shard; while it lists impaired or lost it counts beside every loss of the zone
 //! (CORRELATED-HOLD), and the operator retires it with `Reconciler::retire`. A rejection lasts beyond its process
 //! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
@@ -177,6 +183,8 @@ pub(crate) struct Create {
     attempt: u32,
     last_us: u64,
     failures: u32,
+    /// Whether `failures` already counts `attempt`, so a later call of the same attempt adds no failure.
+    raised: bool,
     empty: bool,
     returned_us: Option<u64>,
 }
@@ -194,6 +202,7 @@ pub(crate) type Creates = BTreeMap<Shard, Create>;
 /// Per shard, the `now_us` of the last actuation in which the shard's `Replace` step spent a call.
 pub(crate) type Called = BTreeMap<Shard, u64>;
 
+/// Per shard, the request and attempt of an open receipt whose layout `Provider::admits` refused, with the refusal.
 pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
@@ -526,6 +535,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(refusal) = unissuable(receipt, self.unissued.get(&shard)) {
             return (self.failed(ReconcileError::Layout(refusal)), None);
         }
+        if receipt.phase == Phase::Open
+            && let Err(refusal) = effects.admits(&receipt.layout)
+        {
+            (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+            return (self.failed(ReconcileError::Layout(refusal)), None);
+        }
         let last =
             (self.creates.get(&shard).copied()).filter(|last| last.request == receipt.request);
         if let Some(last) = last {
@@ -546,11 +561,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write_and_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
+        let confirms = last.is_some_and(|last| last.attempt == receipt.attempt && last.empty);
         let mut sent = Sent {
             provider: effects,
             reply: None,
             settled: None,
-            confirms: last.is_some_and(|last| last.attempt == receipt.attempt && last.empty),
+            confirms,
             evidenced,
         };
         let admitted = (receipt.request, receipt.attempt);
@@ -570,15 +586,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         if reply.is_some() || settled.is_some() {
-            let raised = matches!(created, Err(ReconcileError::Create(CreateError::Failed)));
+            let raised =
+                reply == Some(Err(CreateError::Failed)) || (confirms && settled == Some(Ok(None)));
+            let counted = last.is_some_and(|last| last.attempt == receipt.attempt && last.raised);
             let failures = last
                 .map_or(0, |last| last.failures)
-                .saturating_add(u32::from(raised));
+                .saturating_add(u32::from(raised && !counted));
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
                 last_us: now_us,
                 failures,
+                raised: raised || counted,
                 empty: settled == Some(Ok(None)),
                 returned_us: None,
             };

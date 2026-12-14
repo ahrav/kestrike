@@ -49,7 +49,7 @@ fn made(cell: &Cell) -> Vec<(String, VolumeId)> {
 }
 
 /// Shard 1's record before its loss, with shard 2's record at the same time.
-struct Lost {
+pub(super) struct Lost {
     record: ShardRecord,
     other: ShardRecord,
 }
@@ -63,7 +63,7 @@ impl core::ops::Deref for Lost {
 }
 
 /// A designated two-shard zone whose shard 1 then reads its active volume in `error`.
-fn lost_zone() -> (Cell, Lost) {
+pub(super) fn lost_zone() -> (Cell, Lost) {
     let mut cell = Cell::new(4, 2);
     cell.run_until(80, Cell::designated);
     let lost = Lost {
