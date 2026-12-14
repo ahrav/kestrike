@@ -635,7 +635,7 @@ fn generator_of(compared_bytes: u64, pattern_us: u64, span_us: u64) -> serde_jso
     serde_json::json!({
         "pattern_bytes": PATTERN_BYTES,
         "pattern_us": pattern_us,
-        "hit_bytes": 4096,
+        "hit_bytes": compared_bytes.min(4096),
         "compared_bytes": compared_bytes,
         "span_us": span_us,
         "share_ppm": share,
@@ -834,7 +834,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object passes even with `share_ppm` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
+/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object passes even with `share_ppm` 0 or with `hit_bytes` and `compared_bytes` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
 #[test]
 fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
     let scratch = Scratch::new();
@@ -846,7 +846,10 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let null = Some(&serde_json::Value::Null);
     let zero = generator_of(4096, 1, 1_000_000);
     assert_eq!(zero["share_ppm"], 0);
-    for generator in [stated_generator(), zero] {
+    let idle = generator_of(0, 100_000, 1_000_000);
+    let counts = (&idle["hit_bytes"], &idle["compared_bytes"]);
+    assert_eq!(counts, (&0.into(), &0.into()));
+    for generator in [stated_generator(), zero, idle] {
         let measured = Provenance {
             generator: generator.clone(),
             ..provenance()
@@ -983,6 +986,26 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     ran.samples.begin("load", 1, None).unwrap();
     assert!(!ran.samples.whole());
     assert!(unchanged(Ok(&ran)).is_null());
+}
+
+/// `ended` receives the probe's `generator` result through `provenance.generator`.
+#[test]
+fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let order = [
+        "        generator: serde_json::Value::Null,\n",
+        "                let generated = &mut provenance.generator;\n",
+        "                    *generated = generator(&ran.samples, buffer, seed, clock);\n                    ran\n",
+        "    let ended = ended(\n",
+        "        judge,\n        provenance,\n    );\n",
+    ];
+    let places = order.map(|step| command.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+    for (word, count) in [("generator", 3), ("generated", 2)] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
 }
 
 /// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
@@ -2469,6 +2492,12 @@ fn the_generator_s_share_is_the_stated_quotient_of_its_other_five_members() {
     let exact = spanned(1 << 48, &[1 << 63], 0, [Some(0), Some(1 << 48)]);
     assert_eq!(exact["share_ppm"], 137_438_953_472_000_000_u64);
     assert!(spanned(1, &[u64::MAX, 1], 0, [Some(0), Some(1)]).is_null());
+    let full = [Some(0), Some(1)];
+    assert!(spanned(1, &[u64::MAX], 0, full).is_null());
+    assert_eq!(
+        spanned(1, &[u64::MAX - 1], 0, full)["hit_bytes"],
+        u64::MAX - 1
+    );
     let members = |figures: serde_json::Value| {
         let member = |name: &str| figures[name].as_u64().unwrap();
         (
