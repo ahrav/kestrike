@@ -898,15 +898,15 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         serde_json::json!("generator"),
         serde_json::json!([stated_generator()]),
     ];
-    for generator in shapes {
+    for generator in &shapes {
         let unshaped = Provenance {
             generator: generator.clone(),
             ..provenance()
         };
-        let end = ends(unshaped, Ok(&freed), released());
-        assert_eq!((end.exit, end.measures.len()), (1, 0), "{generator}");
-        let (cut, stated) = (&end.record["cut"], &end.record["generator"]);
-        assert_eq!((cut, stated), (&"generator".into(), &generator));
+        let mut checked = end.clone();
+        checked.record["generator"] = generator.clone();
+        let shaped = ends(unshaped, Ok(&freed), released());
+        assert_eq!(shaped, checked, "{generator}");
     }
     let usage = USAGE.replace('\n', " ");
     let sentences = [
@@ -942,8 +942,9 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         samples_sha256: None,
         ..unmeasured.clone()
     };
-    let end = ends(unkept, Ok(&freed), released());
-    assert_eq!((end.exit, &end.record["cut"]), (1, &"generator".into()));
+    let mut checked = end.clone();
+    checked.record["samples_sha256"] = serde_json::Value::Null;
+    assert_eq!(ends(unkept, Ok(&freed), released()), checked);
     type Stop = fn(&mut Provenance);
     let stops: [(&str, Stop); 3] = [
         ("teardown", |run| {
