@@ -53,6 +53,8 @@ pub(crate) enum Plant {
     BuildUnread,
     /// The build inputs of a finished release refuse no handoff and latch no halt.
     FinishedBuildsUnread,
+    /// The admission checks pass every volume a fresh report lists for a shard the view omits.
+    OmittedUnread,
 }
 
 thread_local! {
@@ -83,9 +85,9 @@ pub(super) fn replaces(plant: Plant, differs: impl FnOnce() -> bool) -> bool {
 
 /// Whether a planted branch returned another verdict than its rule on this thread since [`with_plant`] last armed a
 /// plant. The reading covers the plants whose branches call [`replaces`]: `BothInFlight`, `UnrestartedIsHealthy`,
-/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone` and `HealthyAtBump`. It
-/// stays false under `TimeoutFreesSlot`, `ColdOnMismatch`, `MissingReportIsHealthy`, `BuildUnread` and
-/// `FinishedBuildsUnread`.
+/// `StandbyUnchecked`, `RefusalUnread`, `ColorOnBasic`, `CanaryOnBasic`, `LaterColorDone`, `HealthyAtBump` and
+/// `OmittedUnread`. It stays false under `TimeoutFreesSlot`, `ColdOnMismatch`, `MissingReportIsHealthy`, `BuildUnread`
+/// and `FinishedBuildsUnread`.
 pub(crate) fn changed() -> bool {
     CHANGED.with(Cell::get)
 }

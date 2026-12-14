@@ -1219,7 +1219,7 @@ fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
 }
 
 /// After the first handoff request, the owner reports `Exited` for the same operation on shard 2.
-fn sibling_resends(state: Option<VolumeState>) -> usize {
+fn requests_sent(state: Option<VolumeState>) -> (usize, Vec<Result<(), Reason>>) {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
@@ -1252,18 +1252,22 @@ fn sibling_resends(state: Option<VolumeState>) -> usize {
             .all(|sent| sent.operation == requests[0].operation)
     );
     assert_eq!(zone.unreleased(), 1);
-    requests.len()
+    zone.publish();
+    let survey = zone.survey();
+    let [every, _] = (zone.fixture.zone.gate_answers(&survey, zone.now_us)).unwrap();
+    (requests.len(), every.1)
 }
 
 #[test]
 fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
-    assert_eq!(sibling_resends(Some(VolumeState::Retired)), 2);
+    assert_eq!(requests_sent(Some(VolumeState::Retired)), (2, vec![Ok(())]));
 }
 
 #[test]
 fn an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resend() {
     for state in [None, Some(VolumeState::Active)] {
-        assert_eq!(sibling_resends(state), 1, "{state:?}");
+        let withheld = (1, vec![Err(Reason::Inventory)]);
+        assert_eq!(requests_sent(state), withheld, "{state:?}");
     }
 }
 
