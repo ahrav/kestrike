@@ -1296,8 +1296,6 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-const UNIT_TEST: &str = "macro_rules! unit_test {";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Build {
     Ordinary,
@@ -1329,6 +1327,8 @@ const OTHER_ATTRIBUTE: &str = " stands under an attribute other than #[cfg(test)
 const OTHER_MODULE: &str = " stands outside the file's top level and its top-level modules under #[cfg(test)] or #[cfg(all(test, loom))]";
 const RAW: &str = " is written r#unit_test";
 const SEVERAL: &str = " is one of several in its file";
+const BEHIND: &str = " stands behind a module or a test of its module";
+const ELSEWHERE: &str = " hands its tests to another macro than library_unit_test!";
 
 fn siblings(tokens: &Tokens, scope: Option<usize>) -> Vec<(usize, &Entry)> {
     tokens.direct_entries(scope).into_iter().flatten().collect()
@@ -1391,9 +1391,11 @@ fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
     pieces.into_iter().map(|(_, piece)| piece).collect()
 }
 
-/// `Line` is a top-level `mod` item of a source file. `attributes` holds its outer attributes with
-/// white space removed, and `file` is true where the item ends in `;` and so declares a module file.
+/// `Line` is a top-level `mod` item of a source file. `start` is the byte offset of its `mod` token,
+/// `attributes` holds the item's outer attributes, and `file` is true where the item ends in `;` and
+/// so declares a module file.
 struct Line {
+    start: usize,
     name: String,
     attributes: Vec<String>,
     file: bool,
@@ -1435,6 +1437,7 @@ fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
                 place
             };
             found.push(Line {
+                start: entries[place].1.range().start,
                 name: word(text, name).to_owned(),
                 attributes: outer(text, &entries, visible),
                 file: is(place + 2, ";"),
@@ -1577,8 +1580,26 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
     Ok(found)
 }
 
-static MOD_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"(?m)^(?:pub(?:\([^)]*\))? )?mod ({WORD}+);")));
+/// `marker` requires `definitions` to hold exactly one `unit_test!` of `root`, at the file's top level
+/// in the ordinary build. It returns that definition, or a problem naming the failed requirement.
+fn marker<'a>(root: &str, definitions: &'a [UnitTest]) -> Result<&'a UnitTest, Text> {
+    let misplaced = |words: &str| text!("the unit_test! of ", root, words);
+    let marker = match definitions {
+        [] => {
+            return Err(text!(
+                root,
+                " defines no unit_test! of the modules declared below it"
+            ));
+        }
+        [marker] => marker,
+        _ => return Err(misplaced(SEVERAL)),
+    };
+    match marker.form {
+        Ok(Build::Ordinary) if marker.module.is_none() => Ok(marker),
+        Ok(_) => Err(misplaced(OTHER_MODULE)),
+        Err(words) => Err(misplaced(words)),
+    }
+}
 
 const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     (
@@ -1753,13 +1774,6 @@ impl Split {
         text!("the unit_test! of ", self.root(), words)
     }
 
-    fn unmarked(&self) -> Text {
-        text!(
-            self.root(),
-            " defines no unit_test! of the modules declared below it"
-        )
-    }
-
     fn counted(&self, file: &str) -> Build {
         if self.loom.contains(&file) {
             Build::Loom
@@ -1857,16 +1871,10 @@ impl Split {
         let root = directory.join("mod.rs");
         let text = rust_source(&root)?;
         let definitions = unit_tests(&root, &text)?;
-        let marker = match &definitions[..] {
-            [] => return Ok(Err(self.unmarked())),
-            [marker] => marker,
-            _ => return Ok(Err(self.misplaced(SEVERAL))),
+        let marker = match marker(&self.root(), &definitions) {
+            Ok(marker) => marker,
+            Err(problem) => return Ok(Err(problem)),
         };
-        match marker.form {
-            Ok(Build::Ordinary) if marker.module.is_none() => {}
-            Ok(_) => return Ok(Err(self.misplaced(OTHER_MODULE))),
-            Err(words) => return Ok(Err(self.misplaced(words))),
-        }
         let (module, target) = (self.module, self.target);
         let mut problems = Vec::new();
         if marker.rules != handing(&format!("{target}_test")) {
@@ -1954,9 +1962,7 @@ impl Split {
                 continue;
             };
             if item.rules != library {
-                problems.push(of_file(
-                    " hands its tests to another macro than library_unit_test!",
-                ));
+                problems.push(of_file(ELSEWHERE));
             }
             let own = stem(file).replace('/', "::");
             if let Some(name) = &item.module
@@ -1967,7 +1973,7 @@ impl Split {
                 ));
             }
             if item.after_module || item.after_test {
-                problems.push(of_file(" stands behind a module or a test of its module"));
+                problems.push(of_file(BEHIND));
             }
             let counted = self.counted(file);
             if item.module.is_some() && build != counted {
@@ -2060,35 +2066,65 @@ impl Split {
     }
 }
 
-/// `net_library` returns the prefixes of the `net` modules whose tests build in the library's target: the
-/// modules declared before `macro_rules! unit_test {` in `net/mod.rs`, plus the modules whose
-/// `net/<module>.rs` file holds that marker.
-fn net_library(top: &Path) -> Result<Option<BTreeSet<String>>, Error> {
-    let directory = top.join("crates/kestrike/src/net");
-    let text = source(&directory.join("mod.rs"))?;
-    let Some((above, _)) = text.split_once(UNIT_TEST) else {
-        return Ok(None);
+const NET: &str = "crates/kestrike/src/net/";
+
+struct NetLibrary {
+    kept: BTreeSet<String>,
+    problems: Vec<Text>,
+}
+
+/// `net_library` returns the prefixes of the `net` modules whose tests build in the library's target,
+/// with a problem for each refused keeper, or the one problem that refuses `net/mod.rs`. The prefixes
+/// name the modules `net/mod.rs` declares above its `unit_test!`, and each `net/<file>.rs` whose one
+/// `unit_test!` takes a form [`unit_tests`] admits and leads its scope: the file's module, or the
+/// top-level module of the file that holds the definition.
+fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
+    let directory = top.join(NET);
+    let root = directory.join("mod.rs");
+    let text = rust_source(&root)?;
+    let definitions = unit_tests(&root, &text)?;
+    let marker = match marker(&format!("{NET}mod.rs"), &definitions) {
+        Ok(marker) => marker.start,
+        Err(problem) => return Ok(Err(problem)),
     };
-    let mut library: BTreeSet<String> = MOD_LINE
-        .captures_iter(above)
-        .map(|found| format!("net::{}::", &found[1]))
+    let mut library: BTreeSet<String> = declared(&root, &text)?
+        .into_iter()
+        .filter(|line| line.start < marker)
+        .map(|line| format!("net::{}::", line.name))
         .collect();
-    let entries = fs::read_dir(&directory)
-        .map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-    for entry in entries {
-        let path = entry
-            .map_err(|error| fault(format!("{}: {error}", directory.display())))?
-            .path();
+    let mut files = listed(&directory)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut problems = Vec::new();
+    for (path, kind) in files {
         let rust = path.extension().is_some_and(|extension| extension == "rs");
-        if rust
-            && path.file_name().is_some_and(|name| name != "mod.rs")
-            && source(&path)?.contains(UNIT_TEST)
-        {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            library.insert(format!("net::{stem}::"));
+        if kind.is_dir() || !rust || path == root {
+            continue;
+        }
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let refused = |words: &str| text!("the unit_test! of ", NET, &*file, words);
+        match &unit_tests(&path, &rust_source(&path)?)?[..] {
+            [] => {}
+            [item] => match item.form {
+                Err(words) => problems.push(refused(words)),
+                Ok(_) if item.after_module || item.after_test => problems.push(refused(BEHIND)),
+                Ok(_) if item.rules != handing("library_unit_test") => {
+                    problems.push(refused(ELSEWHERE));
+                }
+                Ok(_) => {
+                    library.insert(match &item.module {
+                        Some(name) => format!("net::{stem}::{name}::"),
+                        None => format!("net::{stem}::"),
+                    });
+                }
+            },
+            _ => problems.push(refused(SEVERAL)),
         }
     }
-    Ok(Some(library))
+    Ok(Ok(NetLibrary {
+        kept: library,
+        problems,
+    }))
 }
 
 fn cited(loaded: &Loaded) -> BTreeSet<Text> {
@@ -2100,12 +2136,13 @@ fn cited(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let Some(library) = net_library(loaded.top)? else {
-        return Ok(vec![Text::from(
-            "crates/kestrike/src/net/mod.rs defines no unit_test! of the modules declared below it",
-        )]);
+    let NetLibrary {
+        kept: library,
+        mut problems,
+    } = match net_library(loaded.top)? {
+        Ok(found) => found,
+        Err(problem) => return Ok(vec![problem]),
     };
-    let mut problems = Vec::new();
     if !library.contains("net::client::") {
         problems.push(Text::from(
             "the net modules that stay in the library's target leave out net::client",
@@ -2613,10 +2650,9 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let Some(mut stays) = net_library(loaded.top)? else {
-        return Ok(vec![Text::from(
-            "crates/kestrike/src/net/mod.rs defines no unit_test! of the modules declared below it",
-        )]);
+    let mut stays = match net_library(loaded.top)? {
+        Ok(library) => library.kept,
+        Err(problem) => return Ok(vec![problem]),
     };
     stays.extend(
         FAILOVER_LIBRARY
