@@ -17,7 +17,9 @@ use super::measure::{
     retired, runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step,
     stopped,
 };
-use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{
+    Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
+};
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -385,16 +387,16 @@ fn a_tape_that_ends_at_the_limit_starts_no_tenure() {
 
 #[test]
 fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let marker = scratch.path().join("done");
     let go = scratch.path().join("go");
     let own = scratch.path().join("pid");
     let body = format!(
         "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
-        own.display(),
-        go.display(),
-        marker.display()
+        shell_word(&own),
+        shell_word(&go),
+        shell_word(&marker)
     );
     stand_in(&inputs, &body);
     let exited = |pid: &str| {
@@ -438,6 +440,7 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
         "{late}"
     );
     assert!(!scratch.path().join("words").exists());
+    scratch.held();
 }
 
 /// The preflight ends with the usage text for a tools file with no execute bit or no ELF magic, and admits an executable whose sealed image is refused. That refusal reads as a refused step ahead of the bind: its name with the standing the admitted step leaves, then exit 1, no measure and a record whose `cut` names the step and whose `tools_sha256` is null.
@@ -770,7 +773,7 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
 
 #[test]
 fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
     let link = scratch.path().join("tools");
     symlink("/bin/sh", &link).unwrap();
@@ -781,8 +784,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     assert_eq!(inputs.tools, link);
     std::fs::remove_file(&link).unwrap();
     symlink("/bin/false", &link).unwrap();
-    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let workload = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let tape = taped(
         (&inputs, &held),
@@ -824,6 +828,7 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
         pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
+    scratch.held();
 }
 
 #[test]

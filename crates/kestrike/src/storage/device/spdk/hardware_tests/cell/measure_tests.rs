@@ -172,6 +172,43 @@ pub(crate) fn shell_word(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
+const SENTINEL: &[u8] = b"the sentinel";
+
+/// `Quoted` exercises shell quoting in stand-in scripts: its scratch directory stands under the parent `a b'c`, whose space puts the sentinel file `a` at the path's prefix and whose single quote tests literal quote handling.
+pub(crate) struct Quoted {
+    inner: Scratch,
+    outer: Scratch,
+}
+
+impl Quoted {
+    pub(crate) fn new() -> Self {
+        let outer = Scratch::new();
+        std::fs::write(outer.path().join("a"), SENTINEL).unwrap();
+        let parent = outer.path().join("a b'c");
+        std::fs::create_dir(&parent).unwrap();
+        let inner = Scratch::under(&parent);
+        Self { inner, outer }
+    }
+
+    /// `held` verifies through the held descriptor that the outer directory contains exactly `a` and `a b'c` and that `a` still contains `SENTINEL`.
+    pub(crate) fn held(&self) {
+        let outer = self.outer.anchored();
+        let listed = std::fs::read_dir(&outer).unwrap().take(3);
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "a b'c"]);
+        assert_eq!(std::fs::read(outer.join("a")).unwrap(), SENTINEL);
+    }
+}
+
+impl std::ops::Deref for Quoted {
+    type Target = Scratch;
+
+    fn deref(&self) -> &Scratch {
+        &self.inner
+    }
+}
+
 pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -495,10 +532,11 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
 /// The tape step passes the generator its words and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no file of its own in the state directory.
 #[test]
 fn a_tape_of_another_workload_kind_or_seed_is_refused() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
-    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let digest = digest();
     let tape = taped(
         (&inputs, &sh()),
@@ -545,10 +583,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         .is_err()
     );
     inputs.seed = 6;
-    stand_in(
-        &inputs,
-        &format!("cat {}/golden; exit 1", scratch.path().display()),
-    );
+    stand_in(&inputs, &format!("cat {}; exit 1", shell_word(&golden)));
     let refused = taped(
         (&inputs, &sh()),
         ("made", &digest),
@@ -559,7 +594,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let pid = scratch.path().join("pid");
     stand_in(
         &inputs,
-        &format!("echo $$ > {}; exec sleep 600", pid.display()),
+        &format!("echo $$ > {}; exec sleep 600", shell_word(&pid)),
     );
     let mut polls = 0;
     let mut started = || {
@@ -587,6 +622,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         .collect();
     left.sort();
     assert_eq!(left, ["golden", "pid", "script", "words"]);
+    scratch.held();
 }
 
 #[test]
