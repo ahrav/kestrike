@@ -5246,7 +5246,7 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
 }
 
 #[test]
-fn a_state_path_that_ends_in_a_link_to_a_private_directory_is_refused_by_held_dir_under_the_owner_lock()
+fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_stop_with_no_record_and_no_release()
  {
     use super::binding::Binder;
     use super::commands::{pinned, settled_on};
@@ -5310,6 +5310,16 @@ fn a_state_path_that_ends_in_a_link_to_a_private_directory_is_refused_by_held_di
     assert_eq!(stop(&link), (1, vec!["state_dir"]), "stop asked no release");
     assert_eq!(bound.record(), stood, "the record stands");
     assert_eq!(bound.overrides(), unrestored);
+    std::fs::set_permissions(dir, Permissions::from_mode(0o750)).unwrap();
+    let widened = stop(dir);
+    std::fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        widened,
+        (1, vec!["state_dir"]),
+        "stop, the directory widened"
+    );
+    assert_eq!(bound.record(), stood, "the record stands");
+    assert_eq!(bound.overrides(), unrestored);
 
     let released = vec!["state_dir", "held", "release_under whole"];
     assert_eq!(
@@ -5319,9 +5329,9 @@ fn a_state_path_that_ends_in_a_link_to_a_private_directory_is_refused_by_held_di
     );
     assert_eq!(bound.record(), None, "the release removed the record");
     assert_eq!(
-        owner(&base(dir)),
+        owner(&base(&pinned(&opened))),
         (0, true),
-        "the owner by the directory's own path enters"
+        "the owner on its pin enters"
     );
 }
 
@@ -5406,39 +5416,53 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
         (
             "the end record",
             (Ended::Clean, Ended::Failed),
-            false,
+            (false, false),
             true,
             0,
         ),
         (
             "the first directory's failed end",
             (Ended::Failed, Ended::Clean),
-            false,
+            (false, false),
             true,
             1,
         ),
         (
             "the custody read",
             (Ended::Clean, Ended::Clean),
-            true,
+            (false, true),
             true,
             0,
         ),
         (
             "a step that reads the block node alone",
             (Ended::Clean, Ended::Failed),
-            false,
+            (false, false),
             false,
             0,
         ),
+        (
+            "the step's directory's custody mark",
+            (Ended::Clean, Ended::Clean),
+            (true, false),
+            false,
+            1,
+        ),
     ];
-    for (row, (first_end, second_end), second_marked, recorded, stopped_with) in rows {
+    for (row, (first_end, second_end), (first_marked, second_marked), recorded, stopped_with) in
+        rows
+    {
         let two = TwoDirectories::under(Scratch::new());
         let boot = two.boot();
         ended_in(two.first(), first_end);
         ended_in(&two.second, second_end);
-        if second_marked {
-            super::measure::mark(&two.second, &boot).unwrap();
+        for (marked, dir) in [
+            (first_marked, two.first()),
+            (second_marked, two.second.as_path()),
+        ] {
+            if marked {
+                super::measure::mark(dir, &boot).unwrap();
+            }
         }
         if !recorded {
             std::fs::remove_file(mappings_path(two.first())).unwrap();
@@ -5527,28 +5551,55 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
 #[test]
 fn stop_with_an_unread_serial_runs_no_settle_step_and_reads_its_custody_through_the_given_path() {
     let _quiet = super::binding::spawn_quiet();
-    let two = TwoDirectories::under(Scratch::new());
-    let boot = two.boot();
-    super::measure::mark(&two.second, &boot).unwrap();
-    two.moved();
-    let unasked = |_: &str, _| -> super::commands::Freed { panic!("a settle step ran") };
-    let mut units = Fake {
-        live: Vec::new(),
-        stopped: Vec::new(),
-        lingering: 0,
-    };
-    let custody = (Some(boot.as_str()), false);
-    let exit = stop_run(
-        &base(&two.given),
-        &mut units,
-        &mut counting(),
-        unasked,
-        custody,
-    );
-    assert_eq!(
-        exit, 1,
-        "the custody mark the given path names holds the exit at 1"
-    );
+    for (marked, stopped_with) in [(true, 1), (false, 2)] {
+        let two = TwoDirectories::under(Scratch::new());
+        let boot = two.boot();
+        if marked {
+            super::measure::mark(&two.second, &boot).unwrap();
+        }
+        let unasked = |_: &str, _| -> super::commands::Freed { panic!("a settle step ran") };
+        let moves = std::cell::Cell::new(0);
+        let moving = || {
+            if moves.replace(moves.get() + 1) == 0 {
+                two.moved();
+            }
+        };
+        let mut units = Moving(
+            Fake {
+                live: Vec::new(),
+                stopped: Vec::new(),
+                lingering: 0,
+            },
+            &moving,
+        );
+        let custody = (Some(boot.as_str()), false);
+        let exit = stop_run(
+            &base(&two.given),
+            &mut units,
+            &mut counting(),
+            unasked,
+            custody,
+        );
+        let row = format!("the second directory marked {marked}");
+        assert_eq!(
+            (exit, moves.get()),
+            (stopped_with, 1),
+            "{row}: the given path's custody"
+        );
+    }
+}
+
+struct Moving<'m>(Fake, &'m dyn Fn());
+
+impl Units for Moving<'_> {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        (self.1)();
+        self.0.active(prefix, limit_us)
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.0.stop(unit, limit_us)
+    }
 }
 
 #[test]
