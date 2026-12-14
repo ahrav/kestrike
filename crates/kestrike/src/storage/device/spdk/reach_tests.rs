@@ -1265,6 +1265,272 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     );
 }
 
+/// A naming read opens the serving window for `WINDOW` microseconds.
+const WINDOW: u64 = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sighting {
+    relock: Result<(), std::io::ErrorKind>,
+    readiness: crate::storage::Readiness,
+    now: u64,
+}
+
+/// Step b calls `release_driver` only when `released` is true.
+fn relock(bdf: &str, released: bool) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::volume::RawRead;
+    use crate::storage::volume_fixture::{ServingTime, TICK, facts_for, open_polled};
+    use crate::storage::{
+        EngineBudget, ExtentLocator, QuiesceProgress, Quiesced, ReadRefusal, Readiness,
+        ServingAuthority, Volume, gate_fixture,
+    };
+    let blocked = Err(std::io::ErrorKind::WouldBlock);
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let _gated = crate::storage::volume::gated();
+    let (env, arena) = (Environment::detached(), gate_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    disk.enable_reservations(&registration).unwrap();
+    let geometry = disk.geometry();
+    disk.set_facts(facts_for(geometry.capacity, geometry.max_transfer));
+    ready_reads(512);
+    let storage = Rc::new(crate::storage::owner_fixture::hardware_storage_on(
+        512 << 10,
+        3 * 16384,
+        64,
+    ));
+    let now = Rc::new(Cell::new(0));
+    let bounds = gate_fixture::bounds_with(gate_fixture::limits(), WINDOW, 0);
+    let session = crate::storage::next_session();
+    let machine = crate::failover::serving::Machine::issued(bounds, &session, admitted().pair());
+    let clock = Box::new(ServingTime(Rc::clone(&now)));
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::new(bounds, machine, clock, session),
+        8,
+        TICK,
+        &mut EngineBudget::new(usize::MAX),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    now.set(10);
+    crate::host::renewal::read_naming(&mut volume);
+    open_polled(&mut volume, 128);
+    let (opened, ends, _) = volume.serving_window();
+    assert_eq!(
+        (opened, ends, volume.window_basis()),
+        (
+            Some(10),
+            Some(10 + WINDOW),
+            Some(crate::storage::Basis::Record)
+        ),
+        "the naming read at 10 opens the record-basis window"
+    );
+    let sight_at_the_next_detach = || {
+        let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+        let (bdf, storage, now) = (bdf.to_owned(), Rc::clone(&storage), Rc::clone(&now));
+        let sighting = Rc::new(Cell::new(None::<Sighting>));
+        let seen = Rc::clone(&sighting);
+        super::attach_tests::on_detach(Box::new(move || {
+            let relock = DeviceLock::acquire(&locks, &bdf).map(drop);
+            seen.set(Some(Sighting {
+                relock: relock.map_err(|error| error.kind()),
+                readiness: storage.readiness.state(),
+                now: now.get(),
+            }));
+        }));
+        sighting
+    };
+
+    now.set(20);
+    let request = RawRead {
+        locator: ExtentLocator::new(0, 1).expect("a one-unit extent"),
+        key: [7; 32],
+        allocation: 1,
+        session: volume.session(),
+        version: 0,
+    };
+    let idle = volume.table_report().pending;
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 8)));
+    volume
+        .read_raw(&request, u64::MAX)
+        .expect("step a: the open volume admits the read at 20");
+    let _ = volume.poll_storage(0, &mut out);
+    out.clear();
+    assert_eq!(
+        volume.table_report().pending,
+        idle + 1,
+        "step a: the read's command stays outstanding across the table's poll"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "step a: the open volume lends no driver"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        blocked,
+        "step a: the serving volume's driver holds the device lock"
+    );
+
+    if released {
+        let Err(returned) = volume.release_driver() else {
+            panic!("step b: a release whose stop is unproven returns the volume")
+        };
+        let (kept, progress) = *returned;
+        let outstanding = idle + 1;
+        assert_eq!(progress, QuiesceProgress::Draining { outstanding });
+        volume = kept;
+    }
+    now.set(30);
+    assert!(!volume.is_lost(), "step b: the volume is not lost");
+    let read = volume.read_raw(&request, u64::MAX).map(drop);
+    assert_eq!(
+        read,
+        Err(ReadRefusal::Closed),
+        "step b: behind the first release the volume refuses a read as closed"
+    );
+    let operation = crate::failover::serving::Operation::Read;
+    let admitted = volume.admit_authority(operation, volume.serving_token());
+    assert!(
+        admitted.is_ok(),
+        "step b: the serving authority admits a read at 30, so the close refused it: {admitted:?}"
+    );
+    crate::host::renewal::read_naming(&mut volume);
+    let read = volume.read_raw(&request, u64::MAX).map(drop);
+    assert_eq!(
+        read,
+        Err(ReadRefusal::Closed),
+        "step b: a further naming read reopens no admission"
+    );
+    assert_eq!(
+        volume.readiness(),
+        Readiness::Closed,
+        "step b: the storage's readiness reads closed"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        blocked,
+        "step b: the closed volume's driver holds the device lock"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "step b: the closed volume lends no driver while its command is outstanding"
+    );
+    let (Some(start), Some(end), _) = volume.serving_window() else {
+        panic!("step b: the window stands behind the further naming read")
+    };
+    let inside = |at: u64| (start..end).contains(&at);
+
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script.registers.push_back(ready_masks());
+    });
+    let mut refusals = 0;
+    let (proof, mut disk) = loop {
+        match volume.release_driver() {
+            Ok(released) => break released,
+            Err(returned) => {
+                let (kept, progress) = *returned;
+                refusals += 1;
+                assert!(
+                    refusals < 4,
+                    "step c: the stop stays unproven: {progress:?}"
+                );
+                volume = kept;
+                let _ = volume.poll_storage(0, &mut out);
+                out.clear();
+            }
+        }
+    };
+    assert_eq!(
+        (proof, refusals),
+        (Quiesced::DeviceStopped, 1),
+        "step c: the release after the proven stop hands the driver back"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        blocked,
+        "step c: the released driver holds the device lock"
+    );
+
+    let stopped = disk.stop_proof().expect("the stopped driver's proof");
+    registration.device_stopped(stopped).unwrap();
+    let undone = registration_tests::undone(registration);
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    now.set(40);
+    let during = sight_at_the_next_detach();
+    let disk = disk
+        .detach(&undone)
+        .expect_err("step d: the scripted detach is refused");
+    let closed_at = |now| {
+        Some(Sighting {
+            relock: blocked,
+            readiness: Readiness::Closed,
+            now,
+        })
+    };
+    assert_eq!(
+        during.take(),
+        closed_at(40),
+        "step d: inside the refused native detach the lock refuses and the readiness reads closed"
+    );
+    assert!(
+        inside(40),
+        "step d: the refused detach runs inside the window"
+    );
+    assert_eq!(
+        (relocked(&setup, bdf), attached().contains(bdf)),
+        (blocked, true),
+        "step d: the refused driver keeps the device lock and its address"
+    );
+    now.set(50);
+    let during = sight_at_the_next_detach();
+    let freed = super::disk::FREED.get();
+    assert!(
+        disk.detach(&undone).is_ok(),
+        "step d: the second detach succeeds"
+    );
+    assert_eq!(
+        during.take(),
+        closed_at(50),
+        "step d: inside the native detach the lock refuses and the readiness reads closed"
+    );
+    assert!(inside(50), "step d: the detach runs inside the window");
+    assert_eq!(
+        (super::disk::FREED.get(), attached().contains(bdf)),
+        (freed + 1, false),
+        "step d: the detach dropped the driver, which freed its staging, and removed its address"
+    );
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "step d: the detach released the device lock"
+    );
+}
+
+#[test]
+fn a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock() {
+    relock("0000:5d:1b.4", true);
+}
+
+#[test]
+#[should_panic(expected = "step b: behind the first release the volume refuses a read as closed")]
+fn negative_control_a_volume_that_skips_its_release_admits_the_read_of_step_b() {
+    relock("0000:5d:1b.5", false);
+}
+
 #[test]
 fn the_statement_follows_each_ready_read_of_a_running_driver() {
     let bdf = "0000:5d:1f.7";
