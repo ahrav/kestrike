@@ -438,13 +438,7 @@ pub fn write_plant(
     let mut members: Vec<(String, String)> = [
         ("id", json_text(name)),
         ("row", "1".to_owned()),
-        (
-            "fix",
-            format!(
-                "{{\"pull_request\": 1, \"commit\": \"{}\"}}",
-                "0".repeat(40)
-            ),
-        ),
+        ("fix", format!("{{\"commit\": \"{}\"}}", "0".repeat(40))),
         ("files", "[\"mode\"]".to_owned()),
         ("restores", "\"A defect.\"".to_owned()),
         ("proof", "\"a::test\"".to_owned()),
@@ -1150,7 +1144,7 @@ pub fn defaults(command: &mut Command) {
 pub fn limit_file_size(command: &mut Command, bytes: u64) {
     use std::os::unix::process::CommandExt;
     // SAFETY: the hook runs in the forked child before `exec`. `signal`, `sigemptyset`, `sigaddset`
-    // and `sigprocmask` are async-signal-safe; `getrlimit` and `setrlimit` are in glibc each one
+    // and `sigprocmask` are async-signal-safe; `getrlimit64` and `setrlimit64` are in glibc each one
     // system call that takes no lock and allocates nothing. The hook writes only locals that it
     // initializes first.
     unsafe {
@@ -1160,12 +1154,12 @@ pub fn limit_file_size(command: &mut Command, bytes: u64) {
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, libc::SIGXFSZ);
             libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+            let mut limit: libc::rlimit64 = std::mem::zeroed();
+            if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             limit.rlim_cur = bytes.min(limit.rlim_max);
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+            if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

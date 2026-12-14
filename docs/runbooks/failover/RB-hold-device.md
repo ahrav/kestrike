@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -159,7 +159,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `g` (`failover/takeover.rs`). The shard record holds a later generation: a flip to the spare ended the hold, the
   flip of a replacement's activation or of a served retirement request, and the alarm's volume is no longer the
   shard's active volume. In both cases record the successor's `(g, owner, E)`, confirm on a later report that the new
-  owner's entry reads `serving`, and stop; the page is stale.
+  owner's entry reads `serving`, and stop; the page is stale. A warm load refused with a cause the cold fallback
+  covers reopens cold at the next incarnation
+  ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the
+  named checkpoint and the next incarnation's record names none.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry.
@@ -561,7 +564,7 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Precondition:** the provider's guidance.
 - **Target proof:** the volume id, the provider case.
 - **Action:** `TBD - BLOCKS EXECUTION`. No code re-enables I/O on an impaired volume, and no owner ruling names
-  the decision or its approver (O-13 of #255).
+  the decision or its approver (O-13).
 - **Expected invariant:** the volume stays retained.
 - **Timeout:** none.
 - **Deviation:** stop.

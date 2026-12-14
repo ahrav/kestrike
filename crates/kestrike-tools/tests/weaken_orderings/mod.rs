@@ -5,6 +5,7 @@
 
 mod check;
 mod check_guard;
+mod configuration;
 mod drift;
 mod fixture;
 mod genmc;

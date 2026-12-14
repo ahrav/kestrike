@@ -14,7 +14,8 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
-//! - READ-ONLY: [`ZoneLoop::observe`] issues only read requests to the store.
+//! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
+//!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
 //!   key from the directory's reconciler projection. A repeat of the host's last accepted report keeps the held
 //!   report and its advance stamp. Any other authenticated duplicate counts as an unanswered read, once for each
@@ -55,6 +56,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
+use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
@@ -415,12 +417,16 @@ fn one_form(listed: &[ListedVolume]) -> bool {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The caller supplies its fleet directory snapshot for the tick as `directory`.
+    ///
+    /// TICK-ORDER: `observe` revokes the latest survey identity on entry, even when the tick stays unchanged.
+    /// `ZoneLoop::survey` issues the next survey identity after `observe` returns.
     pub fn observe(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
         sources: &mut (impl ReportSource + InstanceSource + VolumeSource),
         now_us: u64,
     ) -> Observation {
+        self.survey.revoke();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -915,4 +921,92 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             read: answered,
         }
     }
+
+    /// `due` returns `None` when `view.volumes` is `Err`.
+    ///
+    /// A listed layout or an earlier unread result makes a volume a candidate for `due`.
+    pub(super) fn due(&self, view: &ZoneView) -> Option<BTreeSet<VolumeId>> {
+        let listed = view.volumes.as_ref().ok()?;
+        let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        let (named, retired) = Lookup::named(read, |_| true);
+        let tagged = (listed.iter())
+            .filter(|row| row.layout.is_some())
+            .map(|row| row.volume);
+        let due = tagged
+            .chain(self.survey.unread.iter().copied())
+            .filter(|volume| !named.contains(volume) && !retired.contains(volume));
+        Some(due.collect())
+    }
+
+    pub(super) fn omitted(&mut self, view: &ZoneView, due: &BTreeSet<VolumeId>) -> Pass {
+        let mut pass = Pass {
+            omitted: Vec::new(),
+            named: Vec::new(),
+            unread: BTreeSet::new(),
+        };
+        for &volume in due {
+            let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
+            let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
+            match selected {
+                Ok(Some((shard, host)))
+                    if !self.surveyed(view, (shard, volume), &mut pass.omitted) =>
+                {
+                    pass.named.push((volume, (shard, host)));
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    pass.unread.insert(volume);
+                }
+            }
+        }
+        pass
+    }
+
+    /// Returns `true` when the pass accepts the shard survey for the volume that selected `shard`.
+    ///
+    /// For a listed shard, the pass accepts `Ok(None)` and rejects `Err(_)`. With `Ok(Some(read))`, the pass
+    /// checks the shard's receipt against `read.record`. For an omitted shard, the pass reads the records on
+    /// its first call for the shard and keeps `omitted` in ascending shard order.
+    fn surveyed(
+        &mut self,
+        view: &ZoneView,
+        (shard, volume): (Shard, VolumeId),
+        omitted: &mut Vec<ShardView>,
+    ) -> bool {
+        if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
+            return match &view.shards[at].records {
+                Ok(Some(read)) => {
+                    let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)));
+                    receipt.is_ok_and(|held| created(&read.record, held.as_ref()) != Some(volume))
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            };
+        }
+        let at = omitted.binary_search_by_key(&shard, |held| held.shard);
+        let at = at.unwrap_or_else(|at| {
+            let records = self.shard_records(shard, &[], &BTreeSet::new());
+            omitted.insert(at, ShardView { shard, records });
+            at
+        });
+        omitted[at].records.is_ok()
+    }
+}
+
+/// The result of one pass of the restart read (ATTACH-DEBT, Restart in `zone_loop::plan`).
+pub(super) struct Pass {
+    /// The records the pass read for shards the directory omits.
+    pub(super) omitted: Vec<ShardView>,
+    /// Each selected volume with its shard and host, where `ZoneLoop::surveyed` returns `false` for the shard
+    /// and volume.
+    pub(super) named: Vec<(VolumeId, (Shard, Host))>,
+    /// The volumes whose record the pass failed to read or decode.
+    pub(super) unread: BTreeSet<VolumeId>,
+}
+
+/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt
+/// of the volume charges that host (ATTACH-DEBT in `zone_loop::plan`).
+pub(super) fn debtor(held: &VolumeRecord) -> Option<Host> {
+    let host = held.events.first()?.host;
+    unused(held, host).then_some(host)
 }

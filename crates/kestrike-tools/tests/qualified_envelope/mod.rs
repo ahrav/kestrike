@@ -25,13 +25,13 @@ fn command() -> Command {
 fn help_returns_120_when_the_file_size_limit_prevents_the_append() {
     let dir = Scratch::new("envelope-stream");
     let help = "usage: qualified-envelope [-h] {asan,qemu,minutes}\n\nWrite an enveloped domain's envelope.\n";
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `bounds` is writable for one `rlimit` throughout the call.
+    // SAFETY: `bounds` is writable for one `rlimit64` throughout the call.
     assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) },
+        unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) },
         0
     );
     for limit in [Some(0), None] {

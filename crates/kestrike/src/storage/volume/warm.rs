@@ -1189,6 +1189,13 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
         self.recovery.warm_caused(cause);
+        if self.cold_root_owed() {
+            return self.await_cold_root(refusal);
+        }
+        if self.recovery.warm_droppable() && !self.storage.readiness.withhold_loading() {
+            self.recovery.warm_rooted(false);
+            return self.stop();
+        }
         self.end(MetadataOutcome::Unloadable(refusal));
     }
 
@@ -1198,7 +1205,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// root pair passed the root gate. Expiry pairs convert under the shard's configured clock contract (ONE-CONTRACT).
     ///
     /// The attempt ends `Unloadable` with the guard's refusal when `verdict` refuses, `Unreadable` when a unit or a
-    /// suffix block went unread, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
+    /// suffix block went unread, including when `load.refused_by_final_set()` and `suffix.missed > 0`, `OtherEncoding` when a suffix block at or above its suffix's certified end verifies
     /// under the other block-write encoding, `StaleWrite` when the suffix history is damaged or the slot's damage left no entry,
     /// `Unrestorable` when the slot decode or the suffix withheld an entry or the recovery clock's verdict refuses, and `Memory` when the
     /// volume's engine budget cannot hold [`warm_bytes`] beside the reader's charge; `MetadataFailed` when the storage
@@ -1228,7 +1235,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
+        // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
+        // when `suffix.missed > 0`.
         let refused = match load.verdict {
+            Err(LoadRefusal::Entries | LoadRefusal::Units)
+                if load.refused_by_final_set() && suffix.missed > 0 =>
+            {
+                Some((LoadRefusal::Unreadable, overlong))
+            }
             Err(refusal) => Some((refusal, load.cause)),
             Ok(()) if unread || !suffix.unread.is_empty() => {
                 Some((LoadRefusal::Unreadable, overlong))

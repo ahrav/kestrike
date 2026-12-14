@@ -63,6 +63,8 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/plants/child.rs", "logged"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_session"),
+    ("src/tools/lane_quarantine/host.rs", "defaulted"),
+    ("src/tools/lane_supervise/supervise.rs", "launched"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -73,6 +75,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
+    (
+        "src/heap.rs",
+        "a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood",
+    ),
     (
         "src/hit_gate/replay_support.rs",
         "every_recorded_seam_row_is_used",
@@ -86,11 +92,19 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/restart/guard.rs", "ran"),
     (
         "src/restart/mod.rs",
+        "a_bounded_child_reads_the_null_device_whatever_standard_input_its_command_named",
+    ),
+    (
+        "src/restart/mod.rs",
         "a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
     ),
     (
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
+    ),
+    (
+        "src/restart/mod.rs",
+        "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone",
     ),
     ("src/tools/measure_judge.rs", "collected"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),

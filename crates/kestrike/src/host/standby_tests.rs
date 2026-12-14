@@ -1626,12 +1626,12 @@ fn the_census_counts_a_waiting_standby_from_the_report_its_wait_feeds() {
     let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let known = |held| (held == shard()).then(|| ActiveVolume::of(&record));
     assert_eq!(
-        census.pending(other, &report, known),
+        census.pending(Some(other), &report, known),
         0,
         "C's slot is filled"
     );
     assert_eq!(
-        census.pending(other, &report, |_| None),
+        census.pending(Some(other), &report, |_| None),
         1,
         "a caller with no record of the shard keeps the charge"
     );
@@ -1670,7 +1670,7 @@ fn a_standby_entry_for_a_volume_the_record_no_longer_names_active_fills_no_slot(
     let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let known = |held| (held == shard()).then(|| ActiveVolume::of(&record));
     assert_eq!(
-        census.pending(other, &report, known),
+        census.pending(Some(other), &report, known),
         1,
         "C owes the attach of the new active volume: {:?}",
         report.entries
@@ -1682,7 +1682,7 @@ fn a_standby_entry_for_a_volume_the_record_no_longer_names_active_fills_no_slot(
     assert!(earlier.generation < target.generation);
     let before = |held| (held == shard()).then(|| ActiveVolume::of(&earlier));
     assert_eq!(
-        census.pending(other, &report, before),
+        census.pending(Some(other), &report, before),
         1,
         "the census entry is of a later generation than the caller's record"
     );
@@ -1692,7 +1692,7 @@ fn a_standby_entry_for_a_volume_the_record_no_longer_names_active_fills_no_slot(
     };
     let credited = |held| (held == shard()).then_some(at_the_entry);
     assert_eq!(
-        census.pending(other, &report, credited),
+        census.pending(Some(other), &report, credited),
         0,
         "control: the entry fills the slot on the volume it names at the census entry's generation"
     );

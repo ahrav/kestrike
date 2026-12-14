@@ -186,6 +186,14 @@ block device.
 - Never append a comment-lint `allow(...)` override marker. Rewrite or delete
   the comment instead. `.githooks/pre-commit` checks staged additions with
   `scripts/forbid-comment-markers.sh --staged`.
+- Never write a reference to a tracker item or a code review into a tracked
+  file: an issue, ticket or pull request number, or a link to one. This holds
+  for code, comments, documents, records and test fixtures. State what the
+  code or the record holds, and name a piece of work by what it delivers.
+  The tool `tracker-references` reports each reference; the pre-commit hook
+  runs it on each file the index changes and the `tracker-references`
+  workflow on the head's tree. See
+  [Tracker references](docs/agents/comments.md#tracker-references).
 
 ## What gets committed
 

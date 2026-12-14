@@ -4034,7 +4034,7 @@ fn drawn_names() -> Vec<String> {
     };
     let before = names();
     for draw in super::device::authorities(&mut lock, 1) {
-        assert!(draw.unwrap().take(&lock.0).is_ok(), "the authority's take");
+        assert!(draw.unwrap().take(&lock).is_ok(), "the authority's take");
     }
     names().difference(&before).cloned().collect()
 }

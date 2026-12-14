@@ -31,9 +31,13 @@
 //! and never owns or closes 0. `identifies` then checks that the
 //! descriptor and the opened name identify the same file by device and
 //! inode, and the later checks read through the owned descriptor. The
-//! module closes each owned root or record once its checks pass or fail,
-//! a refused status call among them, so repeated refusals leave no
-//! `/proc` descriptor open.
+//! module closes each record once its checks pass or fail, and each root
+//! that fails a check. A refused status call is a failed check, so each
+//! failed call closes every `/proc` descriptor it opened. A root that
+//! passes its checks stays open in the [`Proc`] that [`check_proc`]
+//! returns, until the caller drops that `Proc`. [`of_child`] and
+//! [`of_process`] each open a root, check it and close it when the call
+//! returns.
 //!
 //! The checks show what the value names and do not show that it is new: a
 //! positive value that the process already held as a process descriptor
@@ -162,12 +166,41 @@ fn refused(error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("check `/proc`: {error}"))
 }
 
+/// One argument slot of a raw system call: the machine word Linux reads
+/// from each argument register on 64-bit targets.
 pub(crate) type Word = libc::c_long;
 
+// Casting `usize` to `Word` preserves every address bit.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
+/// `raw` passes `number` and the six `c_long` words in order to the
+/// variadic `syscall` wrapper, and returns the call's value, or -1 with the
+/// thread's last error set.
+///
 /// # Safety
 ///
-/// The caller must satisfy the argument requirements for system call
-/// `number`.
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a descriptor number
+/// the call only queries, a value such as `AT_FDCWD` or a process ID, 0
+/// for a null pointer that `number` reads as absent, or an address. Each
+/// address the kernel reads or writes through, whether a word or an
+/// integer stored in memory the call reads, is an integer the caller took
+/// from a pointer by `expose_provenance` or by an `as` cast, which exposes
+/// the pointer's provenance as well. For each address, the caller must
+/// permit every read and write the call performs through the original
+/// pointer. That memory, and each range the kernel reaches through an
+/// address stored in it, stays valid for every access the call starts,
+/// including accesses after `raw` returns. Each byte the call writes, a
+/// partial write on an error included, leaves each live Rust value valid
+/// for its type. Where such a write changes a value that a safety
+/// invariant covers, such as a length that unsafe code trusts, the
+/// invariant holds again before any code relies on it. `number` names a
+/// call that either ends the process or returns at most once, to its
+/// caller on the calling thread. A handler, callback or later kernel
+/// action that the call registers must be safe at each time it runs. The
+/// call's effect must leave each descriptor, mapping and thread that Rust
+/// code owns in the state its owner relies on, and each resource that Rust
+/// code borrows in the state its owner and the borrow rely on.
 pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call uses, and
@@ -455,7 +488,9 @@ pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Se
     let mut found: libc::statx = unsafe { std::mem::zeroed() };
     let mask = STATX_TYPE | STATX_INO | STATX_MNT_ID;
     // SAFETY: `statx` reads the NUL-terminated `name`, which lives through
-    // the call, and writes `found`, storage for one `statx`.
+    // the call, and writes `found`, storage for one `statx`. It takes
+    // `dir`, a descriptor number or `AT_FDCWD`, by value and only queries
+    // the file that `dir` and `name` give.
     let read = unsafe {
         raw(
             libc::SYS_statx,
@@ -717,9 +752,10 @@ pub(crate) fn bounded(fd: RawFd, limit: u64) -> io::Result<Vec<u8>> {
     let mut block = [0_u8; 4096];
     while bytes.len() < most {
         let room = block.len().min(most - bytes.len());
-        // SAFETY: `read` writes at most `room` bytes to `block`, which
-        // holds that many. The caller must keep `fd` open throughout
-        // `bounded` so every `read` uses the same file.
+        // SAFETY: `read` writes at most `room` bytes through the address
+        // of `block`, which holds that many and lives through the call.
+        // The caller must keep `fd` open throughout `bounded` so every
+        // `read` uses the same open file description.
         let read = unsafe {
             raw(
                 libc::SYS_read,

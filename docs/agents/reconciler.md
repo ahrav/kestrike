@@ -73,7 +73,46 @@ restarts the zone's dwells and error runs, as
 is the least spacing between tick starts: a tick runs its reads in series,
 two EC2 listings of up to 10 s each and store reads of up to 1 s each for
 every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. A tick that takes longer
+`tick_us`, and the next tick then starts at once. For `debt_max_us` from
+its first tick, a new loop adds the restart read of ATTACH-DEBT
+(`crates/kestrike/src/failover/zone_loop/plan.rs`) to each tick whose
+volume listing read and whose store reads all answered
+(`Observation::answered` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`): the census read
+returned a census or its absence, and each shard's record reads, each
+volume record lookup and each receipt reread returned a record, an absence
+or bytes that do not decode. A census that does not decode leaves the
+store reads unanswered. On each such tick the read costs one store read
+for each due volume: a listed volume that carries a layout tag, or one
+that an earlier tick left unread, that the tick read in no shard's
+records. It costs one more read, of the shard's receipt, where such a
+volume's record names a listed shard that the tick read beside one attach
+event, and at most five for each shard the directory omits that such a
+record names. The loop remembers no volume as read: each such tick of that
+time reads every due volume again. In a zone of two hosts and three shards
+with one shard omitted, a tick's own nine store reads grow by six for two
+due volumes of which one names the omitted shard. A due volume that a tick
+does not read stays due until a tick reads it, also where a later listing
+states no layout for it: a volume whose read fails, each due volume of a
+tick whose store reads did not all answer or whose volume listing failed,
+and a volume whose attach record write by the loop returned an error. The
+loop's attach record write starts the volume's debt on its host at the
+write, whatever the write returns, so a write that commits behind a later
+read stays charged until the debt's evidence or its bound ends it. A
+write of a second reconciler that lands between two reads of one tick is
+charged at the next tick. While the read is owed in that time, the plan
+gives no new attachment slot. A replacement with no attach event waits,
+and so does a standby start, at every attachment gauge: one that needs a
+new attachment slot, and one whose attach the volume record already holds.
+The read is owed from the loop's start until a tick reads a volume
+listing, and then on each tick that leaves a due volume unread while the
+loop holds no debt for it.
+Where a volume's record reads, holds one attach event of a volume that has
+held no tenure (`reconcile::unused`), and names a shard whose records are
+unread, the loop starts that volume's debt: the host of that attach event
+owes one attachment slot until the debt's evidence or its bound ends it,
+or until a later read of the shard's records shows no pending receipt that
+names the volume. A tick that takes longer
 than `tick_us` is named on standard error with its duration, the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts more than two tick periods after the
@@ -94,7 +133,7 @@ under the unit the streams go to the journal.
 | 0 | `init` recorded the watermark, or `run` stopped on SIGTERM or SIGINT after its tick in progress. |
 | 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. |
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
-| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named no checkpoint, an earlier `(session, capture)`, or the adopted `(session, capture)` with another slot or unit count), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
+| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 
 ## Configuration file
@@ -120,8 +159,13 @@ Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
-owner default the constant of the same name states, and an absent
-`population_cap` is the directory's shard count when the service starts.
+owner default the constant of the same name states, an absent
+`population_cap` is the directory's shard count when the service starts,
+and an absent `debt_max_us` is the larger of its owner default, 900 s, and
+three times the `detach_settle_us` in force. The service refuses to start
+on a `debt_max_us` of zero, with
+`zone configuration refused: Zero(DebtMaxUs)`, and on one at or below
+`detach_settle_us`, with `zone configuration refused: DebtMax`.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with
@@ -138,9 +182,10 @@ action log and standing moves (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
-and 4), so that the enrollments' attach requests leave a call of every tick
-to the detaches and to a volume replacement; the service refuses to start
-otherwise, with `zone configuration refused: Calls`.
+and 4): the attach and detach requests leave one call of a tick to a volume
+replacement that the survey reads able to send one, and the calls that
+remain cover the enrollments in flight; the service refuses to start otherwise, with
+`zone configuration refused: Calls`.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,

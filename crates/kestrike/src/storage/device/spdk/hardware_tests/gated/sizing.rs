@@ -11,7 +11,10 @@ use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
-use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig};
+use crate::storage::{
+    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    VolumeWatermarks,
+};
 
 const GUARD_LIMIT: usize = 1 << 26;
 /// The layout reserves two checkpoint entries per key.
@@ -43,28 +46,29 @@ pub(crate) fn sized(
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
-    let slots = shape.keys.checked_add(1).ok_or("keys: past u64")?;
-    if slots > CAPTURE_SLOTS as u64 {
-        return Err(format!(
-            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
-        ));
-    }
     let largest = shape.largest()? as u64;
     if largest > EXTENT_PAYLOAD {
         return Err(format!(
             "classes: a class of {largest} bytes passes one extent's payload of {EXTENT_PAYLOAD}"
         ));
     }
-    let cap = (shape.keys.checked_mul(EXTENTS)).ok_or("keys: the entry cap")?;
+    let slots = object_slots(shape)?;
+    let records = retirements(shape, pattern)?;
+    let cap = (shape.keys.checked_mul(EXTENTS))
+        .ok_or("keys: the entry cap")?
+        .max(slots);
+    if cap > CAPTURE_SLOTS as u64 {
+        return Err(format!(
+            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+        ));
+    }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
     let margins = (bounds.step.checked_add(bounds.margin))
         .and_then(|margins| margins.checked_mul(2))
         .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (pattern.fills.checked_add(pattern.invalidations))
-        .zip(margins)
-        .and_then(|(records, margins)| records.checked_add(margins))
+    let delta = (margins.and_then(|margins| records.checked_add(margins)))
         .ok_or("pattern: the delta blocks")?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
@@ -105,14 +109,62 @@ pub(crate) fn carried(recorded: &Layout, needed: &Layout) -> Result<(), String> 
     ))
 }
 
+/// `record_units` bounds the unit charge for one object in the shape's largest class.
+fn record_units(shape: &Shape) -> Result<u64, String> {
+    Ok((shape.largest()? / IO_UNIT) as u64 + 2)
+}
+
+fn retired_slots(shape: &Shape) -> Result<u64, String> {
+    Ok(record_units(shape)?.saturating_mul(2).max(1))
+}
+
+fn retirements(shape: &Shape, pattern: Pattern) -> Result<u64, String> {
+    let retirements = (pattern.fills.checked_add(pattern.invalidations))
+        .ok_or("pattern: the retirement backlog")?;
+    let slots = retired_slots(shape)?;
+    if retirements > slots {
+        return Err(format!(
+            "pattern: {retirements} fills and invalidations pass the slot pool's {slots} slots for retired objects"
+        ));
+    }
+    Ok(retirements)
+}
+
+/// The retired watermark holds every retirement of the pattern at `charge` units, with a floor of two charges.
+fn backlog_units(retirements: u64, charge: u64) -> Result<u64, String> {
+    let backlog = (retirements.checked_mul(charge)).ok_or("pattern: the retirement backlog")?;
+    Ok(backlog.max(charge.saturating_mul(2)))
+}
+
+pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
+    let (puts, retired) = (
+        u64::from(crate::net::owner_tests::OWNER.put.puts),
+        retired_slots(shape)?,
+    );
+    (shape.keys.checked_add(puts))
+        .and_then(|slots| slots.checked_add(retired))
+        .and_then(|slots| slots.checked_add(1))
+        .ok_or_else(|| "keys: past u64".to_owned())
+}
+
 /// `storage` rejects a warm-load guard larger than 64 MiB and sets `recovery.input_bytes` to at least the guard
 /// size.
-pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlatform>, String> {
+pub(crate) fn storage(
+    shape: &Shape,
+    pattern: Pattern,
+    layout: &Layout,
+) -> Result<Storage<TestPlatform>, String> {
     let payload = shape.payload(layout)?;
-    let largest = shape.largest()?;
-    let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
+    let needed = object_slots(shape)?;
+    if u64::from(layout.entries) < needed {
+        return Err(format!(
+            "keys: a pool of {needed} slots passes the layout's entry cap of {}",
+            layout.entries
+        ));
+    }
+    let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
     let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
-    let record_units = (largest / IO_UNIT) as u64 + 2;
+    let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
     let values = shape.values();
@@ -137,7 +189,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         .filter(|&guard| guard <= GUARD_LIMIT)
         .ok_or("bytes: the warm load's guard")?;
     recovery.input_bytes = recovery.input_bytes.max(guard);
-    let config = StorageConfig {
+    let mut config = StorageConfig {
         page_size: 4096,
         engine_budget: ENGINE_BUDGET,
         body_cap: (shape.classes.iter())
@@ -155,9 +207,9 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         reader_limit: 2,
         volume,
     };
-    let validated = config
-        .validate()
-        .map_err(|error| format!("storage config: {error:?}"))?;
+    let retirements = retirements(shape, pattern)?;
+    let (validated, backlog) = watermarked(&mut config, (retirements, record_units))?;
+    resident(shape, &validated, (slots as u64, backlog))?;
     let limits = [slots; SHARDS];
     let fills = [shape.concurrency.max(1) as usize; SHARDS];
     let index = IndexConfig {
@@ -184,4 +236,58 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
     let placement = PlacementConfig { control_home: 0 };
     Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
         .map_err(|failure| format!("storage: {:?}", failure.error))
+}
+
+/// `resident` requires the placeable ceiling to hold the watermark's `low_units`, one largest charge for every key
+/// and every PUT the endpoint admits, the retired allowance, and `Cmax - 1` units of fragmentation per object slot.
+fn resident(
+    shape: &Shape,
+    validated: &ValidatedConfig,
+    (slots, retired): (u64, u64),
+) -> Result<(), String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let low = validated.structural_floor(puts).map_err(refused)?;
+    let charge = (validated.structural_floor(1).map_err(refused)?)
+        .saturating_sub(validated.structural_floor(0).map_err(refused)?);
+    let charged = (shape.keys.checked_add(u64::from(puts)))
+        .and_then(|objects| objects.checked_mul(charge))
+        .and_then(|units| units.checked_add(retired));
+    let lost = slots.checked_mul(charge.saturating_sub(1));
+    let needed = (charged.zip(lost))
+        .and_then(|(charged, lost)| charged.checked_add(lost))
+        .and_then(|units| units.checked_add(low))
+        .ok_or("bytes: the resident pattern's units")?;
+    let ceiling = validated.placeable_ceiling();
+    match needed <= ceiling {
+        true => Ok(()),
+        false => Err(format!(
+            "bytes: the resident pattern and the headroom watermark need {needed} units of the payload's {ceiling}"
+        )),
+    }
+}
+
+fn watermarked(
+    config: &mut StorageConfig,
+    (retirements, class_units): (u64, u64),
+) -> Result<(ValidatedConfig, u64), String> {
+    let refused = |error| format!("storage config: {error:?}");
+    config.volume.maintenance = None;
+    let bare = config.validate().map_err(refused)?;
+    let charge = bare.largest_geometry().units(0).max(class_units);
+    let retired_units = backlog_units(retirements, charge)?;
+    let marks = |low_units| {
+        Some(VolumeWatermarks {
+            low_units,
+            min_free_slots: 1,
+            retired_units,
+        })
+    };
+    config.volume.maintenance = marks(bare.placeable_ceiling());
+    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let floor = (config.validate().map_err(refused)?)
+        .structural_floor(puts)
+        .map_err(refused)?;
+    config.volume.maintenance = marks(floor);
+    Ok((config.validate().map_err(refused)?, retired_units))
 }

@@ -83,13 +83,15 @@ the test ID's own lines and should_panic's echo of its expected text among
 them. A line `quoted stdout of ID` or `quoted stderr of ID` opens a quoted
 block: each next line that opens with `| ` and holds `| ` behind each CR, VT,
 FF, U+001C to U+001E, U+0085, U+2028 and U+2029 inside it, one final CR aside.
-`rerun` of the tools' library tests prints each stream of the test it starts
-again as one block. A line of a block is read without those prefixes and is
-framing by the shapes for `ID`, the test the header names. The header and the
-end of a block each bound a match, so an `--expect` text matches inside one
-block or outside every block. A block whose `ID` is longer than 4,096 bytes
-holds no searchable line, and a line that opens with `| ` outside a block is
-read whole.
+`rerun` and `reported` of the tools' library tests print each stream of a
+test executable they start again as one block, under the ID of one test. A
+line of a block is read without those prefixes and is framing by the shapes
+for `ID`, the test the header names, so the result line and the output
+header of another test the executable ran count as the block's text. The
+header and the end of a block each bound a match, so an `--expect` text
+matches inside one block or outside every block. A block whose `ID` is
+longer than 4,096 bytes holds no searchable line, and a line that opens with
+`| ` outside a block is read whole.
 libtest's note that a should_panic test did not panic stays searchable as
 that failure's own diagnostic. Every other line counts, the test's own prints
 and other threads' panic messages included, so the text identifies the failing

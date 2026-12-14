@@ -2,7 +2,6 @@
   "id": "r12-standby-recheck",
   "row": 12,
   "fix": {
-    "pull_request": 1580,
     "commit": "9cbc74f0d6c0a39105d063f755aad7dbd2ebe355"
   },
   "files": [

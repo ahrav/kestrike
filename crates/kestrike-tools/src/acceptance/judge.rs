@@ -603,7 +603,7 @@ fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<
 ///
 /// The receipt holds, in order, `envelope`, the caller's `record_sha256`, `inputs_sha256` and
 /// `judge_sha256`, the context's manifest, catalog and Quint digests, `revision`, the record's
-/// `parent` and `records`, the frame's population manifest, the statistics' `familywise_alpha` and
+/// `records`, the frame's population manifest, the statistics' `familywise_alpha` and
 /// `power`, the record's gates and unrun domains, its `assumptions`, `excluded` and `retention`,
 /// its `reopen` claim with `verdict` and `reasons`, the evidence's [`identities`], [`judge_class`]
 /// of each class in document order, `verdict`, which [`combine`] gives over the classes'
@@ -707,7 +707,6 @@ fn receipt(
     out.insert("catalog_sha256", word(&ctx.catalog_sha256));
     out.insert("quint_sha256", word(&ctx.quint_sha256));
     out.insert("revision", Value::String(inputs.revision.clone()));
-    out.insert("parent", copied(record, "parent")?);
     out.insert("records", copied(record, "records")?);
     let population = at(frame, "population", "the frame")?;
     out.insert(
