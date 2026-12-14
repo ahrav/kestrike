@@ -4973,7 +4973,10 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     let pages = hugepaged(Some(64), &measured, |_| Some(128));
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
-    assert!(arena > 1, "{pages}");
+    assert_eq!(
+        arena, 26,
+        "25 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
+    );
     let with = |arena: u64| json!({"share": 64, "arena": arena, "free": 128});
     assert_eq!(with(arena), pages);
     let mut pair = Pair::golden();
