@@ -199,6 +199,8 @@ fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_in
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
     // a copy of this stack, in a copy of the caller's memory.
+    // `CREATION` keeps `CLONE_VM` clear. The child's return path reads its
+    // own thread ID word and enters `executes`.
     let created = unsafe {
         called(
             libc::SYS_clone3,
@@ -397,7 +399,8 @@ unsafe fn acted(signal: libc::c_int, action: Option<&Action>) -> Result<Action, 
     // new record or a null pointer, the former record and the size of a
     // signal set, in that order. It reads one `sigaction` record through
     // a given `action` and writes one to `former`, and both live through
-    // the call.
+    // the call. If the caller supplies `action`, its handler must be
+    // `SIG_DFL` or `SIG_IGN`.
     unsafe {
         called(
             libc::SYS_rt_sigaction,
@@ -1149,8 +1152,8 @@ fn named(descriptor: RawFd) -> Option<(u32, u32)> {
         group: 0,
         rest: [0; 10],
     };
-    // SAFETY: the `ioctl` writes `named`, storage for the 64 bytes the
-    // request's size field gives, which lives through the call.
+    // SAFETY: the `ioctl` reads and writes `named`, storage for the 64
+    // bytes the request's size field gives, which lives through the call.
     let done = unsafe {
         called(
             libc::SYS_ioctl,
@@ -1251,12 +1254,40 @@ impl Launched {
     }
 }
 
+/// One argument slot of a raw system call: the machine word Linux reads
+/// from each argument register on the module's targets.
 pub(super) type Word = libc::c_long;
 
+/// `raw` passes `number` and the six `c_long` words in order to the
+/// variadic `syscall` wrapper, and returns the call's value, or -1 with the
+/// thread's last error set.
+///
 /// # Safety
 ///
-/// The caller must satisfy the argument requirements for system call
-/// `number`.
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a descriptor number
+/// the call only queries, a value, 0 for a null pointer that `number`
+/// reads as absent, or an address. Each address the kernel reads or writes
+/// through, whether a word or an integer stored in memory the call reads,
+/// is an integer the caller took from a pointer by `expose_provenance` or
+/// by an `as` cast, which exposes the pointer's provenance as well. For
+/// each address, the caller must permit every read and write the call
+/// performs through the original pointer. That memory, and each range the
+/// kernel reaches through an address stored in it, stays valid for every
+/// access the call starts, including accesses after `raw` returns. Each
+/// byte the call writes, a partial write on an error included, leaves each
+/// live Rust value valid for its type. Where such a write changes a value
+/// that a safety invariant covers, such as a length that unsafe code
+/// trusts, the invariant holds again before any code relies on it.
+/// `number` names a call that either ends the process or returns at most
+/// once in the calling process, to its caller on the calling thread. A
+/// `clone3` that creates a process returns once more, in that process, and
+/// its caller also meets the rules [`called`] states for it. A handler,
+/// callback or later kernel action that the call registers must be safe at
+/// each time it runs. The call's effect must leave each descriptor, mapping
+/// and thread that Rust code owns in the state its owner relies on, and
+/// each resource that Rust code borrows in the state its owner and the
+/// borrow rely on.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call uses, and
@@ -1276,10 +1307,32 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 ///
 /// # Safety
 ///
-/// The caller must satisfy the argument requirements for system call
-/// `number`.
+/// The caller must meet the contract of [`raw`] for `number` and `words`.
+///
+/// A `clone3` that creates a process returns twice: in the calling
+/// process, to its caller on the calling thread, and in the created
+/// process, on that process's one thread. Its caller must also meet these
+/// rules:
+///
+/// - The creation keeps the `CLONE_VM` bit clear and its stack null, so
+///   the child returns on a copy of the calling thread's stack, in a copy
+///   of the caller's private memory. A shared mapping stays shared between
+///   the two processes.
+/// - In each of the two processes, the contract of [`raw`] holds for the
+///   memory the kernel writes there.
+/// - A lock in the copied private memory stays locked in the child if
+///   another thread of the parent held it at the creation, and the child
+///   can inherit a value that thread had partially updated. The caller
+///   must keep the child's return path async-signal-safe: it reads the
+///   calling thread's own values alone, calls async-signal-safe functions
+///   alone, and leaves the child through `execve` or `_exit`.
+/// - Until that `execve` or `_exit`, the child's acts on a resource it
+///   shares with the parent, such as an open file description or a shared
+///   mapping, belong to the call's effect on the resources Rust code owns
+///   or borrows.
 unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long, libc::c_int> {
-    // SAFETY: the caller's contract is the contract of `raw`.
+    // SAFETY: `called` requires its caller to satisfy `raw`'s contract,
+    // including the rules for a `clone3` that creates a process.
     let result = unsafe { raw(number, words) };
     if result >= 0 {
         return Ok(result);
