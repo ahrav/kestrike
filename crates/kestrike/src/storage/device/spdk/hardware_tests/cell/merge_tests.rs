@@ -169,7 +169,7 @@ struct Pair {
     run: Scratch,
     units: [Scratch; 2],
     records: [Value; 2],
-    _quiet: std::sync::MutexGuard<'static, u32>,
+    quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
 
 impl Pair {
@@ -184,11 +184,19 @@ impl Pair {
             run: private_scratch(),
             units,
             records,
-            _quiet: quiet,
+            quiet: Some(quiet),
         }
     }
 
+    /// `rows` releases the spawn guard after setup so other fixtures can start between calls to `merged`.
+    fn rows() -> Self {
+        let mut pair = Self::golden();
+        pair.quiet = None;
+        pair
+    }
+
     fn merged(&self, bound: Option<&str>) -> (i32, Value) {
+        let _quiet = self.quiet.is_none().then(super::binding::spawn_quiet);
         let units = [self.units[0].path(), self.units[1].path()];
         merging(self.run.path(), &units, bound)
     }
@@ -1966,9 +1974,9 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
         set(&mut pair, at, "executable_sha256", built.as_str().into());
     }
     let Pair {
-        run, units, _quiet, ..
+        run, units, quiet, ..
     } = pair;
-    drop(_quiet);
+    drop(quiet);
     let (run, units) = (run.path(), [units[0].path(), units[1].path()]);
     let scratch = Scratch::new();
     let at = |name: &str| scratch.path().join(name);
@@ -3971,7 +3979,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
             changed.push((format!("units beside a null {key}"), record));
         }
     }
-    let pair = Pair::golden();
+    let pair = Pair::rows();
     for (name, record) in changed {
         assert_eq!(keys_of(&record), keys_of(&unitless), "{name}");
         let text = format!("{record}\n");
@@ -4156,7 +4164,7 @@ fn a_run_s_record_whose_phases_its_units_entries_do_not_span_or_sum_removes_noth
             },
         ),
     ];
-    let pair = Pair::golden();
+    let pair = Pair::rows();
     for (name, change) in refused {
         let mut record = merged.clone();
         change(&mut record);
@@ -4238,7 +4246,7 @@ fn a_run_s_record_whose_shape_is_not_the_one_unit_1_s_shape_digest_names_removes
         ),
         ("a null shape beside unit 1's shape digest", unstated),
     ];
-    let pair = Pair::golden();
+    let pair = Pair::rows();
     for (name, record) in rows {
         let text = format!("{record}\n");
         refused_keeping(&pair, &text, b"earlier samples\n", name);
@@ -4498,7 +4506,7 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let (members, admitted) = copied_members(&merged);
     changed.extend(members);
     changed.push(("65 units".to_owned(), unit_listing(&merged, 65)));
-    let pair = Pair::golden();
+    let pair = Pair::rows();
     for (name, record) in changed {
         assert_ne!(record, merged, "{name}");
         let text = format!("{record}\n");
