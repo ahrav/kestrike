@@ -640,16 +640,18 @@ pub(crate) fn over_budget(name: &str, ran: Ran) -> Ran {
     })
 }
 
+/// Acquiring the `spawn_quiet` guard can take `ran` past `limit_us`, so `ran` rechecks `clock()` before `spawn`.
+/// `ran` holds the `spawn_quiet` guard during the second `clock()` call, so `clock` must complete while `ran` holds
+/// the guard.
 pub(crate) fn ran(
     name: &str,
     mut command: Command,
     listing: bool,
     (clock, limit_us): Clock<'_>,
 ) -> Result<(ExitStatus, String), Ran> {
+    let unstarted = || Ran::Unstarted(format!("{name}: the limit passed ahead of its start"));
     if !inside(clock(), limit_us) {
-        return Err(Ran::Unstarted(format!(
-            "{name}: the limit passed ahead of its start"
-        )));
+        return Err(unstarted());
     }
     let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
     let unknown = Ran::Unknown;
@@ -659,6 +661,9 @@ pub(crate) fn ran(
         Stdio::null()
     };
     let quiet = super::binding::spawn_quiet();
+    if !inside(clock(), limit_us) {
+        return Err(unstarted());
+    }
     let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;

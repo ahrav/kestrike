@@ -24,7 +24,7 @@ use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM, Overlap};
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
-use super::shape::{DRY_BACKING, Values, budgeted, granted};
+use super::shape::{DRY_BACKING, Values, arena_pages, budgeted, granted};
 use super::state;
 use super::tape::Header;
 use super::tools::{Printed, built, sha256_of};
@@ -69,7 +69,13 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's seventeen keys, in at most 1048576 bytes; with any other cell-record the run's directory is refused and
+merge's seventeen keys, in at most 1048576 bytes, of the merge's form, whose compared keys are each of the type a
+unit's record holds where units lists a unit and null where it lists none (shape may be null beside units), whose
+units are objects of the eight members the record lists for a unit, of their types, whose phases are none beside
+exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
+each unit, whose bound_ppm is 1 to 1000000 and refusal null or text,
+and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a refusal
+and a samples_sha256 of null; with any other cell-record the run's directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
@@ -86,7 +92,7 @@ that is missing, of another form or not the form the measure command writes: a r
 key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
 hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
-64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is neither that nor null; a seed of 16777216 or
+64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is not; a seed of 16777216 or
 more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits,
 pools whose records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes, the
 input check's two byte bounds, a read_ops whose read records, ready set and waiting set take more than the
@@ -103,8 +109,9 @@ share_ppm is not the quotient of its other members or whose span_us and hit_byte
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, or a share_ppm at or above the bound; an owner CPU at or past the driver's
 lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
-above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, or a share
-above its free count; an identity whose serial the build's rule refuses or whose namespace is not letters and
+above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
+above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
+rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
 commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
@@ -113,12 +120,14 @@ them, and the merge takes a unit of that executable alone: a run's units are mer
 measured them. It also refuses:
 a run where the merge's read of its own executable fails;
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape;
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape,
+or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
 device (a namespace in common, or a serial in common, which under the kinds ebs and hdd is a volume ID read
 alike with and without its - and under every other kind the text as stated) or of one owner CPU
-(cpus.owner); hugepages set in one unit and not
+(cpus.owner), which it refuses behind every unit's record and identity and ahead of every samples file's read,
+with a record that lists the units; hugepages set in one unit and not
 another, shares that differ, or shares that sum past the most free pages a unit read; units not in step, where
 one unit begins a phase before another unit ended the phase ahead of it; and a merged file that would pass
 8 GiB.
@@ -166,7 +175,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-const COMPARED: [&str; 11] = [
+pub(crate) const COMPARED: [&str; 11] = [
     "form",
     "run",
     "cycle",
@@ -375,14 +384,19 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
 }
 
 pub(crate) struct Unit {
-    pub(crate) dir: PathBuf,
-    pub(crate) record: Value,
-    pub(crate) serial: String,
-    pub(crate) namespace: String,
-    pub(crate) owner: u64,
+    pub(crate) listed: Listed,
+    pub(crate) bytes: u64,
     pub(crate) hugepages: Option<(u64, u64)>,
     pub(crate) parts: Vec<Part>,
     text: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct Listed {
+    pub(crate) dir: PathBuf,
+    pub(crate) record: Value,
+    serial: String,
+    namespace: String,
 }
 
 fn written(bytes: Option<Vec<u8>>, name: &str) -> Result<Value, String> {
@@ -440,16 +454,15 @@ fn opened(dir: &Path) -> Result<(File, u64), String> {
 /// [`head`] collects the per-unit values the merge uses from the record and identity.
 struct Figures {
     header: String,
-    serial: String,
-    namespace: String,
     owner: u64,
+    bytes: u64,
     hugepages: Option<(u64, u64)>,
     span_us: u64,
     hit_bytes: u64,
 }
 
 struct Head {
-    record: Value,
+    listed: Listed,
     figures: Figures,
     file: File,
     len: u64,
@@ -645,6 +658,131 @@ struct Identity {
     namespace: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct MergedUnit {
+    state: String,
+    serial: String,
+    namespace: String,
+    cpus: Keyed<Owned>,
+    samples_sha256: String,
+    #[serde(deserialize_with = "stated")]
+    shape_sha256: Option<String>,
+    generator: Keyed<Generated>,
+    #[serde(deserialize_with = "stated")]
+    hugepages: Option<Keyed<Pages>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct Spanned {
+    begin_us: u64,
+    end_us: u64,
+    rows: u64,
+    hit_bytes: u64,
+    fill_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct MergedPhase {
+    phase: String,
+    begin_us: u64,
+    #[serde(deserialize_with = "stated")]
+    command_us: Option<u64>,
+    end_us: u64,
+    units: Vec<Keyed<Spanned>>,
+    rows: u64,
+    hit_bytes: u64,
+    fill_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "the members the merge reads no value of are decoded for their JSON type alone"
+)]
+struct Merged {
+    form: u64,
+    #[serde(deserialize_with = "stated")]
+    run: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    cycle: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    class: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    seed: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    commit: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    executable_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    tools_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    workload_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    shape: Option<Keyed<Shaped>>,
+    units: Vec<Keyed<MergedUnit>>,
+    phases: Vec<Keyed<MergedPhase>>,
+    bound_ppm: u64,
+    #[serde(deserialize_with = "stated")]
+    samples_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    refusal: Option<String>,
+    exit: u64,
+}
+
+impl Merged {
+    fn written(&self) -> bool {
+        let exit = u64::from(self.refusal.is_some());
+        let digest = match &self.samples_sha256 {
+            Some(text) => exit == 0 && !self.units.is_empty() && hex(text, 64),
+            None => exit == 1,
+        };
+        let listed = !self.units.is_empty();
+        let compared = [
+            self.run.is_some(),
+            self.cycle.is_some(),
+            self.kind.is_some(),
+            self.class.is_some(),
+            self.seed.is_some(),
+            self.commit.is_some(),
+            self.executable_sha256.is_some(),
+            self.tools_sha256.is_some(),
+            self.workload_sha256.is_some(),
+        ];
+        let stated =
+            compared.iter().all(|&stated| stated == listed) && (listed || self.shape.is_none());
+        let phased = match self.phases.len() {
+            0 => exit == 1,
+            _ => {
+                let each = |(Keyed(phase), word): (&Keyed<MergedPhase>, &&str)| {
+                    phase.phase == *word && phase.units.len() == self.units.len()
+                };
+                let ordered = self.phases.iter().zip(&WORDS).all(each);
+                listed && self.phases.len() == WORDS.len() && ordered
+            }
+        };
+        let bounded = (1..=1_000_000).contains(&self.bound_ppm);
+        self.exit == exit && digest && stated && phased && bounded
+    }
+}
+
 impl Shaped {
     fn values(&self) -> Values {
         Values {
@@ -680,7 +818,7 @@ impl Shaped {
             && self.read_ahead <= MAX_READ_AHEAD
     }
 
-    pub(crate) fn charged(&self) -> Result<(), String> {
+    pub(crate) fn charged(&self) -> Result<u64, String> {
         let pools = match self.values().pools() {
             Some(Ok(pools)) => pools,
             Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
@@ -689,11 +827,12 @@ impl Shaped {
         budgeted(&pools)?;
         let arrays = read_arrays(self.read_ops);
         let held = EngineBudget::new(ENGINE_BUDGET).charge(arrays);
-        held.map(drop).map_err(|_| {
+        held.map_err(|_| {
             format!(
                 "the read records, the ready set and the waiting set take {arrays} bytes, above {ENGINE_BUDGET}"
             )
-        })
+        })?;
+        Ok(arena_pages(&pools))
     }
 }
 
@@ -739,10 +878,10 @@ impl Record {
                 &self.samples_sha256,
                 &self.executable_sha256,
                 &self.tools_sha256,
+                &self.wc_manifest_sha256,
             ]
             .into_iter()
             .all(digest)
-            && (self.wc_manifest_sha256.as_deref()).is_none_or(|text| hex(text, 64))
             && self.shape.as_ref().is_none_or(shaped);
         held.then(|| header_line(&header, &self.run))
     }
@@ -770,11 +909,12 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
-    if let Some(Keyed(shape)) = &read.shape {
-        let past =
-            |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
-        shape.charged().map_err(past)?;
-    }
+    let past =
+        |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
+    let arena = match &read.shape {
+        Some(Keyed(shape)) => Some(shape.charged().map_err(past)?),
+        None => None,
+    };
     let Some(Keyed(generator)) = &read.generator else {
         return Err(format!("{RECORD} reads a generator of null"));
     };
@@ -807,6 +947,12 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
                 && pages.arena <= pages.share
                 && pages.share <= pages.free =>
         {
+            if let Some(arena) = arena.filter(|&arena| arena != pages.arena) {
+                return Err(format!(
+                    "{RECORD} holds hugepages of an arena of {} pages, and its shape's pools take {arena}",
+                    pages.arena
+                ));
+            }
             Some((pages.share, pages.free))
         }
         Some(_) => return Err(format!("{RECORD} holds hugepages of another form")),
@@ -830,27 +976,32 @@ fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
             "{IDENTITY} or {RECORD} names no device or owner CPU"
         ));
     }
-    let figures = Figures {
-        header,
+    let listed = Listed {
+        dir: dir.to_owned(),
+        record,
         serial: identity.serial,
         namespace: identity.namespace,
+    };
+    let figures = Figures {
+        header,
         owner,
+        bytes: identity.bytes,
         hugepages,
         span_us: generator.span_us,
         hit_bytes,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
-        record,
+        listed,
         figures,
         file,
         len,
     })
 }
 
-fn unit(dir: &Path, head: Head) -> Result<Unit, String> {
+fn unit(head: Head) -> Result<Unit, String> {
     let Head {
-        record,
+        listed,
         figures,
         file,
         len,
@@ -863,7 +1014,7 @@ fn unit(dir: &Path, head: Head) -> Result<Unit, String> {
     let read = file.take(len.saturating_add(1)).read_to_end(&mut bytes);
     read.map_err(|error| format!("{SAMPLES}: {:?}", error.kind()))?;
     if bytes.len() as u64 != len
-        || Some(sha256_of(&bytes).as_str()) != record["samples_sha256"].as_str()
+        || Some(sha256_of(&bytes).as_str()) != listed.record["samples_sha256"].as_str()
     {
         return Err(format!(
             "{SAMPLES} is not the file its record's samples_sha256 names"
@@ -885,11 +1036,8 @@ fn unit(dir: &Path, head: Head) -> Result<Unit, String> {
         ));
     }
     Ok(Unit {
-        dir: dir.to_owned(),
-        record,
-        serial: figures.serial,
-        namespace: figures.namespace,
-        owner: figures.owner,
+        listed,
+        bytes: figures.bytes,
         hugepages: figures.hugepages,
         parts,
         text,
@@ -910,12 +1058,55 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+pub(crate) type Refusal = (String, Vec<Listed>);
+
+fn unlisted(why: String) -> Refusal {
+    (why, Vec::new())
+}
+
+type Heads = (Vec<OwnerLock>, Vec<(PathBuf, Head)>);
+
 /// `built` is the merge executable's SHA-256, which `read_units` compares with each unit's `executable_sha256`.
+/// After reading all unit records and identities, `read_units` checks for a shared device or owner CPU before
+/// reading any samples. A shared-device or shared-owner-CPU error includes a `Listed` entry for each unit; all other
+/// errors carry an empty list.
 pub(crate) fn read_units(
     given: &Given,
     limit: u64,
     built: &str,
-) -> Result<(Vec<OwnerLock>, Vec<Unit>), String> {
+) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
+    let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
+    if let Err(why) = distinct(&heads) {
+        let listed = (given.units.iter().zip(heads)).map(|(dir, (_, head))| Listed {
+            dir: dir.clone(),
+            ..head.listed
+        });
+        return Err((why, listed.collect()));
+    }
+    let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
+    let rows = |head: &Head| {
+        head.len
+            .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
+    };
+    let read = heads.iter().map(|(_, head)| rows(head));
+    if read.fold(0, u64::saturating_add) > limit {
+        return Err(unlisted(passes(limit)));
+    }
+    let units = (given.units.iter().zip(heads).enumerate())
+        .map(|(k, (dir, (_, head)))| {
+            let read = unit(head).map(|mut unit| {
+                unit.listed.dir.clone_from(dir);
+                unit
+            });
+            read.map_err(named(k, dir))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    Ok((locks, units.map_err(unlisted)?))
+}
+
+/// `headed` reads each unit's record and identity under its owner lock and returns the locks and heads in
+/// `given.units` order.
+fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
     if given.units.is_empty() {
         return Err(NO_UNIT.to_owned());
     }
@@ -950,25 +1141,34 @@ pub(crate) fn read_units(
         }
         heads.push((held, head));
     }
-    let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
-    let rows = |head: &Head| {
-        head.len
-            .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
+    Ok((locks, heads))
+}
+
+fn distinct(heads: &[(PathBuf, Head)]) -> Result<(), String> {
+    let serial = |listed: &Listed| {
+        let kind = &listed.record["kind"];
+        match VOLUME_KINDS.iter().any(|volume| kind == *volume) {
+            true => serial_normal(&listed.serial),
+            false => listed.serial.clone(),
+        }
     };
-    let read = heads.iter().map(|(_, head)| rows(head));
-    if read.fold(0, u64::saturating_add) > limit {
-        return Err(passes(limit));
+    let serials: Vec<String> = heads.iter().map(|(_, head)| serial(&head.listed)).collect();
+    for (k, (_, unit)) in heads.iter().enumerate() {
+        for (j, (_, other)) in heads.iter().enumerate().take(k) {
+            let one = serials[j] == serials[k] || unit.listed.namespace == other.listed.namespace;
+            let (j, k) = (j + 1, k + 1);
+            if one {
+                return Err(format!("units {j} and {k} hold one device"));
+            }
+            if unit.figures.owner == other.figures.owner {
+                return Err(format!(
+                    "units {j} and {k} hold one owner CPU, {}",
+                    unit.figures.owner
+                ));
+            }
+        }
     }
-    let units = (given.units.iter().zip(heads).enumerate())
-        .map(|(k, (dir, (held, head)))| {
-            let read = unit(&held, head).map(|mut unit| {
-                unit.dir.clone_from(dir);
-                unit
-            });
-            read.map_err(named(k, dir))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((locks, units))
+    Ok(())
 }
 
 fn membered(shape: &Value) -> Value {
@@ -981,55 +1181,29 @@ fn membered(shape: &Value) -> Value {
 
 const NO_UNIT: &str = "KESTRIKE_CELL_UNITS names no unit";
 
-/// [`COMPARED`] and [`WRITTEN`] together define the exact key set that `unmarked` requires to recognize a merge record.
-const WRITTEN: [&str; 6] = [
-    "units",
-    "phases",
-    "bound_ppm",
-    "samples_sha256",
-    "refusal",
-    "exit",
-];
-
 pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
     let first = units.first().ok_or(NO_UNIT)?;
     let differs = |unit: &Unit, key: &str| match key {
-        "shape" => membered(&unit.record[key]) != membered(&first.record[key]),
-        _ => unit.record[key] != first.record[key],
+        "shape" => membered(&unit.listed.record[key]) != membered(&first.listed.record[key]),
+        _ => unit.listed.record[key] != first.listed.record[key],
     };
     for (k, unit) in units.iter().enumerate().skip(1) {
         if let Some(key) = COMPARED.iter().find(|&&key| differs(unit, key)) {
-            return Err(named(k, &unit.dir)(format!("differs from unit 1 in {key}")));
+            return Err(named(k, &unit.listed.dir)(format!(
+                "differs from unit 1 in {key}"
+            )));
+        }
+        if unit.bytes != first.bytes {
+            return Err(named(k, &unit.listed.dir)(
+                "differs from unit 1 in bytes".to_owned(),
+            ));
         }
         let load = |unit: &Unit| (unit.parts[LOAD].rows, unit.parts[LOAD].fill_bytes);
         let ((rows, bytes), (first_rows, first_bytes)) = (load(unit), load(first));
         if (rows, bytes) != (first_rows, first_bytes) {
-            return Err(named(k, &unit.dir)(format!(
+            return Err(named(k, &unit.listed.dir)(format!(
                 "its load holds {rows} fills of {bytes} bytes, and unit 1's {first_rows} fills of {first_bytes} bytes"
             )));
-        }
-    }
-    let volume = VOLUME_KINDS
-        .iter()
-        .any(|kind| first.record["kind"] == *kind);
-    let serial = |unit: &Unit| match volume {
-        true => serial_normal(&unit.serial),
-        false => unit.serial.clone(),
-    };
-    let serials: Vec<String> = units.iter().map(serial).collect();
-    for (k, unit) in units.iter().enumerate() {
-        for (j, other) in units.iter().enumerate().take(k) {
-            let one = serials[j] == serials[k] || unit.namespace == other.namespace;
-            let (j, k) = (j + 1, k + 1);
-            if one {
-                return Err(format!("units {j} and {k} hold one device"));
-            }
-            if unit.owner == other.owner {
-                return Err(format!(
-                    "units {j} and {k} hold one owner CPU, {}",
-                    unit.owner
-                ));
-            }
         }
     }
     let set = first.hugepages.map(|(share, _)| share);
@@ -1038,7 +1212,7 @@ pub(crate) fn apart(units: &[Unit]) -> Result<(), String> {
         .position(|unit| unit.hugepages.map(|(share, _)| share) != set)
     {
         let why = "hugepages set in one unit and not another, or shares that differ";
-        return Err(named(k, &units[k].dir)(why.to_owned()));
+        return Err(named(k, &units[k].listed.dir)(why.to_owned()));
     }
     let most = units
         .iter()
@@ -1067,9 +1241,9 @@ pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
         if begin_us < end_us {
             return Err(format!(
                 "the units were not in step: {} begins {} at {begin_us}, before {} ended {} at {end_us}",
-                early.dir.display(),
+                early.listed.dir.display(),
                 pair[1],
-                late.dir.display(),
+                late.listed.dir.display(),
                 pair[0]
             ));
         }
@@ -1160,7 +1334,7 @@ pub(crate) fn summed(units: &[Unit]) -> Result<Value, String> {
 
 pub(crate) fn record(
     given: &Given,
-    units: &[Unit],
+    units: &[&Listed],
     phases: Value,
     (samples_sha256, refusal): (Option<String>, Option<String>),
 ) -> Value {
@@ -1221,14 +1395,8 @@ fn unmarked(state: &Path) -> Result<(), String> {
     let Some(earlier) = read_text(state, RECORD).map_err(stated)? else {
         return Ok(());
     };
-    let keys = COMPARED.iter().chain(&WRITTEN);
-    let merged = canonical(Some(earlier), RECORD).is_ok_and(|record| {
-        let held = |object: &Map<String, Value>| {
-            object.len() == COMPARED.len() + WRITTEN.len()
-                && keys.clone().all(|&key| object.contains_key(key))
-        };
-        record.as_object().is_some_and(held)
-    });
+    let merged = canonical(Some(earlier), RECORD)
+        .is_ok_and(|record| Merged::deserialize(&record).is_ok_and(|merged| merged.written()));
     match merged {
         true => Ok(()),
         false => Err(stated(format!(
@@ -1444,16 +1612,20 @@ pub(crate) fn command(
     let digest = || {
         built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()))
     };
-    let read = ruled.and_then(|()| digest());
-    let (units, outcome) = match read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest)) {
+    let read = ruled.and_then(|()| digest()).map_err(unlisted);
+    let read = read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest));
+    let (units, refused, outcome) = match read {
         Ok((locks, units)) => {
             let checked = apart(&units).and_then(|()| in_step(&units));
             let outcome = checked.and_then(|()| Ok((merged(&units, FILE_LIMIT)?, summed(&units)?)));
             drop(locks);
-            (units, outcome)
+            (units, Vec::new(), outcome)
         }
-        Err(why) => (Vec::new(), Err(why)),
+        Err((why, refused)) => (Vec::new(), refused, Err(why)),
     };
+    let listed: Vec<&Listed> = (units.iter().map(|unit| &unit.listed))
+        .chain(&refused)
+        .collect();
     let mut closing = Closing {
         given: &given,
         state: &held,
@@ -1483,7 +1655,7 @@ pub(crate) fn command(
         }
     };
     let refusal = (!closing.why.is_empty()).then(|| closing.refusal());
-    closing.written = record(&given, &units, phases, (samples_sha256, refusal));
+    closing.written = record(&given, &listed, phases, (samples_sha256, refusal));
     let first = closing.put();
     if let Err(error) = first {
         closing.retract(format!("{RECORD}: {:?}", error.kind()));
