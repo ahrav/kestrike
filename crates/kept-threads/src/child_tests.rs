@@ -5216,6 +5216,18 @@ fn a_thread_id_queued_behind_a_poll_that_returns_past_the_bound_ends_the_launch_
     );
 }
 
+#[test]
+fn a_thread_id_queued_at_a_deadline_that_passes_ahead_of_its_first_poll_ends_the_launch_with_its_child_killed()
+ {
+    held_past_the_bound(
+        "child::tests::a_thread_id_queued_at_a_deadline_that_passes_ahead_of_its_first_poll_ends_the_launch_with_its_child_killed",
+        libc::SYS_rt_sigprocmask,
+        2,
+        continued(),
+        |bound| format!("and its child reported its thread ID past {bound:?}"),
+    );
+}
+
 /// `failed_past_the_bound` holds one call of the launching thread past the
 /// launch's bound and then fails it with `errno`. `frame` counts the
 /// launching thread's polls or its reads of `size_of::<libc::c_int>()`
