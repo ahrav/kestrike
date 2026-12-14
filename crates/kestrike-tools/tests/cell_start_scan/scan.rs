@@ -74,9 +74,6 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     let mut scan = Scan::default();
     scan.level(tokens.clone(), false, false);
     let file = syn::parse2(tokens).map_err(refused)?;
-    let mut dropping = Dropping::default();
-    dropping.visit_file(&file);
-    scan.dropping = dropping.0;
     scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
@@ -266,12 +263,8 @@ fn held(local: &Local) -> Option<String> {
 }
 
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
-/// A tail call with no semicolon yields the callee's value, so in tail position `dropped` accepts
-/// `drop`, `mem::drop`, `std::mem::drop` and `core::mem::drop`, a leading `::` on the `std` and
-/// `core` paths and any generic arguments. Where `bound` holds, the file binds the name `drop`, and
-/// `dropped` returns `None` for a tail `drop(NAME)`.
-fn dropped(stmt: &Stmt, bound: bool) -> Option<String> {
-    let Stmt::Expr(Expr::Call(call), semi) = stmt else {
+fn dropped(stmt: &Stmt) -> Option<String> {
+    let Stmt::Expr(Expr::Call(call), Some(_)) = stmt else {
         return None;
     };
     let (Expr::Path(called), Some(Expr::Path(dropped))) = (&*call.func, call.args.first()) else {
@@ -282,20 +275,7 @@ fn dropped(stmt: &Stmt, bound: bool) -> Option<String> {
         .path
         .get_ident()
         .filter(|_| whole && dropped.qself.is_none())?;
-    if !ends(called, &["drop"], false) {
-        return None;
-    }
-    let steps = &called.path.segments;
-    let step = |at: usize| name(&steps[at].ident);
-    let rooted = called.path.leading_colon.is_some();
-    let prelude = called.qself.is_none()
-        && match steps.len() {
-            1 => !rooted && !bound,
-            2 => !rooted && step(0) == "mem",
-            3 => matches!(step(0).as_str(), "std" | "core") && step(1) == "mem",
-            _ => false,
-        };
-    (semi.is_some() || prelude).then(|| name(named))
+    ends(called, &["drop"], false).then(|| name(named))
 }
 
 #[derive(Default)]
@@ -409,61 +389,6 @@ impl<'ast> Visit<'ast> for Bindings {
 }
 
 #[derive(Default)]
-struct Dropping(bool);
-
-impl<'ast> Visit<'ast> for Dropping {
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.0 |= name(&item.sig.ident) == "drop";
-        visit::visit_item_fn(self, item);
-    }
-
-    fn visit_foreign_item_fn(&mut self, item: &'ast syn::ForeignItemFn) {
-        self.0 |= name(&item.sig.ident) == "drop";
-        visit::visit_foreign_item_fn(self, item);
-    }
-
-    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.0 |= name(&item.ident) == "drop";
-        visit::visit_item_const(self, item);
-    }
-
-    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.0 |= name(&item.ident) == "drop";
-        visit::visit_item_static(self, item);
-    }
-
-    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
-        self.0 |= name(&item.ident) == "drop";
-        visit::visit_foreign_item_static(self, item);
-    }
-
-    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-        let constructed = matches!(item.fields, syn::Fields::Unnamed(_));
-        self.0 |= constructed && name(&item.ident) == "drop";
-        visit::visit_item_struct(self, item);
-    }
-
-    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
-        self.0 |= name(&leaf.ident) == "drop";
-    }
-
-    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
-        self.0 |= name(&leaf.rename) == "drop";
-    }
-
-    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-        self.0 |= name(&pat.ident) == "drop";
-        visit::visit_pat_ident(self, pat);
-    }
-
-    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
-        let mut named = Names::default();
-        named.visit_token_stream(tokens);
-        self.0 |= named.holds("drop");
-    }
-}
-
-#[derive(Default)]
 struct Scan {
     /// The first start recognized at each identifier's position.
     found: BTreeMap<LineColumn, Start>,
@@ -485,7 +410,6 @@ struct Scan {
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
-    dropping: bool,
 }
 
 impl Scan {
@@ -684,7 +608,7 @@ impl<'ast> Visit<'ast> for Scan {
                     let mut named = Names::default();
                     named.visit_token_stream(&mac.mac.tokens);
                     kept = own.any(|guard| guard.2 && named.holds(&guard.0));
-                } else if let Some(dropped) = dropped(stmt, self.dropping || self.globbed) {
+                } else if let Some(dropped) = dropped(stmt) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
                 }

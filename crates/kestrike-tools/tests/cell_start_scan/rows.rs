@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 74] = [
+pub const KINDS: [(&str, &str); 76] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -472,7 +472,7 @@ pub const KINDS: [(&str, &str); 74] = [
             "fn valued() {\n    let n = {\n        let g = spawn_quiet();\n        g.len()\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn closure() {\n    let f = || {\n        let kept = { let g = spawn_quiet(); g };\n        crate::exact_child::run(id, deadline, body);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn unnamed() {\n    let n = {\n        let g = spawn_quiet();\n        1\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
-            "fn dropped_tail() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn dropped_named() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g); stringify!(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn outer() {\n    let g = spawn_quiet();\n    let n = { g.len() };\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn stated() {\n    let n = {\n        let g = spawn_quiet();\n        keep(g);\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn semi_macro() {\n    let n = {\n        let g = spawn_quiet();\n        m!(g);\n    };\n    let m = {\n        let h = spawn_quiet();\n        m! { h };\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
@@ -496,7 +496,7 @@ pub const KINDS: [(&str, &str); 74] = [
     (
         concat!(
             "fn carried() {\n    let kept = {\n        let g = spawn_quiet();\n        carry::drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
-            "fn released() {\n    let n = {\n        let g = spawn_quiet();\n        std::mem::drop::<Guard>(g)\n    };\n    let h = spawn_quiet();\n    carry::drop(h);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn released() {\n    let n = {\n        let g = spawn_quiet();\n        std::mem::drop::<Guard>(g);\n    };\n    let h = spawn_quiet();\n    carry::drop(h);\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn escaped() {\n    let kept = 'a: {\n        let g = spawn_quiet();\n        break 'a g\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn escaped_stated() {\n    let kept = 'a: {\n        let g = spawn_quiet();\n        break 'a g;\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn arms(shared: bool) {\n    let kept = {\n        let g = spawn_quiet();\n        if shared { Some(g) } else { None }\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
@@ -512,9 +512,8 @@ pub const KINDS: [(&str, &str); 74] = [
         concat!(
             "fn local_drop() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
             "fn drop<T>(value: T) -> T {\n    value\n}\n",
-            "fn std_tail() {\n    let n = {\n        let h = spawn_quiet();\n        std::mem::drop(h)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
-        "6|run, 16|run|crate::exact_child",
+        "6|run",
     ),
     (
         concat!(
@@ -532,8 +531,8 @@ pub const KINDS: [(&str, &str); 74] = [
         "7|run",
     ),
     (
-        "use {::std::io, crate::util::dropped};\nbind!(use crate::util::drops;);\nfn other_names() {\n    let n = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
-        "8|run|crate::exact_child",
+        "use crate::util as mem;\nfn renamed_mem() {\n    let kept = {\n        let g = spawn_quiet();\n        mem::drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
     ),
     (
         "use {::core::convert::identity as drop};\nfn verbatim_group() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
@@ -560,8 +559,8 @@ pub const KINDS: [(&str, &str); 74] = [
         "7|run",
     ),
     (
-        "struct drop;\nstruct drops<T>(T);\nconst dropped: u8 = 1;\nfn unit() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
-        "9|run|crate::exact_child",
+        "struct drop;\nimpl std::ops::Deref for drop {\n    type Target = fn(Guard) -> Guard;\n    fn deref(&self) -> &Self::Target {\n        &(std::convert::identity as fn(Guard) -> Guard)\n    }\n}\nfn unit() {\n    let kept = {\n        let g = spawn_quiet();\n        drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "13|run",
     ),
     (
         concat!(
@@ -625,6 +624,14 @@ pub const KINDS: [(&str, &str); 74] = [
             "fn after_drop() {\n    let g = spawn_quiet();\n    drop(g);\n    rebind!(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
         ),
         "5|run, 11|run, 17|run|crate::exact_child, 23|run|crate::exact_child",
+    ),
+    (
+        "use crate::fake as std;\nfn renamed_std() {\n    let kept = {\n        let g = spawn_quiet();\n        std::mem::drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "7|run",
+    ),
+    (
+        "mod core {\n    pub mod mem {\n        pub fn drop<T>(value: T) -> T {\n            value\n        }\n    }\n}\nfn local_core() {\n    let kept = {\n        let g = spawn_quiet();\n        core::mem::drop(g)\n    };\n    crate::exact_child::run(id, deadline, body);\n}\n",
+        "13|run",
     ),
 ];
 

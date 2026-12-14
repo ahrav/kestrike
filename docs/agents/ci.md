@@ -2806,14 +2806,9 @@ own guards while that guard is held, an escape in that tail included, the scan
 reads the innermost function, closure or async block around the block as held
 to its end, and a later drop of the binding that takes the block's value
 leaves that hold in place. A statement `PATH(NAME);` with `PATH` ending in
-`drop` ends the hold of the guard `NAME` of its block, and so does that
-block's tail call `PATH(NAME)` with `PATH` spelled `drop`, `mem::drop`,
-`std::mem::drop` or `core::mem::drop`; the scan reads a callee by its spelling
-and resolves no path, so it reads a bare tail `drop` as the prelude's unless
-the file holds a glob import, or a function, a constant, a static (in an
-`extern` block or outside one), a tuple struct, an import or a pattern that
-binds the name `drop`, or that name among tokens the parser leaves unparsed,
-such as a macro's, an attribute's or those of a `use` item it keeps unparsed.
+`drop` ends the hold of the guard `NAME` of its block. A block's tail call
+`PATH(NAME)` has no semicolon and yields the callee's value, so the scan reads
+it, whatever `PATH` is, as a tail that names the guard `NAME`.
 A drop call with an outer attribute on the call or on its argument, as
 `#[allow(unused)] drop(g);`, ends no hold. It compares
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
