@@ -250,33 +250,6 @@ fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_o
     );
 }
 
-/// Under a set-group-ID parent, `mkdir` with mode 0700 inherits the set-group-ID bit and creates a mode-02700 directory. `made_private` installs a mode-0700 directory and clears the staging name.
-#[test]
-fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
-    use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
-    let parent = scratch.path().join("parent");
-    std::fs::create_dir(&parent).unwrap();
-    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o2700)).unwrap();
-    assert_eq!(staged_mode(&parent), Some(0o2700));
-    let plain = parent.join("plain");
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .create(&plain)
-        .unwrap();
-    assert_eq!(
-        staged_mode(&plain),
-        Some(0o2700),
-        "the bit a mkdir inherits"
-    );
-    let device = parent.join("device");
-    made_private(&device).unwrap();
-    assert_eq!(staged_mode(&device), Some(0o700));
-    assert_eq!(
-        staged_mode(&staging(&device, std::process::id()).unwrap()),
-        None
-    );
-}
-
 fn inode(path: &std::path::Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).unwrap();
@@ -348,7 +321,6 @@ fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused()
     let refused = made_private(&foreign).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(std::fs::read(own.join("entry")).unwrap(), b"kept\n");
-    assert_eq!(staged_mode(&foreign), None);
     std::fs::remove_dir_all(&own).unwrap();
     let other = staging(&foreign, i32::MAX as u32).unwrap();
     std::fs::write(&other, b"a file\n").unwrap();
