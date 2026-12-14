@@ -6339,6 +6339,42 @@ fn a_substitute_the_install_moved_returns_to_the_kept_name_and_the_replaced_stor
     assert_eq!(retiring, replaced.map(|(_, line)| line));
 }
 
+/// After a cut at any directory sync, recovery empties the state directory whether the superseded store remains at the kept name, remains at the staging name, or has already been removed.
+#[test]
+fn a_recovery_cut_while_it_retires_a_superseded_kept_store_is_ended_by_the_next_recovery_beside_no_live_store()
+ {
+    let mut staged = 0;
+    for passed in 0..5 {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        kept_at(dir, b"the earlier kept store");
+        store_at(&store, b"the live store");
+        let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
+        state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+        assert_eq!(owner::remove_store(dir), Ok(()), "premise: {passed}");
+        let recover = || owner::recover_store(dir);
+        let (recovered, reached) = store_cut_behind(dir, Some(passed), recover);
+        let cut = cut_step(&reached).is_some();
+        assert_eq!(recovered.is_err(), cut, "{passed}");
+        let left = stores(dir);
+        assert_eq!(left.live, None, "{passed}");
+        staged += usize::from(cut && left.staged.is_some() && left.kept.is_none());
+        if cut {
+            assert_eq!(owner::recover_store(dir), Ok(()), "behind cut {passed}");
+        }
+        let ended = Stores {
+            live: None,
+            staged: None,
+            kept: None,
+            marker: false,
+        };
+        assert_eq!(stores(dir), ended, "{passed}");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0, "{passed}");
+    }
+    assert_eq!(staged, 1, "one cut leaves the store at the staging name");
+}
+
 #[test]
 fn a_recovery_with_the_keep_marker_s_store_at_neither_name_keeps_the_staged_store_and_both_markers()
 {
