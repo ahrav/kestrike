@@ -7724,7 +7724,7 @@ impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
         let scratch = Scratch::new();
         let state = scratch.path().join("state");
-        std::fs::create_dir(&state).unwrap();
+        super::owner_tests::private(&state);
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);

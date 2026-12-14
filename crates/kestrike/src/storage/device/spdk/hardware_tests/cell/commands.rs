@@ -6,7 +6,9 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
-use super::device::{Spdk, arena, authorities, finish, no_iommu_allowed, reported, unbound};
+use super::device::{
+    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, unbound,
+};
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
@@ -446,17 +448,40 @@ pub(crate) fn settle_by(
     settle_held(dir, serial, pair, kind).0
 }
 
-/// `settle_held` returns [`settle_by`]'s step with the record it read under the owner lock.
+/// `settle_held` drops any owner lock acquired by [`settle_under`] before returning.
 pub(crate) fn settle_held(
     dir: &Path,
     serial: &str,
     pair: Option<(String, String)>,
     kind: &dyn Reads,
 ) -> (Settle, Option<Recorded>) {
-    let held = OwnerLock::acquire(dir)
+    let (step, read, _) = settle_under(dir, serial, pair, kind);
+    (step, read)
+}
+
+/// `Taken` pairs an owner lock with the directory [`held_dir`] admitted under that lock.
+pub(crate) type Taken = (OwnerLock, std::path::PathBuf);
+
+/// `settle_under` reads the mappings record and admits the directory under the same owner lock, which it returns,
+/// so `release_under` frees the record the step read.
+pub(crate) fn settle_under(
+    dir: &Path,
+    serial: &str,
+    pair: Option<(String, String)>,
+    kind: &dyn Reads,
+) -> (Settle, Option<Recorded>, Option<Taken>) {
+    let taken = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
-        .and_then(|lock| {
-            let (instance, boot) = pair.ok_or_else(|| "the host's identity".to_owned())?;
+        .and_then(|lock| match held_dir(&lock, dir) {
+            Ok(held) => Ok((lock, held)),
+            Err(cut) => Err(cut.what),
+        });
+    let (lock, held_at) = match taken {
+        Ok(taken) => taken,
+        Err(why) => return (settle_step(Err(why)), None, None),
+    };
+    let held =
+        (pair.ok_or_else(|| "the host's identity".to_owned())).and_then(|(instance, boot)| {
             match kind.held(&lock, (&instance, &boot))? {
                 Some((recorded, _)) if recorded.serial() != serial => {
                     Err("the mappings record names another volume".to_owned())
@@ -473,7 +498,7 @@ pub(crate) fn settle_held(
         let earlier = "the mappings file is of an earlier boot: stop reads the block node";
         told(format_args!("{earlier}"));
     }
-    (settle_step(held), read)
+    (settle_step(held), read, Some((lock, held_at)))
 }
 
 /// `within_state` reports whether `path`, as its entry or as the file it resolves to, lies under the state directory
@@ -573,6 +598,8 @@ pub(crate) fn crosses(state: &Path, path: &Path) -> std::io::Result<bool> {
 
 /// `settled_on` releases against `caller`, or against the record its settle step read under the owner lock where
 /// `caller` is `None`. A node read behind a refused or skipped release compares with `caller`, or with `serial`.
+/// `settled_on` holds the owner lock from the mappings record's read through `release_under`, and returns the
+/// directory the settle step admitted under that lock.
 pub(crate) fn settled_on(
     binder: &dyn Owner,
     serial: &str,
@@ -582,10 +609,12 @@ pub(crate) fn settled_on(
         impl Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
         impl Fn(&dyn Reads, &str) -> Option<String>,
     ),
-) -> (String, Result<(), String>) {
+) -> ((String, Result<(), String>), Option<std::path::PathBuf>) {
     let dir = binder.state_dir();
-    let (step, read) = settle_held(dir, serial, binder.host().instance_and_boot(), binder);
+    let (step, read, taken) = settle_under(dir, serial, binder.host().instance_and_boot(), binder);
     let whole = caller.or(read.as_ref());
+    let (lock, held) = taken.unzip();
+    let lock = lock.filter(|_| step == Settle::Release);
     let clock = std::cell::RefCell::new(clock);
     let tick = || {
         let mut clock = clock.borrow_mut();
@@ -594,14 +623,17 @@ pub(crate) fn settled_on(
     let (mut waited, mut settled) = (tick, tick);
     let release = || {
         released_then(
-            || binder.release(serial, whole, &|| left_of(tick(), limit_us)),
+            || {
+                let lock = lock.ok_or("release: the settle step holds no owner lock")?;
+                binder.release_under(lock, serial, whole, &|| left_of(tick(), limit_us))
+            },
             || limit_us,
             |admitted| recorded(binder, serial, admitted),
             &mut waited,
             || std::thread::sleep(NODE_POLL),
         )
     };
-    settled_by(
+    let settled = settled_by(
         step,
         release,
         || match caller {
@@ -609,7 +641,8 @@ pub(crate) fn settled_on(
             None => unrecorded(binder, serial),
         },
         (&mut settled, limit_us),
-    )
+    );
+    (settled, held)
 }
 
 /// `settled_by` returns an accepted label alongside the error from `release` or `Settle::Refuse`. For
@@ -656,14 +689,16 @@ pub(crate) fn settled_by(
     }
 }
 
+pub(crate) type Freed = (bool, Option<std::path::PathBuf>);
+
 pub(crate) fn released(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
-) -> bool {
-    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, &mut Printed)
+) -> Freed {
+    let (settled, held) = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
+    (released_by(settled, &mut Printed), held)
 }
 
 pub(crate) fn released_by(
@@ -1322,6 +1357,10 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
     let _said = super::said::Deferred::begin();
     let claimed = OwnerLock::acquire(&base.state)
         .map_err(|_| "lock".to_owned())
+        .and_then(|lock| match held_dir(&lock, &base.state) {
+            Ok(_) => Ok(lock),
+            Err(cut) => Err(cut.what),
+        })
         .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| refused.code));
     match claimed {
         Ok(lock) => {
@@ -2071,7 +2110,7 @@ pub(crate) fn launched(
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
         window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)))
+            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)).0)
     };
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
@@ -2123,6 +2162,7 @@ pub(crate) fn submit_bound(
             Some(admitted),
             (&mut || clock(), limit),
         )
+        .0
     };
     submitted(var, binder, given, units, clock, write_open, release)
 }
@@ -2249,7 +2289,7 @@ pub(crate) fn stop_run(
     base: &Base,
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
+    release: impl FnOnce(&str, u64) -> Freed,
     (boot, no_iommu): (Option<&str>, bool),
 ) -> i32 {
     let _said = super::said::Deferred::begin();
@@ -2257,16 +2297,19 @@ pub(crate) fn stop_run(
         Ok(alone) => alone,
         Err(error) => return failed(&error),
     };
-    let exit = match identity_serial(&base.state, base) {
+    let (exit, held) = match identity_serial(&base.state, base) {
         Ok(serial) => {
+            let mut held = None;
             let stopped = stopped(base, units, (clock, before), |limit| {
-                release(&serial, limit)
+                let (freed, dir) = release(&serial, limit);
+                held.clone_from(&dir);
+                (freed, dir)
             });
-            stopped.unwrap_or_else(|error| failed(&error))
+            (stopped.unwrap_or_else(|error| failed(&error)), held)
         }
-        Err(reason) => unidentified(base, units, (clock, before), &reason),
+        Err(reason) => (unidentified(base, units, (clock, before), &reason), None),
     };
-    custody_exit(exit, &base.state, boot, no_iommu)
+    custody_exit(exit, held.as_deref().unwrap_or(&base.state), boot, no_iommu)
 }
 
 fn unidentified(
@@ -2322,13 +2365,14 @@ pub(crate) fn stopped(
     base: &Base,
     units: &mut dyn Units,
     (clock, before): (&mut dyn FnMut() -> Option<u64>, bool),
-    release: impl FnOnce(u64) -> bool,
+    release: impl FnOnce(u64) -> Freed,
 ) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
         .and_then(|limit| ended(base, units, (&mut *clock, limit)));
-    let freed = window(clock, base.limit_s).is_some_and(release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, before || ended_now))?;
+    let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
+    let dir = held.as_deref().unwrap_or(&base.state);
+    let exit = ended.and_then(|ended_now| stop_exit(dir, base, before || ended_now))?;
     Ok(if freed { exit } else { 1 })
 }
 

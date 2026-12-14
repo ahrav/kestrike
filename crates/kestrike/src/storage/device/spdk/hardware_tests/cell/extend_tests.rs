@@ -416,7 +416,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let stopped = match by {
         By::Start => {
             let serial = admitted.serial();
-            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit));
+            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit)).0;
             unwound(
                 Ok(Unit::Own),
                 (&mut manager, &base, 1),

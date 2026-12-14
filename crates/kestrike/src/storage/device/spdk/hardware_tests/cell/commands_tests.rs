@@ -1070,7 +1070,7 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
         let mut asked = false;
         let release = |_| {
             asked = true;
-            freed
+            (freed, None)
         };
         assert_eq!(
             stopped(&base, &mut units, (&mut clock, false), release),
@@ -1671,7 +1671,7 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
         let mut released = None;
         let release = |serial: &str, _| {
             released = Some(serial.to_owned());
-            true
+            (true, None)
         };
         let exit = stop_run(
             base,
@@ -2879,7 +2879,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             let mut released = false;
             let release = |_: &str, _| {
                 released = true;
-                true
+                (true, None)
             };
             let row = format!("{fault}, live {live}, lingering {lingering}, {custody:?}");
             let got = stop_run(&base, &mut units, &mut stepping(step), release, custody);
@@ -2897,7 +2897,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         &base,
         &mut gone,
         &mut counting(),
-        |_, _| true,
+        |_, _| (true, None),
         (Some(BOOT), false),
     );
     assert_eq!((exit, gone.0), (2, 2), "a unit gone at its stop request");
@@ -2911,7 +2911,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         &base,
         &mut units,
         &mut counting(),
-        |_, _| true,
+        |_, _| (true, None),
         (Some(BOOT), false),
     );
     assert_eq!(exit, 1, "a custody mark holds the exit at 1");
@@ -2927,7 +2927,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     let mut released = false;
     let release = |_: &str, _| {
         released = true;
-        true
+        (true, None)
     };
     let exit = stop_run(
         &base,
@@ -2957,7 +2957,7 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_the_units_and_releases_nothing()
         let mut released = false;
         let release = |_: &str, _| {
             released = true;
-            true
+            (true, None)
         };
         let exit = stop_run(
             &base,
@@ -3033,7 +3033,7 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
         let release = |serial: &str, _| {
             let second = lifecycle(dir).map(drop).map_err(|error| error.kind());
             released.push((serial.to_owned(), second));
-            true
+            (true, None)
         };
         let row = format!("starting {starting}, appears {appears}, clean {clean}");
         let got = stop_run(
@@ -3170,7 +3170,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     let (mut units, mut releases) = (live(), 0);
     let release = |_| {
         releases += 1;
-        true
+        (true, None)
     };
     let refused = stopped(&base, &mut units, (&mut clock, false), release);
     let quota = Err("the state directory: QuotaExceeded".to_owned());
@@ -3187,7 +3187,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     let (mut units, mut released) = (live(), Vec::new());
     let release = |serial: &str, _| {
         released.push(serial.to_owned());
-        true
+        (true, None)
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
@@ -3225,7 +3225,7 @@ fn a_stop_at_the_scan_budget_ends_as_one_under_it_and_its_lock_files_refuse_no_l
                 now += 1;
                 Some(now)
             };
-            let release = |_: &str, _| OwnerLock::acquire(dir).is_ok();
+            let release = |_: &str, _| (OwnerLock::acquire(dir).is_ok(), None);
             stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false))
         };
         let first = stop();
@@ -3339,7 +3339,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let mut released = false;
     let release = |_: &str, _| {
         released = true;
-        true
+        (true, None)
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert!(lifecycle(dir).is_ok(), "the start freed its lock");
@@ -3353,7 +3353,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let mut released = false;
     let release = |_: &str, _| {
         released = true;
-        true
+        (true, None)
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!(
@@ -4554,7 +4554,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
     let mut asked = None;
     let release = |limit| {
         asked = Some(limit);
-        true
+        (true, None)
     };
     let stopped = stopped(&base, &mut units, (&mut clock, false), release);
     assert!(stopped.is_err_and(|why| why.contains("past the limit")));
@@ -4599,7 +4599,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
             &mut counting(),
             |serial, _| {
                 released = Some(serial.to_owned());
-                true
+                (true, None)
             },
             (Some(BOOT), false),
         );
@@ -4692,10 +4692,11 @@ fn stopped_behind(
     let mut out = Vec::new();
     let release = |limit| {
         let node = || Some(read.to_owned());
-        released_by(
+        let released = released_by(
             settled_by(step, unasked, node, (&mut node_clock, limit)),
             &mut out,
-        )
+        );
+        (released, None)
     };
     let exit = stopped(&base, &mut units, (&mut clock, false), release);
     (settle, exit, String::from_utf8(out).unwrap())
@@ -4777,7 +4778,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
         "        },\n",
     );
     assert_eq!(settled.matches(fallback).count(), 1);
-    let reads = "    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));\n";
+    let reads = "    let (settled, held) = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));\n";
     assert_eq!(settled.matches(reads).count(), 1);
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
@@ -4852,7 +4853,7 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     let settle = |binder: &dyn Owner, whole: Option<&Recorded>| {
         let mut clock = counting();
         let reads = (&recorded, &unrecorded);
-        let (label, settled) = settled_on(binder, SERIAL, whole, (&mut clock, 4), reads);
+        let ((label, settled), _) = settled_on(binder, SERIAL, whole, (&mut clock, 4), reads);
         let opened = opens.swap(0, Ordering::Relaxed) > 0;
         (
             label,
@@ -4965,9 +4966,9 @@ fn the_settle_releases_with_the_caller_s_record_or_the_one_its_step_read_under_t
         );
         let caller = caller_holds.then_some(&record);
         let mut clock = counting();
-        let settled = settled_on(&binder, SERIAL, caller, (&mut clock, 4), (read, unread));
+        let (settled, _) = settled_on(&binder, SERIAL, caller, (&mut clock, 4), (read, unread));
         assert_eq!(settled, (SERIAL.to_owned(), Ok(())), "{caller_holds}");
-        let steps = ["state_dir", "held", "release whole"];
+        let steps = ["state_dir", "held", "release_under"];
         assert_eq!(*binder.2.borrow(), steps, "{caller_holds}");
         assert_eq!(
             bound.record(),
@@ -5032,7 +5033,8 @@ fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_ch
         };
         let unread = |_: &dyn Reads, _: &str| -> Option<String> { panic!("a release answers") };
         let mut clock = counting();
-        let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
+        let ((label, settled), _) =
+            settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
         assert_eq!(
             bound.record(),
             None,
@@ -5077,14 +5079,14 @@ fn a_record_replaced_behind_the_settle_step_s_read_is_refused_by_stop_s_release(
     let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
     let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
     let mut clock = counting();
-    let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
+    let ((label, settled), _) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
     assert_eq!(label, "Unopened");
     let why = settled.unwrap_err();
     assert!(why.contains("the mappings file: mappings-volume"), "{why}");
     let steps = [
         "state_dir",
         "held",
-        "release whole",
+        "release_under",
         "refused mappings-volume",
     ];
     assert_eq!(*binder.2.borrow(), steps);
@@ -5145,7 +5147,8 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
         let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
         let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
         let mut clock = counting();
-        let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
+        let ((label, settled), _) =
+            settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
         assert_eq!(label, "Unopened", "{field}");
         let why = settled.unwrap_err();
         assert!(
@@ -5155,7 +5158,7 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
         let steps = [
             "state_dir",
             "held",
-            "release whole",
+            "release_under",
             "refused mappings-volume",
         ];
         assert_eq!(*binder.2.borrow(), steps, "{field}");
@@ -5172,6 +5175,363 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
         );
         let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
         assert_eq!(bound.overrides(), unrestored, "{field}");
+    }
+}
+
+/// `settled_on` holds one owner lock from the mappings record's read through its release. Where a second holder has
+/// that lock, `settled_on` reports `WouldBlock` and preserves the mappings record and the device's overrides.
+#[test]
+fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuses_it() {
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    let read = |_: &dyn Reads, _: &str, whole: &Recorded| Some(whole.serial().to_owned());
+    let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+
+    let bound = Bound::on("nvme");
+    let probed = std::cell::RefCell::new(Vec::new());
+    let probe = || {
+        let taken = OwnerLock::acquire(&bound.state).map(drop);
+        probed
+            .borrow_mut()
+            .push(taken.map_err(|error| error.kind()));
+    };
+    let seams = Seams {
+        releasing: Some(&probe),
+        ..Seams::default()
+    };
+    let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
+    let (settled, held) = settled_on(&binder, SERIAL, None, (&mut counting(), 4), (read, unread));
+    assert_eq!(settled, (SERIAL.to_owned(), Ok(())));
+    assert_eq!(
+        *probed.borrow(),
+        [Err(std::io::ErrorKind::WouldBlock)],
+        "the release runs under the lock of the settle's read"
+    );
+    assert_eq!(*binder.2.borrow(), ["state_dir", "held", "release_under"]);
+    assert_eq!(held, std::fs::canonicalize(&bound.state).ok());
+    assert_eq!(bound.record(), None, "the release removed the record");
+    let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), restored);
+
+    let bound = Bound::on("nvme");
+    let stood = bound.record();
+    let binder = Told(
+        bound.binder(),
+        Ok(None),
+        Default::default(),
+        Seams::default(),
+    );
+    let second = locked(&bound.state);
+    let ((label, settled), held) =
+        settled_on(&binder, SERIAL, None, (&mut counting(), 4), (read, unread));
+    drop(second);
+    let why = settled.unwrap_err();
+    assert!(why.starts_with("the owner lock: WouldBlock"), "{why}");
+    assert_eq!((label.as_str(), held), ("Unopened", None));
+    assert_eq!(*binder.2.borrow(), ["state_dir"], "no read and no release");
+    assert_eq!(bound.record(), stood, "the record stands");
+    assert_eq!(bound.overrides(), unrestored);
+}
+
+#[test]
+fn a_state_path_that_ends_in_a_link_is_refused_under_the_owner_lock_with_no_record_and_no_release()
+{
+    use super::binding::Binder;
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (dir, aside) = (bound.state.as_path(), Scratch::new());
+    let link = aside.path().join("state");
+    std::os::unix::fs::symlink(dir, &link).unwrap();
+    let given = base(&link);
+    started(dir, 1);
+
+    let refused = admitted_start(&given, euid(), |_| Ok(bindable(&given)));
+    let (exit, why) = refused.map(drop).unwrap_err();
+    assert_eq!(exit, 2, "start: {why}");
+    assert!(why.starts_with("KESTRIKE_CELL_STATE: "), "{why}");
+    assert!(
+        !dir.join("cell-identity").exists(),
+        "start claimed no identity"
+    );
+
+    let identity = super::record::identity(&base(dir), SERIAL, "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let before = tree(dir);
+    let mut entered = false;
+    let exit = owned(&given, 1, |_| {
+        entered = true;
+        true
+    });
+    assert_eq!((exit, entered), (1, false), "the owner");
+    assert_eq!(tree(dir), before, "the owner wrote no record");
+
+    let at_link = Binder::new(bound.binder().host().clone(), link.clone());
+    let binder = Told(at_link, Ok(None), Default::default(), Seams::default());
+    let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
+    let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+    let mut out = Vec::new();
+    let release = |serial: &str, limit| {
+        let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut stepping(20_000_000), limit);
+        let (settled, held) = settled_on(&binder, serial, None, node, (read, unread));
+        (released_by(settled, &mut out), held)
+    };
+    let stood = bound.record();
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let exit = stop_run(
+        &given,
+        &mut units,
+        &mut counting(),
+        release,
+        (Some(BOOT), false),
+    );
+    assert_eq!(exit, 1, "stop");
+    assert_eq!(*binder.2.borrow(), ["state_dir"], "stop asked no release");
+    assert_eq!(bound.record(), stood, "the record stands");
+    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), unrestored);
+}
+
+/// Retargeting the link makes `given` resolve to `second`, while `first()` still names the directory `given`
+/// resolved to at the start.
+struct TwoDirectories {
+    bound: Bound,
+    parents: Scratch,
+    given: std::path::PathBuf,
+    second: std::path::PathBuf,
+}
+
+impl TwoDirectories {
+    fn under(parents: Scratch) -> Self {
+        let bound = Bound::on("nvme");
+        let other = parents.path().join("other");
+        super::owner_tests::private(&other);
+        let second = other.join("state");
+        super::owner_tests::private(&second);
+        let link = parents.path().join("link");
+        std::os::unix::fs::symlink(bound.state.parent().unwrap(), &link).unwrap();
+        Self {
+            bound,
+            given: link.join("state"),
+            parents,
+            second,
+        }
+    }
+
+    fn first(&self) -> &Path {
+        &self.bound.state
+    }
+
+    fn boot(&self) -> String {
+        self.bound.mappings.pair().1.to_owned()
+    }
+
+    fn moved(&self) {
+        let link = self.parents.path().join("link");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(self.second.parent().unwrap(), &link).unwrap();
+    }
+
+    fn handed_back(&self, row: &str) {
+        assert_eq!(
+            self.bound.record(),
+            None,
+            "{row}: the first record is released"
+        );
+        let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+        assert_eq!(self.bound.overrides(), restored, "{row}");
+    }
+}
+
+fn ended_in(dir: &Path, ended: Ended) {
+    let base = base(dir);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(dir, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    started(dir, 1);
+    tenured(dir, &base, 1);
+    let open = open_record(&base, 1, &opened(Opened::Warm));
+    state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+    readied(&base, 1, &loaded_digest()).unwrap();
+    let end = end_record(&base, 1, ended);
+    state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+}
+
+#[test]
+fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_released() {
+    use super::binding::Binder;
+    use super::commands::settled_on;
+    use super::measure::Reads;
+    let _quiet = super::binding::spawn_quiet();
+    for (row, second_end, second_marked) in [
+        ("the end record", Ended::Failed, false),
+        ("the custody read", Ended::Clean, true),
+    ] {
+        let two = TwoDirectories::under(Scratch::new());
+        let boot = two.boot();
+        ended_in(two.first(), Ended::Clean);
+        ended_in(&two.second, second_end);
+        if second_marked {
+            super::measure::mark(&two.second, &boot).unwrap();
+        }
+        let before = tree(&two.second);
+        let at_given = Binder::new(two.bound.binder().host().clone(), two.given.clone());
+        let binder = Told(at_given, Ok(None), Default::default(), Seams::default());
+        let moves = std::cell::Cell::new(0);
+        let read = |_: &dyn Reads, _: &str, _: &Recorded| {
+            if moves.replace(moves.get() + 1) == 0 {
+                two.moved();
+            }
+            Some("ok".to_owned())
+        };
+        let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
+        let mut out = Vec::new();
+        let release = |serial: &str, limit| {
+            let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
+            let (settled, held) = settled_on(&binder, serial, None, node, (read, unread));
+            (released_by(settled, &mut out), held)
+        };
+        let mut units = Fake {
+            live: Vec::new(),
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let custody = (Some(boot.as_str()), false);
+        let exit = stop_run(
+            &base(&two.given),
+            &mut units,
+            &mut counting(),
+            release,
+            custody,
+        );
+        assert_eq!(
+            (exit, moves.get()),
+            (0, 1),
+            "{row}: the first directory's exit"
+        );
+        let steps = ["state_dir", "held", "release_under"];
+        assert_eq!(*binder.2.borrow(), steps, "{row}");
+        assert_eq!(
+            std::fs::canonicalize(&two.given).ok(),
+            std::fs::canonicalize(&two.second).ok(),
+            "{row}: the given path names the second directory"
+        );
+        two.handed_back(row);
+        assert_eq!(tree(&two.second), before, "{row}: the second directory");
+    }
+
+    let two = TwoDirectories::under(Scratch::new());
+    let boot = two.boot();
+    super::measure::mark(two.first(), &boot).unwrap();
+    let unasked = |_: &str, _| -> super::commands::Freed { panic!("a settle step ran") };
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let custody = (Some(boot.as_str()), false);
+    let exit = stop_run(
+        &base(&two.given),
+        &mut units,
+        &mut counting(),
+        unasked,
+        custody,
+    );
+    assert_eq!(exit, 1, "an unread serial: the given path's custody mark");
+}
+
+#[test]
+fn the_owner_hands_back_the_directory_its_start_held_behind_a_moved_link_of_its_state_path() {
+    if let Err(premise) = on_two_low_cpus(the_owner_s_hand_back_behind_a_moved_link_on_low_cpus) {
+        eprintln!("skipped: the owner's rows: {premise}");
+    }
+}
+
+fn the_owner_s_hand_back_behind_a_moved_link_on_low_cpus() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, owner_by};
+    use super::measure::Stopped::Clean;
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's guard needs the host's PID namespace");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    for early in [false, true] {
+        let row = format!("early custody {early}");
+        let two = TwoDirectories::under(private_scratch());
+        let (first, boot) = (two.first(), two.boot());
+        taken(&two.second, 1, &boot, true).unwrap();
+        let workload = two.parents.path().join("workload.json");
+        std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
+        let mut vars = vars(&two.given);
+        let named = workload.to_str().unwrap().to_owned();
+        vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), named);
+        launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let held = super::inputs::Reader(&var).base().unwrap();
+        let identity = super::record::identity(&held, SERIAL, "nvme1n1");
+        state::publish(first, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let start = start_record(&held, 1, &boot, (1_000_000, None, None), true);
+        state::publish(first, &record_name("start", 1), start.as_bytes()).unwrap();
+        let before = tree(&two.second);
+        let fixture = two.bound.binder().host().clone();
+        let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+            Ok(Box::new(Binder::new(
+                fixture.clone(),
+                binder.state_dir().to_owned(),
+            )))
+        };
+        let marks = std::cell::Cell::new(None);
+        let serve = |exercise: &Exercise,
+                     (ordinal, (serial, _), _): (u64, (&str, &str), &_),
+                     binder: &dyn Owner| {
+            owned(&exercise.base, ordinal, |lock| {
+                let (instance, boot) = binder.host().instance_and_boot().unwrap();
+                let binding = binder
+                    .admitted(&lock, (&instance, &boot), serial, None)
+                    .unwrap();
+                taken(&exercise.base.state, ordinal, &boot, early).unwrap();
+                let held = (custody_held(first, &boot), custody_held(&two.second, &boot));
+                marks.set(Some(held));
+                two.moved();
+                let now = std::cell::Cell::new(0);
+                let hand = Hand {
+                    base: &exercise.base,
+                    ordinal,
+                    serial,
+                    binder,
+                    early,
+                    clock: &|| stepped(&now),
+                    read: &whole_node,
+                    stop_asked: &|| false,
+                    pause: &std::thread::sleep,
+                };
+                hand.parted(boot, &binding, Clean, (lock, PARTING_END))
+            })
+        };
+        let exit = owner_by(&var, (euid(), (0, &host)), &kind, serve);
+        assert_eq!(exit, 0, "{row}");
+        let marked = Some((early, true));
+        assert_eq!(
+            marks.get(),
+            marked,
+            "{row}: the first's mark, the second's own"
+        );
+        let took = first.join(record_name("took", 1));
+        assert!(!took.exists(), "{row}: the first took record");
+        assert!(
+            !custody_held(first, &boot),
+            "{row}: the first directory's mark"
+        );
+        two.handed_back(&row);
+        assert_eq!(tree(&two.second), before, "{row}: the second directory");
     }
 }
 
@@ -5244,7 +5604,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     let mut asked = None;
     let release = |serial: &str, _| {
         asked = Some(serial.to_owned());
-        false
+        (false, None)
     };
     let exit = stop_run(
         &base,
@@ -6934,7 +7294,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
         let mut released = None;
         let release = |serial: &str, _| {
             released = Some(serial.to_owned());
-            true
+            (true, None)
         };
         let exit = stop_run(
             base,
@@ -9525,7 +9885,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
         let mut released = Vec::new();
         let release = |serial: &str, _| {
             released.push(serial.to_owned());
-            true
+            (true, None)
         };
         let got = stop_run(
             &base,
@@ -9549,7 +9909,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
     let mut released = 0;
     let release = |_: &str, _| {
         released += 1;
-        true
+        (true, None)
     };
     let got = stop_run(
         &base,
@@ -10301,7 +10661,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 20, "{sites:?}");
+    assert_eq!(sites.len(), 21, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -10463,7 +10823,7 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
             let mut released = 0;
             let release = |_: &str, _| {
                 released += 1;
-                true
+                (true, None)
             };
             let exit = stop_run(
                 &base,
@@ -10687,7 +11047,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     let order = [
         "letSome(executable)=spelled(std::env::current_exe())else{",
         "letlaunch=matchlaunch_of(held){",
-        "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)))};",
+        "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|released(binder,serial,whole,(&mutclock_us,limit)).0)};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
         "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnfailed(&reason);}};",
@@ -11005,7 +11365,7 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
     assert!(steps.starts_with(&["state_dir", "held"]), "{steps:?}");
     let releases = steps.iter().filter(|step| step.starts_with("release"));
     let releases: Vec<_> = releases.collect();
-    assert_eq!(releases, [&"release whole"], "one release, on the kind");
+    assert_eq!(releases, [&"release_under"], "one release, on the kind");
     assert!(!mappings_path(&state).exists(), "the record is released");
     assert_eq!(std::fs::read_to_string(restored).unwrap(), RESTORED);
     assert_eq!(
@@ -11100,7 +11460,7 @@ fn stop_recovers_a_state_path_that_start_refuses(leaf: &str) {
     assert!(units.live.is_empty());
     let steps = steps.borrow();
     let releases = steps.iter().filter(|step| step.starts_with("release"));
-    assert_eq!(releases.collect::<Vec<_>>(), [&"release whole"]);
+    assert_eq!(releases.collect::<Vec<_>>(), [&"release_under"]);
     assert!(!mappings_path(&state).exists(), "stop releases the mapping");
     assert_eq!(std::fs::read_to_string(restored).unwrap(), RESTORED);
     assert_eq!(exit, 1, "the fixture has no returning block node");
@@ -11161,7 +11521,7 @@ fn stop_s_release_polls_the_node_on_the_clock_stop_is_handed() {
     assert_eq!(exit, 1, "no node of the fixture's serial returns");
     assert!(!mappings_path(&state).exists(), "the record is released");
     let steps = steps.borrow();
-    let at = steps.iter().position(|step| *step == "release whole");
+    let at = steps.iter().position(|step| *step == "release_under");
     let behind = &steps[at.unwrap_or_else(|| panic!("{steps:?}"))..];
     let polled = behind.iter().filter(|step| **step == "tick").count();
     assert!(polled >= 2, "the release polls the handed clock: {steps:?}");
@@ -11187,7 +11547,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let bound = tokens(&bound[..bound.find("\n}\n").unwrap()]);
     let passed = concat!(
         "letwrite_open=|opened|opened_by(opened,&mutPrinted);",
-        "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),)};",
+        "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),).0};",
         "submitted(var,binder,given,units,clock,write_open,release)",
     );
     assert!(bound.ends_with(passed), "{bound}");
@@ -11716,7 +12076,7 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
         "the unwind released the admitted record"
     );
     let released = released_steps(&steps);
-    assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
+    assert_eq!(released, ["release_under"], "{:?}", steps.borrow());
     assert_eq!(
         now.get(),
         7_000_000,
@@ -11792,7 +12152,7 @@ fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
             false => {
                 assert_eq!(exit, 1, "the record stands at or past the deadline");
                 assert_eq!(stopped, [LAUNCHED], "{from}");
-                assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
+                assert_eq!(released, ["release_under"], "{:?}", steps.borrow());
                 assert_eq!(bound.record(), None, "{from}");
             }
         }
@@ -12041,7 +12401,7 @@ fn open_lines(out: &str) -> Vec<&str> {
 }
 
 fn unwound_with_no_open_line((ended, out, err): &(String, String, String)) {
-    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release_under\"] false");
     assert_eq!(*ended, unwound, "{err}");
     assert_eq!(open_lines(out), Vec::<&str>::new(), "{out}");
     let named = "KESTRIKE_CELL_WORKLOAD: the owner of start 1 loaded another workload";
@@ -12148,7 +12508,7 @@ fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diag
     ];
     let said: String = said.iter().map(|line| format!("cell: {line}\n")).collect();
     assert_eq!(err, said);
-    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release_under\"] false");
     assert_eq!(lines_of(&out, ENDED), [unwound], "{out}");
     assert_eq!(lines_of(&out, RELEASED), ["whole"], "{out}");
     assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
@@ -12487,7 +12847,7 @@ fn a_failed_launch_refuses_a_record_replaced_behind_its_admission() {
         "an unstarted launch asks no deadline"
     );
     assert!(units.shown.is_empty() && units.stopped.is_empty());
-    let refused = ["release whole", "refused mappings-volume"];
+    let refused = ["release_under", "refused mappings-volume"];
     assert_eq!(released_steps(&steps), refused, "{:?}", steps.borrow());
     replacement_stands(&bound, swapped.take().unwrap());
 }
@@ -12536,7 +12896,7 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         child.env(FULL, scratch.path()).stderr(full_device());
     });
     let read = std::fs::read_to_string(scratch.path().join("ended"));
-    let unwound = "1 (0, 0) [\"release whole\"] true";
+    let unwound = "1 (0, 0) [\"release_under\"] true";
     assert_eq!(
         read.as_deref().ok(),
         Some(unwound),
@@ -12549,7 +12909,7 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         &from[..from.find("\n}\n").unwrap()]
     };
     let spans = [
-        "\npub(crate) fn settle_held(",
+        "\npub(crate) fn settle_under(",
         "\npub(crate) fn released_by(",
         "\npub(crate) fn held_last<",
         "\npub(crate) fn prelaunch<",
@@ -12724,10 +13084,11 @@ fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the
-/// owner lock.
+/// owner lock, and `releasing`, when present, as each of its releases begins.
 #[derive(Default)]
 struct Seams<'h> {
     hook: Option<&'h dyn Fn()>,
+    releasing: Option<&'h dyn Fn()>,
     passed: &'h [(&'h str, &'h str)],
     case: Option<&'static str>,
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
@@ -12799,6 +13160,9 @@ impl super::measure::Steps for Told<'_> {
             Some(_) => "release whole",
             None => "release by serial",
         });
+        if let Some(releasing) = self.3.releasing {
+            releasing();
+        }
         let released = super::measure::Steps::release(&self.0, serial, whole, left);
         if released
             .as_ref()
@@ -12846,7 +13210,18 @@ impl super::commands::Owner for Told<'_> {
         ahead: super::measure::Ahead<'_>,
     ) -> Result<super::binding::Recorded, String> {
         self.2.borrow_mut().push("release_under");
-        super::commands::Owner::release_within(&self.0, lock, serial, whole, left, ahead)
+        if let Some(releasing) = self.3.releasing {
+            releasing();
+        }
+        let released =
+            super::commands::Owner::release_within(&self.0, lock, serial, whole, left, ahead);
+        if released
+            .as_ref()
+            .is_err_and(|why| why.ends_with("the mappings file: mappings-volume"))
+        {
+            self.2.borrow_mut().push("refused mappings-volume");
+        }
+        released
     }
 
     fn waits_behind_its_bind(&self) -> bool {
@@ -14404,7 +14779,7 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
         let read = |_: &dyn Reads, _: &str, _: &Recorded| Some("recorded".to_owned());
         let unread = |_: &dyn Reads, _: &str| Some("ok".to_owned());
         let release = |serial: &str, limit| {
-            let settled = settled_on(
+            let (settled, held) = settled_on(
                 &binder,
                 serial,
                 None,
@@ -14413,7 +14788,7 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
             );
             let mut out = std::io::stdout().lock();
             super::measure::tagged(&mut out, RELEASED, &settled.0).unwrap();
-            released_by(settled, &mut Vec::new())
+            (released_by(settled, &mut Vec::new()), held)
         };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
