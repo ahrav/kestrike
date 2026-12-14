@@ -61,16 +61,27 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 }
 
 enum Binding {
-    Rule(Arc<Bound>),
+    Rule(Arc<Bound>, bool),
     Callable(usize, bool),
 }
 
 impl Binding {
     fn rule(value: Value, mutable: bool) -> Self {
-        Self::Rule(Arc::new(Bound {
-            value,
-            changed: mutable.into(),
-        }))
+        Self::bound(value, mutable, false)
+    }
+
+    fn item(value: Value) -> Self {
+        Self::bound(value, false, true)
+    }
+
+    fn bound(value: Value, mutable: bool, item: bool) -> Self {
+        Self::Rule(
+            Arc::new(Bound {
+                value,
+                changed: mutable.into(),
+            }),
+            item,
+        )
     }
 }
 
@@ -194,7 +205,8 @@ impl Index {
         id
     }
 
-    fn function(&mut self, sig: &Signature, body: &Block, visible: bool) {
+    fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
+        let local_impl = associated && !self.scopes.is_empty();
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
@@ -206,6 +218,9 @@ impl Index {
             .flatten()
             .filter_map(|(name, binding)| match binding {
                 Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
+                Binding::Rule(bound, true) => {
+                    Some((name.clone(), Binding::Rule(Arc::clone(bound), true)))
+                }
                 _ => None,
             })
             .collect();
@@ -217,6 +232,9 @@ impl Index {
         for (arg, input) in inputs.enumerate() {
             if let FnArg::Typed(input) = input {
                 self.bind_pattern(&input.pat, |_, projection| match projection {
+                    Some([]) if local_impl => {
+                        Value::Unknown("local impl helper calls are unresolved")
+                    }
                     Some([]) => Value::Parameter(id, arg),
                     _ => Value::Unknown("unsupported parameter pattern"),
                 });
@@ -394,6 +412,7 @@ impl<'ast> Visit<'ast> for Index {
             &item.sig,
             &item.block,
             !matches!(item.vis, Visibility::Inherited),
+            false,
         );
     }
 
@@ -406,6 +425,7 @@ impl<'ast> Visit<'ast> for Index {
                 &item.sig,
                 &item.block,
                 !matches!(item.vis, Visibility::Inherited),
+                true,
             );
         }
     }
@@ -417,7 +437,7 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &item.attrs {
                 self.visit_attribute(attr);
             }
-            self.function(&item.sig, body, true);
+            self.function(&item.sig, body, true, false);
         }
     }
 
@@ -449,7 +469,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        self.import(&item.tree, false);
+        self.import(&item.tree, &mut Vec::new());
         visit::visit_item_use(self, item);
     }
 
@@ -591,7 +611,7 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     Value::Unknown("a macro's input declares the rule constant")
                 };
-                self.bind(&item.ident, Binding::rule(value, false));
+                self.bind(&item.ident, Binding::item(value));
             } else if let Stmt::Item(Item::Fn(item)) = stmt
                 && self.active(&item.attrs)
             {
@@ -757,21 +777,26 @@ impl Index {
             || self.is_failure_impl && ends(path, "Self", "Violation")
     }
 
-    fn import(&mut self, tree: &syn::UseTree, under_failure: bool) {
+    fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
         use syn::UseTree;
         let rename = match tree {
             UseTree::Path(path) => {
-                return self.import(&path.tree, under_failure || path.ident.unraw() == "Failure");
+                prefix.push(name(&path.ident));
+                self.import(&path.tree, prefix);
+                prefix.pop();
+                return;
             }
             UseTree::Group(group) => {
                 for tree in &group.items {
-                    self.import(tree, under_failure);
+                    self.import(tree, prefix);
                 }
                 return;
             }
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
-                self.push(alias.span(), Event::Reference(vec![original.clone()], None));
+                let mut path = prefix.clone();
+                path.push(original.clone());
+                self.push(alias.span(), Event::Reference(path, None));
                 if !self.history_ending {
                     self.push(alias.span(), Event::HistoryName(original));
                 }
@@ -785,7 +810,7 @@ impl Index {
             }
             UseTree::Glob(_) => false,
         };
-        if under_failure || rename {
+        if rename || prefix.iter().any(|segment| segment == "Failure") {
             self.error(tree.span(), "renames Failure or imports its variants");
         }
     }
@@ -811,7 +836,7 @@ impl Index {
                 .get_ident()
                 .and_then(|ident| self.lookup(&name(ident)))
             {
-                Some(Binding::Rule(bound)) => bound.changed.store(true, Relaxed),
+                Some(Binding::Rule(bound, _)) => bound.changed.store(true, Relaxed),
                 Some(Binding::Callable(id, false)) => {
                     let id = *id;
                     self.file.functions[id].changed = true;

@@ -911,6 +911,14 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             r#"fn send(rule: &str) { Violation { rule }; } use self::send as alias;"#,
             "send used other than as a call",
         ),
+        (
+            r#"fn send(rule: &str) { Violation { rule }; } use self::{inner::Marker, send as alias};"#,
+            "send used other than as a call",
+        ),
+        (
+            r#"fn outer() { let rule = "captured"; fn inner() { Failure::Violation(0, rule); } }"#,
+            "unresolved rule rule in inner",
+        ),
     ] {
         let report = ast_scan(source);
         assert!(report.rules.is_empty(), "{report:?}");
@@ -1005,6 +1013,58 @@ fn a_block_function_with_an_unshared_name_credits_its_callers() {
         }
     "#;
     assert_ast_rules(ast_scan(text), &["block only"]);
+}
+
+/// Inside a nested function, an enclosing block's constant shadows a
+/// module constant of the same name.
+#[test]
+fn a_nested_function_reads_a_constant_of_its_enclosing_block() {
+    let text = r#"
+        const RULE_TEXT: &str = "decoy";
+        fn dispatch() {
+            const RULE_TEXT: &str = "actual";
+            fn forward(rule: &str) { Failure::Violation(0, rule); }
+            fn caller() { forward(RULE_TEXT); }
+        }
+    "#;
+    assert_ast_rules(ast_scan(text), &["actual"]);
+}
+
+#[test]
+fn a_renamed_import_of_another_path_leaves_a_same_named_helper_its_calls() {
+    let text = r#"
+        use unrelated::{send as other, Marker};
+        fn send(rule: &str) { Failure::Violation(0, rule); }
+        fn run() { send("actual"); }
+    "#;
+    assert_ast_rules(ast_scan(text), &["actual"]);
+}
+
+/// Calls to a function of an `impl` that a block or a closure body
+/// declares stay unresolved, so the rule such a function takes as a
+/// parameter is unknown and the scan fails at its sink.
+#[test]
+fn a_parameter_rule_of_a_local_impl_function_fails_the_scan() {
+    for source in [
+        r#"static CHECK: LazyLock<()> = LazyLock::new(|| {
+            struct Checker;
+            impl Checker { fn send(&self, rule: &str) { let _ = Violation { rule }; } }
+            Checker.send("actual");
+        });"#,
+        r#"fn run() {
+            struct Local;
+            impl Local { fn send(rule: &str) { Violation { rule }; } }
+            Local::send("actual");
+        }"#,
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("local impl helper calls are unresolved"),
+            "{report:?}"
+        );
+    }
 }
 
 #[test]
