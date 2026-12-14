@@ -1,7 +1,7 @@
 //! The scanner returns each recognized process start with its line and any credit from a live
 //! guard or the spawner's path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -294,21 +294,23 @@ fn dropped(stmt: &Stmt) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Names(Vec<Ident>);
+struct Names(BTreeSet<String>);
 
 impl Names {
     fn holds(&self, named: &str) -> bool {
-        self.0.iter().any(|ident| name(ident) == named)
+        self.0.contains(named)
     }
 }
 
 impl<'ast> Visit<'ast> for Names {
     fn visit_ident(&mut self, ident: &'ast Ident) {
-        self.0.push(ident.clone());
+        self.0.insert(name(ident));
     }
 
     fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
-        idents(tokens.clone(), &mut self.0);
+        let mut found = Vec::new();
+        idents(tokens.clone(), &mut found);
+        self.0.extend(found.iter().map(name));
     }
 }
 
@@ -363,7 +365,7 @@ fn removable(stmt: &Stmt) -> bool {
 
 impl<'ast> Visit<'ast> for Bindings {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-        self.0.0.push(pat.ident.clone());
+        self.0.0.insert(name(&pat.ident));
         if let Some((_, pat)) = &pat.subpat {
             self.visit_pat(pat);
         }
@@ -601,38 +603,33 @@ impl<'ast> Visit<'ast> for Scan {
                 body.2 = outer;
             }
             if let (Some(base), Some(body)) = (base, self.bodies.last_mut()) {
-                let mut own = body.1[base..].iter_mut();
+                let mut own = body.1.split_off(base);
                 let mut kept = false;
                 if let Stmt::Local(local) = stmt {
                     let mut bound = Bindings::default();
                     bound.visit_pat(&local.pat);
                     let Bindings(sure, opaque) = bound;
-                    let named = |guard: &&mut (String, bool, bool)| {
-                        sure.holds(&guard.0) || opaque.holds(&guard.0)
-                    };
-                    let moved = moved(local);
-                    for guard in own.filter(named) {
-                        if moved.as_ref() == Some(&guard.0) {
-                            continue;
+                    let (moved, gate) = (moved(local), gated(&local.attrs));
+                    own.retain(|guard| {
+                        let named = sure.holds(&guard.0) || opaque.holds(&guard.0);
+                        if !named || moved.as_ref() == Some(&guard.0) {
+                            return true;
                         }
-                        if !gated(&local.attrs) && sure.holds(&guard.0) {
-                            guard.0.clear();
-                        } else {
-                            kept |= guard.2;
-                        }
-                    }
+                        kept |= guard.2;
+                        gate || !sure.holds(&guard.0)
+                    });
                 } else if let Stmt::Macro(mac) = stmt {
                     let mut named = Names::default();
                     named.visit_token_stream(&mac.mac.tokens);
-                    kept = own.any(|guard| guard.2 && named.holds(&guard.0));
+                    kept = own.iter().any(|guard| guard.2 && named.holds(&guard.0));
                 } else if let Some(dropped) = dropped(stmt) {
-                    own.filter(|guard| guard.0 == dropped)
-                        .for_each(|guard| guard.2 = false);
+                    own.retain(|guard| guard.0 != dropped);
                 }
                 let hold = (String::new(), false, true);
-                if kept && !body.1[base..].contains(&hold) {
-                    body.1.push(hold);
+                if kept && !own.contains(&hold) {
+                    own.push(hold);
                 }
+                body.1.append(&mut own);
             }
             if let Stmt::Local(local) = stmt
                 && let (Some(base), Some(bound)) = (base, held(local))
