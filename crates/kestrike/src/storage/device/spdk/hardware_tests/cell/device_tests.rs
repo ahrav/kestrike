@@ -19,10 +19,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused, Repeating,
-    Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw, cpus_of,
-    drawn_behind_zero, identity, keep_store, open, recover_store, remove_store, settle_store,
-    store_absent, zero,
+    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
+    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
+    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
+    remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -1948,6 +1948,7 @@ const RETIREMENT: [RecordStep; 14] = [
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
 ];
+const MARKER_WRITE: usize = 2;
 const MARKER_FILE_SYNC: usize = 3;
 const MARKER_RENAME: usize = 4;
 const SYNC_BEHIND_MARKER: usize = 6;
@@ -2328,7 +2329,7 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
     }
 }
 
-/// A marker that names the directory at the staging name or at the kept name records a removal that a later step finishes, so a draw that makes a store beside that directory leaves the marker as it reads. The store staged by a cut removal is then removed with its marker, and a recovery retires the kept store the marker names and leaves the store the draw made.
+/// If `RETIRING` identifies the staged or kept store, a draw that creates a replacement preserves `RETIRING`. Retirement removes the staged store and its marker. If `RETIRING` identifies the kept store, `drawn_behind_zero` returns a `Cut` before the first record step and preserves all directory entries. `recover_store` retires the kept store and preserves the replacement.
 #[test]
 fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_store() {
     assert_eq!(retirement_steps(), RETIREMENT);
@@ -2367,6 +2368,19 @@ fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_s
         assert_eq!(leftovers(dir), beside, "{kept}");
 
         if kept {
+            let stands = entries(dir);
+            let refused = || VecDeque::from([Err::<(), _>(Refused::store(RECORDS_REFUSED))]);
+            let draw = || drawn_behind_zero(dir, refused);
+            let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+            let named = "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends";
+            assert_eq!(drawn, Err(Cut::new(named)), "a draw beside the kept store");
+            assert_eq!(reached, [], "the draw's removal reached a record step");
+            assert_eq!(
+                entries(dir),
+                stands,
+                "the draw's removal wrote the state directory"
+            );
+            assert_eq!(identity_of(&live), created);
             assert_eq!(recover_store(dir), Ok(()));
             assert_eq!(leftovers(dir), ["soak-store"]);
             assert_eq!(identity_of(&live), created);
@@ -2878,12 +2892,20 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-/// A store whose removal ended behind its marker gives no session, and no draw or recovery writes its directory. A draw behind a zeroing finishes the removal and gives the first sessions of a fresh store, whether that store reads its own identity or repeats the removed store's. Where that draw's removal is cut behind the store's rename, the marked store stands at the staging name beside the store the next draw makes, and the two differ in identity.
+/// If retirement fails at `SYNC_BEHIND_MARKER`, the marked store refuses sessions, and draws and recovery preserve the state directory. If a post-zeroing retry fails at `MARKER_WRITE`, `MARKER_FILE_SYNC`, or `SYNC_BEHIND_MARKER`, the condemned store retains its live name and records. At `SYNC_BEHIND_STAGING`, the store has moved to `soak-store.removed`. In all four cases, `RETIRING` still identifies the store. The next successful post-zeroing draw returns the replacement's first sessions, even if the replacement reuses the marked identity, and completes the retirement of a store at the live name; a store at `soak-store.removed` stays beside the replacement.
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
-    let sync = RecordStep::DirectorySync;
-    for (fails, repeats) in [(false, false), (false, true), (true, false)] {
+    let rows = [
+        (None, false),
+        (None, true),
+        (Some(MARKER_WRITE), false),
+        (Some(MARKER_FILE_SYNC), false),
+        (Some(SYNC_BEHIND_MARKER), false),
+        (Some(SYNC_BEHIND_STAGING), false),
+    ];
+    for (retry, repeats) in rows {
+        let fails = format!("{retry:?}");
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
@@ -2925,17 +2947,86 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         assert_eq!(identity_of(&live), marked, "{fails}");
 
         let mut sessions = Sessions::new(&mut lock);
-        if fails {
-            let script = vec![(sync, Scripted::Errno(libc::EIO))];
-            let (again, _) = scripted(script, Box::new(|_| {}), || sessions.draw(1));
-            assert_eq!(again, Err(Cut::new("soak-store InputOutputError")));
-            assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING]);
-            assert_eq!(identity_of(&dir.join("soak-store.removed")), marked);
+        let staged = dir.join("soak-store.removed");
+        if let Some(place) = retry {
+            let inode = || std::fs::symlink_metadata(dir.join(RETIRING)).unwrap().ino();
+            let published = inode();
+            let before = standing();
+            let seen = Rc::new(std::cell::RefCell::new(None));
+            let (state, at, mut steps) = (dir.to_owned(), seen.clone(), 0);
+            let observe = Box::new(move |_| {
+                if steps == place {
+                    let found = |name: &str| {
+                        let path = state.join(name);
+                        path.exists().then(|| identity_of(&path))
+                    };
+                    *at.borrow_mut() = Some((found("soak-store"), found("soak-store.removed")));
+                }
+                steps += 1;
+            });
+            let (again, reached) = scripted(cut_script(place), observe, || sessions.draw(1));
+            assert_eq!(
+                again,
+                Err(Cut::new("soak-store InputOutputError")),
+                "{fails}"
+            );
+            let (steps, outcomes): (Vec<RecordStep>, Vec<_>) = reached.into_iter().unzip();
+            assert_eq!(
+                steps,
+                RETIREMENT[..=place],
+                "the retry's record steps end at the failed step: {fails}"
+            );
+            let failed = Some(Scripted::Errno(libc::EIO));
+            assert_eq!(outcomes.last(), Some(&failed), "the retry's cut: {fails}");
+            let moved = place == SYNC_BEHIND_STAGING;
+            let names = match moved {
+                true => (None, Some(marked.clone())),
+                false => (Some(marked.clone()), None),
+            };
+            assert_eq!(
+                seen.take(),
+                Some(names),
+                "the live and the staging name as the failed step began: {fails}"
+            );
             assert_eq!(
                 marker().as_deref(),
                 Some(marked.as_str()),
-                "the marker stands behind the retry that failed"
+                "the marker stands behind the retry that failed: {fails}"
             );
+            if moved {
+                assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING]);
+                assert_eq!(identity_of(&staged), marked, "the staged store");
+                let renamed = |found: Entries| {
+                    let mut found: Entries = (found.into_iter())
+                        .map(|(path, bytes)| match path.strip_prefix(&live) {
+                            Ok(rest) => (staged.join(rest), bytes),
+                            Err(_) => (path, bytes),
+                        })
+                        .collect();
+                    found.sort();
+                    found
+                };
+                let mut found = entries(dir);
+                found.sort();
+                assert_eq!(found, renamed(before.1), "the staged store's records");
+            } else {
+                assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{fails}");
+                assert_eq!(
+                    standing(),
+                    before,
+                    "the live store's records and the marker's bytes: {fails}"
+                );
+                assert_eq!(
+                    inode() != published,
+                    place == SYNC_BEHIND_MARKER,
+                    "the marker's file is a new one behind its rename alone: {fails}"
+                );
+                assert_eq!(
+                    condemned_at_draw(dir),
+                    Ok(true),
+                    "draws stay refused: {fails}"
+                );
+            }
         }
         let repeating = repeats.then(|| Repeating::of(&marked));
         assert_eq!(sessions.draw(1), Ok(()), "{fails} {repeats}");
@@ -2943,18 +3034,17 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         drop(repeating);
         let fresh = "a fresh store's sessions";
         assert_eq!(taken, &earlier[..2], "{fresh}: {fails} {repeats}");
-        if fails {
+        if retry == Some(SYNC_BEHIND_STAGING) {
             assert_ne!(
                 identity_of(&live),
                 marked,
-                "the marked store stands at the staging name"
+                "the store beside the staged one"
             );
+            let left = ["soak-store", "soak-store.removed", RETIRING];
+            assert_eq!(leftovers(dir), left, "{fails}");
+        } else {
+            assert_eq!(leftovers(dir), ["soak-store"], "{fails}");
         }
-        let left: &[&str] = match fails {
-            true => &["soak-store", "soak-store.removed", RETIRING],
-            false => &["soak-store"],
-        };
-        assert_eq!(leftovers(dir), left, "{fails}");
         drop(sessions);
         assert_eq!(
             numbers(&taken_authorities(&mut lock, 1)),
@@ -2963,6 +3053,231 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         );
         assert_eq!(remove_store(dir), Ok(()), "{fails}");
         assert_eq!(leftovers(dir), Vec::<String>::new(), "{fails}");
+    }
+}
+
+/// At the `SYNC_BEHIND_MARKER` cut, `soak-store` retains its live name and `RETIRING` holds its identity. The returned session numbers belong to that store.
+fn marked_store(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>, String) {
+    let dir = scratch.path();
+    let (lock, earlier) = stored(scratch);
+    let marked = identity_of(&dir.join("soak-store"));
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+    let marker = state::read(dir, RETIRING).unwrap();
+    assert_eq!(
+        marker.as_deref(),
+        Some(marked.as_str()),
+        "premise: the marker names the live store"
+    );
+    (lock, earlier, marked)
+}
+
+/// If `RETIRING` matches exactly one identity field (inode number or birth time), `condemned_at_draw` returns `Ok(false)` and the live store issues its next session. On a refused draw, removal unlinks the leftover marker and publishes the live identity before renaming the store. At the `SYNC_BEHIND_STAGING` cut, `RETIRING` therefore identifies the staged store.
+#[test]
+fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_drawable_and_its_removal_publishes_the_store_s_own_line()
+ {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for shared in ["the inode number", "the birth time"] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let own = identity_of(&live);
+        let (inode, born) = own.trim_end().split_once(' ').unwrap();
+        let (inode, born): (u64, u128) = (inode.parse().unwrap(), born.parse().unwrap());
+        let partial = match shared {
+            "the inode number" => format!("{inode} {}\n", born + 1),
+            _ => format!("{} {born}\n", inode + 1),
+        };
+        state::publish(dir, RETIRING, partial.as_bytes()).unwrap();
+        let marker = || state::read(dir, RETIRING).unwrap();
+
+        assert_eq!(condemned_at_draw(dir), Ok(false), "{shared}");
+        let next = numbers(&taken_authorities(&mut lock, 1));
+        assert!(
+            next[0] > earlier[2],
+            "the store gives its next session: {shared}: {next:?}"
+        );
+        assert_eq!(identity_of(&live), own, "{shared}");
+        assert_eq!(marker().as_deref(), Some(partial.as_str()), "{shared}");
+
+        let sync = RecordStep::DirectorySync;
+        let mut script = vec![(sync, Scripted::Pass); 3];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        let draw = || drawn_behind_zero(dir, mixed);
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), draw);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(drawn, Err(cut), "{shared}");
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let leftover = &RETIREMENT[SYNC_BEHIND_STAGING + 1..];
+        let own_removal = &RETIREMENT[..=SYNC_BEHIND_STAGING];
+        assert_eq!(
+            steps,
+            [leftover, own_removal].concat(),
+            "the leftover marker's removal, then the store's removal to its cut: {shared}"
+        );
+        let staged = dir.join("soak-store.removed");
+        assert_eq!(leftovers(dir), ["soak-store.removed", RETIRING], "{shared}");
+        assert_eq!(identity_of(&staged), own, "{shared}");
+        assert_eq!(
+            marker().as_deref(),
+            Some(own.as_str()),
+            "the marker holds the staged store's identity: {shared}"
+        );
+        assert_eq!(remove_store(dir), Ok(()), "{shared}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{shared}");
+    }
+}
+
+#[test]
+fn a_retry_refuses_a_link_or_a_directory_at_the_marker_s_staging_name_and_republishes_over_a_regular_file_there()
+ {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Staging {
+        File,
+        Directory,
+        Link,
+    }
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for staging in [Staging::File, Staging::Directory, Staging::Link] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier, marked) = marked_store(&scratch);
+        let name = dir.join(format!("{RETIRING}.tmp"));
+        match staging {
+            Staging::File => put(&name, b"a cut publish's file\n").unwrap(),
+            Staging::Directory => std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&name)
+                .unwrap(),
+            Staging::Link => std::os::unix::fs::symlink(RETIRING, &name).unwrap(),
+        }
+        let mut sessions = Sessions::new(&mut lock);
+        if staging != Staging::File {
+            let stands = entries(dir);
+            for draw in 0..2 {
+                let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+                let refused = Cut::new("the retirement marker's staging name is no file");
+                assert_eq!(drawn, Err(refused), "{staging:?} {draw}");
+                assert_eq!(reached, [], "a record step: {staging:?} {draw}");
+                assert_eq!(entries(dir), stands, "{staging:?} {draw}");
+                assert_eq!(identity_of(&live), marked, "{staging:?} {draw}");
+            }
+            match staging {
+                Staging::Directory => std::fs::remove_dir(&name).unwrap(),
+                _ => std::fs::remove_file(&name).unwrap(),
+            }
+        }
+        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+        assert_eq!(drawn, Ok(()), "{staging:?}");
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert!(
+            steps.starts_with(&RETIREMENT),
+            "the retry's republish and removal: {staging:?}: {steps:?}"
+        );
+        let taken = numbers(&sessions.take());
+        assert_eq!(
+            taken,
+            &earlier[..2],
+            "a fresh store's sessions: {staging:?}"
+        );
+        assert_eq!(leftovers(dir), ["soak-store"], "{staging:?}");
+    }
+}
+
+#[test]
+fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_live_name_with_its_records()
+ {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    let rows: [(usize, &'static [u8], &str); 3] = [
+        (
+            MARKER_FILE_SYNC,
+            b"another writer's file\n",
+            "soak-store InvalidData",
+        ),
+        (
+            MARKER_RENAME,
+            b"another writer's file\n",
+            "soak-store Other",
+        ),
+        (MARKER_RENAME, b"7 11\n", "soak-store Other"),
+    ];
+    for (place, foreign, refused) in rows {
+        let case = format!("step {place}, {:?}", String::from_utf8_lossy(foreign));
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier, marked) = marked_store(&scratch);
+        let records = under(&live);
+        let staging = dir.join(format!("{RETIRING}.tmp"));
+        let inode = || std::fs::symlink_metadata(dir.join(RETIRING)).unwrap().ino();
+        let published = inode();
+        let (at, mut steps) = (staging.clone(), 0);
+        let observe = Box::new(move |_| {
+            if steps == place {
+                std::fs::remove_file(&at).unwrap();
+                put(&at, foreign).unwrap();
+            }
+            steps += 1;
+        });
+        let mut sessions = Sessions::new(&mut lock);
+        let (again, reached) = scripted(Vec::new(), observe, || sessions.draw(1));
+        assert_eq!(again, Err(Cut::new(refused)), "{case}");
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let installed = place == MARKER_RENAME;
+        let through = match installed {
+            true => SYNC_BEHIND_MARKER,
+            false => MARKER_FILE_SYNC,
+        };
+        assert_eq!(steps, RETIREMENT[..=through], "{case}");
+        assert_eq!(identity_of(&live), marked, "{case}");
+        assert_eq!(under(&live), records, "the marked store's records: {case}");
+        let marker = || std::fs::read(dir.join(RETIRING)).unwrap();
+        if installed {
+            assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+            assert_eq!(marker(), foreign, "the installed entry: {case}");
+        } else {
+            let left = ["soak-store", RETIRING, "soak-store.retiring.tmp"];
+            assert_eq!(leftovers(dir), left, "{case}");
+            assert_eq!(marker(), marked.as_bytes(), "{case}");
+            assert_eq!(inode(), published, "the marker's file: {case}");
+            let staged = std::fs::read(&staging).unwrap();
+            assert_eq!(staged, foreign, "the other writer's file: {case}");
+        }
+
+        let (next, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+        let taken = numbers(&sessions.take());
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        match (installed, foreign == b"7 11\n") {
+            (false, _) => {
+                assert_eq!(next, Ok(()), "{case}");
+                assert!(steps.starts_with(&RETIREMENT), "{case}: {steps:?}");
+                assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {case}");
+                assert_eq!(leftovers(dir), ["soak-store"], "{case}");
+            }
+            (true, false) => {
+                let unread = Cut::new("the retirement marker is not one identity line");
+                assert_eq!(next, Err(unread), "{case}");
+                assert_eq!(steps, [], "a refused draw reached a record step: {case}");
+                assert_eq!(identity_of(&live), marked, "{case}");
+                assert_eq!(under(&live), records, "{case}");
+                assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+                assert_eq!(marker(), foreign, "{case}");
+            }
+            (true, true) => {
+                assert_eq!(next, Ok(()), "{case}");
+                assert!(
+                    taken.len() == 2 && earlier[2] < taken[0] && taken[0] < taken[1],
+                    "the same store's next sessions: {case}: {taken:?} behind {earlier:?}"
+                );
+                assert_eq!(identity_of(&live), marked, "{case}");
+                assert_eq!(leftovers(dir), ["soak-store", RETIRING], "{case}");
+                assert_eq!(marker(), foreign, "{case}");
+            }
+        }
     }
 }
 
@@ -3040,6 +3355,229 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
             "soak-store.removed"
         };
         assert_eq!(identity_of(&dir.join(moved)), refusing, "{call}");
+    }
+}
+
+fn under(root: &Path) -> Entries {
+    let found = entries(root).into_iter();
+    found
+        .map(|(path, bytes)| (path.strip_prefix(root).unwrap().to_owned(), bytes))
+        .collect()
+}
+
+/// If a substitute directory takes the live name at `MARKER_FILE_SYNC` or the staging name at `SYNC_BEHIND_STAGING`, `drawn_behind_zero` returns a `Cut` naming the entry the substitute took, regardless of whether `RETIRING` already existed. Both directories retain their contents, and `RETIRING` identifies the moved store.
+#[test]
+fn a_directory_that_takes_the_store_s_name_during_its_retirement_is_refused_and_both_keep_their_records()
+ {
+    let resumed = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let rows: [(Option<usize>, usize, &str, &[RecordStep]); 5] = [
+        (
+            None,
+            MARKER_FILE_SYNC,
+            "soak-store",
+            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+        ),
+        (
+            Some(SYNC_BEHIND_MARKER),
+            MARKER_FILE_SYNC,
+            "soak-store",
+            &RETIREMENT[..=SYNC_BEHIND_MARKER],
+        ),
+        (
+            None,
+            SYNC_BEHIND_STAGING,
+            "soak-store.removed",
+            &RETIREMENT[..=SYNC_BEHIND_STAGING],
+        ),
+        (
+            Some(SYNC_BEHIND_MARKER),
+            SYNC_BEHIND_STAGING,
+            "soak-store.removed",
+            &RETIREMENT[..=SYNC_BEHIND_STAGING],
+        ),
+        (Some(SYNC_BEHIND_STAGING), 1, "soak-store.removed", &resumed),
+    ];
+    for (first, place, taken, through) in rows {
+        let case = format!("{taken} at step {place} behind a first cut at {first:?}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&live);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        let mut start = live.clone();
+        if let Some(cut) = first {
+            let script = cut_script(cut);
+            let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
+            assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")), "{case}");
+            if first == Some(SYNC_BEHIND_STAGING) {
+                start = dir.join("soak-store.removed");
+            }
+            let name = start.file_name().unwrap().to_str().unwrap();
+            assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
+        }
+        let records = under(&start);
+        assert!(
+            !records.is_empty(),
+            "premise: the store holds records: {case}"
+        );
+        let (other, moved) = (dir.join("other-store"), dir.join("moved-store"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&other)
+            .unwrap();
+        std::fs::write(other.join("left"), b"left\n").unwrap();
+        let substitute = identity_of(&other);
+        let (state, mut reached) = (dir.to_owned(), 0);
+        let observe = Box::new(move |_| {
+            if reached == place {
+                std::fs::rename(state.join(taken), state.join("moved-store")).unwrap();
+                std::fs::rename(state.join("other-store"), state.join(taken)).unwrap();
+            }
+            reached += 1;
+        });
+        let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, mixed));
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, through, "{case}");
+        let refused = format!("{taken} is another directory than the admitted store");
+        assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
+        assert_eq!(leftovers(dir), [taken, RETIRING], "{case}");
+        assert_eq!(identity_of(&dir.join(taken)), substitute, "{case}");
+        assert_eq!(
+            under(&dir.join(taken)),
+            [(PathBuf::from("left"), Some(b"left\n".to_vec()))],
+            "{case}"
+        );
+        assert_eq!(identity_of(&moved), marked, "{case}");
+        assert_eq!(under(&moved), records, "the marked store's records: {case}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
+    }
+}
+
+/// If a substitute takes `soak-store.removed` after the rename, retirement stops before the directory sync; if it takes the name after the records are unlinked, retirement stops before directory removal. In both cases, `RETIRING` remains, the live name stays vacant, and both directories retain their contents as of substitution.
+#[test]
+fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_records_unlink_is_refused()
+ {
+    for (cleared, through) in [(false, SYNC_BEHIND_MARKER), (true, SYNC_BEHIND_STAGING)] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&dir.join("soak-store"));
+        let records = under(&dir.join("soak-store"));
+        assert!(!records.is_empty(), "premise: the store holds records");
+        let (staged, moved) = (dir.join("soak-store.removed"), dir.join("moved-store"));
+        let planted = Rc::new(std::cell::RefCell::new(None));
+        let (from, aside, noted) = (staged.clone(), moved.clone(), Rc::clone(&planted));
+        let substitute: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(&from, &aside).unwrap();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&from)
+                .unwrap();
+            if !cleared {
+                std::fs::write(from.join("left"), b"left\n").unwrap();
+            }
+            *noted.borrow_mut() = Some(identity_of(&from));
+        });
+        match cleared {
+            true => CLEARED.set(Some(substitute)),
+            false => STAGED.set(Some(substitute)),
+        }
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
+        let draw = || drawn_behind_zero(dir, mixed);
+        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+        let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
+        assert!(!unrun, "premise: the substitution ran: {cleared}");
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, RETIREMENT[..=through], "{cleared}");
+        let refused = "soak-store.removed is another directory than the admitted store";
+        assert_eq!(drawn, Err(Cut::new(refused)), "{cleared}");
+        assert_eq!(
+            leftovers(dir),
+            ["soak-store.removed", RETIRING],
+            "{cleared}"
+        );
+        assert_eq!(Some(identity_of(&staged)), planted.take(), "{cleared}");
+        let left: Entries = match cleared {
+            true => Vec::new(),
+            false => vec![(PathBuf::from("left"), Some(b"left\n".to_vec()))],
+        };
+        assert_eq!(under(&staged), left, "the substitute's entries: {cleared}");
+        assert_eq!(identity_of(&moved), marked, "{cleared}");
+        let held = if cleared { Vec::new() } else { records };
+        assert_eq!(under(&moved), held, "the moved store's records: {cleared}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{cleared}");
+    }
+}
+
+#[test]
+fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_next_check_of_its_name()
+ {
+    #[derive(Debug, Clone, Copy)]
+    enum Covered {
+        At(usize),
+        Staged,
+        Cleared,
+    }
+    let rows = [
+        (
+            Covered::At(MARKER_FILE_SYNC),
+            "soak-store",
+            SYNC_BEHIND_MARKER,
+        ),
+        (Covered::Staged, "soak-store.removed", SYNC_BEHIND_MARKER),
+        (
+            Covered::At(SYNC_BEHIND_STAGING),
+            "soak-store.removed",
+            SYNC_BEHIND_STAGING,
+        ),
+        (Covered::Cleared, "soak-store.removed", SYNC_BEHIND_STAGING),
+    ];
+    for (from, name, through) in rows {
+        let case = format!("{from:?}");
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (_lock, _) = stored(&scratch);
+        let marked = identity_of(&dir.join("soak-store"));
+        let records = under(&dir.join("soak-store"));
+        assert!(!records.is_empty(), "premise: the store holds records");
+        let covered = Rc::new(Cell::new(false));
+        let mounted = |_: &std::fs::File| -> std::io::Result<bool> { Ok(covered.get()) };
+        let (at, seam, mut steps) = (Rc::clone(&covered), Rc::clone(&covered), 0);
+        let observe = Box::new(move |_| {
+            if matches!(from, Covered::At(place) if place == steps) {
+                at.set(true);
+            }
+            steps += 1;
+        });
+        let cover: Box<dyn FnOnce()> = Box::new(move || seam.set(true));
+        match from {
+            Covered::Staged => STAGED.set(Some(cover)),
+            Covered::Cleared => CLEARED.set(Some(cover)),
+            Covered::At(_) => {}
+        }
+        let removal = || remove_store_with(dir, &mounted);
+        let (removed, reached) = scripted(Vec::new(), observe, removal);
+        let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
+        assert!(
+            !unrun && covered.get(),
+            "premise: the reader changed: {case}"
+        );
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(steps, RETIREMENT[..=through], "{case}");
+        let refused = format!("{name} is a mount point");
+        assert_eq!(removed, Err(Cut::new(refused)), "{case}");
+        assert_eq!(leftovers(dir), [name, RETIRING], "{case}");
+        assert_eq!(identity_of(&dir.join(name)), marked, "{case}");
+        let held = match from {
+            Covered::Cleared => Vec::new(),
+            _ => records,
+        };
+        assert_eq!(under(&dir.join(name)), held, "the store's records: {case}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(marker.as_deref(), Some(marked.as_str()), "{case}");
     }
 }
 
