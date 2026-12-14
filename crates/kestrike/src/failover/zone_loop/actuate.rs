@@ -17,7 +17,8 @@
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
-//!   spends one write and one call before its provider call. An attachment listing read
+//!   spends one write and one call before its provider call. A create step whose layout or attempt alarm comes
+//!   ahead of that spend spends neither (CREATE-AFTER-ISSUE in `zone_loop::replace`). An attachment listing read
 //!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick. After the planned
 //!   steps of the view's shards `actuate` repeats the unfinished retirement of each volume a flip of this loop
 //!   displaced (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under
@@ -27,8 +28,14 @@
 //!   with `Budget` otherwise. The census keeps some of these entries for good, and their release then waits on
 //!   every tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero.
-//! - WRITE-YIELD: a write step that was charged a write and did not advance is tried. In a call whose plan holds
+//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
+//!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
+//!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
+//!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
+//!   `zone_loop::replace`). Each write and call of such a step checks its budget.
+//! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
+//!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
 //!   step on: that step and the shard's later write steps run, in plan order, after every other step of the call,
 //!   and the yielding shards run in the order of the last charged call of their first tried step, the least recent
@@ -121,14 +128,16 @@
 //!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
 //!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
-//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt over a loss the
-//!   survey admits or of a layout the provider refuses, which its settling read needs; an open receipt over a
-//!   loss the survey admits; and a created receipt over such a loss whose volume lists available outside the
-//!   loop's rejected volumes, whose volume record reads unused for the host of its attach event, whose host the
-//!   view admits, whose shard record names no spare, and whose listing row does not show the attach landed.
-//!   Every other ranked step keeps no call: one whose effect on the tick is the hold's write, the spare naming
-//!   or an alarm that needs no budget, and one whose receipt names another generation than the one after the
-//!   shard record's. A step keeps its call on a tick whether or not it sends one, as behind a settle time. A
+//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt whose layout meets the
+//!   floor, over a loss the survey admits or of a layout the provider refuses, which its settling read needs; an
+//!   open receipt whose layout `plan::unissuable` admits over a loss the survey admits; and a created receipt over
+//!   such a loss whose volume lists
+//!   available outside the loop's rejected volumes, whose volume record reads unused for the host of its attach
+//!   event, whose host the view admits, whose shard record names no spare, and whose listing row is unread or
+//!   omits that host's instance (`Mismatch::Missing`). Every other ranked step keeps no call: one whose effect on
+//!   the tick is the hold's write, the spare naming, the retirement of a volume whose row shows another
+//!   attachment, or an alarm that needs no budget, and one whose receipt names another generation than the one
+//!   after the shard record's. A step keeps its call on a tick whether or not it sends one, as behind a settle time. A
 //!   validated configuration so leaves the `Attach` and `Detach` steps
 //!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
 //!   behind the other ranked steps, so a ranked step outside the yielding ones that is due a call sends it within
@@ -188,7 +197,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
+use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, bindings_hold, reservable, unused,
@@ -209,7 +218,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    next_generation, pending, retired, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -411,6 +420,20 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
     let receipt = records(view, shard).and_then(pending);
     let receipt = receipt.filter(|receipt| !receipt.held);
     receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
+}
+
+/// Whether `shard`'s pending, unheld receipt records a created volume whose survey row shows a mismatch that
+/// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
+/// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
+fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
+    records(view, shard).is_some_and(|held| retiring(view, held).is_some())
+}
+
+pub(super) fn retiring(view: &ZoneView, held: &ShardRecords) -> Option<(VolumeId, Mismatch)> {
+    let receipt = pending(held).filter(|receipt| !receipt.held)?;
+    let made = receipt.phase.volume()?;
+    let mismatch = row_check(view, held, made)?.err()?;
+    (mismatch.retires() && !retired(held)).then_some((made, mismatch))
 }
 
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
@@ -625,11 +648,17 @@ impl Staged {
 /// no row matching `made`, `created(held, made)` returns `None`, the matching record has no events, or
 /// `view.directory.host(host)` returns `None`.
 fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> {
+    row_check(view, held, made).map(|checked| checked.is_ok())
+}
+
+/// `None` means the attachment status is unknown; `Some(Err(Mismatch::Missing))` means the listing row omits the
+/// expected instance.
+fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Result<(), Mismatch>> {
     let host = created(held, made)?.events.first()?.host;
     let entry = view.directory.host(host)?;
     let rows = view.volumes.as_ref().ok()?;
     let row = rows.iter().find(|row| row.volume == made)?;
-    Some(check(&row.attachments, &entry.instance, []).is_ok())
+    Some(check(&row.attachments, &entry.instance, []))
 }
 
 /// The stage `view` reads of `shard`'s replacement on tick `tick`, whose listing `volumes` holds.
@@ -716,6 +745,10 @@ impl Budget {
     pub(super) fn return_call(&mut self) {
         self.calls = self.calls.saturating_add(1);
     }
+
+    pub(super) fn return_write(&mut self) {
+        self.writes = self.writes.saturating_add(1);
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
@@ -791,6 +824,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
+        let admitted = self.keep_refusals(view, &*effects);
+        self.keep_rejections(view);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -899,6 +934,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
+        // receipt's step no unit of `replacements_inflight_max`.
+        for shard in admitted {
+            self.unissued.remove(&shard);
+        }
         self.deploy(survey, now_us, effects);
         // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
         // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
@@ -948,18 +988,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         records(view, shard).is_some_and(hold_due)
             || self.alarms(view, shard)
             || refused_listing(view, shard)
+            || retiring_row(view, shard)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
     /// outside `Self::free` keeps a call, and only where its receipt names the generation after the shard
-    /// record's. An issued receipt keeps a call over a loss that `complete_loss` admits, where its step repeats the
-    /// create, and over a layout that `provider` refuses, where its step makes the settling read, which needs no
-    /// admitted loss; over an admitted layout and a loss the survey does not admit its step waits `Unconfirmed`
-    /// and keeps none. An open receipt keeps a call over a loss that `complete_loss` admits. A created receipt
-    /// keeps a call over such a loss when five conditions hold: the volume lists available outside the rejected
-    /// volumes; the volume's record reads `unused` for the host of its attach event; `replace::admits` admits
-    /// that host; the shard record names no spare; and the survey's listing row of the volume fails
-    /// `attachments::check` for that host's instance, which is where the step's effect is the attach request. A
+    /// record's. `Self::free` holds for a receipt whose layout `plan::unissuable` refuses, whose step raises its
+    /// layout alarm with no call where it reaches the create step. An issued receipt keeps a call over a loss that
+    /// `complete_loss` admits,
+    /// where its step repeats the create, and over a layout that `provider` refuses, where its step makes the
+    /// settling read, which needs no admitted loss; over an admitted layout and a loss the survey does not admit its
+    /// step waits `Unconfirmed` and keeps none. An open receipt keeps a call over a loss that `complete_loss` admits.
+    /// A created receipt keeps a call over such a loss when five conditions hold: the volume lists available outside
+    /// the rejected volumes; the volume's record reads `unused` for the host of its attach event; `replace::admits`
+    /// admits that host; the shard record names no spare; and the survey's listing row of the volume is unread or
+    /// fails `attachments::check` for that host's instance with `Mismatch::Missing`, which is where the step's
+    /// effect is the attach request. A row that fails the check another way sends the volume to retirement, a
+    /// write with no provider call (VERIFY-BEFORE-NAMING in `zone_loop::replace`). A
     /// row that passes the check shows the attach landed: the step's effect is then the spare naming, a write,
     /// which a replacement record that names another shard or none refuses on every tick. The step holds to the
     /// same reading: where the row passes the check and the step's own listing omits the instance, the step

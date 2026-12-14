@@ -588,6 +588,12 @@ impl ZoneBounds {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_writes(mut self, writes: u32) -> Self {
+        self.config.writes_per_tick = writes;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn served(mut self) -> Self {
         self.config.controller = Controller::Serves;
         self

@@ -50,7 +50,7 @@ fn made(cell: &Cell) -> Vec<(String, VolumeId)> {
 }
 
 /// Shard 1's record before its loss, with shard 2's record at the same time.
-struct Lost {
+pub(super) struct Lost {
     record: ShardRecord,
     other: ShardRecord,
 }
@@ -64,7 +64,7 @@ impl core::ops::Deref for Lost {
 }
 
 /// A designated two-shard zone whose shard 1 then reads its active volume in `error`.
-fn lost_zone() -> (Cell, Lost) {
+pub(super) fn lost_zone() -> (Cell, Lost) {
     let mut cell = Cell::new(4, 2);
     cell.run_until(80, Cell::designated);
     let lost = Lost {
@@ -357,7 +357,7 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
 }
 
 /// Names a provisioned volume shard 1's spare, attached by host 3, as a spare its receipt did not create.
-fn own_spare_of(cell: &Cell) -> VolumeId {
+pub(super) fn own_spare_of(cell: &Cell) -> VolumeId {
     own_spare_on(cell, crate::failover::sim::host(3))
 }
 
@@ -1494,7 +1494,9 @@ fn the_confirming_read_is_timed_by_surveys_and_not_by_actuations() {
 }
 
 /// `next_settling_read` panics if 120 ticks elapse before a settling read.
-fn next_settling_read(cell: &mut Cell) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
+pub(super) fn next_settling_read(
+    cell: &mut Cell,
+) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
     for _ in 0..120 {
         let (_, outcomes) = cell.tick();
         if let Some(&read) = settled(&outcomes).first() {
@@ -6214,7 +6216,7 @@ fn a_flip_another_reconciler_committed_is_not_reported_as_this_step_s() {
 
 /// Arms an uncommitted timeout for the loop's next store write to `key`; the loop keeps running after it. With
 /// `after`, the timeout is armed only once the loop has written that key in the same tick.
-fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
+pub(super) fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
     let faults = cell.faults.clone();
     let arm = move || {
         let mut faults = faults.borrow_mut();
