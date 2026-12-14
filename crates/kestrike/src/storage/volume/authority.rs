@@ -1257,6 +1257,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
         let event = match event {
+            Event::OwnHolder(_) => {
+                let state = self.authority.machine.state();
+                return Outcome::Rejected(serving::Rejection::Unsupported { state });
+            }
             Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
                 Event::Metadata {
                     token,
