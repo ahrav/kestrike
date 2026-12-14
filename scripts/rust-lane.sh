@@ -593,7 +593,7 @@ standing() {
 # left no regular file to list fails every line.
 unheld_case() {
   local -
-  local listed changed name gap code=0 began=$SECONDS log shown=
+  local listed changed name gap code=0 began=$SECONDS log made= linked= shown=
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -601,7 +601,11 @@ unheld_case() {
   done
   rm -f "$EVIDENCE/unheld.txt"
   set -o noclobber
-  { exec {log}> "$EVIDENCE/unheld.txt"; } 2> /dev/null \
+  made=$(mktemp "$EVIDENCE/unheld.txt.XXXXXXXXXX" 2> /dev/null) && { exec {log}<> "$made"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$log" ] && [ ! -s "/proc/self/fd/$log" ] \
+    && ln -LT -- "/proc/self/fd/$log" "$EVIDENCE/unheld.txt" 2> /dev/null && linked=1
+  [ -z "$made" ] || rm -f -- "$made"
+  [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
   deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
     "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
@@ -614,13 +618,12 @@ unheld_case() {
     || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
   if [ -L "$EVIDENCE/unheld.txt" ] || [ ! "$EVIDENCE/unheld.txt" -ef "/proc/self/fd/$log" ]; then
     shown="unheld.txt in the evidence is a link or a file this step did not create"
-  elif [ ! -f "/proc/self/fd/$log" ]; then
-    shown="the log this step opened is not a regular file"
   fi
   [ -z "$shown" ] || {
     echo "unheld: $shown; the lane prints none of its lines"
     fail "$shown, in a run that exited $code; see unheld.txt in the evidence"
   }
+  MOUNT_LOG_SHA256=$(sha256sum < "/proc/self/fd/$log")
   gap=$(bash scripts/tool.sh lane-read unheld "/proc/self/fd/$log") || {
     tail -n 40 "/proc/self/fd/$log" || echo "unheld: the lane could not read the log it opened"
     fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
@@ -635,6 +638,15 @@ unheld_case() {
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
   done
+}
+
+# `unheld_kept` checks the hash of `$EVIDENCE/unheld.txt` against the hash `unheld_case` took through its open log
+# descriptor before `lane-read unheld`.
+unheld_kept() {
+  local held
+  held=$(dd if="$EVIDENCE/unheld.txt" iflag=nonblock,nofollow status=none 2> /dev/null | sha256sum) || held=
+  [ "$held" = "$MOUNT_LOG_SHA256" ] \
+    || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
 # Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
@@ -854,6 +866,7 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  unheld_kept
 }
 
 # A test lane of the inventory's `qualified` map: its target built with the

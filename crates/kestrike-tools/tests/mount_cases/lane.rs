@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,7 +9,14 @@ use crate::rust_lane::tool::supervising;
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
-const FUNCTIONS: [&str; 5] = ["deadline", "fail", "summary", "standing", "unheld_case"];
+const FUNCTIONS: [&str; 6] = [
+    "deadline",
+    "fail",
+    "summary",
+    "standing",
+    "unheld_case",
+    "unheld_kept",
+];
 
 const STAND_IN_CARGO: &str = r#"#!/bin/bash
 {
@@ -37,14 +44,15 @@ fn function(script: &str, name: &str) -> String {
     format!("{name}() {{{lines}\n}}\n")
 }
 
-fn program(script: &str, declared: &str) -> String {
+fn program(script: &str, declared: &str, after: &str) -> String {
     let functions: String = FUNCTIONS
         .iter()
         .map(|name| function(script, name))
         .collect();
     format!(
         "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
-         {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n"
+         {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n{after}\n\
+         unheld_kept\n"
     )
 }
 
@@ -71,6 +79,8 @@ struct Plan<'p> {
     replaces: Option<&'p str>,
     before: Option<&'p dyn Fn(&Path)>,
     tools: &'p str,
+    /// Shell text the program runs between the suite's marker and `unheld_kept`.
+    after: &'p str,
 }
 
 impl Plan<'_> {
@@ -82,6 +92,7 @@ impl Plan<'_> {
             replaces: None,
             before: None,
             tools: BINARY,
+            after: "",
         }
     }
 }
@@ -140,7 +151,7 @@ fn lane(plan: &Plan<'_>) -> Lane {
     let mut command = Command::new("bash");
     command
         .arg("-c")
-        .arg(program(&script, &declared))
+        .arg(program(&script, &declared, plan.after))
         .current_dir(&scratch.0)
         .env_remove("KESTRIKE_REQUIRE_BODY")
         .env_remove("STAND_IN_REPLACES")
@@ -285,6 +296,8 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     let (workspace, _) = workspace.split_once("\n}\n").expect("workspace closes");
     assert_eq!(workspace.matches("unheld_case").count(), 1);
     assert!(workspace.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
+    assert!(workspace.ends_with("\n  unheld_kept"), "{workspace}");
+    assert_eq!(workspace.matches("unheld_kept").count(), 1);
     let run = function(&script, "unheld_case");
     for word in ["HELD", "RUNNER"] {
         assert!(!run.contains(word), "unheld_case names {word}");
@@ -296,10 +309,13 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     assert!(
         at("$(standing)")
             < at(
-                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  { exec {log}> \"$EVIDENCE/unheld.txt\"; } 2> /dev/null \\\n"
+                "rm -f \"$EVIDENCE/unheld.txt\"\n  set -o noclobber\n  made=$(mktemp \"$EVIDENCE/unheld.txt.XXXXXXXXXX\" 2> /dev/null) && { exec {log}<> \"$made\"; } 2> /dev/null \\\n"
             )
     );
-    assert!(at("{ exec {log}> ") < at("\n  deadline 60s env "));
+    assert!(
+        at("ln -LT -- \"/proc/self/fd/$log\" \"$EVIDENCE/unheld.txt\" 2> /dev/null && linked=1\n")
+            < at("\n  deadline 60s env ")
+    );
     let behind = run.rfind("standing").expect("a second listing");
     assert!(at("deadline 60s env ") < behind);
     assert!(
@@ -313,6 +329,7 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
     let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"/proc/self/fd/$log\") || {\n";
     assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
     assert!(behind < at(read));
+    assert!(at("\n  MOUNT_LOG_SHA256=$(sha256sum < \"/proc/self/fd/$log\")\n") < at(read));
     assert!(at(read) < at("\n  [ \"$code\" -eq 0 ] || {\n"));
 }
 
@@ -664,7 +681,11 @@ fn a_log_name_replaced_by_the_tool_s_read_leaves_each_tail_on_the_opened_log() {
             } else {
                 format!("exit {read}")
             };
-            stand_in(scratch, "tool", &format!("#!/bin/bash\n{REPLACE}\n{read}\n"));
+            stand_in(
+                scratch,
+                "tool",
+                &format!("#!/bin/bash\n{REPLACE}\n{read}\n"),
+            );
         };
         let plan = Plan {
             tools: "./bin/tool",
@@ -719,6 +740,7 @@ fn an_entry_put_at_unheld_txt_behind_its_removal_is_left_as_it_stands_and_ends_t
         "printf 'planted\\n' > \"$EVIDENCE/unheld.txt\"",
         "ln -s -- \"$PWD/outside.txt\" \"$EVIDENCE/unheld.txt\"",
         "ln -s -- \"$PWD/absent.txt\" \"$EVIDENCE/unheld.txt\"",
+        "mkfifo -- \"$EVIDENCE/unheld.txt\"",
     ];
     for put in rows {
         let before = move |scratch: &Path| {
@@ -739,16 +761,32 @@ fn an_entry_put_at_unheld_txt_behind_its_removal_is_left_as_it_stands_and_ends_t
         let lane = lane(&plan);
         let reason = "the lane could not open unheld.txt in the evidence for the run of the cases \
                       that mount outside the hold";
-        assert_eq!(lane.ran.code, Some(1), "{put}: {}{}", lane.ran.out, lane.ran.err);
+        assert_eq!(
+            lane.ran.code,
+            Some(1),
+            "{put}: {}{}",
+            lane.ran.out,
+            lane.ran.err
+        );
         assert_eq!(lane.ran.out, format!("::error::{reason}\n"), "{put}");
         assert_eq!(lane.read("calls"), None, "{put}: the stand-in cargo ran");
-        assert_eq!(lane.read("outside.txt").as_deref(), Some("outside\n"), "{put}");
+        assert_eq!(
+            lane.read("outside.txt").as_deref(),
+            Some("outside\n"),
+            "{put}"
+        );
         assert_eq!(lane.read("absent.txt"), None, "{put}");
         if put.starts_with("printf") {
             assert_eq!(
                 lane.read("evidence/unheld.txt").as_deref(),
                 Some("planted\n")
             );
+        }
+        if put.starts_with("mkfifo") {
+            let kind = fs::symlink_metadata(lane.evidence().join("unheld.txt"))
+                .expect("the FIFO stands")
+                .file_type();
+            assert!(kind.is_fifo(), "{kind:?}");
         }
         assert!(!lane.started(), "the lines behind the run started");
     }
@@ -789,7 +827,11 @@ fn links_a_run_leaves_at_the_lane_s_records_are_replaced_and_their_targets_kept(
         assert_eq!(lane.read(name).as_deref(), Some("outside\n"), "{name}");
     }
     let exit = fs::symlink_metadata(lane.evidence().join("exit.txt")).expect("exit.txt stands");
-    assert!(exit.file_type().is_file(), "exit.txt is {:?}", exit.file_type());
+    assert!(
+        exit.file_type().is_file(),
+        "exit.txt is {:?}",
+        exit.file_type()
+    );
     assert_eq!(lane.read("evidence/exit.txt").as_deref(), Some("124\n"));
 }
 
@@ -815,4 +857,88 @@ fn a_log_name_replaced_during_the_read_of_a_passing_run_ends_the_lane() {
     let reason = "unheld.txt in the evidence is a link or a file this step did not create, behind \
                   the read of the run's lines";
     assert_fails_ahead_of_the_suite(&lane, reason, "");
+}
+
+#[test]
+fn an_opened_log_that_is_no_new_empty_file_ends_the_lane_ahead_of_the_run() {
+    let cases = cases();
+    let rows = [
+        "mkfifo -- \"$EVIDENCE/made\"",
+        "printf 'planted\\n' > \"$EVIDENCE/made\"",
+    ];
+    for put in rows {
+        let before = move |scratch: &Path| {
+            stand_in(
+                scratch,
+                "mktemp",
+                &format!("#!/bin/bash\n{put}\nprintf '%s\\n' \"$EVIDENCE/made\"\n"),
+            );
+        };
+        let plan = Plan {
+            before: Some(&before),
+            ..Plan::printing(output(&passing(&cases), &cases))
+        };
+        let lane = lane(&plan);
+        let reason = "the lane could not open unheld.txt in the evidence for the run of the cases \
+                      that mount outside the hold";
+        assert_eq!(
+            lane.ran.code,
+            Some(1),
+            "{put}: {}{}",
+            lane.ran.out,
+            lane.ran.err
+        );
+        assert_eq!(lane.ran.out, format!("::error::{reason}\n"), "{put}");
+        assert_eq!(lane.read("calls"), None, "{put}: the stand-in cargo ran");
+        assert!(
+            fs::symlink_metadata(lane.evidence().join("unheld.txt")).is_err(),
+            "{put}: an entry stands at unheld.txt"
+        );
+        assert!(!lane.started(), "the lines behind the run started");
+    }
+}
+
+#[test]
+fn an_unheld_txt_whose_bytes_change_behind_the_read_ends_the_lane_behind_the_suite() {
+    let cases = cases();
+    let green = output(&passing(&cases), &cases);
+    let rows = [
+        "rm -f -- \"$EVIDENCE/unheld.txt\"\n\
+         sed -n '/^test /p' \"$STAND_IN_OUTPUT\" > \"$EVIDENCE/unheld.txt\"",
+        "printf 'test extra ... ok\\n' >> \"$EVIDENCE/unheld.txt\"",
+        "rm -f -- \"$EVIDENCE/unheld.txt\"\nmkfifo -- \"$EVIDENCE/unheld.txt\"",
+        "cp -- \"$EVIDENCE/unheld.txt\" \"$EVIDENCE/copy.txt\"\n\
+         rm -f -- \"$EVIDENCE/unheld.txt\"\nln -s copy.txt \"$EVIDENCE/unheld.txt\"",
+        "rm -f -- \"$EVIDENCE/unheld.txt\"",
+    ];
+    let reason = "unheld.txt in the evidence holds other bytes than the log the lane read for the \
+                  run of the cases that mount outside the hold";
+    for after in rows {
+        let plan = Plan {
+            after,
+            ..Plan::printing(green.clone())
+        };
+        let lane = lane(&plan);
+        let Ran { code, out, err } = &lane.ran;
+        assert_eq!((*code, err.as_str()), (Some(1), ""), "{after}: {out}");
+        assert_eq!(
+            behind_the_run_s_line(out),
+            format!("::error::{reason}\n"),
+            "{after}"
+        );
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            Some(format!("{reason}\n")),
+            "{after}"
+        );
+        let summary = lane.read("summary.md").expect("the summary is written");
+        assert!(
+            summary.ends_with(&format!("passed\n- red: {reason}\n")),
+            "{after}: {summary}"
+        );
+        assert!(
+            lane.started(),
+            "{after}: the lines behind the run did not start"
+        );
+    }
 }
