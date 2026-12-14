@@ -569,7 +569,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason) and `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
-| `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
+| `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
@@ -2126,7 +2126,8 @@ started no tool before these reads, so each pays the build in such a checkout.
 ### Fuzz credit and the scan summaries
 
 `fuzz-credit control LOG CODE` judges the fuzz lane's wrong-byte control: it exits 0 where `CODE`, read
-as Python's `int` reads it, is nonzero and `LOG` holds the line
+as Python's `int` reads it, is nonzero and none of 124, 125, 129, 130 and 143, the codes of a stop
+at a deadline, of an exit that was not read and of SIGHUP, SIGINT and SIGTERM, and `LOG` holds the line
 `fuzz: audited and tore down planted: planted: complete violation` ahead of the words `deadly signal`,
 and 1 otherwise: with nothing on either stream for a control that earns no credit, and with one line on
 standard error, `fuzz-credit: <reason>`, for a `LOG` it cannot read or a `CODE` that is no integer.
@@ -2499,17 +2500,45 @@ The ends:
   `deadline: usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]` and exits 125.
 - Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
   126 for every other failed start.
+- The launch is cut. The tool starts the command on a thread of its own and waits for the start's
+  return, which follows the return of the child's `execve`, up to 60 seconds (`LAUNCH`) or a recorded
+  SIGTERM, SIGINT or SIGHUP. A child that stalls ahead of that return, in a program on a file system
+  that does not answer, holds that thread alone. At the bound the tool prints
+  `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
+  signal the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
+  reported from behind its `setsid` and checked with `waitid` to name its own child. The tool then
+  waits up to 10 seconds for the start's return, clears the group of a child the start hands back,
+  SIGTERM and SIGKILL with no grace and the wait of up to 10 seconds behind the `KILL`, and reaps it.
+  A pause of that wait that fails cuts the launch as well, with
+  `deadline: the start of <command> cannot be awaited: <error>; stopping it`.
+  It exits 128 plus the signal's number for a launch that a signal cut, where the child ended and was
+  reaped, and 125 for a launch cut at its bound or at a failed pause and for a cut that did not
+  complete; a start that has
+  not returned 10 seconds behind its stop prints
+  `deadline: the start of <command> did not return 10 seconds behind its stop; <command> may run`.
+  The thread that forked the command lives until the tool has reaped the command or returns, so a
+  parent-death signal the command requests is sent at that point and not at the start's return.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID.
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
-  of a signal that found the command gone, a failed state reading, a command still unreaped 10
+  of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
+  among them, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
   behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
   command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
   arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
-  member of a group that was not cleared can still run.
+  member of a group that was not cleared can still run. The TLC and Verus lanes fail at 125 ahead of
+  their judgments, with 125 in `exit.txt` and
+  `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
+  (`the Verus run` and `verus.txt` in the Verus lane). The controls of the ThreadSanitizer, Miri and
+  fuzz lanes fail at 124 and 125, and at 129, 130 and 143 with
+  `ended with <code>, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143)`: the tool returns those
+  three for a command it stopped at a signal and for a command the signal ended, and a control passes
+  on its own nonzero exit alone. `fuzz-credit control` and the Miri credit's control rule
+  (`control_gaps` of `crates/kestrike-tools/src/verify_receipts/controls.rs`) refuse the same five
+  codes for a recorded control.
 
 A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
 the launcher's own 127 reads as the command's.
@@ -2533,16 +2562,35 @@ default action. A `TERM` that the kernel refuses for the group, with `ESRCH`, `E
 error, skips the wait: the `KILL` goes out behind
 its own reading, and the tool's line says that the `TERM` was refused and the group got its `KILL`.
 The child is unreaped at each signal and so a member of the group it leads, which makes `ESRCH` for
-that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125.
+that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125. Where the
+state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skipped as well: the
+`KILL` goes out behind its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
+makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
+
+Between two readings of a wait the tool pauses by one `clock_nanosleep` call on the monotonic clock
+(`paused` and `polled` of `crates/kestrike-tools/src/tools/lane_supervise/poll.rs`): 0.5 milliseconds
+at first, doubling up to 20 milliseconds, and up to 100 milliseconds in the waits of a stop. A pause
+that a signal interrupts returns to the wait, which reads its limit and the signal record again, so a
+kernel policy that answers every pause with `EINTR` holds no wait past its bound: the wait then reads
+with no pause. A pause that fails with another error ends the wait for the command: the tool prints
+`deadline: the state of <command> (<ID>) cannot be read: the pause between two readings failed: <error>; stopping it`,
+clears the group, reaps the command and exits 125. In the probe ahead of the start such a pause
+starts no command, and the probe still reaps its child. The waits of a stop, of a drain and of the
+probe's reap take their next reading at once where a pause fails and still end at their bounds. The
+wait for a line's writer ends at a failed pause.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
 where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
 a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
 record that a receipt reads as an interrupted run. Each of the two waits ends when the tool does: inside
-the limit, 30 seconds of grace and 10
+the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
+limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes. The
+for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
+of 10 seconds. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 
 Limits. A member of the group under another user ID, or one that left the group, gets no signal the
