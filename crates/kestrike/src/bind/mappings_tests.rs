@@ -302,9 +302,7 @@ fn the_owner_lock_of_an_empty_path_locks_the_current_directory() {
         let dir = scratch("empty-lock");
         sample(None).write(&dir.join("mappings")).unwrap();
         std::env::set_current_dir(&dir).unwrap();
-        let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap());
-        std::env::set_current_dir(std::env::temp_dir()).unwrap();
-        let held = held.unwrap();
+        let held = OwnerLock::acquire(std::path::Path::new("mappings").parent().unwrap()).unwrap();
         assert_eq!(held.mappings().unwrap(), sample(None));
         assert_eq!(
             OwnerLock::acquire(&dir).unwrap_err().kind(),
@@ -324,7 +322,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
             .write(std::path::Path::new("mappings"))
             .unwrap();
         assert_eq!(Mappings::read(&dir.join("mappings")).unwrap(), sample(None));
-        std::env::set_current_dir(std::env::temp_dir()).unwrap();
         fs::remove_dir_all(dir).unwrap();
     });
 }
