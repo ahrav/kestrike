@@ -201,19 +201,24 @@ fn create(
         Ok(size) => size,
         Err(error) => return (Err(io::Error::other(error)), Ok(())),
     };
-    let saved = match masked(Signals::MAX) {
-        Ok(saved) => saved,
-        Err(errno) => return (Err(call_error(errno)), Ok(())),
-    };
-    if Instant::now() >= until {
-        let late = io::Error::new(
+    let late = || {
+        io::Error::new(
             io::ErrorKind::TimedOut,
             format!(
                 "the deadline passed ahead of the creation, and the launch created no child \
                  inside {bound:?}"
             ),
-        );
-        return (Err(late), masked(saved).map(drop));
+        )
+    };
+    if Instant::now() >= until {
+        return (Err(late()), Ok(()));
+    }
+    let saved = match masked(Signals::MAX) {
+        Ok(saved) => saved,
+        Err(errno) => return (Err(call_error(errno)), Ok(())),
+    };
+    if Instant::now() >= until {
+        return (Err(late()), masked(saved).map(drop));
     }
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
@@ -1028,8 +1033,8 @@ enum Filled {
 /// report ends, and returns the count of bytes read as [`Filled::Read`].
 /// `filled` calls `polled` even when `left` is zero. A ready result
 /// triggers a read. When `filled` observes `now >= until`, it returns
-/// [`Filled::Late`] unless the read fails with an error other than
-/// `Interrupted`. The [`Filled::Late`] count includes bytes from that
+/// [`Filled::Late`], also where that poll or read fails. The
+/// [`Filled::Late`] count includes bytes from that
 /// read.
 ///
 /// # Errors
@@ -1040,7 +1045,11 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Fil
     let mut count = 0;
     while count < words.len() {
         let left = until.saturating_duration_since(Instant::now());
-        let ready = polled(report.as_raw_fd(), left)?;
+        let ready = match polled(report.as_raw_fd(), left) {
+            Ok(ready) => ready,
+            Err(_) if left.is_zero() => return Ok(Filled::Late(count)),
+            Err(error) => return Err(error),
+        };
         let late = left.is_zero() || Instant::now() >= until;
         if !ready {
             if late {
@@ -1055,9 +1064,7 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Fil
             Ok(read) if late => return Ok(Filled::Late(count.saturating_add(read))),
             Ok(0) => break,
             Ok(read) => count = count.saturating_add(read),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted && late => {
-                return Ok(Filled::Late(count));
-            }
+            Err(_) if late => return Ok(Filled::Late(count)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }

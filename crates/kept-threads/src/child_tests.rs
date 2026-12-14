@@ -4798,6 +4798,7 @@ fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
     let id = "child::tests::a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child";
     run(id, DEADLINE, || {
         let before = (open_descriptors(), signals_sent());
+        let mask = blocked_signals();
         let this = caller().cast_unsigned();
         let filter = reporting(&[
             (libc::SYS_pipe2, &[]),
@@ -4877,13 +4878,16 @@ fn a_launch_whose_deadline_passes_ahead_of_its_creation_creates_no_child() {
         assert!(took >= hold && took < hold + slack, "{took:?}");
         let made = std::mem::take(&mut *calls.lock().unwrap());
         let pipes = made.iter().filter(|call| **call == libc::SYS_pipe2).count();
+        let masks = made
+            .iter()
+            .filter(|call| **call == libc::SYS_rt_sigprocmask);
         assert!(
-            pipes >= 4 && !made.contains(&libc::SYS_clone3),
+            pipes >= 4 && masks.count() == 0 && !made.contains(&libc::SYS_clone3),
             "the calls of a launch whose deadline passed at its pipes: {made:?}"
         );
+        assert_eq!(blocked_signals(), mask, "the launch changed its mask");
 
         masking.store(true, Ordering::SeqCst);
-        let mask = blocked_signals();
         let began = Instant::now();
         let late = told(Launch::of("true").spawn_within(bound));
         let took = began.elapsed();
