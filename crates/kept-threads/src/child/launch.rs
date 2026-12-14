@@ -656,7 +656,7 @@ impl Launch {
     /// child has executed. The deadline lies `SETUP`, 60 seconds, past the
     /// call's entry and bounds the wait for the creation lock and every
     /// read of the child's report: a part of the report that `filled` reads
-    /// past the deadline counts as none.
+    /// past the deadline counts as late.
     ///
     /// # Errors
     ///
@@ -664,8 +664,8 @@ impl Launch {
     /// creation, which leave no child; `TimedOut` from `creating` where the
     /// creation lock stays held until the deadline, which leaves no pipe
     /// and no child; `InvalidData` or `TimedOut` where
-    /// the creation's child reported no thread ID, which leaves the
-    /// creation's descriptor open and unowned; the error number of the
+    /// `filled` returns at EOF or timeout with an incomplete thread ID,
+    /// which leaves the creation's descriptor open and unowned; the error number of the
     /// child's failed setup, after waiting for the child to exit or the
     /// shared deadline to expire; `InvalidData` for a system call of the
     /// launch or its child that returned a negative result outside
