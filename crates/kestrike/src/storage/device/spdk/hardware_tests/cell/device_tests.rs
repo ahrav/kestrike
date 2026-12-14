@@ -3370,8 +3370,11 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
     }
     let lefts = [Left::Directory, Left::File, Left::Nothing];
     let rows = [false, true].into_iter();
-    for (cleared, left) in rows.flat_map(|cleared| lefts.map(|left| (cleared, left))) {
-        let case = format!("{left:?} at the staging name, behind the unlinks: {cleared}");
+    let rows = rows.flat_map(|cleared| lefts.map(|left| (cleared, left, false)));
+    for (cleared, left, unsynced) in rows.chain([(false, Left::Directory, true)]) {
+        let case = format!(
+            "{left:?} at the staging name, behind the unlinks: {cleared}, a failed sync: {unsynced}"
+        );
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let (_lock, _) = stored(&scratch);
@@ -3404,9 +3407,16 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
         }
         let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
         let draw = || drawn_behind_zero(dir, mixed);
-        let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+        let script = match unsynced {
+            true => cut_script(SYNC_BEHIND_STAGING),
+            false => Vec::new(),
+        };
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), draw);
         let unrun = STAGED.take().is_some() || CLEARED.take().is_some();
         assert!(!unrun, "premise: the substitution ran: {case}");
+        let failed = reached.last().and_then(|(_, outcome)| *outcome);
+        let cut = unsynced.then_some(Scripted::Errno(libc::EIO));
+        assert_eq!(failed, cut, "the outcome of the last step: {case}");
         let steps = steps_of(reached);
         assert_eq!(steps, RETIREMENT[..=SYNC_BEHIND_STAGING], "{case}");
         let (refused, stands): (&str, &[&str]) = match left {
@@ -3419,6 +3429,10 @@ fn a_directory_that_takes_the_staging_name_behind_the_rename_or_behind_the_recor
                 &["soak-store.removed", RETIRING],
             ),
             Left::Nothing => ("soak-store NotFound", &[RETIRING]),
+        };
+        let refused = match unsynced {
+            true => format!("{refused}; soak-store InputOutputError"),
+            false => refused.to_owned(),
         };
         assert_eq!(drawn, Err(Cut::new(refused)), "{case}");
         assert_eq!(leftovers(dir), stands, "{case}");
