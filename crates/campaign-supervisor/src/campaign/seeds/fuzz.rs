@@ -665,6 +665,11 @@ fn recovered(root: &Path) -> io::Result<()> {
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
+    if let Some(Swap::Full { original, .. }) = recorded
+        && spare == Some(original)
+    {
+        return Err(unresolved("corpus.new gives the recorded original"));
+    }
     if recorded.is_some_and(|swap| !swap.names(here, there)) {
         return Err(unresolved(match (here, there) {
             (None, None) => "the root holds no corpus",

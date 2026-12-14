@@ -3918,12 +3918,18 @@ fn a_settling_removes_no_record_where_the_original_left_corpus_at_one_of_its_loo
 /// `exchange rollback read` extends `exchange rollback`. In both cases,
 /// at the first lookup after the swap restores the original, another
 /// party moves the original from `corpus` to `corpus.new` and the merged
-/// directory to `corpus`.
+/// directory to `corpus`. `taken cancellation`: once `corpus.swap`
+/// exists, another directory takes `corpus.new` ahead of the swap's next
+/// lookup of that name. `backup read`: at the first lookup after the
+/// swap's first rename, another party moves the original from
+/// `corpus.old` back to `corpus`.
 fn leaving(root: &Path, exit: &'static str) -> crate::step::Script {
     let eio = Outcome::Errno(libc::EIO);
     let watched = root.to_path_buf();
     let (current, old) = (root.join("corpus"), root.join("corpus.old"));
     let (held, refused) = (root.join("held"), root.join("refused"));
+    let (new, aside) = (root.join("corpus.new"), root.join("aside"));
+    let pending = root.join("corpus.swap");
     let mut substitute = substituted(root);
     let mut renames = 0;
     let observe = move |step| {
@@ -3939,7 +3945,13 @@ fn leaving(root: &Path, exit: &'static str) -> crate::step::Script {
             "move back" if step == Step::Rename && renames == 3 => {
                 std::fs::rename(&old, &current).unwrap();
             }
+            "backup read" if step == Step::Check && !current.exists() && old.exists() => {
+                std::fs::rename(&old, &current).unwrap();
+            }
             "exchange rollback" => substitute(step),
+            "taken cancellation" if step == Step::Check && pending.exists() && !aside.exists() => {
+                taken(&new, &aside);
+            }
             "rollback read" if back => displaced(&watched, "corpus.new"),
             "exchange rollback read" => {
                 substitute(step);
@@ -4152,4 +4164,95 @@ fn a_swap_exit_whose_record_write_fails_returns_the_exit_s_own_error() {
         "refused",
     ];
     keeps_its_first_error("exchange", io::ErrorKind::NotFound, &left);
+}
+
+/// Requires of a swap under [`leaving`] for `exit`, whose write of the
+/// `original` record fails at the staged file's sync where `unwritten`
+/// is set: an error, the original at `corpus` and the record of both
+/// directories. Another party then moves the merged directory from
+/// `merged_at` to `corpus` and the original to `corpus.new`, and the
+/// next start must hold with the root as it stands.
+fn holds_the_original_under_the_swap_s_record(
+    exit: &'static str,
+    unwritten: bool,
+    merged_at: &str,
+) {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
+    };
+    let script = crate::step::Script {
+        nth: unwritten.then_some((Step::Sync, 3, Outcome::Errno(libc::ENOSPC))),
+        ..leaving(&root, exit)
+    };
+    swapped_under(script, &root, &merged)
+        .expect("the swap returns")
+        .expect_err(exit);
+    assert_eq!(
+        (
+            std::fs::read_to_string(root.join("corpus.swap")).ok(),
+            snapshot(&root.join("corpus")),
+            root.join("corpus.old").exists(),
+        ),
+        (Some(record.text()), corpus("old"), false),
+        "{exit}: the record behind the swap, the original at `corpus` and `corpus.old`"
+    );
+    if merged_at != "corpus.new" {
+        std::fs::rename(root.join("corpus.new"), root.join("refused")).unwrap();
+    }
+    displaced(&root, merged_at);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"), "{exit}");
+    held_beside_the_original_at_the_merge_s_name(&root, exit);
+}
+
+#[test]
+fn a_start_holds_on_the_original_at_the_merge_s_name_behind_a_rollback_s_failed_record_write() {
+    holds_the_original_under_the_swap_s_record("rollback", true, "corpus.new");
+}
+
+#[test]
+fn a_start_holds_on_the_original_at_the_merge_s_name_behind_a_swap_s_changed_backup() {
+    holds_the_original_under_the_swap_s_record("backup read", false, "corpus.new");
+}
+
+#[test]
+fn a_start_holds_on_the_original_at_the_merge_s_name_behind_a_cancellation_s_failed_record_write() {
+    holds_the_original_under_the_swap_s_record("taken cancellation", true, "aside");
+}
+
+#[test]
+fn a_start_holds_on_the_original_at_the_merge_s_name_ahead_of_the_record_of_an_unopened_corpus() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
+    };
+    std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
+    displaced(&root, "corpus.new");
+    let unopened = std::fs::Permissions::from_mode(0o300);
+    std::fs::set_permissions(root.join("corpus"), unopened).unwrap();
+    let held = recovered(&root).map_err(|held| held.kind());
+    let opened = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(root.join("corpus"), opened).unwrap();
+    assert_eq!(
+        (
+            held,
+            std::fs::read_to_string(root.join("corpus.swap")).ok(),
+            snapshot(&root.join("corpus.new")),
+        ),
+        (
+            Err(io::ErrorKind::InvalidData),
+            Some(record.text()),
+            corpus("old")
+        ),
+        "a start under the record of both directories whose merged directory at `corpus` \
+         does not open, the record behind it, and the original at `corpus.new`"
+    );
 }

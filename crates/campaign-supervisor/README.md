@@ -1247,7 +1247,11 @@ A run goes through these steps:
    replaced: the merged directory at `corpus/` is kept and the replaced
    corpus at `corpus.old/` removed; the merged or the replaced directory
    alone at `corpus/` is kept; with no `corpus/`, the replaced corpus at
-   `corpus.old/` comes back by rename. Under a record of the merged
+   `corpus.old/` comes back by rename. Under that record, a root whose
+   `corpus.new/` gives the replaced corpus, at that name alone, ends
+   the run with exit 4 with nothing written or removed: no step of a
+   swap leaves the replaced corpus there, so the merged directory at
+   `corpus/` does not show that the swap installed it. Under a record of the merged
    directory alone, which a swap writes where it finds no `corpus/`,
    that directory alone at `corpus/` is kept. Under a record of a
    restore, the recorded directory alone at `corpus/` is kept, and alone
