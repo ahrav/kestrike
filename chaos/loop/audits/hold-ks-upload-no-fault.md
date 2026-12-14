@@ -13,16 +13,18 @@ other counts (`chaos/loop/final-report.md`, "After the campaign"). The hold this
 the records at `caded992b` only: at commit `6cffb0a49` the contract check with the
 rehearsal freeze id exits 1, as that stop note states.
 
-Note of 2026-12-14, no part of the auditor's report: this record names each piece of work
-where the auditor's text gave that work's tracker number (`chaos/loop/log.md`, entry of
-2026-12-14T00:05Z).
-
 Note of 2026-11-25, added with the runs of record made again that day and no part of
 the auditor's report: the runs of build `7899890b4d5f` stand at commit `5755aacea`.
 `chaos/runs/` and `chaos/receipts/` now hold their replacements of build `c948fcfa86a0`
 under new ids, `record-upload-1-1125b` and `record-upload-2-1125b`, with the same verdicts
 (`chaos/loop/log.md`, amendment of 2026-11-25;
 `chaos/loop/stops/escape-restoration-text.md`).
+
+Note of 2026-12-14, no part of the auditor's report: this record, in the auditor's text and
+in the notes above, names each piece of work where it gave that work's tracker number. Its
+scenario ids and other identifiers are those the import of the repository gave them
+(`chaos/loop/log.md`, entry of 2026-12-14T00:05Z). The auditor's verdict and the earlier
+notes' statements are unchanged.
 
 ```text
 Item type: hold        Starts from: no fix (the scenario was never broken; no fix audit applies)

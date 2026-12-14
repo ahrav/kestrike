@@ -12,7 +12,7 @@ holds below are of the runs of build `3b9e5e9f1598` at commit `caded992b`, and t
 for those runs alone. The four runs these holds name are replaced in the tree by
 `record-upload-1-1125b`, `record-upload-2-1125b`, `record-cluster-1-1125b` and
 `record-cluster-2-1125b`, of build `c948fcfa86a0`, with the same verdicts and no hold of
-their own. invariant-first-ledger-has's runs `upload-live`, `upload-corrupted`, `cluster-live` and
+their own. The unit invariant-first-ledger-has's runs `upload-live`, `upload-corrupted`, `cluster-live` and
 `cluster-stale-read`, of build `9277dc4c7c8f`, stay beside them
 (`chaos/loop/log.md`, amendment of 2026-11-25;
 `chaos/loop/stops/escape-restoration-text.md`).

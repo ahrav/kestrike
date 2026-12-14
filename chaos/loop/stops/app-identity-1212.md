@@ -280,7 +280,7 @@ lines with the SHA-256
 note records no vote of a sitting; that record belongs to the pull request that carries
 the change.
 
-Term (3) and the change of lanes-unchecked-build-inputs. lanes-unchecked-build-inputs is an issue of this repository, "Lanes:
+Term (3) and the change of lanes-unchecked-build-inputs. That name is the name of an issue of this repository, "Lanes:
 unchecked build inputs reach the Quint replay, and the Kani and GenMC lanes publish
 Cargo configuration that can hold a credential", closed on 13 December 2026 at 02:31 UTC,
 ahead of the answer of 12:24 UTC. That closing is not the closing that the term's last

@@ -4,9 +4,13 @@ This file holds every question of the interview of the skill `chaos-enrollment`
 (its `references/owner-interview.md`, plugin `chaos-testing` release 0.4.0), numbered
 as the skill numbers them. The ledger's `source.ref` values of the first ledger's four rows
 (`ks-get-not-older-than-collected`, `ks-bound-record-passes-its-checks`, `ks-upload-no-fault`
-and `ks-cluster-link-faults`) point at these lines; the two rows of M0-5 cite several-extent-fill-promised
-and the merged sources of the escape, and the two rows of M2-4 cite reach-counters-sweep-status, the report-required-events-covered change,
-chaos-contract's unit M2-4 and reach-scenario-judge-break themselves.
+and `ks-cluster-link-faults`) point at these lines; the two rows of M0-5 (registered-escape-enrolled-chaos),
+`ks-no-fill-admitted-after-close` and `ks-escape-2075`, cite by tracker number the incident
+this file names several-extent-fill-promised and the merged sources of the escape, and the
+two rows of M2-4 (reach-scenario-judge-break), `ks-required-events-reached` and
+`ks-reach-required-events`, cite by number the work this file names
+reach-counters-sweep-status, the report-required-events-covered change, chaos-contract's
+unit M2-4 and reach-scenario-judge-break itself.
 
 An answer stands only with the place where the owner agreed to it, named on its
 "Agreed at" line, or with a ruling made for the owner, named on its "Ruled" line.
@@ -20,10 +24,14 @@ Three kinds of place count:
   property", by its number;
 - **deterministic-long-horizon-campaigns**: the campaign specification.
 
-The ledger, the project file and the claim name the request's specification, the campaign
-specification and the other work this file names by tracker numbers, which those files
-keep. Each of their citations into this file also gives the key of an answer, an open
-question or a ruling here, such as A6 or OQ-12, and that key finds the line.
+The ledger, the project file, the approval policy and the claim keep tracker numbers for
+the request's specification, the campaign specification and the other work this file
+names. Where a citation of theirs into this file gives the key of an answer, an open
+question or a ruling here, such as A6, OQ-4.1 or OQ-12, that key finds the line. The
+approval policy cites the section "Open for the owner" by its title. A citation that
+gives a number alone is found from the row or the field that holds it: the opening of
+this file names the rows of M0-5 and M2-4 by id, and "Numbers" names each field of
+`chaos/project.yaml` beside its source.
 
 Two kinds of ruling count, and "Ruled for the owner" states each ruling with who made
 it and when:
@@ -78,7 +86,7 @@ and its adoption.
   `chaos/tests/runs/fixture-reach-live`, the earlier makes of those three, of which the
   git history keeps the committed ones, and the sweeps of four defective worlds in this
   unit's probe step, whose records stay outside the repository, also started while this
-  part had no answer. chaos-contract orders this unit's witness and control in M2-4 and states no
+  part had no answer. The specification chaos-contract orders this unit's witness and control in M2-4 and states no
   gate on this part, and the reach-scenario-judge-break change names the workstream lead's decisions for
   the steps that made them.
   What the campaign found, which is the campaign's statement and no answer of the
@@ -98,7 +106,7 @@ and its adoption.
   fixture sweeps `chaos/tests/runs/fixture-ordering-*`, the earlier makes of those six,
   of which the git history keeps the committed ones, and the sweeps of its probe step,
   whose records stay outside the repository, also started while this part had no
-  answer. chaos-receipt-reports-ordering orders this unit's witness run, its control run and the recorded
+  answer. The unit chaos-receipt-reports-ordering orders this unit's witness run, its control run and the recorded
   evidence of its judges' tests and states no gate on this part, and
   the ordering-figure-chaos-receipt change names the workstream lead's decisions for the steps that made them.
   Added on 2026-11-25 with the runs of record made again
@@ -209,7 +217,7 @@ and its adoption.
   no cache defect: it skips the owner's close, so the check fails an open owner's legal
   grant.
   Agreed at: place 2, the rule text that the history `k5-closed-admits-nothing` judges;
-  place 4, the module documentation of `storage::writable`. several-extent-fill-promised records the incident.
+  place 4, the module documentation of `storage::writable`. The issue several-extent-fill-promised records the incident.
   The text of `storage::writable` holds: OQ-12, ruled by the workstream's lead on
   25 November 2026 ("Ruled for the owner").
   3. Each planted ordering control of depth 1 to 3 beside `cluster-broad`
@@ -283,7 +291,7 @@ and its adoption.
   least 500 passing runs of its twin `k9-placement-across-storage-close`, and the control
   history `k9-placement-judged-open`.
   Agreed at: the request, as chaos-contract settles it in "The first ledger" (M0-4 adds the
-  scenario `ks-escape-<id>`). several-extent-fill-promised records the incident (`source.kind: incident`), and
+  scenario `ks-escape-<id>`). The issue several-extent-fill-promised records the incident (`source.kind: incident`), and
   escape-registered-scripted-history registered its history.
 - **A9. Telemetry.** A judge reads the records `campaign` writes for a sweep root:
   the status document of `campaign sweep-status`, `suspects.jsonl` and the output of
@@ -388,7 +396,7 @@ with the same words.
 | 64 covered passes, the reach floor | `threshold.min_covered_passes` of `ks-required-events-reached`; `load_delivery.min_covered_per_profile` of `ks-reach-required-events`; `trusted_base` | `REQUIRED_PASSES` of `crates/campaign-supervisor/src/campaign/seeds/required.rs` | adopted by the owner in reach-counters-sweep-status; the ruling on OQ-2 names it |
 | 1 covered pass reaching an event | `threshold.min_reaching_passes` of `ks-required-events-reached`; `reach.faults` of `ks-reach-required-events` | `crates/campaign-supervisor/README.md`, "Events reached by passing runs" | an existence check; no threshold |
 | 64 runs, the `no_pass` floor | `trusted_base`; the core validity judge's verdict `invalid`, and the reach judge's `broken` when it names a profile of the scenario | `NO_PASS_RUNS` of `crates/campaign-supervisor/src/campaign/seeds.rs`; `crates/campaign-supervisor/README.md`, "Profiles with no pass" | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2 |
-| 12 runs or 3 hours, the rehearsal budget | `budgets`; `trusted_base` | the owner's measure of six hours a stage, chaos-contract, "Thresholds", shortened to three hours by the workstream's lead for the rehearsal of record | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2 |
+| 12 runs or 3 hours, the rehearsal budget | `budgets`; `trusted_base` | the owner's measure of six hours a stage, chaos-contract, "Thresholds", shortened to three hours by the workstream's lead for the rehearsal of record (registered-escape-enrolled-chaos) | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2 |
 | 5 s added to the suites of the pull-request tier, measured on the unit's worker | `trusted_base` | the workstream lead's working bound, chaos-contract, R27 | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026 |
 | `restarts` 20 in a swept recovery assignment | `trusted_base`; the second example assignment of `docs/agents/sim-hosts.md` | `EVERY_CUT` of `crates/campaign-supervisor/src/campaign/seeds.rs`; the supervisor's README, "Recovery crash windows"; chaos-contract, "Thresholds" | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2.1 |
 | 64 runs, the missing-window floor | `trusted_base` | `NO_PASS_RUNS` of `crates/campaign-supervisor/src/campaign/seeds.rs`, the floor `no_pass` uses; chaos-contract, "Thresholds" | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2.1 |
@@ -410,7 +418,7 @@ with the same words.
 | greatest planted depth 3; one control a depth | `trusted_base`; the profile set of `ks-ordering-figure` | chaos-contract, "Thresholds"; the `ORDERING` table of planted-ordering-controls-depth | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; OQ-2 |
 | 0.9999999, the greatest confidence | `MOST_CONFIDENCE` of `chaos/judges/ordering/figure.py`; `trusted_base` | the range in which the judges' test holds the written bound at or below an exact calculation; the bound of a few catches is proportional to 1 minus the confidence, which a binary float holds to 2^-54: at this value that error is below a hundredth of the judge's allowance of a relative 1e-7, and near 1 it passes the allowance | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; a row with a higher confidence is invalid |
 | 10,000,000 runs a control | `MOST_RUNS` of `chaos/judges/ordering/figure.py`; `trusted_base` | the range in which the judges' test holds the bound's arithmetic to its closed forms and an exact calculation; 23 times the 430,791 runs of `cluster-order-1` in the `--for 600` sweep `ordering-live-r7` on the worker, and 23 times the 426,713 runs of its replacement `ordering-live-1125b` | ruled as it reads by the workstream's lead on the owner's delegation of 25 November 2026; a control with more runs is invalid |
-| depth 1, 2 and 3; n 26; k 20,000 | `threshold.<control>.depth`, `.n` and `.k` of `ks-ordering-controls-caught` | `ORDERING` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs`: n the checked-in listing's `actors` count, k the default `turns` count | read from their sources; each control's own numbers, which describe its premise; no verdict uses n or k, and a depth above 3 is invalid |
+| depth 1, 2 and 3; n 26; k 20,000 | `threshold.<control>.depth`, `.n` and `.k` of `ks-ordering-controls-caught` | `ORDERING` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs`: n the checked-in listing's `actors` count, k the default `turns` count (planted-ordering-controls-depth) | read from their sources; each control's own numbers, which describe its premise; no verdict uses n or k, and a depth above 3 is invalid |
 | `--for 600` | `load.for_s` and `text` of `ks-ordering-figure` | chaos-contract, M6-2 | the run's form; no threshold |
 | 1 run, the load-delivery minimum | `load_delivery.min_runs_per_profile` of `ks-ordering-figure` | chaos-contract, M6-2: each control has runs | an existence check; no threshold |
 | 0 of 300 roots, 0 of 60,000 control runs | `differs_from_production`; the figure judge's scope sentence | the measurement of the planted-ordering-controls-depth change | measured counts; no threshold |
@@ -495,7 +503,7 @@ values noted below.
     "Recovery crash windows"). The second example assignment of
     `docs/agents/sim-hosts.md`, "Measured partition", puts the count of 20 into use.
 - **OQ-5** Whether a run that ends `unsuccessful` under "a healed owner kept the
-  resources of finished work" breaks an agreed property.
+  resources of finished work" (deterministic-long-horizon-campaigns) breaks an agreed property.
   Ruled by the workstream's lead, on the owner's delegation of 25 November 2026, on
   that day: it breaks an agreed property. Swept profiles judge the rule, and the
   planted control `cluster-swarm-leak` is caught by it. The ledger's exclusion of the
@@ -529,7 +537,7 @@ values noted below.
   every state." (`crates/kestrike/src/storage/readiness.rs`).
   Ruled by the workstream's lead, on the owner's delegation of 25 November 2026, on
   that day: the text of `storage/writable.rs` holds. A hold granted after the close is
-  a new reservation, and the one-extent path already refuses it. several-extent-fill-promised is a defect of
+  a new reservation, and the one-extent path already refuses it. The issue several-extent-fill-promised is a defect of
   the several-extent path.
 - **From A1, the first part** Who else used the workers of the workstream that built
   this contract, and when.
@@ -556,7 +564,7 @@ states its answer with its undo. Three are design rulings of the workstream's le
   as a control that plants no cache defect.
 - **Stop note `2075-fix.md`** The fix of several-extent-fill-promised, which changes cache behavior.
   Ruled by the workstream's lead, on the owner's delegation of 25 November 2026, on
-  that day: option 1. several-extent-fill-promised is a defect, by the ruling on OQ-12 above. The fix is a
+  that day: option 1. The issue several-extent-fill-promised is a defect, by the ruling on OQ-12 above. The fix is a
   pull request of its own that flips `k9-placement-across-close` to a pass and removes
   its known-findings row in the same change. The pull requests of the workstream that
   built this contract leave the shipped crates' non-test builds unchanged, so the fix
@@ -595,7 +603,7 @@ receipts of record are made again", states the order for every later commit.
 
 Each is open, with no default, and no ruling settles it. Each stays open at the freeze
 commit that the ruling on OQ-1 names. The top-level items OQ-3, OQ-4 and OQ-7 are
-chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's.
+chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's (chaos-ledger-holds-four).
 
 - **OQ-3** The four unfenced reaches (KTD4): protection of `main` applied to admins, a
   token scoped to this repository, a second Unix user that owns the frozen paths and
@@ -631,7 +639,7 @@ chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's.
     excluded already, the bound-record observer does not run in that world, and no
     judge of this contract reads the `windows` totals. A scenario waits for an
     invariant that a check of the recovery world raises, with a judge and a control.
-- **OQ-7** The workflow lines: a scheduled contract check with the freeze id. chaos-contract
+- **OQ-7** The workflow lines: a scheduled contract check with the freeze id. The specification chaos-contract
   lists a scheduled job for M6-2's figure under this question too. By the workstream
   lead's instruction of 25 November 2026 (decision L275), that job is asked no more.
 - **From A1, the second part** Who else uses the host on which the owner runs the loop

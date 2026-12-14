@@ -96,18 +96,26 @@ contract changes with its owner:
   ledger `chaos/ledger.json`, the receipts, the run evidence and the judges'
   cases (`chaos/receipts/`, `chaos/runs/`, `chaos/tests/`), and the chaos
   tools' recorded cases (`crates/kestrike-tools/tests/chaos_recorded/` and
-  `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
-  ledger row, its run's evidence and the build of the judges and the harness
-  by digest, so a changed word in a row or an evidence file stales the
-  receipt. The contract check holds the claim to its render of the ledger,
-  the project file and the receipts. The judges' cases and the recorded cases
-  are recorded runs and fixtures, which stand as recorded. The campaign's
+  `crates/kestrike-tools/tests/chaos_contract_streams/`). A run receipt binds
+  by digest the row it judges and its scenario row, each without its
+  top-level status, its run's evidence files and the build of the judges and
+  the harness; [the chaos guide](chaos.md#when-the-receipts-of-record-are-made-again)
+  states when a receipt is made again. Run with `--check-claim` on a contract that has no other finding,
+  the contract check holds the claim to its render of the ledger, the project
+  file and the receipts. The three directories of cases are passed whole:
+  their recorded rows and fixtures stand as recorded, and the Rust cases and
+  the fixture guide beside them are left unread with them. The campaign's
   interview, survey and loop records are read like any other file.
 - the `issue` member of the campaign supervisor's known-findings rows
   (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
   cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
   status prints it and a frozen chaos judge reads it. Every other reference in
   those files is reported.
+
+A quotation names the work as well. Where a quoted text, script or command
+gives a tracker number, the name of the work stands in its place in square
+brackets, and the words around the bracket stay as quoted. The sentence that
+introduces the quotation, or one beside it, says what the bracket holds.
 
 ## What to document
 

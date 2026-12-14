@@ -14,7 +14,7 @@ merge of start-c05 changed the runs, the receipts and the frozen paths after it,
 ## The end
 
 The campaign ended when the workstream's lead limited this step's runs at 22:32 UTC.
-chaos-contract sends a unit's stop conditions and the rehearsal freeze to the workstream's lead
+The specification chaos-contract sends a unit's stop conditions and the rehearsal freeze to the workstream's lead
 ("Stop conditions", M0-5) and names no delegation of a campaign's end. The run rules'
 rule 11 names four ends, and this end is none of them: it is the lead's ruling, relayed to
 this session by the campaign, and no owner message or commit outside the sessions

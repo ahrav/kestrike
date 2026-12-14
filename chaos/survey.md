@@ -19,12 +19,12 @@ The archive is a dev build with `CARGO_PROFILE_DEV_OPT_LEVEL=3`, build digest
 The gate ran as the worker's user `tsw` inside a delegated cgroup scope, as
 `crates/campaign-supervisor/README.md`, "Host requirements", describes:
 `systemd-run --user --scope -p Delegate=yes --unit=gate-2078 -- bash gate.sh`. The
-script, verbatim but for its first comment line, which names the work where the script
-gave that work's tracker number:
+script, verbatim; in its first comment line the bracket holds the name of the work whose
+tracker number the script gave:
 
 ```sh
 #!/bin/bash
-# Entry gate of chaos-contracts-base-stands: a sweep of `upload` for 60 s in a network namespace
+# Entry gate of [chaos-contracts-base-stands]: a sweep of `upload` for 60 s in a network namespace
 # with no interface up, traced for every network syscall.
 set -u
 D=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
@@ -101,7 +101,7 @@ What the run printed:
 | `campaign confirm` | admits each listed suspect as a supervised job and records a finding when it fails | one job a suspect | README, "Explore seeds with a sweep" |
 | `campaign fuzz` | runs the worker's fuzz target under libFuzzer | outside this contract | README, "Fuzz the archived worker" |
 
-chaos-contract, "Run sizing": about 349 seed runs a worker-second for `upload` and 74 for
+The specification chaos-contract, "Run sizing": about 349 seed runs a worker-second for `upload` and 74 for
 `cluster-broad` with 28 workers; chaos-contract does not say which runs and which worker time
 its figures divide. The gate above is one 60 s sweep, traced by `strace` in the
 network namespace, with no spread measured. It ran 625,749 runs of every kind in

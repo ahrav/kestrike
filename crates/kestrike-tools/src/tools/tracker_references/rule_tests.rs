@@ -264,7 +264,15 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
         "notes/chaos/ledger.json",
         "chaos/loop/log.md",
         "chaos/interview.md",
+        "chaos/survey.md",
+        "chaos/project.yaml",
+        "chaos/approval-policy.md",
         "chaos/ledger.json.bak",
+        "chaos/ledger.json/notes.md",
+        "chaos/READINESS.md/notes.md",
+        "chaos/runs",
+        "chaos/runs-old/run.json",
+        "chaos/receipts.md",
         "tools/bare-old/run.rs",
     ] {
         assert!(!exempt(path.as_bytes(), &frozen), "{path}");

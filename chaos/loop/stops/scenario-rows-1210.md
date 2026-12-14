@@ -553,13 +553,13 @@ in the entry of 2026-12-12 on the build digest's two projections. Its points:
 comparison is compare-receipt-replays-diagnostics, a draft that `main` does not hold. The maintainers ruled on
 12 December 2026, relayed to the session that wrote this section, that the runs are
 made again once behind the digest change and that compare-receipt-replays-diagnostics goes on as a change of its own.
-So point 4 holds for one of its two changes. compare-receipt-replays-diagnostics changes
+So point 4 holds for one of its two changes. The change compare-receipt-replays-diagnostics changes
 `crates/kestrike-tools/src/hook/plan.rs`, a file the judges' digest hashes whole
 (`CHAOS_FILES` of `crates/kestrike-tools/build.rs`), so its merge changes the digest of
 every receipt this remake adds; its description says the same of `main`'s receipts.
 The delegate's answer of 13 December 2026 at 05:56 UTC amends the order of point 4, and
 the remake stands behind hash-tools-packages-lock alone: "What rests on the maintainers' words" below
-holds its terms. compare-receipt-replays-diagnostics was closed on 13 December 2026 without landing, so `main` holds
+holds its terms. The change compare-receipt-replays-diagnostics was closed on 13 December 2026 without landing, so `main` holds
 the digest change alone and the sentences above describe a merge that did not happen.
 
 ## The remake of 12 December 2026
@@ -753,7 +753,7 @@ tree does not hold.
 Term (3) has no case left. The change it names, compare-receipt-replays-diagnostics, the change to the replay row of
 the pre-push checks, was closed on 13 December 2026 without landing. It changed no
 digest input on `main`, the remade receipts did not go stale on its account, and no
-second remake is owed for it. Term (4) gives the same result for a compare-receipt-replays-diagnostics closed under a
+second remake is owed for it. Term (4) gives the same result where compare-receipt-replays-diagnostics is closed under a
 question of the campaign; the pull request reads closed by the maintainers' ruling and
 unmerged, and the question it was closed under is not in this tree. Term (3) also names
 "the `incomplete` term of the answer of 12 December at 23:13" among the push terms of
@@ -763,7 +763,7 @@ log rests on them: the remake they would have governed is not owed, so no push t
 read from an answer the tree does not hold.
 
 Term (4) attaches a report to that closing: the head lead says in one line whether the
-push hook still refuses on the lines that remain at twelve-stale-runs-record's landing. twelve-stale-runs-record, the pull
+push hook still refuses on the lines that remain at twelve-stale-runs-record's landing. The change twelve-stale-runs-record, the pull
 request of the remake, merged into `main` on 13 December 2026 at 07:12 UTC as
 `e52c9838623d`. The head lead's report of 13 December 2026 at 09:16 UTC, recorded
 outside the repository, gives it. A lead of the campaign relayed its text to the
@@ -795,7 +795,7 @@ fence receipts" below record the answers.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole makes
-all 28 stale again, and the runs are then made again or the finding stands. compare-receipt-replays-diagnostics would
+all 28 stale again, and the runs are then made again or the finding stands. The change compare-receipt-replays-diagnostics would
 have been such a change; it was closed on 13 December 2026 without landing, so it makes
 none stale. No session is named for a later remake yet. The guide's order asks for its
 stop note before the merge that makes the receipts stale.

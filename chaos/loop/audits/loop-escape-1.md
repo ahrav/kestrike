@@ -7,9 +7,11 @@ the auditor's report: the run figures, digests and receipts in this record are t
 `escape-live`, `escape-judged-open` and `loop-escape-1`, with the same verdicts
 (`chaos/loop/log.md`, amendment of 2026-11-24T03:10Z).
 
-Note of 2026-12-14, no part of the auditor's report: this record names each piece of work
-where the auditor's text gave that work's tracker number (`chaos/loop/log.md`, entry of
-2026-12-14T00:05Z).
+Note of 2026-12-14, no part of the auditor's report: this record, in the auditor's text and
+in the notes above, names each piece of work where it gave that work's tracker number. Its
+scenario ids and other identifiers are those the import of the repository gave them
+(`chaos/loop/log.md`, entry of 2026-12-14T00:05Z). The auditor's verdict and the earlier
+notes' statements are unchanged.
 
 Item type: break        Starts from: the receipt `chaos/receipts/loop-escape-1/ks-no-fill-admitted-after-close.json`
 Contract: chaos/ at freeze 4626ec2457a1ce6fe2b376216a0503b2f917043c (the id the run rules name; see "Not checked")

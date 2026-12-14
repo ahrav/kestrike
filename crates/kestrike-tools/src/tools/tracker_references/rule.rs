@@ -29,12 +29,14 @@ pub const SNIFFED: usize = 8000;
 /// The bytes of a line that [`passes`] reads on either side of a token.
 const NEAR: usize = 120;
 
-/// The paths the rule leaves unread beside the tree's own frozen list. A chaos receipt binds the
-/// ledger's rows, the run evidence and the build of the judges and the harness by digest. The
-/// contract check holds the readiness claim to its render of the ledger, the project file and the
-/// receipts. `chaos/tests/` and the chaos tools' recorded cases hold recorded runs and fixtures,
-/// which stand as recorded. An entry that ends in a slash covers every path below it; any other
-/// entry covers that one path.
+/// The paths the rule leaves unread beside the tree's own frozen list. A run receipt binds by
+/// digest the row it judges and its scenario row, each without its top-level status, its run's
+/// evidence files and the build of the judges and the harness. Run with `--check-claim` on a
+/// contract that has no other finding, the contract check holds the readiness claim to its render
+/// of the ledger, the project file and the receipts. `chaos/tests/` and the chaos tools' two
+/// directories of recorded cases are passed whole: their recorded rows and fixtures stand as
+/// recorded, and the Rust cases and the fixture guide beside them are left unread with them. An
+/// entry that ends in a slash covers every path below it; any other entry covers that one path.
 const HELD: [&str; 7] = [
     "chaos/READINESS.md",
     "chaos/ledger.json",

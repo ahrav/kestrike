@@ -555,8 +555,9 @@ fn the_staged_scan_reads_the_changed_files_of_the_index() {
     assert_eq!(done.stdout, format!("text.txt:3: {reference}\n"), "{done}");
 }
 
-/// A file renamed out of the run evidence is read at its new path among the campaign's other
-/// records, with rename detection on, and a file renamed into the run evidence is left unread.
+/// A file moved out of the run evidence is read at its new path among the campaign's other
+/// records, and a file moved from there into the run evidence is left unread. The repository's
+/// configuration asks Git for rename detection, and the scan judges each destination path.
 #[test]
 fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
     let repo = Repo::new("tracker-moved");
@@ -576,6 +577,7 @@ fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
         format!("chaos/interview.md:2: {reference}\n"),
         "{done}"
     );
+    repo.commit();
     repo.git(&["mv", "chaos/interview.md", "chaos/runs/renamed.md"]);
     let done = run(repo.tracker_scan().arg("--staged"));
     assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
@@ -632,14 +634,16 @@ fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
             assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
             // `HEAD` freezes tools/pinned.rs, the index tools/held.rs and the work tree neither:
             // the index's list decides, so the first is read and the second is not.
-            let index = "frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\n";
-            repo.stage("chaos/project.yaml", index);
+            // The index's project file freezes neither itself nor its note, so its note is read.
+            let index =
+                format!("frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\nnote: {line}");
+            repo.stage("chaos/project.yaml", &index);
             repo.stage("tools/held.rs", &line);
             fs::write(repo.path.join("chaos/project.yaml"), "frozen_paths:\n")
                 .expect("the file is written");
             let done = scan(&repo);
             let found = format!(
-                "tools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
+                "chaos/project.yaml:4: {0}\ntools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
                 reference(297)
             );
             assert_eq!(
@@ -650,7 +654,8 @@ fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
             repo.stage("chaos/project.yaml", &project);
             repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
         }
-        // The work tree's project file freezes one path more and one path less than the index's.
+        // The work tree's project file freezes the interview alone, and the index's list holds no
+        // entry for it.
         let worktree = "frozen_paths:\n  - chaos/interview.md\n";
         fs::write(repo.path.join("chaos/project.yaml"), worktree).expect("the file is written");
         let done = scan(&repo);
@@ -660,6 +665,21 @@ fn the_tracker_scan_skips_the_held_chaos_paths_and_the_frozen_paths() {
         assert_eq!(done.code, Some(1), "{done}");
         let found = format!("chaos/interview.md:1: {}\n", reference(297));
         assert_eq!(done.stdout, found, "{done}");
+        if !staged {
+            // `HEAD` and the index now freeze the interview, and the parent commit does not: the
+            // scan of the parent takes the parent's list and reports the interview.
+            let later = "frozen_paths:\n  - chaos/project.yaml\n  - chaos/interview.md\n  \
+                         - tools/frozen/\n  - tools/pinned.rs\n";
+            repo.stage("chaos/project.yaml", later);
+            let done = scan(&repo);
+            assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+            let done = run(repo.tracker_scan().args(["--commit", "HEAD^"]));
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+        }
     }
 }
 

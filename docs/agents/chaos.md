@@ -398,7 +398,9 @@ stale, and the validator prints `stale-receipt` for it. A status change and a ne
 leave earlier receipts valid. When such a change lands, the session of the unit that
 owns the runs makes them again in the order below. A stale receipt counts for nothing and
 keeps the validator's finding, and while any finding stands the validator renders no
-claim and the pre-push check refuses a push that changes a path under `chaos/`. The
+claim. The pre-push check refuses a push that changes a path under `chaos/` on a finding
+that the output of the pushed ref's base lacks, and where it cannot complete that
+comparison, as [the pre-push checks](ci.md#pre-push-checks) state. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
 or retire a run only with the owner. The validator enforces no approval, and it cannot
 see a run whose evidence and receipts were removed together.
@@ -451,12 +453,13 @@ rules come from the briefs that skill renders.
 ### Render the briefs
 
 The render requires a release of the skill whose `--validator` accepts a command.
-With that release, run it from the repository root with the full freeze commit ID:
+With that release, run it from the repository root with the full freeze commit ID and
+the campaign's own tool text, which the paragraphs below describe:
 
 ```sh
 python3 <chaos-loop skill>/scripts/render_loop.py --ledger chaos/ledger.json \
   --project chaos/project.yaml --freeze-commit <freeze id> \
-  --tools chaos/loop/driver-tools.txt --validator 'bash scripts/tool.sh chaos-validate-contract' \
+  --tools <the campaign's tool text> --validator 'bash scripts/tool.sh chaos-validate-contract' \
   --out <directory outside the checkout>
 ```
 
@@ -469,12 +472,14 @@ three files stay uncommitted, and the final report records their digests.
 The render needs a budget that limits the whole campaign written as its own clause, such
 as "12 runs for the whole campaign", in `budgets` of `chaos/project.yaml`.
 
-`chaos/loop/driver-tools.txt` is the rehearsal's tool text. `chaos/loop/final-report.md`
-records the SHA-256 of the text the render of the rehearsal of record read, and
-`chaos/loop/first-pass-final-report.md` that of the first pass. The tracked file has since
-had its tracker numbers replaced by names of the work, so it hashes to neither digest, and
-the checkout alone reproduces neither set of prompts. The recorded digests stay as the
-reports give them. The file names the
+`chaos/loop/driver-tools.txt` is the rehearsal's tool text, kept as a reference copy.
+`chaos/loop/final-report.md` records the SHA-256 of the text the render of the rehearsal
+of record read, and `chaos/loop/first-pass-final-report.md` that of the first pass. The
+tracked file hashes to neither digest from the import of the repository on, which
+rewrote its identifiers; a later change put a name of the work where one tracker number
+stood. So the checkout alone reproduces neither set of prompts, and a render of either
+rehearsal needs the tool text that hashes to its report's digest. The recorded digests
+stay as the reports give them. The file names the
 rehearsal's checkout, archive, `campaign` binary, build, roots and brief directory, and the
 render copies it into both prompts unchanged. A later campaign writes its own tool text
 at `chaos/loop/<campaign>/driver-tools.txt`, where `<campaign>` is a new name in the form of
@@ -524,7 +529,7 @@ the coordinator starts a worker.
 
 | Record | Path |
 | --- | --- |
-| The tool text the render reads | `chaos/loop/driver-tools.txt` |
+| The rehearsal's tool text, a reference copy edited since its renders | `chaos/loop/driver-tools.txt` |
 | One entry per iteration, in the form of rule 10 of the run rules, after a first entry that names the freeze, the build and the run directories that were there before | `chaos/loop/log.md` |
 | One note per change or question that stops for the owner, with its run ids, receipts, options and one recommendation | `chaos/loop/stops/` |
 | One finding per audited break, in the form of [Report format](simulation.md#report-format) | `chaos/loop/findings/` |
