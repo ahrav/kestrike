@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
 use super::ops::Drained;
-use super::owner::{Cpus, FORM};
+use super::owner::{Cpus, Cut, FORM};
 use super::phases::{PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
@@ -116,8 +116,8 @@ pub(crate) fn ended(
     let cut = match &ran {
         Err(refused) => Some(refused.clone()),
         Ok(ran) => (ran.cut.clone().or_else(|| ran.drained_hit()))
-            .map(|cut| cut.what)
-            .or_else(|| ungenerated(ran).then(|| "generator".to_owned())),
+            .or_else(|| ungenerated(ran).then(|| Cut::new("generator")))
+            .map(|cut| cut.what),
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| cut.is_none() && ran.samples.whole());

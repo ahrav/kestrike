@@ -834,7 +834,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object passes even with `share_ppm` 0. When the judge returns a `MEASURE` line, `ended` emits the line, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
+/// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object passes even with `share_ppm` 0. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator object those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field.
 #[test]
 fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() {
     let scratch = Scratch::new();
@@ -910,8 +910,8 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "A run whose five phases ran with no cut and whose generator is null ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator object.",
         "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null.",
         "a phase was cut, generator is null behind five uncut phases (the cut generator),",
-        "Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside the limit and printed no line the command refuses, where none of the ends of exit 1 below stands.",
-        "the limit passed, the samples file was not published, the state directory's path did not name the locked directory at the judge or the tools binary's recheck behind it failed, the judge exited otherwise or printed a line the command refuses, or the record did not sync;",
+        "Exit 0: every phase ran, generator is an object, the samples file was published, and the judge exited 0 inside the limit and printed output the command takes, where none of the ends of exit 1 below stands.",
+        "the limit passed, the samples file was not published, the state directory's path did not name the locked directory at the judge or the tools binary's recheck behind it failed, the judge did not start, exited otherwise, or printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did not sync;",
     ];
     for sentence in sentences {
         assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
@@ -933,6 +933,12 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let refused: Released = Err("release: refused".to_owned());
     let control = beside("release", provenance(), unmeasured.clone(), refused);
     assert_eq!(control["release"], "release: refused");
+    let unkept = Provenance {
+        samples_sha256: None,
+        ..unmeasured.clone()
+    };
+    let end = ends(unkept, Ok(&freed), released());
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"generator".into()));
     type Stop = fn(&mut Provenance);
     let stops: [(&str, Stop); 3] = [
         ("teardown", |run| {
@@ -941,25 +947,28 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         ("limit", |run| run.limit_reached = true),
         ("unstopped", |run| run.unstopped = true),
     ];
-    let mut stood = Vec::new();
     for (key, stop) in stops {
         let (mut stated, mut stopped) = (provenance(), unmeasured.clone());
         stop(&mut stated);
         stop(&mut stopped);
         let control = beside(key, stated, stopped, released());
         assert!(control[key].is_string(), "{key}");
-        stood.push(control[key].clone());
+        if key == "teardown" {
+            assert_eq!(control[key], "the environment stands");
+        }
     }
-    assert_eq!(stood[0], "the environment stands");
 
     let unchanged = |ran: Result<&Ran, String>| {
         let stated = ends(provenance(), ran.clone(), released()).record;
-        let mut null = ends(unmeasured.clone(), ran, released()).record;
-        let present = (null.get("generator"), stated.get("cut").is_some());
-        assert_eq!(present, (Some(&serde_json::Value::Null), true));
-        null["generator"] = stated["generator"].clone();
-        assert_eq!(null, stated);
-        stated["cut"].clone()
+        let mut unmeasured_record = ends(unmeasured.clone(), ran, released()).record;
+        let generator = unmeasured_record.get("generator");
+        assert_eq!(generator, Some(&serde_json::Value::Null));
+        unmeasured_record["generator"] = stated["generator"].clone();
+        assert_eq!(unmeasured_record, stated);
+        stated
+            .get("cut")
+            .cloned()
+            .expect("the record states its cut")
     };
     ran.cut = Some(Cut::new("refill-cap"));
     assert_eq!(unchanged(Ok(&ran)), "refill-cap");
