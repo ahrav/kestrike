@@ -73,11 +73,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        if self.armed || self.table.report().admission == Admission::Lost {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         self.authority_deadlines();
         self.recovery.tick_at(now);
         self.observe_transition();
@@ -88,6 +88,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
                 self.authority_deadlines();
@@ -97,7 +98,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
         }
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
     }
 
     /// Requires `poll_terminals` earlier in this turn, whose deadline sample this call keeps. Polls the device again, so a command that completed since `poll_terminals` applies in this turn with the terminals that call collected, then advances work; the work step samples the deadlines again before it applies a terminal or submits a Report.
@@ -115,6 +116,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         out: &mut Vec<ReadEvent<'a>>,
         sample: bool,
     ) -> TickReport {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         if sample {
             self.authority_deadlines();
         }
@@ -122,17 +125,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.recovery.tick_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
-        if self.armed || self.table.report().admission == Admission::Lost {
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
         if self.lost {
             self.halt_metadata();
         }
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         let report = self.tick(now, out);
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
         if self.lost {
             let _ = self
                 .storage
@@ -141,6 +142,44 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.observe_recovery();
         report
+    }
+
+    /// Whether a turn's call starts on a lost device.
+    /// A call whose output has room for a poll reads the table's record: its poll asks the driver once and records the answer ahead of any terminal.
+    /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
+    #[inline]
+    fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
+        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+    }
+
+    /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
+    /// `observe_recorded_loss` reads `CommandTable::recorded_loss`, which a poll, an accepted submit, or a quiesce can populate. [`observe_driver_loss`](Self::observe_driver_loss) queries the driver for any loss latched since the last of those operations.
+    #[inline]
+    pub(crate) fn observe_recorded_loss(&mut self) -> bool {
+        if !self.lost && self.table.recorded_loss() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
+    }
+
+    /// Like [`observe_recorded_loss`](Self::observe_recorded_loss), `observe_driver_loss` halts metadata on newly observed loss. It queries the driver through `CommandTable::lost` to detect loss latched since the table's last record.
+    /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
+    pub(super) fn observe_driver_loss(&mut self) -> bool {
+        if !self.lost && self.table.lost() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
+    }
+
+    /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
+    pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
+        if self.armed.get() && !self.lost {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.observe_driver_loss()
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -167,6 +206,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            self.observe_recorded_loss();
         }
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
@@ -229,6 +269,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let reports = self.authority_reports();
         let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        self.observe_recorded_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))

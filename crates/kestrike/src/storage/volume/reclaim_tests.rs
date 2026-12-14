@@ -670,13 +670,13 @@ fn a_continuing_poll_by_an_authority_that_may_not_serve_preempts_and_drops_nothi
         "a clock reading below the last sample"
     );
     time.set(1_100);
-    dev.armed = true;
+    dev.armed.set(true);
     assert_eq!(
         dev.owner_reclaim(&gate, &holder, &Verdict::Continue, Ok(&report), &record),
         Vec::new(),
         "an unwound tick loses the device"
     );
-    dev.armed = false;
+    dev.armed.set(false);
     dev.authority_event(Event::Withdraw(Cause::Planned));
     assert_eq!(dev.authority_state(), State::Withdrawn);
     assert_eq!(
@@ -898,6 +898,110 @@ fn a_preempt_submit_that_unwinds_withdraws_fill_admission() {
         storage.readiness.fill_refusal().is_some(),
         "a caught unwind leaves fills refused"
     );
+}
+
+/// If the driver's loss query unwinds after the driver accepts a preempt, the preempt's token stays recorded, the
+/// volume is lost and the next reclaim submits zero commands.
+#[test]
+fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_loses_the_volume() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let run = |unwinds_at: Option<usize>| {
+        let (storage, arena) = (super::gate_fixture::storage(), arena());
+        let record = with_ended(&[1]);
+        let (mut dev, control, registry, time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+        let ready = dev.readiness();
+        let (before, asked) = {
+            let mut registry = registry.borrow_mut();
+            registry.lost_unwinds_at = unwinds_at.map(|nth| registry.lost_queries + nth);
+            (registry.log.len(), registry.lost_queries)
+        };
+        let reclaimed = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));
+        let asked = registry.borrow().lost_queries - asked;
+        assert_eq!(
+            (reclaimed.is_err(), commands_since(&registry, before)),
+            (unwinds_at.is_some(), vec!["ended"]),
+            "premise: the driver accepted the preempt, and the reclaim unwound only where its last loss query was scripted to"
+        );
+        let outstanding = dev.authority.preempt;
+        assert!(
+            outstanding.is_some(),
+            "unwinds at {unwinds_at:?}: the accepted preempt's token is recorded"
+        );
+        assert_eq!(
+            (dev.is_lost(), dev.readiness() == ready),
+            (unwinds_at.is_some(), unwinds_at.is_none()),
+            "unwinds at {unwinds_at:?}: the query that unwound leaves the volume lost and its readiness withdrawn"
+        );
+        time.set(1_100);
+        let again = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));
+        assert!(
+            again.is_ok(),
+            "unwinds at {unwinds_at:?}: the next reclaim returns"
+        );
+        assert_eq!(
+            commands_since(&registry, before),
+            ["ended"],
+            "unwinds at {unwinds_at:?}: no second preempt while the first is outstanding"
+        );
+        ticks(&mut dev, &control, 4);
+        assert_eq!(
+            dev.authority.preempt, None,
+            "unwinds at {unwinds_at:?}: the preempt's terminal ends the recorded token"
+        );
+        asked
+    };
+    let asked = run(None);
+    assert!(
+        asked >= 2,
+        "premise: the reclaim asks behind the accept and once more: {asked}"
+    );
+    run(Some(asked));
+}
+
+#[test]
+fn a_close_behind_a_loss_latched_through_the_service_closes_ahead_of_any_loss_query() {
+    use crate::storage::{Admission, QuiesceProgress};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for unwinds in [true, false] {
+        let (storage, arena) = (super::gate_fixture::storage(), arena());
+        let (mut dev, control, registry, _time) = serving_owner(&storage, &arena, &[]);
+        registry.borrow_mut().gone_at_service = Some(control.clone());
+        dev.service_disk();
+        assert_eq!(
+            (dev.lost, dev.table_report().admission, dev.is_closed()),
+            (true, Admission::Open, false),
+            "premise: the service latched the loss into the volume, with the table open"
+        );
+        let queries = {
+            let mut registry = registry.borrow_mut();
+            registry.lost_unwinds = unwinds;
+            registry.lost_queries
+        };
+        let closed = catch_unwind(AssertUnwindSafe(|| dev.close()));
+        assert!(
+            dev.is_closed(),
+            "unwinds {unwinds}: the close closed admission ahead of its first loss query"
+        );
+        assert_eq!(
+            (
+                closed.is_err(),
+                registry.borrow().lost_queries - queries,
+                registry.borrow().lost_unwinds
+            ),
+            (unwinds, 1, false),
+            "unwinds {unwinds}: the close's one loss query is its quiesce's, which unwinds where scripted"
+        );
+        let again = dev.close();
+        assert!(
+            matches!(again, QuiesceProgress::Quiesced(_)),
+            "unwinds {unwinds}: the next close returns its quiesce progress: {again:?}"
+        );
+        assert_eq!(
+            registry.borrow().lost_queries - queries,
+            1,
+            "unwinds {unwinds}: a table that recorded the loss asks its driver for none"
+        );
+    }
 }
 
 #[test]
