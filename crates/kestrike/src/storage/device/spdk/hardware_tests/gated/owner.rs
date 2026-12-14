@@ -216,8 +216,8 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 
 /// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
 /// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread, whose descriptor table holds that descriptor, so the path names the
-/// held directory for the length of the call.
+/// its own thread or its scoped writer thread, whose descriptor table holds that descriptor, so where procfs is
+/// mounted at `/proc` the path names the held directory for the length of the call.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -389,8 +389,9 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 
 struct Scope<'d> {
     /// `dir` is the `/proc/thread-self/fd/<fd>` path of the directory descriptor `gated.local.lock` holds for the
-    /// whole tenure, so a name under it resolves in the held directory, whatever the state path names. The tenure's
-    /// thread and the scoped `open-record-writer` thread share the descriptor table that the lookup reads.
+    /// whole tenure. Where procfs is mounted at `/proc`, a name under `dir` resolves in the held directory, whatever
+    /// the state path names. The tenure's thread and the scoped `open-record-writer` thread share the descriptor
+    /// table that the lookup reads.
     dir: PathBuf,
     run: String,
     cycle: u64,
@@ -1525,7 +1526,7 @@ enum Write {
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
     /// `Server` stores the socket's path under `Scope::dir` and on drop calls `remove_file` on that path, ignoring
-    /// the result. The serving loop drops it on the tenure's thread while the owner lock holds the directory.
+    /// the result.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
