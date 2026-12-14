@@ -136,7 +136,30 @@ fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> String {
 ///
 /// `waited` panics where [`waitable`] fails, where the shell cannot start or be waited for, where
 /// a stream contains invalid UTF-8, and when a poll reads `limit` as elapsed.
-fn waited(mut command: Command, streams: Streams, limit: Duration, reason: &str) -> Run {
+fn waited(command: Command, streams: Streams, limit: Duration, reason: &str) -> Run {
+    watched(command, streams, limit, reason, None)
+}
+
+/// `stopped` sends the shell `TERM` at the first poll that finds `ready` and otherwise waits as
+/// [`waited`] does. Each poll calls `try_wait` before checking `ready`, and the `TERM` follows a
+/// `try_wait` that found the shell unreaped, so its ID still names the shell.
+///
+/// # Panics
+///
+/// `stopped` panics as [`waited`] does. It also panics if `try_wait` reports that the shell exited
+/// before `stopped` sent `TERM`, and if `ready` is missing once [`PAUSED`] has elapsed.
+fn stopped(command: Command, ready: &Path, reason: &str) -> Run {
+    watched(command, Streams::Piped, PAUSED, reason, Some(ready))
+}
+
+/// Where `ready` is `Some`, the first poll that finds that file sends the shell one `TERM`.
+fn watched(
+    mut command: Command,
+    streams: Streams,
+    limit: Duration,
+    reason: &str,
+    mut ready: Option<&Path>,
+) -> Run {
     let (out, err) = match streams {
         Streams::Piped => (Stdio::piped(), Stdio::piped()),
         Streams::Null => (Stdio::null(), Stdio::null()),
@@ -148,6 +171,21 @@ fn waited(mut command: Command, streams: Streams, limit: Duration, reason: &str)
     let stderr = drained(child.stderr.take());
     loop {
         let status = child.try_wait().expect("the shell is waited for");
+        if let Some(marker) = ready {
+            if let Some(status) = status {
+                panic!("{reason}: the shell ended at {status} ahead of its stop");
+            }
+            let seen = settled(
+                present(marker).then_some(()),
+                begun.elapsed(),
+                limit,
+                reason,
+            );
+            if seen.is_some() {
+                signal(child.id(), libc::SIGTERM);
+                ready = None;
+            }
+        }
         let read = [&stdout, &stderr]
             .iter()
             .all(|reader| reader.as_ref().is_none_or(JoinHandle::is_finished));
@@ -847,7 +885,8 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
         let standing = format!(
-            "trap 'exit {tool}' TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n"
+            "trap 'exit {tool}' TERM\n: > {}\nwhile :; do sleep 0.05; done\n",
+            quoted_path(&lane.path("ready"))
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
@@ -856,12 +895,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
             quoted_path(lane.dir()),
             quoted_path(&launcher)
         );
-        let ran = waited(
-            bash(&lane, &text),
-            Streams::Piped,
-            PAUSED,
-            "the stopped lane",
-        );
+        let ran = stopped(bash(&lane, &text), &lane.path("ready"), "the stopped lane");
         assert_eq!(
             (ran.code, ran.stderr.as_str()),
             (Some(ended), ""),
@@ -995,14 +1029,16 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         let lane = Lane::new();
         directory(&lane, "proc");
         directory(&lane, "proc/self");
-        let (tool, stopped, beat) = (lane.path("tool"), lane.path("stopped"), lane.path("beat"));
+        let (tool, stop_mark, beat) = (lane.path("tool"), lane.path("stopped"), lane.path("beat"));
+        let ready = lane.path("ready");
         let launcher = lane.path("launcher.sh");
         let standing = format!(
             "exec > /dev/null 2>&1\nFIX=proc\necho $$ > {}\n{own}\nstop() {{ : > {}; exit {}; }}\n\
-             trap stop TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; : > {}; done\n",
+             trap stop TERM\n: > {}\nwhile :; do sleep 0.05; : > {}; done\n",
             quoted_path(&tool),
-            quoted_path(&stopped),
+            quoted_path(&stop_mark),
             termed.unwrap_or(143),
+            quoted_path(&ready),
             quoted_path(&beat)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
@@ -1019,18 +1055,18 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         // Planted records model the `/proc` of another PID namespace for an unprivileged case.
         let mut shell = bash(&lane, &text);
         shell.current_dir(lane.dir());
-        let ran = waited(shell, Streams::Piped, PAUSED, name);
+        let ran = stopped(shell, &ready, name);
         let ended = if termed == Some(125) { 125 } else { 143 };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        let marked = || stopped.try_exists().expect("the marker's path reads");
+        let marked = || stop_mark.try_exists().expect("the marker's path reads");
         if termed.is_some() {
             assert!(marked(), "{name}: the tool got no TERM");
             await_untracked(&lane, 0);
             assert_eq!(tracked(&lane), Vec::new(), "{name}");
         } else {
-            beaten(&beat, &stopped, name);
-            beaten(&beat, &stopped, name);
+            beaten(&beat, &stop_mark, name);
+            beaten(&beat, &stop_mark, name);
             assert!(!marked(), "{name}: the tool got TERM");
             let pid: libc::pid_t = lane.read("tool").trim().parse().expect("the tool's number");
             assert!(tracked(&lane).iter().any(|&(id, _)| id == pid), "{name}");
