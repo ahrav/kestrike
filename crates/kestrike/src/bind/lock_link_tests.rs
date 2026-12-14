@@ -32,7 +32,7 @@ struct Observed {
 
 /// Whether a second open file of `path` is refused the lock, which an exclusive lock on any other open file
 /// of it causes. A path that cannot be opened is not locked.
-pub(super) fn locked(path: &Path) -> bool {
+fn locked(path: &Path) -> bool {
     fs::File::open(path)
         .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }

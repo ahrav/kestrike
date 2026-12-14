@@ -162,6 +162,8 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockHeld");
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");

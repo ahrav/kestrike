@@ -6,61 +6,106 @@
 //!   and `acquire` returns a lock when that path and the given path each named the opened directory at its
 //!   lookup.
 //!
-//! Cleanup precedes the assertions, so a failed assertion leaves no scratch directory behind.
+//! Each scene changes what the state path names during one `acquire`, at a named step of the call. Cleanup
+//! precedes the assertions, so a failed assertion leaves no scratch directory behind.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::fixture::Live;
 use super::held_directory::HeldDirectory;
 use super::lock::OwnerLock;
-use super::lock_link_tests::locked;
 use super::replay_control::ahead_of;
 
-/// `Observed` distinguishes the directory `Scene::replaced_ahead_of` moves aside, the first directory, from the
-/// stand-in at its former path.
+/// What a probe of a directory's `bind.lock` entry finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Absent,
+    /// The entry is a regular file and the probe took its lock.
+    Free,
+    /// Another open file holds the entry's lock.
+    Locked,
+}
+
+/// Probes `dir`'s `bind.lock`. The probe opens the entry for reading, so it creates none, and holds the lock it
+/// takes only until it returns. The open reads the entry itself where it is a link and returns at once on a
+/// FIFO.
+///
+/// # Panics
+///
+/// When the open fails for a reason other than an absent entry, when the entry is not a regular file, and
+/// when the lock attempt fails for a reason other than a held lock.
+fn probed(dir: &Path) -> Entry {
+    let entry = dir.join("bind.lock");
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&entry);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Entry::Absent,
+        Err(error) => panic!("open {}: {error}", entry.display()),
+    };
+    let regular = file.metadata().unwrap().is_file();
+    assert!(regular, "{} is a regular file", entry.display());
+    match file.try_lock() {
+        Ok(()) => Entry::Free,
+        Err(fs::TryLockError::WouldBlock) => Entry::Locked,
+        Err(fs::TryLockError::Error(error)) => panic!("lock {}: {error}", entry.display()),
+    }
+}
+
+/// One `acquire` under a scene. The first directory is the one the scene made at `state`; the scene's act
+/// moves it to `aside`.
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
-    /// The pair holds the replacement closure's run count and whether its last run both renamed the first
-    /// directory and created the stand-in.
+    /// The act's run count, and whether its last run both renamed the first directory and left the stand-in.
     acted: (usize, bool),
+    /// The first directory's entry as the act found it, ahead of its rename. `Locked` shows that `acquire` held
+    /// the lock when the directory moved.
+    at_act: Entry,
     outcome: Result<(), io::ErrorKind>,
-    /// Whether the returned lock's directory has the first directory's device and inode. `None` when `acquire`
-    /// returned an error.
+    /// Whether the returned lock's directory has the first directory's device and inode.
     holds_first: Option<bool>,
-    /// The returned lock's `state_dir`. `None` when `acquire` returned an error.
+    /// The returned lock's `state_dir`.
     label: Option<PathBuf>,
-    /// Whether a second descriptor of the first directory's `bind.lock` meets lock contention while the caller
-    /// holds the `acquire` result.
-    first_locked: bool,
-    /// Whether the stand-in is a directory that holds a `bind.lock` entry.
-    stand_in_entry: bool,
-    /// The outcome of a second `acquire` on the same path once the first result is dropped.
+    /// The first directory's entry while the caller holds the result of `acquire`.
+    first: Entry,
+    /// The entry of a directory that stands at the first directory's former path, probed at the same time.
+    /// `None` when that path holds a link or nothing.
+    stand_in: Option<Entry>,
+    /// A second `acquire` of the same path once the first result is dropped.
     later: Result<(), io::ErrorKind>,
 }
 
-/// The entry the replacement closure creates at the first directory's former path.
+/// What the act leaves at the first directory's former path.
 #[derive(Clone, Copy)]
 enum StandIn {
     Directory,
     /// A symbolic link to the first directory at its new path.
     LinkToFirst,
+    Nothing,
 }
 
 /// A scratch directory that holds the first directory at `state`. `anchor` holds the first directory open, so
-/// `anchor.anchored()` names it wherever a rename puts it.
+/// [`Scene::anchored`] names it wherever a rename puts it, on the thread that made the scene and with procfs
+/// mounted at `/proc`. The scene is a [`Live`] member for its whole life: a child that another test started
+/// while the scene had a lock file open would keep that lock past the scene's release of it.
 struct Scene {
     dir: PathBuf,
     state: PathBuf,
     aside: PathBuf,
     anchor: HeldDirectory,
+    _live: Live,
 }
 
 impl Scene {
     fn new(name: &str) -> Self {
+        let live = Live::enter();
         let dir = crate::scratch::own_dir(
             &fs::canonicalize(std::env::temp_dir()).unwrap(),
             &format!("state-path-{name}"),
@@ -74,6 +119,7 @@ impl Scene {
             state,
             aside,
             anchor,
+            _live: live,
         }
     }
 
@@ -81,68 +127,78 @@ impl Scene {
         self.anchor.anchored().join(".")
     }
 
-    /// During `acquire(given)`, the closure moves `state` to `aside` and creates `stand_in` at `state` before
+    /// During `acquire(given)`, the act moves `state` to `aside` and leaves `stand_in` at `state` before
     /// `phase`. `replaced_ahead_of` removes the scratch directory before returning.
     fn replaced_ahead_of(self, phase: &'static str, given: &Path, stand_in: StandIn) -> Observed {
-        let first = self.anchor.metadata().unwrap();
-        let acted = Rc::new(Cell::new((0_usize, false)));
+        let identity = self.anchor.metadata().unwrap();
+        let acted = Rc::new(Cell::new((0_usize, false, Entry::Absent)));
         let (ran, state, aside) = (Rc::clone(&acted), self.state.clone(), self.aside.clone());
         let ahead = ahead_of(phase, move || {
-            let (runs, _) = ran.get();
+            let (runs, ..) = ran.get();
+            let found = probed(&state);
             let moved = fs::rename(&state, &aside).is_ok();
-            let made = match stand_in {
+            let left = match stand_in {
                 StandIn::Directory => fs::create_dir(&state).is_ok(),
                 StandIn::LinkToFirst => symlink(&aside, &state).is_ok(),
+                StandIn::Nothing => true,
             };
-            ran.set((runs + 1, moved && made));
+            ran.set((runs + 1, moved && left, found));
         });
         let held = OwnerLock::acquire(given);
         drop(ahead);
         let lock = held.as_ref().ok();
-        let at_state = fs::symlink_metadata(&self.state);
-        let mut observed = Observed {
-            acted: acted.get(),
-            outcome: held.as_ref().map(drop).map_err(io::Error::kind),
-            holds_first: lock.map(|lock| lock.directory().is(&first).unwrap()),
-            label: lock.map(|lock| lock.state_dir().to_owned()),
-            first_locked: locked(&self.aside.join("bind.lock")),
-            stand_in_entry: at_state.is_ok_and(|entry| entry.is_dir())
-                && fs::symlink_metadata(self.state.join("bind.lock")).is_ok(),
-            later: Ok(()),
-        };
+        let (runs, done, at_act) = acted.get();
+        let outcome = held.as_ref().map(drop).map_err(io::Error::kind);
+        let holds_first = lock.map(|lock| lock.directory().is(&identity).unwrap());
+        let label = lock.map(|lock| lock.state_dir().to_owned());
+        let first = probed(&self.aside);
+        let stands = fs::symlink_metadata(&self.state).is_ok_and(|entry| entry.is_dir());
+        let stand_in = stands.then(|| probed(&self.state));
         drop(held);
-        observed.later = OwnerLock::acquire(given)
+        let later = OwnerLock::acquire(given)
             .map(drop)
             .map_err(|error| error.kind());
-        fs::remove_dir_all(self.dir).unwrap();
-        observed
+        fs::remove_dir_all(&self.dir).unwrap();
+        Observed {
+            acted: (runs, done),
+            at_act,
+            outcome,
+            holds_first,
+            label,
+            first,
+            stand_in,
+            later,
+        }
     }
 }
 
-/// The lock `acquire` returns on the first directory, labelled with the path the rename gave it.
-fn locked_first(aside: PathBuf) -> Observed {
+/// The lock `acquire` returns on the first directory, with the path the rename gave that directory as its
+/// `state_dir`. `at_act` is the first directory's entry as the act found it.
+fn locked_first(at_act: Entry, aside: PathBuf) -> Observed {
     Observed {
         acted: (1, true),
+        at_act,
         outcome: Ok(()),
         holds_first: Some(true),
         label: Some(aside),
-        first_locked: true,
-        stand_in_entry: false,
+        first: Entry::Locked,
+        stand_in: Some(Entry::Absent),
         later: Ok(()),
     }
 }
 
-/// When the state path or `state_dir` names a different directory than the opened one, `acquire` returns an
-/// error and releases the first directory's lock. The stand-in's entries remain unchanged, and a second
-/// `acquire` succeeds.
-fn refused() -> Observed {
+/// The refusal where the given path or `state_dir` names a directory other than the opened one. `acquire`
+/// returns `Other` once it held the first directory's lock, so the entry it made stays there with its lock
+/// free, the stand-in directory gains no entry, and a second `acquire` succeeds.
+fn refused(at_act: Entry) -> Observed {
     Observed {
         acted: (1, true),
+        at_act,
         outcome: Err(io::ErrorKind::Other),
         holds_first: None,
         label: None,
-        first_locked: false,
-        stand_in_entry: false,
+        first: Entry::Free,
+        stand_in: Some(Entry::Absent),
         later: Ok(()),
     }
 }
@@ -156,11 +212,11 @@ fn a_stand_in_at_the_canonical_name_ahead_of_the_open_leaves_the_lock_on_the_dir
     let scene = Scene::new("anchored");
     let (given, aside) = (scene.anchored(), scene.aside.clone());
     let observed = scene.replaced_ahead_of("ownerLockOpen", &given, StandIn::Directory);
-    assert_eq!(observed, locked_first(aside));
+    assert_eq!(observed, locked_first(Entry::Absent, aside));
 }
 
 /// If the given path names the stand-in at open time, `acquire` locks the stand-in and returns its path in
-/// `state_dir`.
+/// `state_dir`. The first directory gains no entry.
 #[test]
 fn a_path_re_pointed_ahead_of_the_open_locks_the_directory_it_names_at_the_open() {
     let scene = Scene::new("named-at-open");
@@ -170,11 +226,12 @@ fn a_path_re_pointed_ahead_of_the_open_locks_the_directory_it_names_at_the_open(
         observed,
         Observed {
             acted: (1, true),
+            at_act: Entry::Absent,
             outcome: Ok(()),
             holds_first: Some(false),
             label: Some(state),
-            first_locked: false,
-            stand_in_entry: true,
+            first: Entry::Absent,
+            stand_in: Some(Entry::Locked),
             later: Ok(()),
         }
     );
@@ -187,7 +244,7 @@ fn a_held_directory_renamed_while_its_lock_is_taken_is_labelled_with_its_new_pat
     let scene = Scene::new("renamed");
     let (given, aside) = (scene.anchored(), scene.aside.clone());
     let observed = scene.replaced_ahead_of("ownerLockFile", &given, StandIn::Directory);
-    assert_eq!(observed, locked_first(aside));
+    assert_eq!(observed, locked_first(Entry::Absent, aside));
 }
 
 /// Once `acquire` holds the first directory's lock, the given path names the stand-in.
@@ -196,7 +253,27 @@ fn a_path_re_pointed_while_the_lock_is_taken_refuses_the_lock() {
     let scene = Scene::new("re-pointed");
     let state = scene.state.clone();
     let observed = scene.replaced_ahead_of("ownerLockFile", &state, StandIn::Directory);
-    assert_eq!(observed, refused());
+    assert_eq!(observed, refused(Entry::Absent));
+}
+
+/// The rename runs while `acquire` holds the entry's lock and ahead of its resolution of `state_dir`, which
+/// the act's probe shows as `Locked`. A `state_dir` resolved ahead of the lock would name the stand-in.
+#[test]
+fn a_held_directory_renamed_behind_its_lock_is_labelled_with_its_new_path() {
+    let scene = Scene::new("renamed-locked");
+    let (given, aside) = (scene.anchored(), scene.aside.clone());
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &given, StandIn::Directory);
+    assert_eq!(observed, locked_first(Entry::Locked, aside));
+}
+
+/// The same rename under a plain path: the path names the stand-in when `acquire` resolves it, and the entry
+/// `acquire` locked stays in the first directory with its lock free.
+#[test]
+fn a_path_re_pointed_behind_the_lock_refuses_the_lock_and_frees_its_entry() {
+    let scene = Scene::new("re-pointed-locked");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &state, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Locked));
 }
 
 /// The rename follows the resolution of `state_dir`, so that path names the stand-in when `acquire` compares
@@ -206,7 +283,7 @@ fn a_state_dir_that_names_a_stand_in_refuses_the_lock() {
     let scene = Scene::new("label-stand-in");
     let given = scene.anchored();
     let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::Directory);
-    assert_eq!(observed, refused());
+    assert_eq!(observed, refused(Entry::Locked));
 }
 
 /// `acquire` compares the final `state_dir` entry itself with the held directory. If that entry is a link to
@@ -216,7 +293,114 @@ fn a_state_dir_that_names_a_link_to_the_held_directory_refuses_the_lock() {
     let scene = Scene::new("label-link");
     let given = scene.anchored();
     let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::LinkToFirst);
-    assert_eq!(observed, refused());
+    let expected = Observed {
+        stand_in: None,
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// A plain path re-pointed behind the resolution of `state_dir`: `state_dir` and the given path then name
+/// one directory, the stand-in, and the lock holds another. A comparison of the two names with each other
+/// would return the lock.
+#[test]
+fn a_path_and_a_state_dir_that_both_name_a_stand_in_refuse_the_lock() {
+    let scene = Scene::new("both-stand-in");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &state, StandIn::Directory);
+    assert_eq!(observed, refused(Entry::Locked));
+}
+
+/// A plain path whose directory is renamed away behind the lock names no entry when `acquire` resolves it:
+/// `acquire` returns that resolution's `NotFound`, and a second `acquire` of the path fails at its open.
+#[test]
+fn a_path_that_names_no_entry_behind_the_lock_fails_with_not_found() {
+    let scene = Scene::new("path-absent");
+    let state = scene.state.clone();
+    let observed = scene.replaced_ahead_of("ownerLockHeld", &state, StandIn::Nothing);
+    let expected = Observed {
+        outcome: Err(io::ErrorKind::NotFound),
+        stand_in: None,
+        later: Err(io::ErrorKind::NotFound),
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// A `state_dir` whose directory is renamed away behind its resolution names no entry at `acquire`'s lookup
+/// of it: `acquire` returns that lookup's `NotFound`. The descriptor-relative path still opens the directory,
+/// so a second `acquire` succeeds.
+#[test]
+fn a_state_dir_that_names_no_entry_fails_with_not_found() {
+    let scene = Scene::new("label-absent");
+    let given = scene.anchored();
+    let observed = scene.replaced_ahead_of("ownerLockNames", &given, StandIn::Nothing);
+    let expected = Observed {
+        outcome: Err(io::ErrorKind::NotFound),
+        stand_in: None,
+        ..refused(Entry::Locked)
+    };
+    assert_eq!(observed, expected);
+}
+
+/// The configured path is a link that is removed behind the resolution of `state_dir`. `state_dir` still
+/// names the held directory, and `acquire` returns the `NotFound` of its lookup of the given path, with the
+/// entry it locked left free.
+#[test]
+fn a_configured_link_removed_behind_the_resolution_fails_with_not_found() {
+    let scene = Scene::new("link-removed");
+    let configured = scene.dir.join("configured");
+    symlink(&scene.state, &configured).unwrap();
+    let acted = Rc::new(Cell::new((0_usize, false)));
+    let (ran, link) = (Rc::clone(&acted), configured.clone());
+    let ahead = ahead_of("ownerLockNames", move || {
+        let (runs, _) = ran.get();
+        ran.set((runs + 1, fs::remove_file(&link).is_ok()));
+    });
+    let outcome = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let entry = probed(&scene.state);
+    let later = OwnerLock::acquire(&configured)
+        .map(drop)
+        .map_err(|error| error.kind());
+    fs::remove_dir_all(&scene.dir).unwrap();
+    let absent = Err(io::ErrorKind::NotFound);
+    assert_eq!(
+        (acted.get(), outcome, entry, later),
+        ((1, true), absent, Entry::Free, absent),
+        "((act runs, the link removed), acquire, the held directory's entry, a later acquire)"
+    );
+}
+
+/// `acquire` opens the path it is given and no name derived from it. The scene removes the held directory
+/// and makes a directory under the text the kernel then reports for the descriptor, `<path> (deleted)`. A
+/// descriptor-relative path still opens the removed directory, where the entry's creation fails with
+/// `NotFound`; an open of the path's canonical name would take the lock in the other directory.
+#[test]
+fn a_removed_directory_given_by_descriptor_takes_no_lock_in_the_directory_its_reported_text_names()
+{
+    let scene = Scene::new("deleted");
+    let given = scene.anchored();
+    fs::remove_dir(&scene.state).unwrap();
+    let reported = fs::read_link(scene.anchor.anchored()).unwrap();
+    let literal = scene.dir.join("owner (deleted)");
+    fs::create_dir(&literal).unwrap();
+    let outcome = OwnerLock::acquire(&given)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let entry = probed(&literal);
+    fs::remove_dir_all(&scene.dir).unwrap();
+    assert_eq!(
+        reported, literal,
+        "premise: the kernel reports the removed directory under the other directory's name"
+    );
+    assert_eq!(
+        (outcome, entry),
+        (Err(io::ErrorKind::NotFound), Entry::Absent),
+        "(acquire, the entry of the directory the reported text names)"
+    );
 }
 
 /// The configured path is a link to the state directory. The directory moves aside for a stand-in once
@@ -260,7 +444,7 @@ fn a_lock_taken_through_a_final_link_has_the_canonical_path_of_the_configured_na
     let canonical = fs::canonicalize(&configured).map_err(|error| error.kind());
     let state = scene.state.clone();
     drop(held);
-    fs::remove_dir_all(scene.dir).unwrap();
+    fs::remove_dir_all(&scene.dir).unwrap();
     assert_eq!(
         (acted.get(), taken, canonical),
         ((true, true), Ok((true, state.clone())), Ok(state)),
