@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -22,7 +22,14 @@
 
 - Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`) and makes no retry.
   A failed read returns `Unavailable`; a write that times out is `Unknown`, since it may still commit
-  (`storage/store/dynamo.rs`, `storage/store/contract.rs`).
+  (`storage/store/dynamo.rs`, `storage/store/contract.rs`). `Unknown` means that a request byte of the write may
+  have reached the service. A write whose call ended before its first request byte, at the refresh of the
+  instance role's credentials or at the connect, did not commit: the store class refuses it as `Unsent`
+  (`Fault::Unsent` in `storage/store/dynamo.rs`, from the call's stage in `crates/kestrike-aws/src/dynamo.rs`),
+  and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
+  `entries.store.unknown` alone, so an outage in which an owner's writes all end before they are sent raises that
+  alarm for no owner: `entries.store.refused` rises there, beside `entries.store.unavailable` for its reads, and
+  `mutation-backlog-full` reads the INVALIDATEs it holds.
 - A serving owner keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
@@ -33,7 +40,8 @@
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
   entry reaches a report: a hold that ended `Exit::Held` leaves the host's reports none
-  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)).
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). A bump that was not sent reads `refused`
+  (`Refusal::Unsent`), as a bump the store refused does, and its rerun bumps from the same `E`.
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
   with source `Store` and clears `complete.store`; reads never tally `Unknown`, so
   `store-unknown-rate-reconciler` watches a loop that writes, which the service does not run.
@@ -125,7 +133,9 @@
   a write the store denies counts as `refused` alone.
   That counter also counts condition and size refusals (`submit` in `storage/store/client.rs`), one for each
   write whose unknown outcome committed during the outage and whose repeat at the old basis the store refuses,
-  so it can rise while the backlog drains and then stops. A new tenure starts each count from 0, and a same-host
+  so it can rise while the backlog drains and then stops. It also counts each write that was not sent
+  (`Refusal::Unsent`), so it rises on an owner whose credential refreshes or whose connects to the store fail.
+  A new tenure starts each count from 0, and a same-host
   restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
   comparison. Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
 - **Expected invariant:** no operator write was needed; before the timeout each of an owner's three counters,
@@ -142,12 +152,14 @@
   that stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
   `entries.store.unavailable` still rises past the timeout: that owner's reads still fail, and the outage is not
   over for it; escalate to `{escalation_store}` with the host and return to step 2. An owner's
-  `entries.store.refused` still rises past the timeout: a denial is still in force, or a writer's condition
-  refusals continue; the report carries no count by kind, and the read of a principal's denied calls tells the
-  two apart (`TBD - BLOCKS EXECUTION`, as [RB-blocker step S1](RB-blocker.md#step-s1-check-the-store) states).
+  `entries.store.refused` still rises past the timeout: a denial is still in force, a writer's condition
+  refusals continue, or the owner's writes still end before they are sent, at its credential refresh or its
+  connect; the report carries no count by kind, and the read of a principal's denied calls tells a denial from
+  the other two (`TBD - BLOCKS EXECUTION`, as [RB-blocker step S1](RB-blocker.md#step-s1-check-the-store) states).
   Escalate to `{escalation_store}` with the host and return to step 2. An owner's `entries.store.unknown` still
   rises past the timeout: that owner's writes still end with an unknown outcome, and the outage is not over for
-  it. The store class reads a write so when its call times out or fails in transport, when the reply is a 5xx
+  it. The store class reads a write so when its call times out or fails in transport with a request byte that
+  may have been written, when the reply is a 5xx
   or one it cannot use, and when a 4xx reply carries any code but `ConditionalCheckFailedException`,
   `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The

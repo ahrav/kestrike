@@ -1551,6 +1551,24 @@ fn cases() -> Vec<Case> {
             )
         },
         Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a Confirm write that returns Unsent",
+                Check::Confirm(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                8,
+            )
+        },
+        Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a bump that returns Unsent",
+                Check::Bump(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                1,
+            )
+        },
+        Case {
             fence: Some(u64::MAX),
             ..case(
                 "a newer fence",
@@ -2332,6 +2350,33 @@ fn a_bump_that_loses_its_version_condition_to_a_same_tenure_write_requests_nothi
         ))
     );
     assert_eq!(refused.flip, None, "a failed condition committed nothing");
+    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(*log.borrow(), vec!["record"]);
+    assert!(!local.refused);
+    assert_eq!(refusals.flip_requests, 0);
+    assert_eq!(shard_now(&store), shard_record(0));
+    log.borrow_mut().clear();
+    run(&store, &mut plane(), &mut local, &mut card).expect("the rerun activates");
+    assert_eq!(shard_now(&store), shard_record(1));
+}
+
+#[test]
+fn a_bump_that_returns_unsent_requests_nothing_and_the_rerun_activates() {
+    let store = store(shard_record(0), volume_record());
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent] {
+        store.schedule(arm);
+    }
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    let mut refusals = Refusals::default();
+    let refused = run_with(&store, &mut plane(), &mut local, &mut card, &mut refusals)
+        .expect_err("the bump returned Unsent");
+    assert_eq!(
+        refused.check,
+        Check::Bump(StoreError::Refused(Refusal::Unsent))
+    );
+    assert_eq!(refused.flip, None);
     assert_eq!(refused.retirement(volume_id()), None);
     assert_eq!(*log.borrow(), vec!["record"]);
     assert!(!local.refused);

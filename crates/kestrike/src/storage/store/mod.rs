@@ -1,5 +1,9 @@
 //! The off-volume store: the record keys, the conditional writes a store class offers, and the one client every
 //! store access goes through.
+//!
+//! - UNKNOWN-MAY-COMMIT: [`Outcome::Unknown`] and [`StoreError::Unknown`] mean that a request byte of the write
+//!   may have reached the service, so the write may commit at any later time. A write that ended before its first
+//!   request byte returns [`Refusal::Unsent`] in [`Outcome::NotCommitted`] and [`StoreError::Refused`].
 
 mod client;
 pub mod contract;

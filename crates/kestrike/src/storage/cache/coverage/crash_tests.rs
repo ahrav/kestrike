@@ -172,6 +172,43 @@ fn fence_timeout_then_refence_or_confirm() {
 }
 
 #[test]
+fn fence_write_that_returns_unsent_leaves_the_page_unfenced_and_the_next_pass_fences_it() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = unfenced(&later());
+    let before = commits(&store, 1);
+    store.schedule(Arm::Pass);
+    store.schedule(Arm::Unsent);
+    assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Unresolved));
+    assert!(fencing.known(1).is_none());
+    assert_eq!(commits(&store, 1), before, "the page holds no fence write");
+    assert_eq!(fencing.fence(&mut client, 1), Ok(Progress::Done));
+    assert_eq!(commits(&store, 1), before + 1);
+    assert_eq!(page(&store, 1).fence, later().get());
+}
+
+#[test]
+fn fence_coverage_write_that_returns_unsent_keeps_its_basis_and_its_repeat_commits() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let held = entry(1, 5, 9);
+    let basis = fencing.known(1).unwrap().version();
+    let before = commits(&store, 1);
+    store.schedule(Arm::Unsent);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[held]),
+        Ok(Progress::Unresolved)
+    );
+    assert_eq!(fencing.known(1).unwrap().version(), basis);
+    assert_eq!(commits(&store, 1), before, "the page holds no entry");
+    assert!(covers(&fencing, held), "the entry stays in the coverage");
+    assert_eq!(fencing.cover_page(&mut client, &[held]), Ok(Progress::Done));
+    assert_eq!(commits(&store, 1), before + 1);
+    assert_eq!(decode_entries(&page(&store, 1).entries).unwrap(), [held]);
+}
+
+#[test]
 fn fence_finding_a_newer_tenure_withdraws() {
     let store = seeded();
     let mut later_client = process(&store, &MemLog::default());

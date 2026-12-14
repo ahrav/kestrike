@@ -5,6 +5,10 @@
 //! version by one, and one reply per request that is a commit, a documented "not committed" refusal, or unknown.
 //! Every write is a create or an exact-version compare-and-swap of a whole value, so the client knows the value
 //! each of its commits holds.
+//!
+//! - UNKNOWN-MAY-COMMIT: a class answers [`Outcome::Unknown`] only for a write of which a request byte may have
+//!   reached the service. A write whose call ended before its first request byte is "not committed" with
+//!   [`Refusal::Unsent`]: the write leaves the record unchanged.
 
 use core::num::NonZeroU64;
 
@@ -71,6 +75,7 @@ pub enum Outcome {
     /// The class documents that the write did not commit.
     NotCommitted(Refusal),
     /// The write may or may not have committed: a timeout, a failure that may commit, or a lost reply.
+    /// A request byte of the write may have reached the service (UNKNOWN-MAY-COMMIT).
     Unknown,
 }
 
@@ -95,6 +100,9 @@ pub enum Refusal {
     Rejected,
     /// The principal may not make the write.
     Denied,
+    /// The call ended during credential refresh or connection setup, before sending its first request byte. A
+    /// repeat of the write on the same read is a first attempt.
+    Unsent,
 }
 
 /// The read returned no value: the store is unreachable, the read timed out, or the class returned an error.
