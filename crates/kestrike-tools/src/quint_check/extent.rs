@@ -27,9 +27,6 @@ pub(super) const FAMILY: Family = Family {
 };
 
 #[rustfmt::skip]
-const BEST_FIT: &[&str] = &["reserve(3)", "reserve(2)", "reserve(1)", "release(0, 3)", "reserve(1)"];
-
-#[rustfmt::skip]
 const RUNS: [forms::Run; 3] = [
     (("fullIndexDrop",
       &["reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "reserve(1)", "release(0, 1)",
