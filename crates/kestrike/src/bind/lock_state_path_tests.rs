@@ -12,14 +12,20 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::fixture::Live;
 use super::held_directory::HeldDirectory;
 use super::lock::OwnerLock;
 use super::replay_control::ahead_of;
+use crate::exact_child;
+
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+const SLEEP_SECONDS: libc::c_uint = 60;
 
 /// What a probe of a directory's `bind.lock` entry finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +206,63 @@ fn refused(at_act: Entry) -> Observed {
         first: Entry::Free,
         stand_in: Some(Entry::Absent),
         later: Ok(()),
+    }
+}
+
+/// A forked copy of the test process. The copy keeps every file the process had open at the fork, sleeps
+/// [`SLEEP_SECONDS`] and exits. Dropping the guard kills and reaps the copy.
+struct Sleeper(libc::pid_t);
+
+impl Sleeper {
+    /// Returns `None` when the fork fails.
+    fn forked() -> Option<Self> {
+        // SAFETY: the copy calls `sleep` and `_exit` alone, and both are async-signal-safe.
+        let copy = unsafe { libc::fork() };
+        if copy == 0 {
+            // SAFETY: `_exit` ends the copy before the harness's exit handlers run.
+            unsafe {
+                libc::sleep(SLEEP_SECONDS);
+                libc::_exit(0);
+            }
+        }
+        (copy > 0).then(|| Self(copy))
+    }
+
+    /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
+    fn holds(&self, file: &Path) -> bool {
+        let Ok(wanted) = fs::metadata(file) else {
+            return false;
+        };
+        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.0)) else {
+            return false;
+        };
+        open.flatten().any(|entry| {
+            fs::metadata(entry.path())
+                .is_ok_and(|found| (found.dev(), found.ino()) == (wanted.dev(), wanted.ino()))
+        })
+    }
+
+    /// Kills and reaps the copy. Returns `true` when `kill` succeeds and `waitpid` reports that `SIGKILL`
+    /// ended the copy.
+    fn killed(self) -> bool {
+        let ended = self.end();
+        std::mem::forget(self);
+        ended
+    }
+
+    fn end(&self) -> bool {
+        let (copy, mut status) = (self.0, 0);
+        // SAFETY: `copy` is the positive ID `forked` stored, and `status` is a writable `c_int`.
+        let reaped = unsafe {
+            libc::kill(copy, libc::SIGKILL) == 0 && libc::waitpid(copy, &mut status, 0) == copy
+        };
+        reaped && libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -401,6 +464,44 @@ fn a_configured_link_re_pointed_behind_the_resolution_refuses_the_lock() {
             (Entry::Free, Entry::Absent)
         ),
         "((act runs, the link re-pointed), acquire, (the held directory's entry, the other directory's entry))"
+    );
+}
+
+/// `acquire` unlocks the lock file on an error exit that follows the lock. The test forks a copy of the
+/// process while `acquire` holds the lock and removes the configured link. `acquire` returns `NotFound`,
+/// and a probe takes the file's lock while the copy keeps the file open.
+#[test]
+fn a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked");
+            let configured = scene.dir.join("configured");
+            symlink(&scene.state, &configured).unwrap();
+            let acted = Rc::new(RefCell::new((None, false)));
+            let (ran, link) = (Rc::clone(&acted), configured.clone());
+            let ahead = ahead_of("ownerLockHeld", move || {
+                let copy = Sleeper::forked();
+                *ran.borrow_mut() = (copy, fs::remove_file(&link).is_ok());
+            });
+            let outcome = OwnerLock::acquire(&configured)
+                .map(drop)
+                .map_err(|error| error.kind());
+            drop(ahead);
+            let (copy, removed) = acted.take();
+            let lock_file = scene.state.join("bind.lock");
+            let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
+            let entry = probed(&scene.state);
+            let killed = copy.is_some_and(Sleeper::killed);
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (removed, outcome, holds, entry, killed),
+                (true, Err(io::ErrorKind::NotFound), true, Entry::Free, true),
+                "(the link removed, acquire, the copy has the lock file open, the entry while the copy lives, \
+                 the kill ended the copy)"
+            );
+        },
     );
 }
 

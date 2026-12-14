@@ -150,8 +150,10 @@ impl OwnerLock {
     /// - `Other` when that lookup, the last of the call, finds a file other than the one whose lock the call
     ///   took, as after a replacement of the entry during the call.
     ///
-    /// A call that returns an error once it holds the lock releases the lock and leaves any `bind.lock` entry
-    /// it created in the opened directory.
+    /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
+    /// check's error. A successful unlock ends the lock for each process that inherited the open file.
+    /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
+    /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
@@ -168,6 +170,27 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        let canonical = match Self::checked(given, &directory, &file) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                // A successful `unlock` releases the lock for all descriptors that share the open file
+                // description.
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            _file: file,
+            directory,
+            state_dir: canonical,
+            named,
+            _one_thread: std::marker::PhantomData,
+        })
+    }
+
+    /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
+    /// when that path and `given` each name `directory` and the `bind.lock` entry of `directory` is `file`.
+    fn checked(given: &Path, directory: &HeldDirectory, file: &File) -> io::Result<PathBuf> {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockHeld");
         let canonical = fs::canonicalize(given)?;
@@ -182,18 +205,12 @@ impl OwnerLock {
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
-        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
+        if !directory.links(OsStr::new(LOCK_NAME), file)? {
             return Err(io::Error::other(
                 "the lock entry was replaced while its lock was taken",
             ));
         }
-        Ok(Self {
-            _file: file,
-            directory,
-            state_dir: canonical,
-            named,
-            _one_thread: std::marker::PhantomData,
-        })
+        Ok(canonical)
     }
 
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
