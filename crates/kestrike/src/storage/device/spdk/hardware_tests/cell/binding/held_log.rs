@@ -19,7 +19,7 @@ impl HeldLog {
     ///
     /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
     pub(crate) unsafe fn begin() -> Option<Self> {
-        // SAFETY: During callback installation, the caller excludes concurrent SPDK logging.
+        // SAFETY: During callback installation, only the installing thread may log through SPDK or DPDK or call `spdk_log_open` or `rte_openlog_stream`.
         unsafe { Self::begin_at(Environment::latched()) }
     }
 
@@ -29,7 +29,7 @@ impl HeldLog {
     ///
     /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
     pub(crate) unsafe fn begin_at(latched: bool) -> Option<Self> {
-        // SAFETY: On the installing call, the caller keeps other threads from logging through SPDK until `begin_at` returns.
+        // SAFETY: On the installing call, only the installing thread may log through SPDK or DPDK or call `spdk_log_open` or `rte_openlog_stream` until `begin_at` returns.
         let hold = || unsafe { sys::spdk_sys_log_hold() };
         let ahead = |install: &mut dyn FnMut()| Environment::ahead(install);
         entered((&LIVE, &INSTALLED), latched, ahead, hold).then(|| Self(()))

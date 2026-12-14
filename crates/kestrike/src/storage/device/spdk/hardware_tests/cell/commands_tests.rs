@@ -14268,11 +14268,14 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
         &text[..text.find("\n}\n").unwrap()]
     };
     let command = body("\npub(crate) fn command(");
+    let comment = |line: &&str| line.trim_start().starts_with("//");
+    let code: Vec<&str> = command.lines().filter(|line| !comment(line)).collect();
     let whole = concat!(
         "kind: Kind<'_>) -> i32 {\n    let held = unsafe { binding::HeldLog::begin() };\n",
         "    let exit = queued(|| measured(var, kind));\n    drop(held);\n    exit",
     );
-    assert!(command.ends_with(whole), "{command}");
+    assert!(code.join("\n").ends_with(whole), "{command}");
+    assert_eq!(command.lines().filter(comment).count(), 1, "{command}");
     let queued = body("\npub(crate) fn queued<T>(");
     let scoped = ") -> T {\n    let _said = super::said::Deferred::begin();\n    run()";
     assert!(queued.ends_with(scoped), "{queued}");
