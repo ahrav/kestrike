@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on the cases of one of the
-//! families report, saturation, watermark and window, recorded at the commit [`RECORDED`]: one
+//! families report, saturation, watermark and window: one
 //! start for each case, one that names every case, and one for each probe that
 //! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
 //! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
@@ -30,8 +30,9 @@ const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const LIMIT: Duration = Duration::from_secs(120);
 /// `RUNNER` identifies the `quint/check.py` blob used to record every row.
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
-/// `RECORDED` is the commit whose `quint/check.py`, family modules and models the recorder ran.
 const RECORDED: &str = "57a616d90502a5e3190b1b9ce86f0e464dc7a792";
+const FROZEN: &str = "89124748728a9a149164b043544583082d89f2f3";
+const OVER: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const PYTHON: &str = "3.9.25";
 
 /// The `quint` stand-in logs its working directory, `PATH`, `TMPDIR`, `LC_ALL`, `PROBE`, `REPORT`,
@@ -67,6 +68,8 @@ struct Family {
     runs: &'static str,
     declared: &'static str,
     rows: usize,
+    recorded: &'static str,
+    over: Option<&'static str>,
 }
 
 const FAMILIES: [Family; 4] = [
@@ -75,24 +78,32 @@ const FAMILIES: [Family; 4] = [
         runs: include_str!("report_run_recorded.json"),
         declared: include_str!("../../src/quint_check/report_recorded.json"),
         rows: 89,
+        recorded: RECORDED,
+        over: None,
     },
     Family {
         name: "saturation",
         runs: include_str!("saturation_run_recorded.json"),
         declared: include_str!("../../src/quint_check/saturation_recorded.json"),
         rows: 54,
+        recorded: RECORDED,
+        over: None,
     },
     Family {
         name: "watermark",
         runs: include_str!("watermark_run_recorded.json"),
         declared: include_str!("../../src/quint_check/watermark_recorded.json"),
-        rows: 94,
+        rows: 159,
+        recorded: FROZEN,
+        over: Some(OVER),
     },
     Family {
         name: "window",
         runs: include_str!("window_run_recorded.json"),
         declared: include_str!("../../src/quint_check/window_recorded.json"),
         rows: 96,
+        recorded: RECORDED,
+        over: None,
     },
 ];
 
@@ -299,9 +310,20 @@ struct Corpus<'a> {
 /// module's stand-ins.
 fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), String> {
     let commit = text(head, "commit")?;
-    if commit != RECORDED {
+    if commit != family.recorded {
         return Err(format!(
-            "the rows were recorded at {commit}, where {RECORDED} stands"
+            "the rows were recorded at {commit}, where {} stands",
+            family.recorded
+        ));
+    }
+    let over = match head.get("over") {
+        Some(over) => Some(text(object(over)?, "commit")?),
+        None => None,
+    };
+    if over != family.over {
+        return Err(format!(
+            "the rows name the second commit {over:?}, where {:?} stands",
+            family.over
         ));
     }
     let named = object(member(object(declared)?, "recorded")?)?;

@@ -1,5 +1,6 @@
-//! Watermark cases check safety, each invariant of `INVARIANTS`, the reach cases and seven directed
-//! runs, then one mutant for each row of `MUTANTS` and three cases written out from those tables.
+//! The watermark family's cases over `watermark.qnt`. A directed run checks `safety` over its recipe
+//! and its outcome in the recipe's last state, and its `-reached` twin shows that the recipe ends
+//! there. A mutant replaces model text and must violate the invariant its row names.
 
 use super::dispatch::Module;
 use super::{Case, Expected, Family, Refusal, Traces, forms};
@@ -13,26 +14,68 @@ mod tests;
 const FAMILY_NAME: &str = "watermark";
 const BOUND: &str = "9";
 
-const INVARIANTS: [&str; 4] = [
+const INVARIANTS: [&str; 9] = [
     "NoAdoptionBelowMark",
     "RefusalWithdraws",
     "WithdrawnIsSilent",
     "MarkIsDurable",
+    "NoAdoptionBelowFloor",
+    "ClearIsAdmitted",
+    "ClearFollowsPresence",
+    "DropKeepsValue",
+    "NameFollowsUnnamed",
 ];
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 25] = [
+const WITNESSES: [&str; 39] = [
     "witnessRead", "witnessStaleAdmitted", "witnessStaleRegression", "witnessUnavailable", "witnessBumped",
     "witnessRefused", "witnessLostAcknowledged", "witnessLostRegression", "witnessLostThenRead",
     "witnessDoubleWinRegression", "witnessDoubleWinCommitted", "witnessUnknownCommitted",
     "witnessUnknownUncommitted", "witnessOther", "witnessOtherKeeps", "witnessOtherFlips",
     "witnessReusedVersion", "witnessLowerVersion", "witnessLowerValue", "witnessLog",
     "witnessWithdrawn", "witnessRestartKeepsMark", "witnessRestartAboveStore", "witnessLogBreak",
-    "witnessLogMend",
+    "witnessLogMend", "witnessDropped", "witnessDropRefused", "witnessDropUnknownCommitted",
+    "witnessClearAdmitted", "witnessEarlyClearRefused", "witnessUnsteppedClearRefused", "witnessOtherPublishes",
+    "witnessOtherDrops", "witnessOtherClearsEarly", "witnessOtherRenames", "witnessMarkedClearRefused",
+    "witnessUnnamedBeneathFloor", "witnessOtherBumpsUnnamed", "witnessRenamedBehindUnnamed",
 ];
 
+const SIX_VERSIONS: forms::Mutation = ("pure val VERSIONS = 4", "pure val VERSIONS = 6");
+const RENAMES_FIRST: &str = r#"otherNames("otherRenames", cks[1])"#;
+const RENAMES_SECOND: &str = r#"otherNames("otherRenames", cks[2])"#;
+
+const EARLY_CLEAR: &[&str] = &["otherPublishes", "readPass", "otherClearsEarly", "readPass"];
+
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 7] = [
+const ONE_VERSION_CLEAR: &[&str] =
+    &["other", "readPass", "otherPublishes", "bumpDoubleWin", "restart", "readStale", "readPass"];
+
+#[rustfmt::skip]
+const MARKED_CLEAR: &[&str] =
+    &["otherPublishes", "other", "readPass", "bumpLost", "otherBumpsUnnamed", "readPass"];
+
+#[rustfmt::skip]
+const RENAMED_BEHIND_FLIP: &[&str] =
+    &["otherPublishes", "otherFlips", "readPass", RENAMES_FIRST, "readPass"];
+const RENAMED_BEHIND_FLIP_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and floor == UNNAMED and pres == UNNAMED and obs "#,
+    "and mark == {ver: 3, e: 10} and seen == {ver: 4, e: 10, ck: {at: 0, n: 1}}"
+);
+const UNNAMED_FLOOR: forms::Mutation = (
+    "o and p.n == 0 and got.ck.n > 0 and got.ver > m.ver and got.e >= m.e and got.ck.at < m.e",
+    "false",
+);
+
+#[rustfmt::skip]
+const BENEATH_FLOOR: &[&str] =
+    &["otherPublishes", "readPass", "bumpLost", "otherClearsEarly", "readPass"];
+const BENEATH_FLOOR_OUTCOME: &str = concat!(
+    r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 3, e: 0, ck: UNNAMED} "#,
+    "and floor == {at: 0, n: 1} and mark == {ver: 3, e: 1}"
+);
+
+#[rustfmt::skip]
+const RUNS: [(&str, &[&str], &str); 21] = [
     ("watermark-run-restart-keeps-the-mark", &["readPass", "bumpPass", "restart", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and withdrawn and mark == {ver: 2, e: 1}"#),
     ("watermark-run-lost-write", &["readPass", "bumpLost", "readPass", "restart", "readPass"],
@@ -43,28 +86,111 @@ const RUNS: [(&str, &[&str], &str); 7] = [
         r#"ev.res == "Regression" and hist.length() == 2 and mark == {ver: 2, e: 1}"#),
     ("watermark-run-lower-version", &["otherKeeps", "readPass", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and mark == {ver: 2, e: 0} and late == 0"#),
-    ("watermark-run-log-failure", &["readPass", "logBreak", "bumpPass", "readPass", "logMend", "restart", "readPass"],
+    ("watermark-run-log-failure",
+        &["readPass", "logBreak", "bumpPass", "readPass", "logMend", "restart", "readPass"],
         r#"ev.res == "Ok" and mark == {ver: 2, e: 1} and logMark == mark"#),
     ("watermark-run-timeout-after-other", &["readPass", "other", "bumpTimeoutCommit"],
-        concat!(r#"ev.res == "Unknown" and hist.length() == 2 and held.ver == 1 and late == 0 "#,
-                "and not(witnessUnknownCommitted)")),
+        concat!(r#"ev.res == "Unknown" and hist.length() == 2 and held.ver == 1 and late == 0 and "#,
+                "not(witnessUnknownCommitted)")),
+    ("watermark-run-drop-admitted-after-restart",
+        &["otherPublishes", "readPass", "bumpPass", "dropPass", "restart", "readPass"],
+        concat!(r#"ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} and cks[3].n == 0 and "#,
+                "hist[3] == 1 and seen.ck.n == 0")),
+    ("watermark-run-drop-unknown-then-read",
+        &["otherPublishes", "readPass", "bumpPass", "dropTimeoutCommit", "restart", "readPass"],
+        r#"ev.res == "Ok" and floor == {at: 0, n: 1} and mark == {ver: 4, e: 1} and cks[3].n == 0"#),
+    ("watermark-run-early-clear-refused", EARLY_CLEAR,
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == UNNAMED and pres == {at: 0, n: 1} and "#,
+                "mark == {ver: 2, e: 0}")),
+    ("watermark-run-restarted-reader-holds-no-presence",
+        &["otherPublishes", "readPass", "restart", "otherClearsEarly", "readPass"],
+        r#"ev.res == "Ok" and floor == UNNAMED and mark == {ver: 3, e: 0}"#),
+    ("watermark-run-older-behind-the-clear",
+        &["otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_FIRST, "readPass"],
+        r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 0, n: 1} and floor == {at: 0, n: 2}"#),
+    ("watermark-run-dropped-named-again",
+        &["otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", RENAMES_SECOND, "readPass"],
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and seen.ck == {at: 0, n: 2} and floor == {at: 0, n: 2} "#,
+                "and pres == UNNAMED and obs and mark == {ver: 5, e: 1}")),
+    ("watermark-run-restarted-reader-admits-the-dropped-name",
+        &["otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_SECOND, "readPass"],
+        r#"ev.res == "Ok" and seen.ck == {at: 0, n: 2} and floor == {at: 0, n: 2} and mark == {ver: 6, e: 1}"#),
+    ("watermark-run-renamed-behind-an-observed-flip-refused", RENAMED_BEHIND_FLIP,
+        RENAMED_BEHIND_FLIP_OUTCOME),
+    ("watermark-run-published-behind-an-observed-flip-admitted",
+        &["otherPublishes", "otherFlips", "readPass", "otherPublishes", "readPass"],
+        concat!(r#"ev.res == "Ok" and seen == {ver: 4, e: 10, ck: {at: 10, n: 2}} and floor == UNNAMED and "#,
+                "was == UNNAMED and had")),
+    ("watermark-run-named-behind-an-observed-record-at-zero-admitted", &["readPass", "otherPublishes", "readPass"],
+        r#"ev.res == "Ok" and seen == {ver: 2, e: 0, ck: {at: 0, n: 1}} and was == UNNAMED and had"#),
+    ("watermark-run-one-version-clear-refused", ONE_VERSION_CLEAR,
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and floor == UNNAMED and pres == {at: 1, n: 1} and "#,
+                "mark == {ver: 3, e: 1} and seen == {ver: 4, e: 2, ck: UNNAMED}")),
+    ("watermark-run-two-version-clear-admitted",
+        &["other", "otherPublishes", "readPass", "other", "otherDrops", "readPass"],
+        concat!(r#"ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} and was == {at: 1, n: 1} and "#,
+                "under == {ver: 3, e: 1} and mark == {ver: 5, e: 2}")),
+    ("watermark-run-marked-version-clear-refused", MARKED_CLEAR,
+        concat!(r#"ev.res == "Checkpoint" and withdrawn and seen == {ver: 4, e: 2, ck: UNNAMED} and "#,
+                "mark == {ver: 4, e: 2} and pres == {at: 0, n: 1}")),
+    ("watermark-run-unnamed-beneath-the-floor-refused", BENEATH_FLOOR,
+        BENEATH_FLOOR_OUTCOME),
+];
+
+const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 4] = [
+    ("watermark-run-older-behind-the-clear", &[SIX_VERSIONS]),
+    ("watermark-run-dropped-named-again", &[SIX_VERSIONS]),
+    (
+        "watermark-run-restarted-reader-admits-the-dropped-name",
+        &[SIX_VERSIONS],
+    ),
+    ("watermark-run-two-version-clear-admitted", &[SIX_VERSIONS]),
 ];
 
 /// Each mutant holds its name, the invariant that rejects it and its one mutation.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, forms::Mutation); 8] = [
+const MUTANTS: [(&str, &str, forms::Mutation); 10] = [
     ("observe-accepts-any-result", "NoAdoptionBelowMark", ("val regresses = below(r, mark)", "val regresses = false")),
     ("observe-ignores-version", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.e < m.e or reused")),
     ("observe-ignores-value", "NoAdoptionBelowMark", ("r.ver < m.ver or r.e < m.e or reused", "r.ver < m.ver or reused")),
     ("observe-ignores-reuse", "NoAdoptionBelowMark", ("val reused = r.ver == m.ver and r.e != m.e", "val reused = false")),
     ("refusal-keeps-serving", "RefusalWithdraws", ("val withdraws = refused", "val withdraws = false")),
     ("withdrawn-issues-request", "WithdrawnIsSilent",
-        (r#"if (withdrawn) refuseWithdrawn("readPass") else all { take("readPass", current), unchangedStore }"#,
-         r#"all { take("readPass", current), unchangedStore }"#)),
+        (r#"if (withdrawn) refuseWithdrawn("readPass") else all { take("readPass", current, false), unchangedStore }"#,
+         r#"all { take("readPass", current, false), unchangedStore }"#)),
     ("raise-without-record", "MarkIsDurable", ("logMark' = if (raised and logged) r else logMark,", "logMark' = logMark,")),
     ("restart-from-empty-mark", "MarkIsDurable",
-        ("mark' = logMark, withdrawn' = false, held' = NONE,", "mark' = NONE, withdrawn' = false, held' = NONE,")),
+        ("mark' = logMark, withdrawn' = false, held' = UNHELD,", "mark' = NONE, withdrawn' = false, held' = UNHELD,")),
+    ("raise-floor-without-record", "MarkIsDurable",
+        ("logFloor' = if (raised and logged) adopts else logFloor,", "logFloor' = logFloor,")),
+    ("drop-bumps-value", "DropKeepsValue", ("val kept = held.e", "val kept = held.e + 1")),
 ];
+
+const CLEARS: &str = "pure def clears(c: Ck, e: int): bool = e > c.at";
+
+#[rustfmt::skip]
+const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 7] = [
+    ("floor-admits-any-clear", "ClearFollowsPresence", EARLY_CLEAR,
+        &[(CLEARS, "pure def clears(c: Ck, e: int): bool = true")]),
+    ("clear-erases-floor", "NoAdoptionBelowFloor",
+        &["otherPublishes", "otherPublishes", "readPass", "bumpPass", "dropPass", "restart", RENAMES_FIRST, "readPass"],
+        &[SIX_VERSIONS, ("if (got.ck.n > 0) got.ck else f", "got.ck")]),
+    ("floor-refuses-the-clear", "ClearIsAdmitted",
+        &["other", "otherPublishes", "other", "readPass", "otherDrops", "readPass"],
+        &[SIX_VERSIONS, (CLEARS, "pure def clears(c: Ck, e: int): bool = false")]),
+    ("presence-ignores-the-step", "ClearFollowsPresence", ONE_VERSION_CLEAR,
+        &[("val cleared = stepped(got, m) and clears(p, got.e)", "val cleared = clears(p, got.e)")]),
+    ("presence-ignores-the-marked-version", "ClearFollowsPresence", MARKED_CLEAR,
+        &[("p.n > 0 and got.ck.n == 0 and (conflicts or unclear)", "p.n > 0 and got.ck.n == 0 and unclear")]),
+    ("stepped-admits-an-equal-rise", "ClearFollowsPresence", ONE_VERSION_CLEAR,
+        &[("got.ver - m.ver > got.e - m.e", "got.ver - m.ver >= got.e - m.e")]),
+    ("presence-ignores-the-observed-unnamed", "NameFollowsUnnamed", RENAMED_BEHIND_FLIP, &[UNNAMED_FLOOR]),
+];
+
+const FLOOR_IGNORES_UNNAMED: forms::Mutation = (
+    "val early = got.ck.n == 0 and not(clears(f, got.e))",
+    "val early = false",
+);
 
 /// The mutation of `watermark-uncommitted-timeout-is-unwitnessed`: a timeout that never commits.
 const UNCOMMITTED: forms::Mutation = (
@@ -90,6 +216,38 @@ fn mutation(name: &str) -> Result<forms::Mutation, Refusal> {
     let row = MUTANTS.iter().find(|(row, ..)| *row == name);
     row.map(|&(_, _, mutation)| mutation)
         .ok_or_else(|| Refusal(format!("{FAMILY_NAME}: no mutant is named {name}")))
+}
+
+fn changes(mutations: &[forms::Mutation]) -> Vec<(String, String)> {
+    mutations
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect()
+}
+
+fn run_mutations(run: &str) -> &'static [forms::Mutation] {
+    RUN_MUTATIONS
+        .iter()
+        .find(|(name, _)| *name == run)
+        .map_or(&[], |&(_, mutations)| mutations)
+}
+
+fn recipe_mutant(
+    name: &str,
+    invariant: &str,
+    recipe: &[&str],
+    mutations: &[forms::Mutation],
+    extra: String,
+) -> Result<Case, Refusal> {
+    let Some(&first) = mutations.first() else {
+        return Err(Refusal(format!("{name}: the mutant holds no mutation")));
+    };
+    let trace = Some(Integer::from(recipe.len() + 1));
+    let mutant = forms::mutant(FAMILY_NAME, name.into(), invariant, &[recipe], first, trace)?;
+    let mut f = mutant.fields().clone();
+    f.mutations = changes(mutations);
+    f.extra = extra;
+    Case::try_from(f)
 }
 
 /// The mutant of the restart run fails `runSafety` in the state that its recipe's first `restart`
@@ -121,7 +279,11 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(forms::reach(FAMILY_NAME, witness)?);
     }
     for (name, recipe, outcome) in RUNS {
-        cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
+        for case in forms::directed(FAMILY_NAME, name, recipe, outcome)? {
+            let mut f = case.fields().clone();
+            f.mutations = changes(run_mutations(name));
+            cases.push(Case::try_from(f)?);
+        }
     }
     for (name, invariant, mutation) in MUTANTS {
         cases.push(mutant(
@@ -130,9 +292,35 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             mutation,
         )?);
     }
+    for (name, invariant, recipe, mutations) in FLOOR_MUTANTS {
+        let name = format!("{FAMILY_NAME}-mutant-{name}");
+        cases.push(recipe_mutant(
+            &name,
+            invariant,
+            recipe,
+            mutations,
+            String::new(),
+        )?);
+    }
     let name = "observe-accepts-any-result";
     let safety = format!("{FAMILY_NAME}-mutant-safety-{name}");
     cases.push(mutant(safety, "safety", mutation(name)?)?);
+    let len = BENEATH_FLOOR.len();
+    cases.push(recipe_mutant(
+        "watermark-mutant-floor-ignores-unnamed",
+        "runSafety",
+        BENEATH_FLOOR,
+        &[FLOOR_IGNORES_UNNAMED],
+        format!("  val runSafety = safety and (turn == {len} implies ({BENEATH_FLOOR_OUTCOME}))\n"),
+    )?);
+    let len = RENAMED_BEHIND_FLIP.len();
+    cases.push(recipe_mutant(
+        "watermark-mutant-unnamed-floor-alone-refuses-the-renaming",
+        "runOutcome",
+        RENAMED_BEHIND_FLIP,
+        &[UNNAMED_FLOOR],
+        format!("  val runOutcome = turn == {len} implies ({RENAMED_BEHIND_FLIP_OUTCOME})\n"),
+    )?);
     let mut f = forms::reach(FAMILY_NAME, "witnessUnknownCommitted")?
         .fields()
         .clone();
