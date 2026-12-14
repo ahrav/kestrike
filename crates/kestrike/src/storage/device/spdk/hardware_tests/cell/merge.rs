@@ -77,14 +77,15 @@ workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64 and cpus of an owner and a recovery
-count the rules below admit, whose phases are none beside
-exit 1 or the five phases in order, each an object of the members the record states for a phase with one entry for
+count the rules below admit, whose phases are none beside exit 1, or, where units lists a unit, the five phases
+in order, each an object of the members the record states for a phase with one entry for
 each unit, a begin_us at or after the end_us of the phase ahead, each entry's begin_us at or before its end_us,
 the entries' earliest begin_us and latest end_us, for restart and refill a command_us from that begin_us to the
 entries' earliest end_us and for load, steady and saturation a command_us of null, and the entries' sums of rows,
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or text that is not
-empty, and whose exit is 0 with no refusal and a samples_sha256 of 64 lowercase hexadecimal digits, or 1 with a
-refusal and a samples_sha256 of null; with any other cell-record the run's directory is refused and
+empty, and whose exit is 0 where units lists a unit, with no refusal and a samples_sha256 of 64 lowercase
+hexadecimal digits, or 1 with a refusal and a samples_sha256 of null; with any other cell-record the run's
+directory is refused and
 nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
