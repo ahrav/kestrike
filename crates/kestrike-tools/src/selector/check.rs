@@ -169,7 +169,8 @@ fn rust_source(path: &Path) -> Result<String, Error> {
             path.display(),
             crate::text::LONE_RETURN
         ))),
-        None => Ok(text.replace("\r\n", "\n")),
+        None if text.contains('\r') => Ok(text.replace("\r\n", "\n")),
+        None => Ok(text),
     }
 }
 
@@ -1352,23 +1353,21 @@ fn bracketed(entries: &[(usize, &Entry)], place: usize, expected: Bracket) -> Op
         })
 }
 
-fn attribute(text: &str, entries: &[(usize, &Entry)], place: usize) -> Option<String> {
-    let (_, entry) = entries.get(place)?;
-    match entry.kind() {
-        Token::Group {
-            bracket: Bracket::Square,
-            open,
-            close,
-        } => Some(text[open + 1..*close].split_whitespace().collect()),
-        _ => None,
-    }
+fn attribute(
+    tokens: &Tokens,
+    text: &str,
+    entries: &[(usize, &Entry)],
+    place: usize,
+) -> Option<String> {
+    bracketed(entries, place, Bracket::Square).map(|group| spelled(tokens, text, group))
 }
 
-fn outer(text: &str, entries: &[(usize, &Entry)], mut end: usize) -> Vec<String> {
+fn outer(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)], mut end: usize) -> Vec<String> {
     let mut found = Vec::new();
     loop {
         let hash = end >= 2 && word(text, entries[end - 2].1) == "#";
-        if let Some(named) = attribute(text, entries, end.wrapping_sub(1)).filter(|_| hash) {
+        if let Some(named) = attribute(tokens, text, entries, end.wrapping_sub(1)).filter(|_| hash)
+        {
             found.push(named);
             end -= 2;
         } else if end >= 1 && matches!(entries[end - 1].1.kind(), Token::DocComment) {
@@ -1400,14 +1399,17 @@ fn spelled(tokens: &Tokens, text: &str, group: usize) -> String {
     pieces.into_iter().map(|(_, piece)| piece).collect()
 }
 
-/// `Line` is a top-level `mod` item of a source file. `start` is the byte offset of its `mod` token.
-/// `attributes` stores each outer attribute's bracket contents after [`attribute`] strips white space.
-/// `file` is true when the item ends in `;` and so declares a module file.
+/// `Line` is a top-level `mod` item of a source file. `start` is the byte offset of its `mod` token,
+/// and `name` is the module's name as [`listed_name`] gives it. `attributes` stores each outer
+/// attribute's bracket contents as [`spelled`] joins their tokens. `file` is true when the item ends
+/// in `;` and so declares a module file. `inner_cfg` is true when an inline module's body holds an
+/// inner attribute whose first bracketed token starts with `cfg`.
 struct Line {
     start: usize,
     name: String,
     attributes: Vec<String>,
     file: bool,
+    inner_cfg: bool,
 }
 
 fn tokens_of(path: &Path, text: &str) -> Result<Tokens, Error> {
@@ -1447,9 +1449,11 @@ fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
             };
             found.push(Line {
                 start: entries[place].1.range().start,
-                name: word(text, name).to_owned(),
-                attributes: outer(text, &entries, visible),
+                name: listed_name(word(text, name)),
+                attributes: outer(&tokens, text, &entries, visible),
                 file: is(place + 2, ";"),
+                inner_cfg: bracketed(&entries, place + 2, Bracket::Brace)
+                    .is_some_and(|body| inner_cfg(&tokens, text, &siblings(&tokens, Some(body)))),
             });
         }
     }
@@ -1474,19 +1478,84 @@ const LOOM_LINES: [&str; 2] = [
 /// targets.
 const HOLDER_LINES: [&str; 1] = ["cfg(all(target_os=\"linux\",target_pointer_width=\"64\"))"];
 
-fn inner_cfg(text: &str, entries: &[(usize, &Entry)]) -> bool {
+fn inner_cfg(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> bool {
     (0..entries.len()).any(|place| {
         word(text, entries[place].1) == "#"
             && entries
                 .get(place + 1)
                 .is_some_and(|(_, entry)| word(text, entry) == "!")
-            && attribute(text, entries, place + 2).is_some_and(|named| named.starts_with("cfg"))
+            && bracketed(entries, place + 2, Bracket::Square).is_some_and(|group| {
+                tokens
+                    .direct_entries(Some(group))
+                    .and_then(|mut inside| inside.next())
+                    .is_some_and(|(_, first)| word(text, first).starts_with("cfg"))
+            })
     })
 }
 
-enum Place<'a> {
+/// `installs_test` is true where the attribute in the square group `group` is `test`, a path that
+/// ends in `::test`, or a `cfg_attr` for which [`conditional_test`] finds a `test` identifier after
+/// the predicate, directly or recursively in another `cfg_attr`.
+fn installs_test(tokens: &Tokens, text: &str, group: usize) -> bool {
+    let inside = siblings(tokens, Some(group));
+    if let [(_, name), _] = &inside[..]
+        && word(text, name) == "cfg_attr"
+        && let Some(list) = bracketed(&inside, 1, Bracket::Parenthesis)
+    {
+        return conditional_test(tokens, text, list);
+    }
+    if inside
+        .iter()
+        .any(|(_, entry)| matches!(entry.kind(), Token::Group { .. }))
+    {
+        return false;
+    }
+    let path: String = inside.iter().map(|(_, entry)| word(text, entry)).collect();
+    path == "test" || path.ends_with("::test")
+}
+
+/// `conditional_test` is true where the parenthesized `list` of a `cfg_attr` holds the identifier
+/// `test` after its first comma, or a `cfg_attr` there whose own list does.
+fn conditional_test(tokens: &Tokens, text: &str, list: usize) -> bool {
+    let parts = siblings(tokens, Some(list));
+    let Some(comma) = parts.iter().position(|(_, entry)| word(text, entry) == ",") else {
+        return false;
+    };
+    let after = &parts[comma + 1..];
+    (0..after.len()).any(|place| {
+        let (_, entry) = after[place];
+        match entry.kind() {
+            Token::Ident { .. } if word(text, entry) == "test" => true,
+            Token::Ident { .. } if word(text, entry) == "cfg_attr" => {
+                bracketed(after, place + 1, Bracket::Parenthesis)
+                    .is_some_and(|nested| conditional_test(tokens, text, nested))
+            }
+            _ => false,
+        }
+    })
+}
+
+const RESERVED: [&str; 47] = [
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do", "dyn",
+    "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let",
+    "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return",
+    "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use",
+    "virtual", "where", "while",
+];
+
+/// `listed_name` normalizes a module name to libtest's spelling in listed test names.
+fn listed_name(name: &str) -> String {
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    if RESERVED.contains(&bare) {
+        format!("r#{bare}")
+    } else {
+        bare.to_owned()
+    }
+}
+
+enum Place {
     Top,
-    Module(&'a str, Result<Build, &'static str>),
+    Module(String, Result<Build, &'static str>),
     Nested,
 }
 
@@ -1500,7 +1569,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
     }
     let tokens = tokens_of(path, text)?;
     let top = siblings(&tokens, None);
-    let top_cfg = inner_cfg(text, &top);
+    let top_cfg = inner_cfg(&tokens, text, &top);
     let mut found = Vec::new();
     let mut scopes = vec![(None, Place::Top)];
     while let Some((scope, place_of)) = scopes.pop() {
@@ -1511,6 +1580,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                 .is_some_and(|(_, entry)| word(text, entry) == expected)
         };
         let (mut after_module, mut after_test) = (false, false);
+        let mut scope_cfg = matches!(place_of, Place::Top).then_some(top_cfg);
         let mut bodies = BTreeMap::new();
         for (place, (index, entry)) in entries.iter().enumerate() {
             let raw = is(place + 2, "r#unit_test");
@@ -1521,26 +1591,35 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                     .get(place + 3)
                     .filter(|(_, body)| matches!(body.kind(), Token::Group { .. }))
             {
-                let attributes = outer(text, &entries, place);
+                let attributes = outer(&tokens, text, &entries, place);
                 let bare = attributes.is_empty();
                 let form = match &place_of {
                     _ if raw => Err(RAW),
                     Place::Nested => Err(OTHER_MODULE),
-                    _ if top_cfg || inner_cfg(text, &entries) => Err(OTHER_ATTRIBUTE),
+                    _ if top_cfg
+                        || *scope_cfg.get_or_insert_with(|| inner_cfg(&tokens, text, &entries)) =>
+                    {
+                        Err(OTHER_ATTRIBUTE)
+                    }
                     Place::Top if bare || attributes == ["cfg(test)"] => Ok(Build::Ordinary),
                     Place::Module(_, build) if bare => *build,
                     _ => Err(OTHER_ATTRIBUTE),
                 };
+                let rules = if form.is_ok() {
+                    spelled(&tokens, text, *body)
+                } else {
+                    String::new()
+                };
                 found.push(UnitTest {
                     start: entry.range().start,
                     module: match &place_of {
-                        Place::Module(name, _) => Some((*name).to_owned()),
+                        Place::Module(name, _) => Some(name.clone()),
                         _ => None,
                     },
                     form,
                     after_module,
                     after_test,
-                    rules: spelled(&tokens, text, *body),
+                    rules,
                 });
             } else if is(place, "mod")
                 && let Some((_, name)) = entries.get(place + 1)
@@ -1560,7 +1639,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                     };
                     let inside = match &place_of {
                         Place::Top => {
-                            let build = match outer(text, &entries, visible)
+                            let build = match outer(&tokens, text, &entries, visible)
                                 .iter()
                                 .map(String::as_str)
                                 .collect::<Vec<_>>()[..]
@@ -1569,7 +1648,7 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
                                 ["cfg(all(test,loom))"] => Ok(Build::Loom),
                                 _ => Err(OTHER_MODULE),
                             };
-                            Place::Module(word(text, name), build)
+                            Place::Module(listed_name(word(text, name)), build)
                         }
                         _ => Place::Nested,
                     };
@@ -1578,8 +1657,8 @@ fn unit_tests(path: &Path, text: &str) -> Result<Vec<UnitTest>, Error> {
             } else if matches!(entry.kind(), Token::Group { .. }) {
                 scopes.push((Some(*index), bodies.remove(index).unwrap_or(Place::Nested)));
             } else if is(place, "#")
-                && attribute(text, &entries, place + 1)
-                    .is_some_and(|named| named == "test" || named.ends_with("::test"))
+                && bracketed(&entries, place + 1, Bracket::Square)
+                    .is_some_and(|group| installs_test(&tokens, text, group))
             {
                 after_test = true;
             }
@@ -1631,6 +1710,23 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
 
 fn declares_keeper(path: &str, name: &str, words: &str) -> Text {
     text!(path, " declares the keeper ", name, words)
+}
+
+fn root_refusals(shown: &str, root: &UnitTest, target: &str, modules_above: bool) -> Vec<Text> {
+    let mut problems = Vec::new();
+    if root.rules != handing(target) {
+        problems.push(misplaced(
+            shown,
+            &format!(" hands its tests to another macro than {target}!"),
+        ));
+    }
+    if root.after_module && !modules_above {
+        problems.push(text!(shown, " declares a module above its unit_test!"));
+    }
+    if root.after_test {
+        problems.push(misplaced(shown, BEHIND_TEST));
+    }
+    problems
 }
 
 const FAILOVER_LIBRARY: [(&str, &str); 7] = [
@@ -1761,9 +1857,8 @@ const STORAGE: Split = Split {
 };
 
 fn stem(file: &str) -> &str {
-    file.strip_suffix(".rs")
-        .unwrap_or(file)
-        .trim_end_matches("/mod")
+    let module = file.strip_suffix(".rs").unwrap_or(file);
+    module.strip_suffix("/mod").unwrap_or(module)
 }
 
 /// `Routing` groups problems found by [`Split::routing`] with the test names and prefixes used to
@@ -1797,11 +1892,66 @@ impl Routing {
     }
 }
 
-impl Split {
-    fn root(&self) -> String {
-        format!("crates/kestrike/src/{}/mod.rs", self.module)
+fn other_build(counted: Build) -> &'static str {
+    match counted {
+        Build::Ordinary => " for the Loom build alone, and the ordinary build compiles its tests",
+        Build::Loom => " for the ordinary build, and the Loom build alone compiles its tests",
     }
+}
 
+fn mount(
+    directory: &Path,
+    shown: &str,
+    file: &str,
+    parents: &mut BTreeMap<PathBuf, Vec<Line>>,
+    refusal: impl FnOnce(&[String]) -> Option<&'static str>,
+) -> Result<Option<Text>, Error> {
+    let stem = stem(file);
+    let (parent, name) = match stem.rsplit_once('/') {
+        None => (PathBuf::from("mod.rs"), stem),
+        Some((above, name)) => {
+            let nested = listed(&directory.join(above))?.iter().any(|(path, kind)| {
+                kind.is_file() && path.file_name().is_some_and(|held| held == "mod.rs")
+            });
+            let parent = if nested {
+                Path::new(above).join("mod.rs")
+            } else {
+                PathBuf::from(format!("{above}.rs"))
+            };
+            (parent, name)
+        }
+    };
+    let shown = format!("{shown}/{}", parent.display());
+    let lines = match parents.entry(directory.join(parent)) {
+        std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
+        std::collections::btree_map::Entry::Vacant(place) => {
+            let lines = declared(place.key(), &rust_source(place.key())?)?;
+            place.insert(lines)
+        }
+    };
+    let keeper = |words: &str| Some(declares_keeper(&shown, name, words));
+    let module = listed_name(name);
+    let own: Vec<&Line> = lines
+        .iter()
+        .filter(|line| line.file && line.name == module)
+        .collect();
+    match &own[..] {
+        [line] => Ok(refusal(&line.attributes).and_then(keeper)),
+        [] => {
+            let renamed = format!("path=\"{name}.rs\"");
+            Ok(
+                if lines.iter().any(|line| line.attributes.contains(&renamed)) {
+                    keeper(" under another name through #[path]")
+                } else {
+                    Some(text!(shown, " holds no mod line of the keeper ", name))
+                },
+            )
+        }
+        _ => Ok(keeper(" in several mod lines")),
+    }
+}
+
+impl Split {
     fn counted(&self, file: &str) -> Build {
         if self.loom.contains(&file) {
             Build::Loom
@@ -1817,67 +1967,25 @@ impl Split {
         prefix: &str,
         parents: &mut BTreeMap<PathBuf, Vec<Line>>,
     ) -> Result<Option<Text>, Error> {
-        let stem = stem(file);
-        let (parent, name) = match stem.rsplit_once('/') {
-            None => (PathBuf::from("mod.rs"), stem),
-            Some((above, name)) => {
-                let nested = listed(&directory.join(above))?.iter().any(|(path, kind)| {
-                    kind.is_file() && path.file_name().is_some_and(|held| held == "mod.rs")
-                });
-                let parent = if nested {
-                    Path::new(above).join("mod.rs")
-                } else {
-                    PathBuf::from(format!("{above}.rs"))
-                };
-                (parent, name)
-            }
-        };
-        let shown = format!("crates/kestrike/src/{}/{}", self.module, parent.display());
-        let lines = match parents.entry(directory.join(parent)) {
-            std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
-            std::collections::btree_map::Entry::Vacant(place) => {
-                let lines = declared(place.key(), &rust_source(place.key())?)?;
-                place.insert(lines)
-            }
-        };
-        let keeper = |words: &str| Some(declares_keeper(&shown, name, words));
-        let own: Vec<&Line> = lines
-            .iter()
-            .filter(|line| line.file && line.name == name)
-            .collect();
-        let line = match &own[..] {
-            [line] => line,
-            [] => {
-                let renamed = format!("path=\"{name}.rs\"");
-                return Ok(
-                    if lines.iter().any(|line| line.attributes.contains(&renamed)) {
-                        keeper(" under another name through #[path]")
-                    } else {
-                        Some(text!(shown, " holds no mod line of the keeper ", name))
-                    },
-                );
-            }
-            _ => return Ok(keeper(" in several mod lines")),
-        };
         let counted = self.counted(file);
-        let whole = format!("{}::{}::", self.module, stem.replace('/', "::"));
+        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
         let (reads, other): (&[&str], &[&str]) = match counted {
             _ if prefix != whole => (&HOLDER_LINES, &[]),
             Build::Ordinary => (&ORDINARY_LINES, &LOOM_LINES),
             Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
         };
-        Ok(match &line.attributes[..] {
-            [one] if reads.contains(&one.as_str()) => None,
-            [one] if other.contains(&one.as_str()) => keeper(match counted {
-                Build::Ordinary => {
-                    " for the Loom build alone, and the ordinary build compiles its tests"
-                }
-                Build::Loom => {
-                    " for the ordinary build, and the Loom build alone compiles its tests"
-                }
-            }),
-            _ => keeper(UNREAD_LINE),
-        })
+        let shown = format!("crates/kestrike/src/{}", self.module);
+        mount(
+            directory,
+            &shown,
+            file,
+            parents,
+            |attributes| match attributes {
+                [one] if reads.contains(&one.as_str()) => None,
+                [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
+                _ => Some(UNREAD_LINE),
+            },
+        )
     }
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
@@ -1898,27 +2006,13 @@ impl Split {
         let root = directory.join("mod.rs");
         let text = rust_source(&root)?;
         let definitions = unit_tests(&root, &text)?;
-        let marker = match root_marker(&self.root(), &definitions) {
+        let (module, target) = (self.module, self.target);
+        let shown_root = format!("crates/kestrike/src/{module}/mod.rs");
+        let marker = match root_marker(&shown_root, &definitions) {
             Ok(marker) => marker,
             Err(problem) => return Ok(Err(problem)),
         };
-        let (module, target) = (self.module, self.target);
-        let mut problems = Vec::new();
-        if marker.rules != handing(&format!("{target}_test")) {
-            problems.push(misplaced(
-                &self.root(),
-                &format!(" hands its tests to another macro than {target}_test!"),
-            ));
-        }
-        if marker.after_module {
-            problems.push(text!(
-                self.root(),
-                " declares a module above its unit_test!"
-            ));
-        }
-        if marker.after_test {
-            problems.push(misplaced(&self.root(), BEHIND_TEST));
-        }
+        let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
         if !self.by_file {
             for line in declared(&root, &text)? {
                 let keeper = self
@@ -1928,7 +2022,7 @@ impl Split {
                 let read =
                     matches!(&line.attributes[..], [one] if ORDINARY_LINES.contains(&one.as_str()));
                 if keeper && !read {
-                    problems.push(declares_keeper(&self.root(), &line.name, UNREAD_LINE));
+                    problems.push(declares_keeper(&shown_root, &line.name, UNREAD_LINE));
                 }
             }
         }
@@ -2068,7 +2162,8 @@ impl Split {
 const NET: &str = "crates/kestrike/src/net/";
 
 /// `net_library` produces a `NetLibrary` only when `root_marker` accepts the `unit_test!` of
-/// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target.
+/// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target,
+/// and retains accepted prefixes even when `problems` contains refusals.
 struct NetLibrary {
     kept: BTreeSet<String>,
     problems: Vec<Text>,
@@ -2077,8 +2172,10 @@ struct NetLibrary {
 /// `net_library` returns the prefixes of the `net` modules whose tests build in the library's target,
 /// with one problem per refusal reason, or a single problem from `root_marker` if it rejects
 /// `net/mod.rs`. A module that `net/mod.rs` declares above its `unit_test!`, with no attribute or one
-/// of `ORDINARY_LINES`, has a prefix. A file under `net` whose one `unit_test!` [`unit_tests`] and
-/// [`keeper_refusals`] accept has the prefix of the module that holds the definition.
+/// of `ORDINARY_LINES` and no inner `cfg`, has a prefix. For such a declaration, a module of the same
+/// name below `unit_test!` produces a problem instead of a prefix. A file under `net` whose one
+/// `unit_test!` [`unit_tests`] and [`keeper_refusals`] accept, and whose `mod` line in its direct
+/// parent [`mount`] accepts, has the prefix of the module that holds the definition.
 fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     let directory = top.join(NET);
     let root = directory.join("mod.rs");
@@ -2089,47 +2186,61 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         Ok(definition) => definition,
         Err(problem) => return Ok(Err(problem)),
     };
-    let mut problems = Vec::new();
-    if definition.rules != handing("net_unit_test") {
-        problems.push(misplaced(
-            &shown_root,
-            " hands its tests to another macro than net_unit_test!",
-        ));
-    }
-    if definition.after_test {
-        problems.push(misplaced(&shown_root, BEHIND_TEST));
-    }
+    let mut problems = root_refusals(&shown_root, definition, "net_unit_test", true);
     let mut kept = BTreeSet::new();
-    let above = declared(&root, &text)?
+    let (above, below): (Vec<Line>, Vec<Line>) = declared(&root, &text)?
         .into_iter()
-        .filter(|line| line.start < definition.start);
-    for line in above {
-        let read = match &line.attributes[..] {
-            [] => true,
-            [one] => ORDINARY_LINES.contains(&one.as_str()),
-            _ => false,
-        };
-        if read {
-            kept.insert(format!("net::{}::", line.name));
+        .partition(|line| line.start < definition.start);
+    for line in &above {
+        let read = !line.inner_cfg
+            && match &line.attributes[..] {
+                [] => true,
+                [one] => ORDINARY_LINES.contains(&one.as_str()),
+                _ => false,
+            };
+        let module = text!(shown_root, " declares the module ", line.name);
+        if !read {
+            problems.push(text!(module, " above its unit_test!", UNREAD_LINE));
+        } else if below.iter().any(|other| other.name == line.name) {
+            problems.push(text!(module, " both above and below its unit_test!"));
         } else {
-            problems.push(declares_keeper(&shown_root, &line.name, UNREAD_LINE));
+            kept.insert(format!("net::{}::", line.name));
         }
     }
+    let mut parents = BTreeMap::new();
     for (file, items) in own_unit_tests(&directory)? {
         let shown = format!("{NET}{file}");
-        let own = stem(&file).replace('/', "::");
+        let own: Vec<String> = stem(&file).split('/').map(listed_name).collect();
         let [item] = &items[..] else {
             problems.push(misplaced(&shown, SEVERAL));
             continue;
         };
-        let refused = keeper_refusals(item, true, Build::Ordinary);
+        let in_own_module = true;
+        let mut refused: Vec<Text> = keeper_refusals(item, in_own_module, Build::Ordinary)
+            .into_iter()
+            .map(|words| misplaced(&shown, words))
+            .collect();
+        let mounted = mount(
+            &directory,
+            &NET[..NET.len() - 1],
+            &file,
+            &mut parents,
+            |line| match line {
+                [] => None,
+                [one] if ORDINARY_LINES.contains(&one.as_str()) => None,
+                [one] if LOOM_LINES.contains(&one.as_str()) => Some(other_build(Build::Ordinary)),
+                _ => Some(UNREAD_LINE),
+            },
+        )?;
+        refused.extend(mounted);
         if refused.is_empty() {
+            let own = own.join("::");
             kept.insert(match &item.module {
                 Some(name) => format!("net::{own}::{name}::"),
                 None => format!("net::{own}::"),
             });
         }
-        problems.extend(refused.into_iter().map(|words| misplaced(&shown, words)));
+        problems.extend(refused);
     }
     Ok(Ok(NetLibrary { kept, problems }))
 }
@@ -2405,7 +2516,7 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
             }
             start -= 1;
         }
-        outer(&text, &entries, start)
+        outer(&tokens, &text, &entries, start)
             .iter()
             .any(|named| named == "test" || named.ends_with("::test"))
     }))
