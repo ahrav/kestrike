@@ -32,7 +32,8 @@ pub struct Ran {
 
 /// The surroundings of a summary.
 pub struct Host<'h> {
-    /// The directory the summary's relative paths start from and its commands run in.
+    /// The directory the summary's relative paths start from; the empty path is the working
+    /// directory.
     pub top: &'h Path,
     pub env: &'h dyn Fn(&str) -> Option<OsString>,
     /// Starts the command of the given words and waits for it.
