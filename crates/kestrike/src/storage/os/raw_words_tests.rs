@@ -243,7 +243,12 @@ fn mask_row() {
         size_of_val(layout.mask.words()),
         "premise: the nonzero word stands directly behind the mask's words"
     );
-    let start = std::ptr::from_ref(&layout).cast::<u64>();
+    let start = std::ptr::from_ref(&layout);
+    assert_eq!(
+        layout.mask.words().as_ptr().addr(),
+        start.addr(),
+        "premise: the mask's words start the layout"
+    );
     let words = [
         base.as_ptr().expose_provenance() as Word,
         page as Word,
@@ -273,22 +278,16 @@ fn mask_row() {
         "check_bound passes the layout's start as its mask"
     );
     let scanned = usize::try_from(MAXNODE - 1).expect("the bit count fits a usize") / 64;
-    assert!(
-        scanned < size_of::<Neighbored>() / size_of::<u64>(),
-        "premise: the layout holds word {scanned}"
-    );
-    // SAFETY: `start` points to `layout`, whose bytes are initialized `u64`
-    // words, more than `scanned` of them.
-    let read = unsafe { start.add(scanned).read() };
-    assert_eq!(read, 0, "word {scanned} from the address mbind received");
-    assert!(
-        scanned < layout.mask.words().len(),
-        "word {scanned} lies inside the mask's own words"
-    );
+    let read = layout
+        .mask
+        .words()
+        .iter()
+        .chain([&layout.behind])
+        .nth(scanned);
     assert_eq!(
-        layout.behind,
-        u64::MAX,
-        "the nonzero word stands behind the mask"
+        read,
+        Some(&0),
+        "word {scanned} from the address mbind received"
     );
     // SAFETY: the row owns the mapping and unmaps it after its final use.
     unsafe { LinuxPlatform.unmap(base, page) }.expect("premise: unmap the row's page");

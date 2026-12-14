@@ -264,18 +264,41 @@ mod tests {
 
     #[test]
     fn every_change_of_a_mask_leaves_its_trailing_word_zero() {
-        let mut mask = NodeMask::default();
+        let mut full = NodeMask::default();
         for node in 0..MAX_NODES {
-            assert!(mask.insert(node), "node {node} fits the mask");
+            assert!(full.insert(node), "node {node} fits the mask");
         }
-        assert!(!mask.insert(MAX_NODES), "the first node past the mask");
-        assert_eq!(NodeMask::from_nodes(&[MAX_NODES]), None);
-        mask.words_mut().fill(u64::MAX);
-        let [nodes @ .., trailing] = mask.words();
-        assert_eq!(nodes, &[u64::MAX; WORDS]);
-        assert_eq!(
-            *trailing, 0,
-            "the word `mbind` passes behind the node words"
-        );
+        let [nodes @ .., trailing] = full.words();
+        assert_eq!(nodes, &[u64::MAX; WORDS], "every node sets its own bit");
+        assert_eq!(*trailing, 0, "the trailing word behind every node");
+
+        let top = NodeMask::from_nodes(&[MAX_NODES - 1]).expect("the last node fits a mask");
+        let [lower @ .., last, trailing] = top.words();
+        assert!(lower.iter().all(|word| *word == 0), "the last node alone");
+        assert_eq!(*last, 1 << 63, "the last node's bit");
+        assert_eq!(*trailing, 0, "the trailing word behind the last node");
+
+        for node in MAX_NODES..MAX_NODES + 64 {
+            let mut mask = full;
+            assert!(
+                !mask.insert(node),
+                "node {node} addresses the trailing word"
+            );
+            assert_eq!(
+                mask, full,
+                "a refused node {node} leaves the mask as it was"
+            );
+            assert_eq!(
+                NodeMask::from_nodes(&[0, node]),
+                None,
+                "node {node} behind a valid node"
+            );
+        }
+
+        let mut written = NodeMask::default();
+        written.words_mut().fill(1);
+        let [nodes @ .., trailing] = written.words();
+        assert_eq!(nodes, &[1; WORDS], "a write reaches every node word");
+        assert_eq!(*trailing, 0, "the trailing word behind a write");
     }
 }
