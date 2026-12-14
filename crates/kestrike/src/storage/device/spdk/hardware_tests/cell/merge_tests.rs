@@ -37,6 +37,10 @@ fn executable() -> std::io::Result<String> {
     Ok(EXECUTABLE.to_owned())
 }
 
+fn built() -> Result<String, String> {
+    Ok(EXECUTABLE.to_owned())
+}
+
 fn header() -> String {
     header_line(Tape::parse(TAPE).unwrap().header(), "made-run-1")
 }
@@ -1223,10 +1227,13 @@ fn a_run_directory_that_is_a_unit_s_by_device_and_inode_under_another_path_is_re
         bound_ppm: BOUND_PPM,
     };
     let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&given.state).unwrap());
-    assert_eq!(prepared(&given, user, &super::merge::identity), Ok(()));
+    assert_eq!(
+        prepared(&given, user, &super::merge::identity, &built),
+        Ok(())
+    );
     let paths = [&given.state, &given.units[0]].map(|dir| std::fs::canonicalize(dir).unwrap());
     assert_ne!(paths[0], paths[1]);
-    let aliased = prepared(&given, user, &|_| Ok((7, 9)));
+    let aliased = prepared(&given, user, &|_| Ok((7, 9)), &built);
     let refused = "KESTRIKE_CELL_STATE: the directory of a unit".to_owned();
     assert_eq!(aliased, Err(refused));
 }
@@ -1330,9 +1337,9 @@ fn a_unit_whose_device_and_inode_are_unread_is_a_usage_refusal_that_names_the_un
             false => super::merge::identity(dir),
         }
     };
-    let absent = prepared(&given, user, &failing(ErrorKind::NotFound));
+    let absent = prepared(&given, user, &failing(ErrorKind::NotFound), &built);
     assert_eq!(absent, Ok(()));
-    let unread = prepared(&given, user, &failing(ErrorKind::PermissionDenied));
+    let unread = prepared(&given, user, &failing(ErrorKind::PermissionDenied), &built);
     let named = format!(
         "unit 2 {}: its device and inode: PermissionDenied",
         second.display()
@@ -1814,6 +1821,18 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(record["executable_sha256"], digest.as_str());
     let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+    let (exit, record) = merging_as(&pair, &denied);
+    assert_eq!((exit, record), (2, Value::Null));
+    let (exit, record) = merging_as(&pair, &executable);
+    assert_eq!((exit, record), (2, Value::Null));
+    let stood = read_file(&pair, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    assert_eq!(
+        stood.map(|record| record["executable_sha256"].clone()),
+        Some(digest.as_str().into())
+    );
+    for name in [RECORD, CELL_SAMPLES] {
+        state::remove(pair.run.path(), name).unwrap();
+    }
     let (exit, record) = merging_as(&pair, &denied);
     let unread = "the executable that runs the merge: PermissionDenied";
     assert_eq!((exit, &record["refusal"]), (1, &json!(unread)), "{record}");
@@ -3438,7 +3457,10 @@ fn one_unit_given_twice_under_two_spellings_is_a_usage_refusal_that_names_both_a
         second.display(),
         spelled.display()
     );
-    assert_eq!(prepared(&given, user, &super::merge::identity), Err(named));
+    assert_eq!(
+        prepared(&given, user, &super::merge::identity, &built),
+        Err(named)
+    );
 }
 
 #[test]
@@ -4974,6 +4996,34 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
     for (name, record) in admitted {
         cleared_over(&record, name);
     }
+}
+
+#[test]
+fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
+    let merged = golden_merged();
+    assert_eq!(merged["executable_sha256"], EXECUTABLE);
+    let other = "1".repeat(64);
+    let mut record = merged.clone();
+    record["executable_sha256"] = other.as_str().into();
+    let pair = Pair::golden();
+    let text = format!("{record}\n");
+    refused_keeping(&pair, &text, b"earlier samples\n", "another executable");
+    let named = format!(
+        "KESTRIKE_CELL_STATE: its cell-record is of another executable ({other}) than the one that runs the merge ({EXECUTABLE}), and the merge removes the files of its own build alone"
+    );
+    assert_eq!(super::merge::unmarked(pair.run.path(), &built), Err(named));
+    let unread = || Err("the executable that runs the merge: PermissionDenied".to_owned());
+    let failed = format!(
+        "KESTRIKE_CELL_STATE: its cell-record is of the executable {other}, and the executable that runs the merge: PermissionDenied"
+    );
+    assert_eq!(
+        super::merge::unmarked(pair.run.path(), &unread),
+        Err(failed)
+    );
+    state::publish(pair.run.path(), RECORD, earlier_record().as_bytes()).unwrap();
+    assert_eq!(super::merge::unmarked(pair.run.path(), &unread), Ok(()));
+    drop(pair);
+    cleared_over(&merged, "the merge's own executable");
 }
 
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {

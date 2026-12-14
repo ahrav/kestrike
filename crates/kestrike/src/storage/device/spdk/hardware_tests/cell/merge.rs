@@ -109,7 +109,11 @@ notes; and beside no unit, any text that is not empty; and whose exit is 0 where
 refusal and a samples_sha256 of 64 lowercase
 hexadecimal digits, or 1 with a refusal and a samples_sha256 of null; with any other cell-record the run's
 directory is refused and
-nothing in it is removed. The merge writes no cell-record above that length: a run whose record would pass it
+nothing in it is removed. A cell-record that lists a unit is held to the bounds and rules of the build that
+runs the merge: where its executable_sha256 is not that build's digest, or the merge's read of its own
+executable fails, the run's directory is refused with a text that names both digests, or the failure, and
+nothing in it is removed; the operator clears such a record with a merge by the executable it names, or
+removes its cell-record and cell-samples by hand. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
 The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
@@ -151,7 +155,8 @@ commit, whose measure command has the EBS kind alone: a volume ID. Each bound an
 build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
 them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
 measured them. It also refuses:
-a run where the merge's read of its own executable fails;
+a run where the merge's read of its own executable fails, where no cell-record that lists a unit stands in the
+run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape,
 or whose identities differ in bytes;
@@ -1698,7 +1703,12 @@ pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
     std::fs::metadata(dir).map(|meta| (meta.dev(), meta.ino()))
 }
 
-fn unmarked(state: &Path) -> Result<(), String> {
+/// `unmarked` admits a run's directory whose earlier files the merge may remove; `built` returns the digest of
+/// the executable that runs the merge.
+pub(crate) fn unmarked(
+    state: &Path,
+    built: &dyn Fn() -> Result<String, String>,
+) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     match std::fs::symlink_metadata(state.join(IDENTITY)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1712,12 +1722,23 @@ fn unmarked(state: &Path) -> Result<(), String> {
     let Some(earlier) = read_text(state, RECORD).map_err(stated)? else {
         return Ok(());
     };
-    let merged = canonical(Some(earlier), RECORD)
-        .is_ok_and(|record| Merged::deserialize(&record).is_ok_and(|merged| merged.written()));
-    match merged {
-        true => Ok(()),
-        false => Err(stated(format!(
+    let merged = canonical(Some(earlier), RECORD).ok();
+    let merged = merged.and_then(|record| Merged::deserialize(&record).ok());
+    let Some(merged) = merged.filter(Merged::written) else {
+        return Err(stated(format!(
             "its {RECORD} is no record of a merge, and the merge removes an earlier merge's files alone"
+        )));
+    };
+    let Some(stated_by) = merged.executable_sha256 else {
+        return Ok(());
+    };
+    match built() {
+        Ok(built) if built == stated_by => Ok(()),
+        Ok(built) => Err(stated(format!(
+            "its {RECORD} is of another executable ({stated_by}) than the one that runs the merge ({built}), and the merge removes the files of its own build alone"
+        ))),
+        Err(why) => Err(stated(format!(
+            "its {RECORD} is of the executable {stated_by}, and {why}"
         ))),
     }
 }
@@ -1733,6 +1754,7 @@ pub(crate) fn prepared(
     given: &Given,
     user: u32,
     placed: &dyn Fn(&Path) -> io::Result<(u64, u64)>,
+    built: &dyn Fn() -> Result<String, String>,
 ) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     settled(&given.state, user)?;
@@ -1756,7 +1778,7 @@ pub(crate) fn prepared(
             }
         }
     }
-    unmarked(&given.state)
+    unmarked(&given.state, built)
 }
 
 type Remove<'r> = dyn FnMut(&Path, &str) -> io::Result<()> + 'r;
@@ -1955,7 +1977,16 @@ pub(crate) fn command(
     };
     // SAFETY: The `geteuid` contract permits an unconditional call.
     let user = unsafe { libc::geteuid() };
-    if let Err(why) = prepared(&given, user, placed) {
+    let read = std::cell::OnceCell::new();
+    let digest = || {
+        let digest = read.get_or_init(|| {
+            let failed = |error: io::Error| error.kind();
+            built().map_err(failed)
+        });
+        let failed = |kind| format!("the executable that runs the merge: {kind:?}");
+        digest.clone().map_err(failed)
+    };
+    if let Err(why) = prepared(&given, user, placed, &digest) {
         return usage(&why);
     }
     let lock = match lock(&given.state) {
@@ -1968,14 +1999,11 @@ pub(crate) fn command(
         }
     };
     let held = super::binding::held_state(&lock);
-    if let Err(why) = unmarked(&held).and_then(|()| cleared(&held, remove)) {
+    if let Err(why) = unmarked(&held, &digest).and_then(|()| cleared(&held, remove)) {
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())
         .try_for_each(|(k, dir)| entry_rule(dir, user).map_err(named(k, dir)));
-    let digest = || {
-        built().map_err(|error| format!("the executable that runs the merge: {:?}", error.kind()))
-    };
     let read = ruled.and_then(|()| digest()).map_err(unlisted);
     let read = read.and_then(|digest| read_units(&given, FILE_LIMIT, &digest));
     let (listed, outcome) = match read {
