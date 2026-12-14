@@ -1350,6 +1350,167 @@ fn a_command_that_completes_with_a_failing_status_holds() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
+/// `Latching` delegates clock reads to [`Ticking`]. On a read with exactly `after` commands logged and the device
+/// still present, `Latching` scripts the driver to latch a device loss in the next pick, which still delivers its
+/// completions.
+struct Latching {
+    ticks: Ticking,
+    registry: Control,
+    control: SimControl,
+    after: usize,
+}
+
+impl ServingClock for Latching {
+    fn now_us(&self) -> Option<u64> {
+        let mut registry = self.registry.borrow_mut();
+        if registry.log.len() == self.after && !self.control.gone() {
+            registry.gone_at_pick = Some((self.control.clone(), false));
+        }
+        drop(registry);
+        self.ticks.now_us()
+    }
+}
+
+#[test]
+fn a_step_whose_poll_records_a_device_loss_fails_behind_its_successful_terminal() {
+    for latched in [true, false] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Latching {
+            ticks: Ticking::default(),
+            registry: Rc::clone(&registry),
+            control: control.clone(),
+            after: if latched { 2 } else { usize::MAX },
+        };
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        assert_eq!(
+            (commands(&registry), control.gone()),
+            (vec!["report", "preempt", "report"], latched),
+            "premise: latched {latched}: the sequence issued its three commands, and the driver latched its loss behind the last"
+        );
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            if latched {
+                Err(Check::SecondReport(Failed(None)))
+            } else {
+                Ok(())
+            },
+            "latched {latched}: {restarted:?}"
+        );
+        let Release::Driver(_) = fencer.release() else {
+            panic!("latched {latched}: the last command ended, so the table is idle");
+        };
+    }
+}
+
+struct Checking {
+    ticks: Ticking,
+    registry: Control,
+    check: Option<crate::storage::ReportError>,
+    scripted: Cell<bool>,
+}
+
+impl ServingClock for Checking {
+    fn now_us(&self) -> Option<u64> {
+        let mut registry = self.registry.borrow_mut();
+        if registry.log.len() == 2 && !self.scripted.replace(true) {
+            registry.report_check = self.check;
+            registry.report_check_unwinds = self.check.is_none();
+        }
+        drop(registry);
+        self.ticks.now_us()
+    }
+}
+
+#[test]
+fn a_restart_whose_second_report_s_identity_check_unwinds_once_acquires_no_tenure() {
+    use crate::storage::ReportError;
+    for check in [None, Some(ReportError::OwnHostIdKey)] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Checking {
+            ticks: Ticking::default(),
+            registry: Rc::clone(&registry),
+            check,
+            scripted: Cell::new(false),
+        };
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        assert_eq!(
+            (
+                commands(&registry),
+                registry.borrow().report_check_unwinds,
+                control.gone()
+            ),
+            (vec!["report", "preempt", "report"], false, false),
+            "premise: {check:?}: the second Report's check ran as scripted on a live device"
+        );
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            match check {
+                None => Err(Check::SecondReport(Failed(None))),
+                Some(_) => Ok(()),
+            },
+            "{check:?}: {restarted:?}"
+        );
+        assert_eq!(
+            shard_now(&store).attempts,
+            5,
+            "{check:?}: the sequence's one bump stands and nothing follows the refused step"
+        );
+        assert!(matches!(fencer.release(), Release::Driver(_)), "{check:?}");
+    }
+}
+
+#[test]
+fn a_report_the_identity_check_never_judged_is_handed_to_no_sequence() {
+    use crate::storage::ReportError;
+    for check in [ReportError::Unchecked, ReportError::OwnHostIdKey] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        registry.borrow_mut().report_check = Some(check);
+        let (disk, _control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Ticking::default();
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        let judged = check != ReportError::Unchecked;
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            if judged {
+                Ok(())
+            } else {
+                Err(Check::FirstReport(Failed(None)))
+            },
+            "{check:?}: {restarted:?}"
+        );
+        assert_eq!(
+            commands(&registry),
+            if judged {
+                vec!["report", "preempt", "report"]
+            } else {
+                vec!["report"]
+            },
+            "{check:?}: the sequence parses the bytes of a judged Report and issues nothing behind an unjudged one"
+        );
+        assert!(matches!(fencer.release(), Release::Driver(_)), "{check:?}");
+    }
+}
+
 /// A reservation terminal classifies against its command's transfer length: a kernel result equal to the Report's
 /// buffer length or to a preempt's key data length succeeds, and the restart reaches FB; one byte short of either
 /// holds with that result.
@@ -1591,12 +1752,7 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
         assert_eq!((report.delivered, report.stale), (0, 0), "{sequence}");
         assert_eq!(
             second.submit_reservation(ReservationCommand::Report { not_before: 0 }, 0),
-            Err(crate::storage::Refusal::Device(
-                crate::storage::SubmitRefusal {
-                    reason: crate::storage::RefusalReason::DeviceGone,
-                    code: None,
-                }
-            )),
+            Err(crate::storage::Refusal::DeviceLost),
             "{sequence}: the stopped driver accepts no command of a later table"
         );
     }
