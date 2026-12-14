@@ -342,8 +342,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   For every send, the Action's pre-send checks of the format comparison record, current deployment and two
   history lists; an authorization the controller minted for this release, zone and color.
   [RB-emergency-stop](RB-emergency-stop.md) step 4 governs one further `Start`: the `Start` of another release
-  id behind a stop of the installed wave that abandoned a restart of that wave other than its canary, as the
-  stop ahead of a directory change in step 4 can. That step rules out a `Start` of the stopped release, whose
+  id behind a stop of the installed wave where an action other than that wave's canary stands abandoned in the
+  zone, a transfer included, as it can behind the stop ahead of a directory change in step 4. That step rules
+  out a `Start` of the stopped release, whose
   wave proposes an abandoned shard again only once its record moves to a new tenure, so no renewal of the
   stopped release is sent. The `Start` of the other release id goes out under a current authorization for that
   release id, under a stopped wave that reads `Held` or `Done` (a latched halt is cleared first by step 6),
@@ -644,7 +645,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   preconditions in its place, whatever `gate.state` reads, since a refused `Handoff` is a command's decision
   and moves no state. For a refused handoff: the decision of [RB-handoff](RB-handoff.md) step 2's `Handoff`
   reads `Refused` with `inventory`, and the gate admitted no action for it. For an admitted handoff: the gate's
-  record of that handoff's action shows its retry refused `inventory` ([RB-handoff](RB-handoff.md) step 3).
+  record of that handoff's action shows its retry not admitted, and a fresh report of its owner host or of its
+  target holds an entry for which the gate's check refuses the retry `inventory`
+  ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
 - **Action:** read the reason. The zone inputs `store`, `control-plane`, `hosts` (the zone host hold or a
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
@@ -745,8 +748,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   transport states one, ends the wait for a copy that reaches no owner, and it shows nothing of a transfer
   write an owner already submitted, so a route that waited out the bound alone has not accounted for its
   abandoned transfers. The `Start` that follows the change is the one step 2's Precondition admits behind that
-  stop: of the stopped release where the stop abandoned no action, and of another release id where it
-  abandoned one.
+  stop: of the stopped release where no action stands abandoned in the zone, and of another release id where
+  one does.
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.
