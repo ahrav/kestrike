@@ -146,22 +146,39 @@ for the runner and judge contracts.
 
 ### Writing replay traces
 
-The trace writers `fill_fixtures`, `read_fixtures`, `burst_fixtures`,
-`settle_fixtures`, `watchdog_fixtures`, `visit_fixtures`, `escrow_fixtures`,
-`marklog_fixtures`, `put_fixtures`, `pool_fixtures`, `extent_fixtures` and
-`detect_route_fixtures` share the sequential writer of
-`crates/kestrike-tools/src/fixtures/write.rs`. For each trace it makes the
-work directory `DIR/<name>/`, which must be new, writes the model and
-`case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint inside the
-work directory. `DIR` is therefore a new directory outside the committed
-fixtures, under a parent that only the maintainer can write: the writer
-opens every path by name and trusts `DIR`, so a process that changes entries
-there during a run can redirect the writer's and Quint's files. `QUINT` is
-an absolute path or a name on `PATH`, since a relative path resolves from
-each work directory. The writer checks the length of each trace's `states`
-alone. After a run that exits 0, copy only the `.itf.json` files into the
-committed directory, then run the family's replay and the fixture writers'
-cases, which are the checks on the copied traces.
+The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
+`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
+`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
+`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
+`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
+`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
+trace it makes the work directory `DIR/<name>/`, which must be new, writes
+the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
+inside the work directory. The writer creates `DIR`, its missing ancestors
+and each work directory under the umask of its process, opens every path by
+name and trusts `DIR`, so a process that changes entries there during a run
+can redirect the writer's and Quint's files. The maintainer therefore holds
+to this rule: `DIR` is a new directory outside the committed fixtures, every
+ancestor of `DIR` is writable by the maintainer alone, and the run's umask,
+such as 022, leaves the tree the writer creates writable by its owner alone.
+Give `QUINT` as an absolute path: the writer starts Quint inside each work
+directory, so a relative path resolves from there, and so does each relative
+or empty entry of `PATH` that a bare name is searched through. For each
+trace the writer requires Quint to exit 0, inside the tool's time limit
+where it sets one, and the file Quint wrote to be a JSON object whose
+`states` holds one state more than the trace's steps, before and after the
+tool's rewrite: `marklog_fixtures` records each state's call there, and
+every other tool changes nothing. A writer that keeps Quint's `format` or
+Quint's whole `#meta` also requires the trace to hold it, and a writer whose
+style follows recipes refuses a trace without one. After a run that exits
+0, copy only the `.itf.json` files into the committed directory, then run
+the family's replay and the fixture writers' cases, which are the checks on
+the copied traces. The traces of `detect_route_fixtures` and
+`detect_witness_fixtures` keep Quint's own `#meta`, whose `description` and
+`timestamp` record the time of the run, so a regenerated trace differs from
+the committed one in those bytes: copy one only where its model or its
+recipe changed.
 
 ### Registry, counts and the recipe step
 
@@ -3790,7 +3807,9 @@ storage and the simulated disk and links, on one thread. The replay starts
 each trace on a fresh scene, which it takes as the trace's first state
 without comparing the two, and counts `init` itself; its checks run from
 the second state on. After every step the replay requires the replies the
-owner sent each peer to equal the step's recorded reply: each reply's kind,
+owner sent each peer to equal the step's recorded reply. It takes those
+replies from the datagrams on each peer's link: it keeps the ones that
+parse as PUT kinds and drops every other datagram. Each reply's kind,
 an ACK's base and an error's status come from the model's event, and the
 replay expects the first upload's READY to grant 2, the fragment count of
 its object. It also requires the owner's live upload count, the count of
@@ -3819,13 +3838,17 @@ Together the traces reach every choice of `step`, every reply of a terminal
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
 replay refuses a trace of another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
-differs from its recorded steps plus one, before any state replays. Where a
+differs from its recorded steps plus one, before any state replays. It
+refuses there as well a number in a form the writer does not produce: an
+object that holds `#bigint` beside another member or with another text
+than a `u64`'s, and a plain JSON number outside `u64`. Where a
 trace records a nonempty recipe, the replay also refuses a recipe of
 another number of entries than the trace's steps before any state replays.
 From the second state on, it fails a state whose recorded action differs
 from its event's or, for a nonempty recipe, whose action and arguments
-differ from its recipe entry, and it fails a DATA whose fragment number or
-a terminal whose range number lies outside the upload's two. It replays a
+differ from its recipe entry, a DATA whose fragment number or a terminal
+whose range number lies outside the upload's two, and a terminal for a
+range whose write command the device has already completed. It replays a
 trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
@@ -3833,9 +3856,9 @@ trace's recipe to its declaration. Controls: drivers that drop a device
 fault, an invalidation or a write hold and a trace whose two ranges
 exchange their recorded states each fail the replay; a reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
-at that state, and a last state's published upload altered fails at the
-read back. The replay is evidence for exactly the schedules these traces
-record.
+at that state, a repeated terminal fails at its second state, and a last
+state's published upload altered fails at the read back. The replay is
+evidence for exactly the schedules these traces record.
 
 ## Request identity model
 
@@ -4878,9 +4901,9 @@ heap-backed `BufferArena`, on one thread. Each model step runs its
 production call. After each call the replay requires the call's outcome to
 equal the step's recorded event and, for an acquire or a reference lent,
 given or handed off, the buffer and incarnation the call returns as well. A
-posting returns no index the replay reads: the replay takes the `Posted`
-buffer of the pool's census for which it keeps no posting and requires that
-buffer and its incarnation to equal the event's. The replay fails a step on
+posting returns no index: the replay computes the posted buffer from the
+posting's byte offset in the pool and requires that buffer and its
+incarnation to equal the event's. The replay fails a step on
 a kept handle, record, posting or hold whose recorded incarnation differs
 from the one the buffer holds before the call. After each call the replay
 also requires each buffer's obligation class, incarnation and device
@@ -4897,7 +4920,12 @@ reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. The replay refuses a trace of another model text, one whose `states`
 is no array, or one that holds no state or whose state count differs from
-its recorded steps plus one, before any state replays.
+its recorded steps plus one, before any state replays. It refuses there as
+well a number in a form the writer does not produce: an object that holds
+`#bigint` beside another member or with another text than an `i64`'s, and a
+plain JSON number outside `i64`. It fails a trace whose first state is
+another action than `init`, and a state whose event or buffer records an
+incarnation that passes `u64::MAX` from the base.
 Controls: a driver that drops a return, one whose stale return names the
 current incarnation and one that forgets a handle each fail at the step
 they change. A raw return of a held reference, or one whose buffer number
@@ -5487,12 +5515,21 @@ recorded extent to the allocator without reading `held`. The model's
 `init` and every outcome of both actions; the test asserts that set. The
 replay refuses a trace of another model text, one whose `states` is no
 array, or one that holds no state or whose state count differs from its
-recorded steps plus one, before any state replays, and it fails a step
-whose recorded length does not fit a locator's `u32` before its call.
+recorded steps plus one, before any state replays. It refuses there as well
+a number in a form the writer does not produce: an object that holds
+`#bigint` beside another member or with another text than a `u64`'s, and a
+plain JSON number outside `u64`. It fails a trace whose first state is
+another action than `init`, a step whose recorded length does not fit a
+locator's `u32`, a reservation of the model's own `step` whose length is
+none of 1, 2 and 3, and a return whose start and length overflow or lie
+outside a locator's limits, each before its call, and it fails a state
+whose free units overflow as they join into runs.
 Controls: a driver that drops a return, one that grows a reservation and
 one that reads a reservation's locator one unit short each fail at the step
-they change, and an outcome, a start, the indexed runs, the drop count, the
-free units or an action label altered at one state fails at that state. The
+they change, a grown reservation of `u32::MAX` units fails at the
+allocator's refusal of its length, and an outcome, a start, the indexed
+runs, the drop count, the free units or an action label altered at one
+state fails at that state. The
 replay is evidence for exactly the schedules these traces record.
 
 ## Watermark client model
