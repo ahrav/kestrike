@@ -2360,11 +2360,10 @@ pub struct Debts {
 }
 
 impl Debts {
-    /// Starts the debt of `volume` on `host`, dated `started_us`. An entry the volume holds under `host` stays as
-    /// it is, with its start time, its evidence and its end state, so one attach record starts one debt. An
-    /// entry the volume holds under another host is replaced.
+    /// While `volume` owes `host`, `owe` keeps the later `started_us`.
     pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), started_us: u64) {
-        if (self.held.get(&volume)).is_none_or(|debt| debt.host != host) {
+        let kept = |debt: &Debt| debt.host == host && debt.started_us >= started_us;
+        if !self.held.get(&volume).is_some_and(kept) {
             self.held.insert(volume, Debt::new(shard, host, started_us));
         }
     }
@@ -2388,7 +2387,9 @@ impl Debts {
     /// entry the survey's evidence and keeps the entries `Debt::observe` keeps.
     pub(super) fn observe(&mut self, view: &ZoneView, now_us: u64, config: &ZoneConfig) {
         for held in &view.shards {
-            if let Some((volume, host)) = recorded(held) {
+            if let Some((volume, host)) = recorded(held)
+                && (self.held.get(&volume)).is_none_or(|debt| debt.host != host)
+            {
                 self.owe(volume, (held.shard, host), now_us);
             }
         }

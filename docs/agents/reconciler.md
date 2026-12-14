@@ -95,7 +95,10 @@ due volumes of which one names the omitted shard. A due volume that a tick
 does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
-and a volume whose attach record write by the loop returned an error. A
+and a volume whose attach record write by the loop returned an error. The
+loop's attach record write starts the volume's debt on its host at the
+write, whatever the write returns, so a write that commits behind a later
+read stays charged until the debt's evidence or its bound ends it. A
 write of a second reconciler that lands between two reads of one tick is
 charged at the next tick. While the read is owed in that time, the plan
 gives no new attachment slot. A replacement with no attach event waits,

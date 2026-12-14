@@ -4038,7 +4038,7 @@ fn attachments_of(cell: &mut Cell, volume: VolumeId) -> &mut Vec<String> {
 }
 
 #[test]
-fn a_second_write_of_an_attach_record_keeps_its_debt_s_start() {
+fn the_later_of_two_writes_of_an_attach_record_starts_its_debt() {
     use crate::failover::sim::host;
     use crate::failover::zone_loop::plan::Debts;
     let volume = VolumeId::new("vol-0a").unwrap();
@@ -4050,14 +4050,17 @@ fn a_second_write_of_an_attach_record_keeps_its_debt_s_start() {
     let mut debts = Debts::default();
     debts.owe(volume, (shard(1), first), 5);
     debts.owe(volume, (shard(1), first), 50);
-    assert_eq!(owed(&debts, 104), [1, 0]);
+    assert_eq!(owed(&debts, 149), [1, 0]);
     assert_eq!(
-        owed(&debts, 105),
+        owed(&debts, 150),
         [0, 0],
-        "the bound counts from the first write"
+        "the bound counts from the later write"
     );
-    debts.owe(volume, (shard(1), first), 110);
-    assert_eq!(owed(&debts, 110), [0, 0], "a write behind the bound");
+    debts.owe(volume, (shard(1), first), 20);
+    assert_eq!(owed(&debts, 150), [0, 0], "an earlier start");
+    debts.owe(volume, (shard(1), first), 160);
+    assert_eq!(owed(&debts, 259), [1, 0], "a write behind the bound");
+    assert_eq!(owed(&debts, 260), [0, 0]);
     debts.owe(volume, (shard(1), second), 120);
     assert_eq!(owed(&debts, 219), [0, 1], "another host's record");
     assert_eq!(owed(&debts, 220), [0, 0]);
@@ -4084,7 +4087,7 @@ fn an_attach_record_this_loop_wrote_owes_the_slot_while_a_survey_leaves_its_shar
 }
 
 #[test]
-fn an_attach_record_write_that_returns_an_error_starts_no_debt() {
+fn an_attach_record_write_that_returns_an_error_starts_its_debt_at_the_write() {
     for commit in [false, true] {
         let OneSlot {
             mut cell,
@@ -4106,7 +4109,10 @@ fn an_attach_record_write_that_returns_an_error_starts_no_debt() {
         assert_eq!(attachers(&cell, first).len(), usize::from(commit));
         list_shard_1(&mut cell, false);
         let omitted = cell.survey();
-        assert_eq!(replace_hosts(&omitted), [(3, Some(owner))], "{commit}");
+        assert_eq!(replace_hosts(&omitted), [(3, None)], "{commit}");
+        let max_us = cell.bounds.config().debt_max_us;
+        let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+        assert_eq!(charged.into_iter().collect::<Vec<_>>(), [(owner, 1)]);
         if commit {
             list_shard_1(&mut cell, true);
             let read = cell.survey();
@@ -4115,6 +4121,50 @@ fn an_attach_record_write_that_returns_an_error_starts_no_debt() {
             assert_eq!(replace_hosts(&cell.survey()), [(3, None)]);
         }
     }
+}
+
+#[test]
+fn an_attach_record_write_that_returns_an_error_and_commits_owes_its_slot_debt_max_us_from_the_write()
+ {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    cell.restart();
+    let started_us = cell.now_us;
+    let max_us = cell.bounds.config().debt_max_us;
+    assert_eq!(max_us, 900 * S);
+    let written_us = started_us + 880 * S;
+    while cell.now_us < written_us {
+        cell.survey();
+        cell.now_us += TICK;
+    }
+    cell.fixture.headroom.attachments = gauge(62);
+    cell.fault_next(Arm::Timeout { commit: true });
+    let (_, outcomes) = cell.tick();
+    let unknown = Verdict::Wait(Reason::Unknown);
+    assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+    assert_eq!(attachers(&cell, first), [owner]);
+    let instance = super::directory::instance(owner.get());
+    cell.fixture.world.attach(first, instance);
+    list_shard_1(&mut cell, false);
+    let charged = |cell: &Cell| {
+        let debts = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+        debts.into_iter().collect::<Vec<_>>()
+    };
+    while cell.now_us < written_us + max_us {
+        let owed = cell.survey();
+        let behind_s = (cell.now_us - started_us) / S;
+        assert_eq!(charged(&cell), [(owner, 1)], "{behind_s} s");
+        assert_eq!(replace_hosts(&owed), [(3, None)], "{behind_s} s");
+        cell.now_us += TICK;
+    }
+    assert_eq!(cell.now_us, written_us + max_us);
+    let free = cell.survey();
+    assert_eq!(charged(&cell), [(owner, 0); 0]);
+    assert_eq!(replace_hosts(&free), [(3, Some(owner))]);
 }
 
 #[test]
@@ -4991,8 +5041,8 @@ fn an_owed_restart_read_leaves_a_recorded_replacement_its_host() {
 }
 
 #[test]
-fn an_attach_record_write_that_commits_behind_its_unknown_reply_starts_its_debt_at_the_next_survey()
-{
+fn an_attach_record_write_of_unknown_outcome_owes_its_slot_from_the_write_while_its_shard_is_omitted()
+ {
     for history in ["lost", "committed", "parked", "untagged"] {
         let OneSlot {
             mut cell,
@@ -5030,9 +5080,8 @@ fn an_attach_record_write_that_commits_behind_its_unknown_reply_starts_its_debt_
         };
         let (omitted, reads) = survey_reads(&mut cell);
         assert!(reads.contains(&Key::Volume(first)), "{history}: {reads:?}");
-        let host = if written == 1 { None } else { Some(owner) };
-        assert_eq!(replace_hosts(&omitted), [(3, host)], "{history}");
-        assert_eq!(charged(&cell).len(), written, "{history}");
+        assert_eq!(replace_hosts(&omitted), [(3, None)], "{history}");
+        assert_eq!(charged(&cell), [(owner, 1)], "{history}");
         if history == "parked" {
             cell.store().release();
             assert_eq!(attachers(&cell, first), [owner]);
@@ -5043,6 +5092,42 @@ fn an_attach_record_write_that_commits_behind_its_unknown_reply_starts_its_debt_
             assert_eq!(charged(&cell), [(owner, 1)]);
         }
     }
+}
+
+#[test]
+fn an_attach_record_write_that_commits_behind_the_one_read_of_its_record_stays_charged() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    list_shard_1(&mut cell, false);
+    cell.restart();
+    cell.survey();
+    cell.now_us += TICK;
+    list_shard_1(&mut cell, true);
+    cell.fixture.headroom.attachments = gauge(62);
+    let planned = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&planned), [(1, Some(owner)), (3, None)]);
+    cell.fault_next(Arm::Hold);
+    let (_, outcomes) = cell.tick();
+    let unknown = Verdict::Wait(Reason::Unknown);
+    assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+    assert_eq!(attachers(&cell, first), [owner; 0]);
+    list_shard_1(&mut cell, false);
+    cell.fixture.world.shape(first, UNITS, None);
+    let (_, reads) = survey_reads(&mut cell);
+    assert!(reads.contains(&Key::Volume(first)), "{reads:?}");
+    cell.store().release();
+    assert_eq!(attachers(&cell, first), [owner]);
+    cell.now_us += TICK;
+    let (released, reads) = survey_reads(&mut cell);
+    assert!(!reads.contains(&Key::Volume(first)), "{reads:?}");
+    assert_eq!(replace_hosts(&released), [(3, None)]);
+    let max_us = cell.bounds.config().debt_max_us;
+    let charged = cell.zone.survey.debts.by_host(cell.now_us, max_us);
+    assert_eq!(charged.into_iter().collect::<Vec<_>>(), [(owner, 1)]);
 }
 
 #[test]

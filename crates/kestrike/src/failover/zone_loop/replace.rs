@@ -606,6 +606,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
     /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
+    /// A write that returns an error starts it too.
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -633,10 +634,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let written = self.reconciler.record_attach(volume, host, era);
+        let owed = (observed.shard, host);
+        self.survey.debts.owe(volume, owed, tick.now_us);
         match written {
             Ok(_) => {
-                let owed = (observed.shard, host);
-                self.survey.debts.owe(volume, owed, tick.now_us);
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
