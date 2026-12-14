@@ -720,3 +720,62 @@ fn an_unread_settling_read_between_two_confirming_reads_of_one_attempt_keeps_one
     let (wait, gap) = (backoff_us(base, max, 0), sent[0].0 - raised_us);
     assert!((wait..wait + tick_us).contains(&gap), "{gap}, {sent:?}");
 }
+
+fn third_attempt_waits_one_failure(cell: &mut Cell) {
+    let tick_us = 10 * S;
+    let sent = create_times(cell, 200, 2, |cell| {
+        if let Some(held) = receipt(cell, 1).filter(|held| held.attempt == 2) {
+            let failed = &mut cell.fixture.world.provider.failed;
+            if !failed.contains(&held.token()) {
+                failed.push(held.token());
+            }
+        }
+    });
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let failed = (Err(CreateError::Failed), Verdict::Wait(Reason::Settling));
+    assert_eq!((sent[0].1, sent[0].2), failed);
+    assert_eq!(receipt(cell, 1).unwrap().attempt, 3);
+    let config = cell.bounds.config();
+    let (base, max) = (config.create_backoff_us, config.create_backoff_max_us);
+    assert!(backoff_us(base, max, 1) >= backoff_us(base, max, 0) + tick_us);
+    let (wait, gap) = (backoff_us(base, max, 0), sent[1].0 - sent[0].0);
+    assert!((wait..wait + tick_us).contains(&gap), "{gap}, {sent:?}");
+}
+
+#[test]
+fn a_create_whose_reply_is_unknown_adds_no_failure_to_a_later_attempt_s_backoff() {
+    let (mut cell, _) = lost_zone();
+    cell.fixture.world.provider.lose = 1;
+    let first = create_times(&mut cell, 80, 2, |_| {});
+    let replies: Vec<_> = first.iter().map(|sent| (sent.1, sent.2)).collect();
+    let unknown = (Err(CreateError::Unknown), Verdict::Wait(Reason::Unknown));
+    assert_eq!(replies, [unknown, (Ok(()), Verdict::Advance)]);
+    let made = receipt(&cell, 1).unwrap().phase.volume().unwrap();
+    cell.fixture.world.volume(made, error());
+    third_attempt_waits_one_failure(&mut cell);
+}
+
+#[test]
+fn a_confirming_settling_read_that_errors_adds_no_failure_to_a_later_attempt_s_backoff() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_at(&mut cell, &lost, held, false);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    cell.fixture.world.provider.unread = 1;
+    let failed = ReconcileError::Settle(SettleError::Unread);
+    let unread = (
+        Verdict::Alarm(Reason::Step(failed)),
+        Err(SettleError::Unread),
+    );
+    assert_eq!(next_settling_read(&mut cell), unread);
+    let made = VolumeId::new("vol-0c9").unwrap();
+    (cell.fixture.world.provider.created).push((issued.token(), made));
+    let settled = (Verdict::Advance, Ok(Some(made)));
+    assert_eq!(next_settling_read(&mut cell), settled);
+    assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Created(made));
+    cell.fixture.world.provider.volume_units = None;
+    cell.fixture.world.volume(made, error());
+    third_attempt_waits_one_failure(&mut cell);
+}
