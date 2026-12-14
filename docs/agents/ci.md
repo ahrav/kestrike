@@ -2812,7 +2812,9 @@ it, whatever `PATH` is, as a tail that names the guard `NAME`.
 A drop call with an outer attribute on the call or on its argument, as
 `#[allow(unused)] drop(g);`, ends no hold. It compares
 names unrawed and in NFC. A `let` of a guard's block whose pattern binds the
-guard's name hides the guard from that block's tail; one under a `cfg` or
+guard's name hides the guard from that block's tail, apart from a move into a
+binding of the same name (`let g = g;`), which keeps the guard's record and
+its hold; one under a `cfg` or
 `cfg_attr` attribute, one that binds the name in a field under such an
 attribute, or one with a macro pattern that holds the name, keeps the guard
 held to the block's end, and so does a statement macro of the block whose
