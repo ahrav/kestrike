@@ -28,15 +28,13 @@
 # `record`.
 #
 # `build` reads the build host's Arm implementer and part from cpu0's
-# MIDR_EL1 and compares them with each ARM_PLATFORMS row. On a match, `build`
-# appends `-Dplatform=<platform>` to DPDKBUILD_FLAGS using the row's platform.
-# The row of Neoverse V3 (Graviton5, implementer 0x41, part 0xd84) holds
-# `v2`, the DPDK platform of Neoverse V2 (part 0xd4f), so the install's flags
-# name `-mcpu=neoverse-v2` and the install selects the record
-# <target>-neoverse-v2. If MIDR_EL1 is missing or the implementer and part
-# match no ARM_PLATFORMS row, `build` runs make with MAKE_VARIABLES unchanged.
-# When MIDR_EL1 is present, `build` requires a single hexadecimal value of at
-# most 64 bits. Malformed input stops `build` before cloning.
+# MIDR_EL1. For Neoverse V3 (Graviton5, implementer 0x41, part 0xd84), `build`
+# appends `-Dplatform=v2` to DPDKBUILD_FLAGS. `v2` is the DPDK platform of
+# Neoverse V2 (part 0xd4f), so the install's flags name `-mcpu=neoverse-v2`
+# and the install selects the record <target>-neoverse-v2. A host with no
+# MIDR_EL1 file builds with MAKE_VARIABLES unchanged. When MIDR_EL1 is
+# present, `build` requires `0x` followed by 1 to 16 hexadecimal digits.
+# Malformed input stops `build` before cloning.
 #
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
@@ -55,8 +53,7 @@
 # repository's native/patches set), `Build inputs` (the sha256 of the install's
 # build-inputs.txt, `unrecorded` without one, or `stale` when it lacks a
 # configure option or make variable this script names; `build_inputs` also
-# accepts the DPDKBUILD_FLAGS line with ` -Dplatform=<platform>` appended for
-# a platform of ARM_PLATFORMS), `Compilers` (the
+# accepts the DPDKBUILD_FLAGS line with ` -Dplatform=v2` appended), `Compilers` (the
 # `.comment` entries of every static archive in LIBDIR), `Configure` (the
 # configure text's sha256) and one `Archive` line per static archive in
 # LIBDIR. The lanes measure the selected install with it and compare against
@@ -80,8 +77,10 @@ MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
   "DPDK_DRIVERS=bus bus/pci bus/vdev mempool/ring net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm")
 # MIDR_EL1 bits 31:24 identify the implementer; bits 15:4 identify the part.
 MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
-# Each ARM_PLATFORMS row has the format "IMPLEMENTER PART DPDK_PLATFORM".
-ARM_PLATFORMS=("0x41 0xd84 v2")
+# The Neoverse V3 override targets the `v2` platform defined in config/arm/meson.build at DPDK_COMMIT.
+NEOVERSE_V3_IMPLEMENTER=0x41
+NEOVERSE_V3_PART=0xd84
+NEOVERSE_V3_PLATFORM=-Dplatform=v2
 
 die() {
   echo "install.sh: $*" >&2
@@ -101,37 +100,28 @@ patches() {
     | sha256sum | cut -c1-64
 }
 
-# `dpdk_platform` prints `-Dplatform=<platform>` for the ARM_PLATFORMS row that matches the implementer and part
-# in MIDR_EL1. It prints nothing when no row matches or the host has no MIDR_EL1 file.
 dpdk_platform() {
-  local midr row implementer part platform
+  local midr
   [ -e "$MIDR_EL1" ] || return 0
-  midr=$(< "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
-  [[ $midr =~ ^0x[0-9a-fA-F]{1,16}$ ]] || die "$MIDR_EL1 reads \`$midr\`, not one hexadecimal MIDR_EL1 value"
-  for row in "${ARM_PLATFORMS[@]}"; do
-    read -r implementer part platform <<<"$row"
-    if (((midr >> 24 & 0xff) == implementer && (midr >> 4 & 0xfff) == part)); then
-      echo "-Dplatform=$platform"
-      return
-    fi
-  done
+  # The format check maps NUL to SOH, because Bash drops NUL bytes from a command substitution.
+  midr=$(tr '\0' '\1' < "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
+  [[ $midr =~ ^0x[0123456789abcdefABCDEF]{1,16}$ ]] \
+    || die "$MIDR_EL1 reads \`$midr\`, not \`0x\` followed by 1 to 16 hexadecimal digits"
+  if (((midr >> 24 & 0xff) == NEOVERSE_V3_IMPLEMENTER && (midr >> 4 & 0xfff) == NEOVERSE_V3_PART)); then
+    echo "$NEOVERSE_V3_PLATFORM"
+  fi
 }
 
 build_inputs() {
-  local inputs=$1 option lines text row
+  local inputs=$1 option text
   [ -f "$inputs" ] || { echo unrecorded; return; }
-  mapfile -t lines < "$inputs"
-  printf -v text '\n%s' "${lines[@]}"
-  text+=$'\n'
+  # Line checks map NUL to SOH to keep NUL-containing lines distinct from valid options. The digest covers the
+  # original bytes.
+  text=$'\n'$(tr '\0' '\1' < "$inputs")$'\n' || true
   for option in "${CONFIGURE[@]/#/configure }" "${MAKE_VARIABLES[@]/#/make }"; do
     [[ $text != *$'\n'"$option"$'\n'* ]] || continue
-    # `build_inputs` accepts the DPDKBUILD_FLAGS line with ` -Dplatform=<platform>` appended for a platform of
-    # ARM_PLATFORMS.
-    for row in "${ARM_PLATFORMS[@]}"; do
-      [[ $option != "make DPDKBUILD_FLAGS="* || $text != *$'\n'"$option -Dplatform=${row##* }"$'\n'* ]] || continue 2
-    done
-    echo stale
-    return
+    [[ $option == "make DPDKBUILD_FLAGS="* && $text == *$'\n'"$option $NEOVERSE_V3_PLATFORM"$'\n'* ]] \
+      || { echo stale; return; }
   done
   sha256sum < "$inputs" | cut -c1-64
 }
