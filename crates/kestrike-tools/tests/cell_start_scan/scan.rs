@@ -320,8 +320,10 @@ impl<'ast> Visit<'ast> for Names {
 struct Bindings(Names, Names);
 
 fn gated(attrs: &[syn::Attribute]) -> bool {
-    let gate =
-        |attr: &syn::Attribute| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr");
+    let gate = |attr: &syn::Attribute| {
+        let named = attr.path().get_ident().map(name);
+        matches!(named.as_deref(), Some("cfg" | "cfg_attr"))
+    };
     attrs.iter().any(gate)
 }
 
@@ -614,7 +616,7 @@ impl<'ast> Visit<'ast> for Scan {
                     }
                     let hold = (String::new(), false, true);
                     body.1.extend(std::iter::repeat_n(hold, kept));
-                } else if let Some(dropped) = dropped(stmt, self.dropping) {
+                } else if let Some(dropped) = dropped(stmt, self.dropping || self.globbed) {
                     own.filter(|guard| guard.0 == dropped)
                         .for_each(|guard| guard.2 = false);
                 }
