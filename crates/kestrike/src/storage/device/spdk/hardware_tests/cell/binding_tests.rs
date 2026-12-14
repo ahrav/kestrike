@@ -7704,7 +7704,7 @@ pub(crate) struct Bound {
     pub(crate) state: PathBuf,
     host: Host,
     pub(crate) mappings: Record,
-    recorded: Recorded,
+    pub(crate) recorded: Recorded,
     restored: PathBuf,
     untouched: PathBuf,
 }
@@ -8355,6 +8355,7 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let other = bound.state.with_file_name("other");
     super::owner_tests::private(&other);
     drop(locked(&other));
+    std::fs::write(other.join("cell-unstopped"), boot).unwrap();
     let stood = || {
         let dirs = (listing(&bound.state), listing(&other));
         (bound.record(), dirs, bound.overrides())
@@ -9241,13 +9242,31 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let steps = [
         "    let node = open(&host.dev().join(namespace))?;\n",
         "        || !same(node.rdev)\n    {\n        return None;\n    }\n",
-        "(node.first_block)()",
+        "    let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;\n",
+        "    Some(read_label((node.first_block)(block)))",
     ];
     let at = steps.map(|step| opened.find(step));
     assert!(
-        at[0].is_some() && at[0] < at[1] && at[1] < at[2],
+        at[0].is_some() && at[0] < at[1] && at[1] < at[2] && at[2] < at[3],
         "{opened}"
     );
+    let node = concat!(
+        "    let file = OpenOptions::new()\n",
+        "        .read(true)\n",
+        "        .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)\n",
+        "        .open(path)\n",
+        "        .ok()?;\n",
+        "    let meta = file.metadata().ok()?;\n",
+        "    Some(OpenedNode {\n",
+        "        rdev: meta.rdev(),\n",
+        "        block: meta.file_type().is_block_device(),\n",
+        "        first_block: Box::new(move |block| file.read_at(block, 0)),\n",
+        "    })\n",
+        "}\n",
+    );
+    let opener = &source[source.find("\nfn node_opened(").unwrap()..];
+    assert!(opener.split_once(" {\n").unwrap().1.starts_with(node));
+    assert_eq!(source.matches("read_at(").count(), 1);
     let rdev = libc::makedev(259, 3);
     let entry = super::measure::node_entry(bound.host.sys(), rdev);
     let (nsid, sectors) = (bound.recorded.nsid(), bound.recorded.capacity() / 512);
@@ -9288,16 +9307,16 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
         .filter(|(path, _)| !own.contains(&path.as_str()))
     {
         let tokens = tokens(text);
-        let loads = |at: usize| match tokens[at] {
-            "kinds" => true,
-            "#" => attribute_names_path(&tokens[at + 1..]),
-            "include" => tokens.get(at + 1) == Some(&"!"),
-            _ => false,
+        let opens = |at: usize| match tokens.get(at + 1) {
+            Some(&"!") => tokens.get(at + 2) == Some(&"["),
+            next => next == Some(&"["),
         };
-        for at in (0..tokens.len()).filter(|&at| loads(at)) {
+        for at in 0..tokens.len() {
             let (from, to) = match tokens[at] {
-                "#" => (at, at + 3),
-                _ => (at.saturating_sub(1), at + 2),
+                "kinds" => (at.saturating_sub(1), at + 2),
+                "#" if opens(at) && attribute_names_path(&tokens[at + 1..]) => (at, at + 3),
+                "include" if tokens.get(at + 1) == Some(&"!") => (at.saturating_sub(1), at + 2),
+                _ => continue,
             };
             let around = &tokens[from..tokens.len().min(to)];
             named.push((path.clone(), around.concat()));
@@ -9339,6 +9358,10 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             "#[cfg_attr(test, path = \"binding/kinds.rs\")]\nmod alternate;",
         ),
         source("exercise.rs", "include!(\"binding/kinds.rs\");"),
+        source(
+            "rules.rs",
+            "const SPELLED: &str = stringify!([#] [[path]]);",
+        ),
         source(
             "measure_tests.rs",
             "const TEXT: &str = include_str!(\"binding/kinds.rs\");",

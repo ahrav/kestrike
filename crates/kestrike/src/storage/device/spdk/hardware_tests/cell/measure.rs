@@ -1362,32 +1362,28 @@ pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> 
     })
 }
 
-/// The file an [`Opener`] opened. `first_block` returns `None` if the buffer cannot supply a `BLOCK`-aligned slice of `BLOCK` bytes; `Some` carries the I/O result.
+/// `rdev` and `block` describe the same open file that `first_block` reads at offset 0. `node_read` calls `first_block` with a `BLOCK`-aligned slice of `BLOCK` bytes only after verifying that the file is a block device and its `rdev` passes the identity check.
 pub(crate) struct OpenedNode {
     pub(crate) rdev: u64,
     pub(crate) block: bool,
-    pub(crate) first_block: Box<dyn FnOnce() -> Option<io::Result<usize>>>,
+    pub(crate) first_block: FirstBlock,
 }
+
+pub(crate) type FirstBlock = Box<dyn FnOnce(&mut [u8]) -> io::Result<usize>>;
 
 pub(crate) type Opener = Box<dyn FnOnce(&Path) -> Option<OpenedNode> + Send>;
 
-pub(crate) fn node_opened(path: &Path) -> Option<OpenedNode> {
+fn node_opened(path: &Path) -> Option<OpenedNode> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
-    let first_block = move || {
-        let mut buffer = vec![0u8; 2 * BLOCK];
-        let at = buffer.as_ptr().align_offset(BLOCK);
-        let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
-        Some(file.read_at(block, 0))
-    };
     Some(OpenedNode {
         rdev: meta.rdev(),
         block: meta.file_type().is_block_device(),
-        first_block: Box::new(first_block),
+        first_block: Box::new(move |block| file.read_at(block, 0)),
     })
 }
 
@@ -1406,7 +1402,10 @@ fn node_read(
     {
         return None;
     }
-    Some(read_label((node.first_block)()?))
+    let mut buffer = vec![0u8; 2 * BLOCK];
+    let at = buffer.as_ptr().align_offset(BLOCK);
+    let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
+    Some(read_label((node.first_block)(block)))
 }
 
 pub(crate) fn released_then<T, R>(
