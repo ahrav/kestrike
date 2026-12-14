@@ -20,7 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -376,7 +376,9 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 }
 
 struct Scope<'d> {
-    dir: std::path::PathBuf,
+    /// `dir` names the directory descriptor `gated.local.lock` holds for the whole tenure, whatever the state path
+    /// names.
+    dir: PathBuf,
     run: String,
     cycle: u64,
     ordinal: u64,
@@ -702,7 +704,7 @@ fn prepared(
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
     // The marker is read, and a leftover removed, in the directory the lock holds, whatever its state path names.
-    match super::super::cell::owner::condemned_at_draw(&lock.directory().anchored()) {
+    match super::super::cell::owner::condemned_at_draw(&scope.dir) {
         Ok(false) => {}
         Ok(true) => {
             let why = "the retirement marker names the soak store".to_owned();
