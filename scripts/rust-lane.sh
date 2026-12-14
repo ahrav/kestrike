@@ -234,8 +234,8 @@ trap on_signal TERM INT
 # takes the lane's TERM, stops the group and exits, so CHILD names the tool to the lane's stop handler. STARTING is
 # set from ahead of the tool's start until CHILD names it, and a stop the handler put off in between runs on the
 # line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
-# the command's limit, the tool's grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait
-# has a 30-second timeout.
+# the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
+# grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
 deadline() {
   local code=0 started
   STARTING=1
