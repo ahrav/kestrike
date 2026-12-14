@@ -14329,6 +14329,15 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
     );
     assert!(code.join("\n").ends_with(whole), "{command}");
     assert_eq!(command.lines().filter(comment).count(), 1, "{command}");
+    let lines: Vec<&str> = command.lines().collect();
+    let call = "    let held = unsafe { binding::HeldLog::begin() };";
+    let at = lines.iter().position(|line| *line == call).unwrap();
+    let note = at.checked_sub(1).map(|above| lines[above]).unwrap_or_default();
+    let exclusive = "exclusive access to SPDK's log callback and DPDK's log stream";
+    assert!(
+        note.starts_with("    // SAFETY: ") && note.contains(exclusive),
+        "the note above the hold's unsafe call: {command}"
+    );
     let queued = body("\npub(crate) fn queued<T>(");
     let scoped = ") -> T {\n    let _said = super::said::Deferred::begin();\n    run()";
     assert!(queued.ends_with(scoped), "{queued}");
