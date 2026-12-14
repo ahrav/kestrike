@@ -1659,7 +1659,8 @@ fn an_open_record_that_fails_behind_its_rename_leaves_no_accepted_record_beside_
     assert!(tenured.ended.is_some() && opens.load(Ordering::Acquire) >= 3);
 }
 
-/// `StandIn` replaces `setup.state` with a fresh directory and moves the locked original to `held`. The drop
+/// `StandIn` replaces the directory at `path` with a fresh directory and moves the locked original to `held`. The
+/// drop
 /// restores the original at the path.
 struct StandIn<'s> {
     path: &'s std::path::Path,
@@ -1783,8 +1784,8 @@ fn a_directory_put_at_the_state_path_receives_no_refusal_record_and_loses_no_ent
     );
     assert_eq!((drivers.get(), sim.stops), (0, 0));
     assert_eq!(landed.load(Ordering::Acquire), 1, "{tenured:?}");
-    let ended = tenured.ended.as_deref().unwrap_or_default();
-    assert!(!ended.contains("another entry stands"), "{tenured:?}");
+    let ended = tenured.ended.as_deref().expect("the removal's reason");
+    assert_eq!(ended, "open record Other", "{tenured:?}");
     assert!(absent(&stand_in.held.join("cell-open.1")), "{tenured:?}");
     for (name, bytes) in seeded {
         let kept = std::fs::read(setup.state.join(name)).ok();
@@ -1794,7 +1795,8 @@ fn a_directory_put_at_the_state_path_receives_no_refusal_record_and_loses_no_ent
 }
 
 #[test]
-fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_and_no_socket() {
+fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_or_socket_and_loses_no_entry()
+ {
     use std::os::unix::fs::FileTypeExt;
     let arena = shape().arena(TestPlatform::heap(4096));
     let setup = owner_setup();
@@ -1822,8 +1824,13 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
     let (mut sim, _) = rig(&arena);
     let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
     assert_eq!(
-        (tenured.open, tenured.record),
-        (Opened::Cold, Recorded::Written),
+        (
+            tenured.open,
+            tenured.record,
+            &tenured.ended,
+            &tenured.stopped
+        ),
+        (Opened::Cold, Recorded::Written, &None, &Stopped::Clean),
         "{tenured:?}"
     );
     assert_eq!(bound.get(), Some((Some(true), true)), "{tenured:?}");
@@ -1839,6 +1846,50 @@ fn a_directory_put_at_the_state_path_behind_the_local_checks_receives_no_record_
         Vec::<String>::new(),
         "the state path's directory"
     );
+
+    let setup = owner_setup();
+    let path = setup.state.as_path();
+    let seeded = b"the row's own entry\n";
+    let stand_in = std::sync::OnceLock::new();
+    let landed = AtomicU32::new(0);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if names_a_publish(name, bytes) {
+            stand_in.get_or_init(|| {
+                let stand_in = StandIn::new(path);
+                let mut own = std::fs::File::create_new(path.join("cell-open.1")).unwrap();
+                io::Write::write_all(&mut own, seeded).unwrap();
+                stand_in
+            });
+        }
+        let published = state::publish(dir, name, bytes);
+        if !name.starts_with("cell-open.") {
+            return published;
+        }
+        let held = stand_in.get().map(|stand_in| stand_in.held.join(name));
+        if published.is_ok() && held.is_some_and(|held| held.is_file()) {
+            landed.fetch_add(1, Ordering::AcqRel);
+        }
+        published.and(Err(io::Error::other("behind the rename")))
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let (mut sim, _) = rig(&arena);
+    let tenured = tenured_by(&mut sim, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "Exit::Fault"),
+        "{tenured:?}"
+    );
+    let stand_in = stand_in
+        .get()
+        .expect("the stand-in behind the local checks");
+    assert!(landed.load(Ordering::Acquire) >= 2, "{tenured:?}");
+    assert!(absent(&stand_in.held.join("cell-open.1")), "{tenured:?}");
+    let kept = std::fs::read(path.join("cell-open.1")).ok();
+    assert_eq!(kept.as_deref(), Some(&seeded[..]), "the seeded entry");
+    assert_eq!(stand_in.names(), ["cell-open.1"]);
 }
 
 #[test]
