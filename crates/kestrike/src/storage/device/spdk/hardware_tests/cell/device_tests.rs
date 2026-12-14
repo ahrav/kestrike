@@ -2225,7 +2225,7 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
     }
 }
 
-/// A marker that names the directory at the staging name or at the kept name records a removal that a later step finishes, so a draw that makes a store beside that directory leaves the marker as it reads. The store staged by a cut removal is then removed with its marker, and a recovery retires the kept store the marker names and leaves the store the draw made.
+/// If `RETIRING` identifies the staged or kept store, a draw that creates a replacement preserves `RETIRING`. Retirement removes the staged store and its marker. If `RETIRING` identifies the kept store, `drawn_behind_zero` returns a `Cut` before the first record step and preserves all directory entries. `recover_store` retires the kept store and preserves the replacement.
 #[test]
 fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_store() {
     assert_eq!(retirement_steps(), RETIREMENT);
@@ -2264,6 +2264,19 @@ fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_s
         assert_eq!(leftovers(dir), beside, "{kept}");
 
         if kept {
+            let stands = entries(dir);
+            let refused = || VecDeque::from([Err::<(), _>(Refused::store(RECORDS_REFUSED))]);
+            let draw = || drawn_behind_zero(dir, refused);
+            let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+            let named = "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends";
+            assert_eq!(drawn, Err(Cut::new(named)), "a draw beside the kept store");
+            assert_eq!(reached, [], "the draw's removal reached a record step");
+            assert_eq!(
+                entries(dir),
+                stands,
+                "the draw's removal wrote the state directory"
+            );
+            assert_eq!(identity_of(&live), created);
             assert_eq!(recover_store(dir), Ok(()));
             assert_eq!(leftovers(dir), ["soak-store"]);
             assert_eq!(identity_of(&live), created);
