@@ -3955,11 +3955,19 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         ("a phase's unit of another member", |record| {
             record["phases"][0]["units"][0]["other"] = 1.into();
         }),
-        ("phases out of order", |record| {
-            record["phases"].as_array_mut().unwrap().swap(0, 1);
-        }),
+        (
+            "the load and the steady under each other's names",
+            |record| {
+                record["phases"][0]["phase"] = "steady".into();
+                record["phases"][1]["phase"] = "load".into();
+            },
+        ),
         ("a phase of one unit fewer", |record| {
-            drop(record["phases"][0]["units"].as_array_mut().unwrap().pop());
+            let entry = record["phases"][0]["units"].as_array_mut().unwrap().pop();
+            for key in ["rows", "hit_bytes", "fill_bytes"] {
+                let less = figure(record, 0, key) - entry.as_ref().unwrap()[key].as_u64().unwrap();
+                record["phases"][0][key] = less.into();
+            }
         }),
         ("four phases", |record| {
             drop(record["phases"].as_array_mut().unwrap().pop());
