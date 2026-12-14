@@ -1132,12 +1132,12 @@ tsan() {
     fail "the exit of the ThreadSanitizer control $TSAN_CONTROL was not read (125) with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
   fi
   # Exit codes 129, 130 and 143 indicate SIGHUP, SIGINT and SIGTERM, respectively, whether the tool stops the
-  # command or the signal terminates the command directly. Any of these codes fails the control even when
-  # ThreadSanitizer reports a race.
+  # command or the signal terminates the command directly. Exit code 137 indicates SIGKILL, of the command or of
+  # the tool. Any of these codes fails the control even when ThreadSanitizer reports a race.
   case $code in
-    129 | 130 | 143)
+    129 | 130 | 137 | 143)
       printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-      fail "the ThreadSanitizer control $TSAN_CONTROL ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143), with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
+      fail "the ThreadSanitizer control $TSAN_CONTROL ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143), with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
       ;;
   esac
   if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
@@ -1401,8 +1401,8 @@ miri() {
 # Each negative control of the inventory's `miri` entry runs on its own and
 # must produce a nonzero exit and its declared diagnostic. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
-# leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130 and 143 indicate SIGHUP, SIGINT and SIGTERM.
-# A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
+# leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130, 137 and 143 indicate SIGHUP, SIGINT, SIGKILL and
+# SIGTERM. A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
 # code in exit.txt. controls.txt records each run's id, exit and whether the diagnostic
 # appeared, and control-N.txt holds the log of line N's run; the receipt binds both, and credit reads each control's
 # diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
@@ -1427,9 +1427,9 @@ miri_controls() {
       fail "the exit of the Miri control $id was not read (125); a control passes on its own nonzero exit alone; see control-$n.txt"
     fi
     case $code in
-      129 | 130 | 143)
+      129 | 130 | 137 | 143)
         printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-        fail "the Miri control $id ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143); a control passes on its own nonzero exit alone; see control-$n.txt"
+        fail "the Miri control $id ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see control-$n.txt"
         ;;
     esac
     if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
@@ -2220,8 +2220,8 @@ campaign_fuzz() {
     fail "the wrong-byte control ended with $code, the deadline's stop (124) or an exit that was not read (125); a control passes on its own nonzero exit alone; see campaign-control.txt"
   fi
   case $code in
-    129 | 130 | 143)
-      fail "the wrong-byte control ended with $code, a stop by SIGHUP (129), SIGINT (130) or SIGTERM (143); a control passes on its own nonzero exit alone; see campaign-control.txt"
+    129 | 130 | 137 | 143)
+      fail "the wrong-byte control ended with $code, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see campaign-control.txt"
       ;;
   esac
   bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \

@@ -59,10 +59,11 @@ fn exit_code(field: &str) -> Option<u64> {
     digits.then(|| field.parse().ok()).flatten()
 }
 
-/// `stopped` identifies inconclusive control runs, including those SIGHUP ends (exit code 129).
+/// `stopped` identifies inconclusive control runs: an interrupted exit, 125, and the 129 and 137
+/// of a run that SIGHUP or SIGKILL ends.
 fn stopped(exit: &Value) -> bool {
     let equals = |code: u64| python::equal(exit, &Value::Integer(Integer::from(code)));
-    interrupted(exit) || equals(125) || equals(129)
+    interrupted(exit) || equals(125) || equals(129) || equals(137)
 }
 
 /// `log_text` reads the log of line `index` as text, with U+FFFD for each byte sequence outside

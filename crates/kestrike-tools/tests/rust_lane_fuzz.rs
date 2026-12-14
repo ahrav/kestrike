@@ -40,6 +40,13 @@ if [[ $target == planted ]]; then
     kill -TERM "$PPID"
     exec sleep 60
   fi
+  if [[ ${STUB_PLANTED_EXIT:-1} == kill-to-parent ]]; then
+    kill -KILL "$PPID"
+    exec sleep 60
+  fi
+  if [[ ${STUB_PLANTED_EXIT:-1} == kill-to-self ]]; then
+    kill -KILL "$$"
+  fi
   exit "${STUB_PLANTED_EXIT:-1}"
 fi
 for arg do
@@ -411,19 +418,20 @@ fn the_wrong_byte_control_is_refused_at_an_exit_of_124_or_125() {
     }
 }
 
-/// The lane treats exits 129 (SIGHUP), 130 (SIGINT), and 143 (SIGTERM) as signal stops and ends
+/// The lane treats exits 129 (SIGHUP), 130 (SIGINT), 137 (SIGKILL), and 143 (SIGTERM) as signal
+/// stops and ends
 /// the campaign at the control even when the worker reports its violation.
 #[test]
 fn the_wrong_byte_control_is_refused_at_the_exit_of_a_stop_by_a_signal() {
-    for code in ["129", "130", "143"] {
+    for code in ["129", "130", "137", "143"] {
         let (lane, step, timed) = controlled(code);
         assert_eq!(step.code, Some(1), "{code}: {step:?}");
         assert_eq!(
             newlines(lane.read("evidence/failure.txt")),
             format!(
-                "the wrong-byte control ended with {code}, a stop by SIGHUP (129), SIGINT (130) \
-                 or SIGTERM (143); a control passes on its own nonzero exit alone; see \
-                 campaign-control.txt\n"
+                "the wrong-byte control ended with {code}, a stop by SIGHUP (129), SIGINT \
+                 (130), SIGKILL (137) or SIGTERM (143); a control passes on its own nonzero \
+                 exit alone; see campaign-control.txt\n"
             )
         );
         assert_eq!(
@@ -443,11 +451,34 @@ fn the_wrong_byte_control_is_refused_where_a_term_stops_its_tool_behind_the_repo
     assert_eq!(step.code, Some(1), "{step:?}");
     assert_eq!(
         newlines(lane.read("evidence/failure.txt")),
-        "the wrong-byte control ended with 143, a stop by SIGHUP (129), SIGINT (130) or SIGTERM \
-         (143); a control passes on its own nonzero exit alone; see campaign-control.txt\n"
+        "the wrong-byte control ended with 143, a stop by SIGHUP (129), SIGINT (130), SIGKILL \
+         (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see \
+         campaign-control.txt\n"
     );
     assert_eq!(newlines(lane.read("evidence/exit.txt")), "143\n");
     let control = lane.read("evidence/campaign-control.txt");
     assert!(control.contains("deadly signal"), "{control}");
     assert!(!timed, "a timed run followed the refused control");
+}
+
+/// The planted worker reports its violation and then SIGKILL ends it, or ends its parent, the
+/// tool `lane-supervise`, which leaves the worker running. The lane reads 137 in both rows and
+/// refuses the control.
+#[test]
+fn the_wrong_byte_control_is_refused_where_sigkill_ends_it_or_its_tool() {
+    for row in ["kill-to-self", "kill-to-parent"] {
+        let (lane, step, timed) = controlled(row);
+        assert_eq!(step.code, Some(1), "{row}: {step:?}");
+        assert_eq!(
+            newlines(lane.read("evidence/failure.txt")),
+            "the wrong-byte control ended with 137, a stop by SIGHUP (129), SIGINT (130), SIGKILL \
+             (137) or SIGTERM (143); a control passes on its own nonzero exit alone; see \
+             campaign-control.txt\n",
+            "{row}"
+        );
+        assert_eq!(newlines(lane.read("evidence/exit.txt")), "137\n", "{row}");
+        let control = lane.read("evidence/campaign-control.txt");
+        assert!(control.contains("deadly signal"), "{row}: {control}");
+        assert!(!timed, "{row}: a timed run followed the refused control");
+    }
 }

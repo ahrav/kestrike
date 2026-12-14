@@ -25,9 +25,9 @@ const AUDITED: &str = "fuzz: audited and tore down planted: planted: complete vi
 /// The words of libFuzzer's report of the signal that ends the control.
 const CRASHED: &str = "deadly signal";
 
-/// `control` treats 124 (timeout), 125, and 129, 130 and 143 (SIGHUP, SIGINT and SIGTERM) as
-/// inconclusive.
-const STOPPED: [u64; 5] = [124, 125, 129, 130, 143];
+/// `control` treats 124 (timeout), 125, and 129, 130, 137 and 143 (SIGHUP, SIGINT, SIGKILL and
+/// SIGTERM) as inconclusive.
+const STOPPED: [u64; 6] = [124, 125, 129, 130, 137, 143];
 
 /// A key and its count on a counts line: a word, `=` and decimal digits.
 static COUNT: LazyLock<Regex> = LazyLock::new(|| {

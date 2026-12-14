@@ -28,8 +28,8 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 }
 
 /// The log holds the audit's line ahead of the report of the signal, so the exit code alone
-/// decides each row: a deadline's 124, an unread exit's 125 and the 129, 130 and 143 of SIGHUP,
-/// SIGINT and SIGTERM earn no credit, and the codes beside them do.
+/// decides each row: a deadline's 124, an unread exit's 125 and the 129, 130, 137 and 143 of
+/// SIGHUP, SIGINT, SIGKILL and SIGTERM earn no credit, and the codes beside them do.
 #[test]
 fn a_control_that_ends_with_a_stop_s_code_earns_no_credit() {
     let scratch = crate::paths::tests::Scratch::new("fuzz-credit-stopped");
@@ -41,10 +41,12 @@ fn a_control_that_ends_with_a_stop_s_code_earns_no_credit() {
         let words = [OsString::from("control"), log.clone().into(), code.into()];
         answer(&words)
     };
-    for code in ["124", "125", "129", "130", "143"] {
+    for code in ["124", "125", "129", "130", "137", "143"] {
         assert_eq!(judged(code), Err(Stop::exit(1, "")), "{code}");
     }
-    for code in ["1", "77", "123", "126", "128", "131", "134", "142", "144"] {
+    for code in [
+        "1", "77", "123", "126", "128", "131", "134", "136", "138", "142", "144",
+    ] {
         assert_eq!(judged(code), Ok(String::new()), "{code}");
     }
 }
