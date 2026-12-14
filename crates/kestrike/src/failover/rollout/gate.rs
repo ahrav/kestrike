@@ -8,8 +8,8 @@
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
 //!   that shard that may hold a role ([`Reason::Inventory`]), on either of two sources. The first is the host's own
 //!   fresh report, which lists such a volume. The second is the survey's volume listing
-//!   ([`Observation::volumes`]), read for each volume that the held report of any zone host lists under such a
-//!   shard ([`omitted_volumes`]). [`attached`] counts the volume as attached if the listing names the host's
+//!   ([`Observation::volumes`]), read for each volume that the held report of any zone host, one the directory
+//!   retired included, lists under such a shard ([`omitted_volumes`]). [`attached`] counts the volume as attached if the listing names the host's
 //!   instance or the listing rows are unreadable. The gate skips the listing for a volume that the host's own
 //!   fresh report lists with each entry retired or deleted.
 //! - POSITIVE-RELEASE: an action leaves flight only on its verified evidence or on an abandonment; elapsed time frees
@@ -37,7 +37,7 @@ use sha2::{Digest, Sha256};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::status::positions;
-use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport};
+use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, VolumeEntry};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, entry_of, exiting, grade, graded, owner_entry, standby_of, target,
@@ -659,6 +659,8 @@ pub struct Observation<'a> {
     pub shards: Vec<ShardFact<'a>>,
     /// `volumes` holds the zone listing from the tick's survey. `None` indicates a failed listing.
     pub volumes: Option<&'a [ListedVolume]>,
+    /// The held reports of the zone hosts the directory retired, for the naming of [`omitted_volumes`] alone.
+    pub retired: Vec<&'a HostReport>,
     pub inputs: Inputs,
 }
 
@@ -2633,25 +2635,44 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
 }
 
 /// A serving owner entry with nothing withheld and no refusal.
-fn usable(entry: &crate::failover::report::VolumeEntry) -> bool {
+fn usable(entry: &VolumeEntry) -> bool {
     entry.serving == Some(Serving::Serving) && !entry.withheld && entry.refusal.is_none()
 }
 
 /// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
 /// `Fresh`, or `Active`. A retired volume can stay attached (RETIRE-DISPLACED in `zone_loop::replace`).
-fn may_hold_role(entry: &crate::failover::report::VolumeEntry) -> bool {
+fn may_hold_role(entry: &VolumeEntry) -> bool {
     !matches!(
         entry.volume_state,
         Some(VolumeState::Retired | VolumeState::Deleted)
     )
 }
 
-/// A stale report still counts as evidence of possible volume ownership.
+/// A stale report still counts as evidence of possible volume ownership, and so does the report of a host the
+/// directory retired. A fresh report that reads the same shard's volume retired or deleted ends that evidence: a
+/// volume record's state only advances, so the fresh reading is the later one.
 fn omitted_volumes(observation: &Observation<'_>) -> Vec<VolumeId> {
-    let held = (observation.hosts.iter()).filter_map(|fact| fact.report);
-    let mut volumes: Vec<VolumeId> = held
+    let omitted = |entry: &&VolumeEntry| observation.shard(entry.shard).is_none();
+    let reports = |fresh: bool| {
+        let hosts = (observation.hosts.iter()).filter(move |fact| fact.fresh == fresh);
+        hosts.filter_map(|fact| fact.report)
+    };
+    let fresh = || {
+        reports(true)
+            .flat_map(|report| &report.entries)
+            .filter(omitted)
+    };
+    let stale = (reports(false).chain(observation.retired.iter().copied()))
         .flat_map(|report| &report.entries)
-        .filter(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
+        .filter(omitted);
+    let ended: Vec<(Shard, VolumeId)> = fresh()
+        .filter(|entry| !may_hold_role(entry))
+        .map(|entry| (entry.shard, entry.volume))
+        .collect();
+    let standing = |entry: &&VolumeEntry| !ended.contains(&(entry.shard, entry.volume));
+    let mut volumes: Vec<VolumeId> = fresh()
+        .chain(stale.filter(standing))
+        .filter(|entry| may_hold_role(entry))
         .map(|entry| entry.volume)
         .collect();
     volumes.sort_unstable();

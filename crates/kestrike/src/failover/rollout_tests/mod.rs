@@ -148,6 +148,8 @@ pub(crate) struct World {
     pub(crate) omitted: Vec<Shard>,
     /// What the tick's volume listing reads of [`World::rows`]; `None` is a failed listing.
     pub(crate) relist: Relist,
+    /// Hosts the directory retired: the view lists none of them, and the observation carries their reports.
+    pub(crate) retired: Vec<Host>,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -167,6 +169,12 @@ pub(crate) fn sixth(owner: u64, standby: u64) -> ShardRecord {
         active: volume(SIXTH),
         ..shard_record(6, owner, Some(standby))
     }
+}
+
+/// The listing with no row of [`SIXTH`].
+pub(crate) fn rowless(mut rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
+    rows.retain(|row| row.volume != volume(SIXTH));
+    Some(rows)
 }
 
 /// The listing with host 1 detached from [`SIXTH`].
@@ -252,6 +260,7 @@ impl World {
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
+            retired: Vec::new(),
             reports: Vec::new(),
             listed: None,
         };
@@ -342,6 +351,7 @@ impl World {
         self.reports = reported.iter().map(|&number| self.report(number)).collect();
         self.listed = (self.relist)(self.rows());
         let hosts = (self.hosts.iter())
+            .filter(|(number, _)| !self.retired.contains(number))
             .map(|(&number, hosted)| HostFact {
                 host: number,
                 instance: instance_of_host(number),
@@ -369,6 +379,9 @@ impl World {
             hosts,
             shards,
             volumes: self.listed.as_deref(),
+            retired: (self.reports.iter())
+                .filter(|report| self.retired.contains(&report.writer.host))
+                .collect(),
             inputs: self.inputs,
         }
     }

@@ -1300,6 +1300,35 @@ fn a_listed_attachment_to_a_volume_of_a_shard_the_directory_omits_withholds_the_
     assert_eq!(detached, (2, vec![Ok(())]));
 }
 
+/// Host `BYSTANDER` reports a volume of shard 2, which the directory omits. The directory then retires the host,
+/// which reports no more, and the zone listing shows that volume attached to the handoff's target. With `down`,
+/// the retired host's instance reads terminated.
+fn requests_beside_a_retired_reporter(down: bool) -> (usize, Vec<Result<(), Reason>>) {
+    requests_beside(|zone| {
+        let record = zone.record();
+        let (generation, attempts) = (record.generation.get(), record.attempts);
+        zone.bystander = Some(entry(volume(2).as_str(), 2, generation, attempts));
+        zone.step();
+        let listing = zone.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.hosts[BYSTANDER as usize - 1].state = DirectoryState::Retired;
+        zone.silent.push(BYSTANDER);
+        if down {
+            zone.instance_state(BYSTANDER, InstanceState::Terminated);
+        }
+        let world = &mut zone.fixture.world;
+        world.volume(volume(2), in_use());
+        world.attach(volume(2), instance(TARGET));
+    })
+}
+
+#[test]
+fn a_retired_host_s_held_report_names_the_volume_of_a_shard_the_directory_omits_while_it_is_up() {
+    let withheld = (1, vec![Err(Reason::Inventory)]);
+    assert_eq!(requests_beside_a_retired_reporter(false), withheld);
+    assert_eq!(requests_beside_a_retired_reporter(true), (2, vec![Ok(())]));
+}
+
 #[test]
 fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
     assert_eq!(requests_sent(Some(VolumeState::Retired)), (2, vec![Ok(())]));

@@ -486,6 +486,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
+        // A retired host whose evidence shows it down names no volume: its report can change no more.
+        let retired = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired && !host.down)
+            .filter_map(|host| host.report.as_deref())
+            .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
@@ -539,6 +544,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             hosts,
             shards,
             volumes: view.volumes.as_deref().ok(),
+            retired,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,

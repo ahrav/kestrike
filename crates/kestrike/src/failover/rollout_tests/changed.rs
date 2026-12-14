@@ -353,11 +353,12 @@ fn the_listing_unread_plant_reads_changed_only_where_the_listing_alone_shows_the
         (admitted, false),
         "the listing shows host 1 detached"
     );
+    world.relist = Some;
     world.unlisted.clear();
     assert_eq!(ticked(&world, &gate(), None, first.clone()).0, held);
     assert_eq!(
         ticked(&world, &gate(), plant, first),
         (held, false),
-        "host 1's own report lists the volume, ahead of the listing"
+        "host 1's own report lists the volume, ahead of a listing that shows it attached"
     );
 }
