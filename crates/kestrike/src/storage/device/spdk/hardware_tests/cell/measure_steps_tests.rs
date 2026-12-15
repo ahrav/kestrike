@@ -3490,6 +3490,97 @@ fn a_cut_measure_seals_unlocked_where_the_lock_it_takes_again_holds_another_dire
 }
 
 #[test]
+fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it_admitted() {
+    use super::measure::{held_identity, published_admitted};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&path);
+    let lock = OwnerLock::acquire(&path).unwrap();
+    let admitted = held_identity(&lock);
+    assert_eq!(admitted, Some(identity_of(&path)), "the locked directory");
+    drop(lock);
+    let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
+
+    let (sealing, digest) = published_admitted(&path, admitted, None, None);
+    assert!(sealing.is_some(), "a cut run keeps the lock for its record");
+    assert_eq!((digest, stored(&path)), (None, None), "a cut run");
+    drop(sealing);
+
+    let (sealing, digest) = published_admitted(&path, admitted, None, Some(SAMPLES));
+    assert!(sealing.is_some(), "the lock taken again is kept");
+    assert_eq!(digest, Some(sha256_of(SAMPLES.as_bytes())));
+    assert_eq!(stored(&path).as_deref(), Some(SAMPLES));
+    drop(sealing);
+    let first = identity_of(&path.join("cell-samples"));
+
+    std::fs::rename(&path, &aside).unwrap();
+    super::owner_tests::private(&path);
+    let theirs = path.join("cell-samples");
+    std::fs::write(&theirs, "another run's samples\n").unwrap();
+    let kept = identity_of(&theirs);
+    let unchanged = |what: &str| {
+        let held = stored(&path);
+        assert_eq!(held.as_deref(), Some("another run's samples\n"), "{what}");
+        assert_eq!(identity_of(&theirs), kept, "{what}: its inode");
+        assert_eq!(stored(&aside).as_deref(), Some(SAMPLES), "{what}");
+        let admitted_samples = identity_of(&aside.join("cell-samples"));
+        assert_eq!(admitted_samples, first, "{what}: its inode");
+    };
+    let later = Some("later samples\n");
+    let (sealing, digest) = published_admitted(&path, admitted, None, later);
+    assert!(
+        sealing.is_none() && digest.is_none(),
+        "the lock at the path holds another directory: {digest:?}"
+    );
+    unchanged("another directory at the path");
+    assert_eq!(entries(&path).len(), 2, "its samples and the lock file");
+
+    let (sealing, digest) = published_admitted(&aside, None, None, later);
+    assert!(
+        sealing.is_none() && digest.is_none(),
+        "an admitted directory whose identity is unread: {digest:?}"
+    );
+    unchanged("an unread identity");
+
+    let custody = OwnerLock::acquire(&aside).unwrap();
+    let (sealing, digest) = published_admitted(&path, admitted, Some(custody), later);
+    assert!(sealing.is_some(), "the custody lock is kept");
+    assert_eq!(digest, Some(sha256_of(b"later samples\n")));
+    assert_eq!(stored(&aside).as_deref(), later, "in the held directory");
+    assert_eq!(stored(&path).as_deref(), Some("another run's samples\n"));
+    assert_eq!(identity_of(&theirs), kept, "under the custody lock");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let read = concat!(
+        "        device(&inputs.base(), &*binder, lock)\n",
+        "    }) {\n",
+        "        Ok(admitted) => admitted,\n",
+        "        Err(reason) => return usage(&reason),\n",
+        "    };\n",
+        "    let admitted_dir = held_identity(&lock);\n",
+    );
+    assert!(command.contains(read), "{command}");
+    let sealed = concat!(
+        "    let text = ran.as_ref().ok().map(|ran| ran.samples.text());\n",
+        "    let (sealing, digest) = published_admitted(&inputs.state, admitted_dir, custody, text);\n",
+    );
+    assert!(command.contains(sealed), "{command}");
+    for (call, count) in [
+        ("admitted_dir", 2),
+        ("held_identity(", 1),
+        ("published_admitted(", 1),
+        ("published(", 0),
+        ("resealed(", 0),
+        ("acquire(", 0),
+    ] {
+        assert_eq!(command.matches(call).count(), count, "{call}");
+    }
+}
+
+#[test]
 fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_start_with_1() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -4092,7 +4183,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
-        "published(&inputs.state, ran.samples.text(), custody)",
+        "published_admitted(&inputs.state, admitted_dir, custody, text)",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",

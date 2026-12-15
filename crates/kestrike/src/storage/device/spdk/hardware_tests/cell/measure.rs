@@ -1611,6 +1611,18 @@ pub(crate) fn resealed(
     })
 }
 
+pub(crate) fn published_admitted(
+    state: &Path,
+    admitted: Option<(u64, u64)>,
+    custody: Option<OwnerLock>,
+    samples: Option<&str>,
+) -> (Option<OwnerLock>, Option<String>) {
+    match (samples, resealed(state, admitted, custody)) {
+        (Some(text), custody @ Some(_)) => published(state, text, custody),
+        (_, custody) => (custody, None),
+    }
+}
+
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
 pub(crate) fn shed(mut ran: Ran) -> Ran {
     if ran.samples.whole() {
@@ -2191,10 +2203,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
-    let (sealing, digest) = match (&ran, resealed(&inputs.state, admitted_dir, custody)) {
-        (Ok(ran), custody @ Some(_)) => published(&inputs.state, ran.samples.text(), custody),
-        (_, custody) => (custody, None),
-    };
+    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let (sealing, digest) = published_admitted(&inputs.state, admitted_dir, custody, text);
     provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
     provenance.load_end = load();
