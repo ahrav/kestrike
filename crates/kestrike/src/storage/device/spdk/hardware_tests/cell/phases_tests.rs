@@ -2651,15 +2651,19 @@ fn a_wait_on_a_named_pipe_no_writer_opened_turns_to_its_limit_and_one_a_writer_l
         }
         let (_word, ready) = std::io::pipe().unwrap();
         let mut step = Step::new(stepped(go, ready)).unwrap();
-        let mut turns = 0;
-        let waited = released(&mut step, "steady", (&mut ticks(1), secs(4)), &mut || {
+        let (mut tick, mut reads, mut turns) = (ticks(1), 0, 0);
+        let mut clock = || {
+            reads += 1;
+            tick()
+        };
+        let waited = released(&mut step, "steady", (&mut clock, secs(4)), &mut || {
             turns += 1
         });
-        let ended = match written {
-            true => (Err("step".to_owned()), 0),
-            false => (Err("limit".to_owned()), 3),
-        };
-        assert_eq!((waited.map_err(|cut| cut.what), turns), ended, "{written}");
+        let waited = waited.map_err(|cut| cut.what);
+        match written {
+            true => assert_eq!((waited, turns + 2), (Err("step".to_owned()), reads)),
+            false => assert_eq!((waited, turns), (Err("limit".to_owned()), 3)),
+        }
     }
     drop(quiet);
 }
@@ -3302,8 +3306,14 @@ fn fed<T>(
 #[test]
 fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bounds() {
     for (bytes, whole) in [(CAPTURE, true), (CAPTURE + 1, false)] {
-        let (read, wrote) = fed(vec![b'x'; bytes], read_whole);
-        assert_eq!(read.map(|all| all.len()), whole.then_some(bytes), "{bytes}");
+        let (read, wrote) = fed(vec![b'x'; bytes], |mut pipe| {
+            within(move || {
+                let start = Instant::now();
+                let read = captured(&mut pipe, start + HELD).map(|all| all.len());
+                (read, start.elapsed() < HELD / 2)
+            })
+        });
+        assert_eq!(read, Some((whole.then_some(bytes), true)), "{bytes}");
         assert_eq!(wrote, Some(Ok(bytes)), "{bytes}");
     }
     let line = |bytes: usize| [vec![b'x'; bytes - 1], b"\n".to_vec()].concat();
@@ -3317,31 +3327,30 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
     assert_eq!(wrote, Some(Ok(lines.len())));
     let past = line(LINE_MOST + 1);
     let (read, wrote) = fed(past.clone(), |mut word| {
-        line_of(&mut word, Instant::now() + HELD)
+        let start = Instant::now();
+        (line_of(&mut word, start + HELD), start.elapsed() < HELD / 2)
     });
-    assert_eq!((read, wrote), (None, Some(Ok(past.len()))));
+    assert_eq!((read, wrote), ((None, true), Some(Ok(past.len()))));
 
     let short = Duration::from_millis(50);
     let (mut pipe, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"xy").unwrap();
-    let start = Instant::now();
     let read = within(move || {
-        let read = captured(&mut pipe, Instant::now() + short);
-        (read, readable(&pipe).ok())
+        let start = Instant::now();
+        let read = captured(&mut pipe, start + short);
+        (read, start.elapsed() >= short, readable(&pipe).ok())
     });
-    assert_eq!(read, Some((None, Some(false))));
-    assert!(start.elapsed() >= short, "{:?}", start.elapsed());
+    assert_eq!(read, Some((None, true, Some(false))));
     drop(writer);
     for ahead in [&b"lo"[..], b""] {
         let (mut word, mut writer) = std::io::pipe().unwrap();
         writer.write_all(ahead).unwrap();
-        let start = Instant::now();
         let read = within(move || {
-            let read = line_of(&mut word, Instant::now() + short);
-            (read, readable(&word).ok())
+            let start = Instant::now();
+            let read = line_of(&mut word, start + short);
+            (read, start.elapsed() >= short, readable(&word).ok())
         });
-        assert_eq!(read, Some((None, Some(false))), "{ahead:?}");
-        assert!(start.elapsed() >= short, "{ahead:?} {:?}", start.elapsed());
+        assert_eq!(read, Some((None, true, Some(false))), "{ahead:?}");
         drop(writer);
     }
 }
