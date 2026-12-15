@@ -2254,7 +2254,10 @@ quint() {
     resolved=${resolved%$'\nx'}
     # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
     paths=("$resolved")
-    [ "$kind" = run ] || paths=("${joined[@]/#/$resolved/}")
+    if [ "$kind" = join ]; then
+      paths=()
+      for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
+    fi
     [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
     above=$resolved
     while [ -z "$refusal" ]; do

@@ -1332,6 +1332,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         ("other", "config.txt"),
         ("linked", "config.txt"),
         ("summary", "config.txt"),
+        ("ampersand", "exit.txt"),
     ];
     arms.extend(
         JOIN_REMOVES
@@ -1347,6 +1348,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
             "top" => root.clone(),
             "tree" => lane.path("other"),
             "other" => lane.path("other/held"),
+            "ampersand" => root.join("r&d/held"),
             _ => root.join("held"),
         };
         directory(&held.join("shards"), 0o700);
@@ -1394,9 +1396,14 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
                 (link, reason)
             }
             _ => {
-                git(&lane, &root, &["add", &format!("held/{name}")]);
+                let tracked = held
+                    .strip_prefix(&root)
+                    .expect("the directory stands under the top")
+                    .join(name);
+                let tracked = utf8(&tracked);
+                git(&lane, &root, &["add", tracked]);
                 written(&held.join(name), "edited\n");
-                let reason = format!("{lead} Git tracks held/{name} under {}\n", held.display());
+                let reason = format!("{lead} Git tracks {tracked} under {}\n", held.display());
                 (held.clone(), reason)
             }
         };
@@ -1422,7 +1429,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         }
         assert_eq!(entries(&held), before, "{row}");
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
-            let bytes = if matches!(arm, "tracked" | "summary") && *kept == name {
+            let bytes = if matches!(arm, "tracked" | "summary" | "ampersand") && *kept == name {
                 "edited\n"
             } else {
                 "earlier\n"
