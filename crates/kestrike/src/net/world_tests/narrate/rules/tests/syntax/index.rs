@@ -655,12 +655,12 @@ impl Index {
     /// Records each external module that a known-false item declares,
     /// through its nested inline modules, as a route the build never takes.
     fn inactive_item(&mut self, item: &Item) {
+        if !self.macro_names.is_empty() {
+            return self.quoted_declarations(item);
+        }
         let Item::Mod(item) = item else {
             return;
         };
-        if !self.macro_names.is_empty() {
-            return;
-        }
         let Ok(path) = Attributes::read(&item.attrs).and_then(Attributes::module_path) else {
             return;
         };
@@ -683,6 +683,56 @@ impl Index {
                 }
                 self.inline.pop();
             }
+        }
+    }
+
+    /// Records the names a known-false item of a macro's input declares as
+    /// possible declarations: the expansion decides which attributes the
+    /// item keeps.
+    fn quoted_declarations(&mut self, item: &Item) {
+        match item {
+            Item::Const(item) => self.quoted(&item.ident),
+            Item::Static(item) => self.quoted(&item.ident),
+            Item::Use(item) => {
+                let mut renames = Vec::new();
+                rule_renames(&item.tree, true, &mut renames);
+                for ident in renames {
+                    self.quoted(ident);
+                }
+            }
+            Item::ForeignMod(item) => {
+                for foreign in &item.items {
+                    match foreign {
+                        syn::ForeignItem::Static(foreign) => self.quoted(&foreign.ident),
+                        syn::ForeignItem::Verbatim(tokens) => {
+                            if let Some((_, ident)) = verbatim_static(tokens) {
+                                self.quoted(&ident);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Trait(item) => {
+                for member in &item.items {
+                    if let syn::TraitItem::Const(member) = member {
+                        self.quoted(&member.ident);
+                    }
+                }
+            }
+            Item::Mod(item) => {
+                if let Some((_, items)) = &item.content {
+                    self.inline.push(modules::Part {
+                        name: name(&item.ident),
+                        path: None,
+                    });
+                    for item in items {
+                        self.quoted_declarations(item);
+                    }
+                    self.inline.pop();
+                }
+            }
+            _ => {}
         }
     }
 

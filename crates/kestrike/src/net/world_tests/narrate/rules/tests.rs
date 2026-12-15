@@ -630,6 +630,10 @@ fn call_and_tuple_slots_require_the_declared_arity() {
             "send expects 2 arguments",
         ),
         (
+            r#"fn send(_: usize, rule: &str) { Violation { rule }; } fn run() { send(0); }"#,
+            "send without its rule argument",
+        ),
+        (
             r#"fn run() { let (_, rule) = match x { _ => (0, "decoy", "extra") }; Violation { rule }; }"#,
             "rule tuple has the wrong arity",
         ),
@@ -2430,6 +2434,9 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
     let remote = "const RULE_TEXT: &str = \"remote\";";
     let declarations = [
         "static RULE_TEXT: &str = \"local\";",
+        "#[cfg(any())] static RULE_TEXT: &str = \"local\";",
+        "#[cfg(any())] const RULE_TEXT: &str = \"local\";",
+        "#[cfg(any())] use crate::provider::RULE_TEXT;",
         "static mut RULE_TEXT: &str = \"local\";",
         "use other::DEFAULT as RULE_TEXT;",
         "use other::{Marker, DEFAULT as RULE_TEXT};",
@@ -3282,6 +3289,19 @@ fn an_inline_module_of_macro_input_declares_in_its_own_module() {
         "{noise}\nmod provider {{ pub(super) const RULE_TEXT: &str = \"actual\"; }}\npub fn run() {{ Failure::Violation(0, self::provider::RULE_TEXT); }}"
     );
     assert_ast_rules(ast_scan(&qualified), &["actual"]);
+    let foreign = "mod provider { pub(super) const RULE_TEXT: &str = \"actual\"; wrap! { unsafe extern \"C\" { static RULE_TEXT: &'static str; } } }\npub fn run() { Failure::Violation(0, self::provider::RULE_TEXT); }";
+    assert_one_failure(
+        &ast_scan(foreign),
+        "opaque wrap can declare rule constant RULE_TEXT",
+    );
+    let unrelated = foreign.replacen(
+        "mod provider { pub(super) const RULE_TEXT: &str = \"actual\"; ",
+        "mod provider { pub(super) const RULE_TEXT: &str = \"actual\"; }\nmod unrelated { ",
+        1,
+    );
+    assert_ast_rules(ast_scan(&unrelated), &["actual"]);
+    let nested = "mod unrelated { outer! { inner! { static RULE_TEXT: &str = \"noise\"; } } }\nmod provider { pub(super) const RULE_TEXT: &str = \"actual\"; }\npub fn run() { Failure::Violation(0, self::provider::RULE_TEXT); }";
+    assert_ast_rules(ast_scan(nested), &["actual"]);
     let inside = "mod provider { pub(super) const RULE_TEXT: &str = \"actual\"; wrap! { static RULE_TEXT: &str = \"noise\"; } }\npub fn run() { Failure::Violation(0, self::provider::RULE_TEXT); }";
     assert_one_failure(
         &ast_scan(inside),
