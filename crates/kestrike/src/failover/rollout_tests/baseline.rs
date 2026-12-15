@@ -1039,6 +1039,31 @@ fn a_handoff_verified_under_a_halt_reads_as_no_takeover_behind_the_resume() {
 }
 
 #[test]
+fn a_halted_tick_that_releases_the_last_action_keeps_no_baseline_of_an_omitted_shard() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 3, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    world.omitted.push(shard(2));
+    world.inputs.store_alarm = true;
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    world.complete(&action);
+    world.later(20);
+    let verified = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((read(&verified), gate.unreleased().count()), (standing, 0));
+    world.later(1);
+    take(&mut world, 2);
+    world.omitted.clear();
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.halt(), None, "{resumed:?}");
+}
+
+#[test]
 fn an_action_s_takeover_halt_keeps_the_baseline_of_a_shard_listed_again() {
     let (mut gate, mut world) = unfinished();
     world.later(1);
@@ -1065,4 +1090,62 @@ fn an_action_s_takeover_halt_keeps_the_baseline_of_a_shard_listed_again() {
     world.later(1);
     let again = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(gate.halt(), None, "{again:?}");
+}
+
+#[test]
+fn a_handoff_the_phase_never_sent_explains_no_takeover_by_its_target() {
+    for sent in [false, true] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let admitted = gate.tick(&world.observation(), vec![command]);
+        assert_eq!(admitted_pairs(&admitted), [(1, 1)], "{sent}");
+        world.later(1);
+        if sent {
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(1);
+        }
+        world.omitted.push(shard(1));
+        tick(&mut gate, &mut world, Vec::new());
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.later(1);
+        world.omitted.clear();
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&listed) == TAKEOVER, !sent, "{sent}: {listed:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{sent}");
+    }
+}
+
+#[test]
+fn a_handoff_whose_transfer_write_the_store_refused_explains_no_takeover_by_its_target() {
+    use crate::failover::report::Restart;
+    for refused in [true, false] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        if refused {
+            let status = ExitStatus::Restarting(Restart::TransferRefused);
+            world.entry(1).exit = exit(action.id, status);
+        }
+        let read_ = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "{refused}: {read_:?}");
+        world.later(1);
+        world.omitted.push(shard(1));
+        tick(&mut gate, &mut world, Vec::new());
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.later(1);
+        world.omitted.clear();
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&listed) == TAKEOVER, refused, "{refused}: {listed:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{refused}");
+    }
 }

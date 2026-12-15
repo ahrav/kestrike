@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 
 use crate::failover::records::{Host, ShardRecord, VolumeState};
 use crate::failover::report::status::positions;
-use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, VolumeEntry};
+use crate::failover::report::{ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry};
 use crate::failover::rollout::formats::{FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, grade, graded, owner_entry, standby_of,
@@ -792,6 +792,10 @@ struct Admitted {
 ///   took the request before any successor record.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
+/// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
+///   keeps it on every later call.
+/// - Refused: `read` sets it when `refused` holds for the action, over any earlier value but `Taken`, and keeps it
+///   until a later call grades the transfer as `Grade::Unhealthy(Reason::Takeover)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Latched {
     Neither,
@@ -799,6 +803,7 @@ enum Latched {
     Recovered,
     Both,
     Taken,
+    Refused,
 }
 
 impl Latched {
@@ -810,6 +815,10 @@ impl Latched {
         let (grade, lineage) = graded(action, observation, bounds);
         if *self == Self::Taken || grade == Grade::Unhealthy(Reason::Takeover) {
             *self = Self::Taken;
+            return grade;
+        }
+        if *self == Self::Refused || refused(action, observation) {
+            *self = Self::Refused;
             return grade;
         }
         let recovered = matches!(self, Self::Recovered | Self::Both) || lineage;
@@ -921,6 +930,7 @@ pub struct Gate {
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     carried: BTreeSet<Shard>,
     restored: BTreeSet<Shard>,
+    dispatched: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
     moves: BTreeMap<Host, Move>,
     ended: BTreeMap<Host, MoveId>,
@@ -956,6 +966,7 @@ impl Gate {
             owners: BTreeMap::new(),
             carried: BTreeSet::new(),
             restored: BTreeSet::new(),
+            dispatched: BTreeSet::new(),
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
         }
@@ -1009,6 +1020,11 @@ impl Gate {
                 }
                 for (host, id) in moves {
                     self.moves.insert(host, Move { id, read_us: None });
+                }
+                for admitted in &actions[self.actions.len()..] {
+                    if target(&admitted.action).is_some() {
+                        self.dispatched.insert(admitted.action.id.bytes());
+                    }
                 }
                 self.actions = actions;
                 self.rebuilt = true;
@@ -1313,6 +1329,14 @@ impl Gate {
         });
     }
 
+    pub fn sent(&mut self, id: ExitOperation) {
+        let transfer =
+            (self.unreleased()).any(|action| action.id == id && target(action).is_some());
+        if transfer {
+            self.dispatched.insert(id.bytes());
+        }
+    }
+
     fn find(&self, id: ExitOperation) -> Option<usize> {
         self.actions
             .iter()
@@ -1373,10 +1397,12 @@ impl Gate {
         }
     }
 
-    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action, and
-    /// removes from `carried` each shard whose record the scan compared. With every wave finished and every action
-    /// released, the scan compares only the shards in `carried` ([`Gate::returned`]). A shard removed from `carried`
-    /// uses the record's `(owner, generation, attempts)` tuple as its baseline in `owners`.
+    /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action. With
+    /// every wave finished and every action released, the scan compares only the shards in `carried`
+    /// ([`Gate::returned`]). Within the consumed prefix, `latch` removes shards from `carried` only when they have
+    /// a record, and writes the record's `(owner, generation, attempts)` into `owners`. When
+    /// `reason == Some(Reason::Takeover)` and `compared > 0`, the consumed prefix has `compared - 1` entries.
+    /// `latch` returns the shard at that index if present.
     fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
         if !self.rebuilt || self.halt.is_some() {
             return None;
@@ -1577,7 +1603,8 @@ impl Gate {
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             admitted.progress == Progress::Unverified
-                && admitted.latched != Latched::Taken
+                && !matches!(admitted.latched, Latched::Taken | Latched::Refused)
+                && self.dispatched.contains(&action.id.bytes())
                 && admitted.resumed_us.is_none()
                 && action.host == from
                 && action.shard == (shard, generation, attempts)
@@ -2787,6 +2814,19 @@ fn handled(action: &Action, observation: &Observation<'_>) -> bool {
                         exit.status,
                         ExitStatus::Withdrawn | ExitStatus::Waiting | ExitStatus::Exited
                     )
+            })
+    })
+}
+
+fn refused(action: &Action, observation: &Observation<'_>) -> bool {
+    let Some(report) = observation.report(action.host) else {
+        return false;
+    };
+    (report.entries.iter()).any(|entry| {
+        entry.shard == action.shard.0
+            && entry.exit.is_some_and(|exit| {
+                exit.operation == action.id
+                    && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
             })
     })
 }
