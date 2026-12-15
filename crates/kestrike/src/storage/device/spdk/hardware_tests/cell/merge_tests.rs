@@ -3678,7 +3678,11 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         state::publish(pair.run.path(), CELL_SAMPLES, b"stale\n").unwrap();
         let (exit, record) = merging(pair.run.path(), &units, None);
         let read_back = (exit, &record["refusal"]);
-        assert_eq!(read_back, (1, &other_kind.as_str().into()), "{merge}: {record}");
+        assert_eq!(
+            read_back,
+            (1, &other_kind.as_str().into()),
+            "{merge}: {record}"
+        );
         assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
     }
     drop(pair);
@@ -4074,7 +4078,10 @@ fn a_merge_clears_its_own_record_at_each_end_of_the_generator_bound() {
     let units = first.1["units"].as_array().map(Vec::len);
     assert_eq!((first.0, units), (0, Some(2)), "{lowest}: {}", first.1);
     let again = pair.merged(Some(&lowest));
-    assert_eq!(again, first, "{lowest}: units at the lowest bound they pass");
+    assert_eq!(
+        again, first,
+        "{lowest}: units at the lowest bound they pass"
+    );
     drop(pair);
     let mut restated = golden_merged();
     restated["bound_ppm"] = 1.into();
@@ -4719,8 +4726,14 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let phased = phased_listing(&merged, 65);
     changed.push(("65 units beside phases".to_owned(), phased));
     let arrayed = |object: &Value, members: &[&str]| {
-        let values: Vec<Value> = members.iter().map(|member| object[*member].clone()).collect();
-        assert_eq!(object.as_object().map(|object| object.len()), Some(values.len()));
+        let values: Vec<Value> = members
+            .iter()
+            .map(|member| object[*member].clone())
+            .collect();
+        assert_eq!(
+            object.as_object().map(|object| object.len()),
+            Some(values.len())
+        );
         Value::from(values)
     };
     let unit = [
@@ -4753,13 +4766,19 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
     let mut record = merged.clone();
     let at = &merged["phases"][1]["units"][1];
     record["phases"][1]["units"][1] = arrayed(at, &entry);
-    changed.push(("unit 2's steady entry as an array of its values".to_owned(), record));
+    changed.push((
+        "unit 2's steady entry as an array of its values".to_owned(),
+        record,
+    ));
     let pair = Pair::rows();
     let run = pair.run.path().to_str().unwrap();
     for at in [0, 1] {
         let mut record = merged.clone();
         record["units"][at]["state"] = run.into();
-        changed.push((format!("unit {}'s state of the run's directory", at + 1), record));
+        changed.push((
+            format!("unit {}'s state of the run's directory", at + 1),
+            record,
+        ));
         let mut record = merged.clone();
         let state = record["units"][at]["state"].as_str().unwrap();
         record["units"][at]["state"] = format!("{state}\u{0}").into();
@@ -5164,16 +5183,28 @@ fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
     );
     let identity = super::merge::identity;
     let unmarked = super::merge::unmarked;
-    assert_eq!(unmarked(pair.run.path(), &identity, &built), Err(named.clone()));
+    assert_eq!(
+        unmarked(pair.run.path(), &identity, &built),
+        Err(named.clone())
+    );
     unshaped["executable_sha256"] = other.as_str().into();
     unshaped["shape"]["table_depth"] = 193.into();
     let text = format!("{unshaped}\n");
     let name = "another executable beside a shape the merging build refuses";
     refused_keeping(&pair, &text, b"earlier samples\n", name);
-    assert_eq!(unmarked(pair.run.path(), &identity, &built), Err(named), "{name}");
+    assert_eq!(
+        unmarked(pair.run.path(), &identity, &built),
+        Err(named),
+        "{name}"
+    );
     unshaped["executable_sha256"] = EXECUTABLE.into();
     let text = format!("{unshaped}\n");
-    refused_keeping(&pair, &text, b"earlier samples\n", "a shape the merging build refuses");
+    refused_keeping(
+        &pair,
+        &text,
+        b"earlier samples\n",
+        "a shape the merging build refuses",
+    );
     state::publish(pair.run.path(), RECORD, format!("{record}\n").as_bytes()).unwrap();
     let unread = || Err("the executable that runs the merge: PermissionDenied".to_owned());
     let failed = format!(
