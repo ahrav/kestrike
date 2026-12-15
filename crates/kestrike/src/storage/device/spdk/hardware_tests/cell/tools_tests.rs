@@ -921,7 +921,7 @@ fn a_first_line_that_stands_at_or_past_the_child_limit_starts_no_count() {
     assert!(counted.is_some(), "a found line counts from its reading");
 }
 
-/// `unfinished_behind_its_first_line` starts the 200 ms limit for `LINGERING` when a launch clock reading detects the first line in `said`. `first_line_reading` allows `CHILD_LIMIT_S` seconds for that line. `since_the_spawn` measures that interval on `base` from the launch's first post-spawn reading, after the spawn guard wait.
+/// `unfinished_behind_its_first_line` starts the 200 ms limit for `LINGERING` when a launch clock reading detects the first line in `said`. `first_line_reading` allows `CHILD_LIMIT_S` seconds for that line.
 ///
 /// # Panics
 ///
