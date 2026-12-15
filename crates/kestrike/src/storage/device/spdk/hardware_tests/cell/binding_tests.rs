@@ -3599,7 +3599,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             r#"  owned "$copy" "$made" || copy_read=$?"#,
             r#"  owned "$kept" "$mated" || kept_read=$?"#,
             r#"  if test "$copy_read:$kept_read" = 0:1; then"#,
-            r#"    if test -z "$earlier"; then rm -f -- "$copy" || :"#,
+            r#"    if test -z "$aside"; then rm -f -- "$copy" || :"#,
             r#"    elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi"#,
             "    earlier=",
             "  fi",
@@ -10700,6 +10700,16 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
         let renames = [line("mv -f -T \"$staged\" "), line("mv -f -T \"$paired\" ")];
         let held = [made, "\n", mated, "\n", keep, "\n"].concat();
         let both = [renames[0], "\n", renames[1], "\nfalse\n"].concat();
+        let release = line("if owned \"$earlier\" \"$aside\"; then rm ");
+        let released = [
+            renames[0],
+            "\n",
+            renames[1],
+            "\n",
+            release,
+            "\ncommand rm -f -- \"$kept\"\nfalse\n",
+        ]
+        .concat();
         for (row, how, earlier, stub, ahead, tail, left) in [
             (
                 "refused",
@@ -10866,6 +10876,24 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 "",
                 &both,
                 entries(&[standing, ("measure.XXXXXX", "foreign")]),
+            ),
+            (
+                "released",
+                "a failure behind the removal of the earlier copy's fresh name, with the binder's final name gone",
+                true,
+                String::new(),
+                "",
+                &released,
+                entries(&[staged]),
+            ),
+            (
+                "released-none",
+                "a failure behind both renames, with no earlier copy and the binder's final name gone",
+                false,
+                String::new(),
+                "",
+                &released,
+                entries(&[]),
             ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));

@@ -496,7 +496,7 @@ undo() {
   owned "$copy" "$made" || copy_read=$?
   owned "$kept" "$mated" || kept_read=$?
   if test "$copy_read:$kept_read" = 0:1; then
-    if test -z "$earlier"; then rm -f -- "$copy" || :
+    if test -z "$aside"; then rm -f -- "$copy" || :
     elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
@@ -829,7 +829,7 @@ undo() {
   owned "$copy" "$made" || copy_read=$?
   owned "$kept" "$mated" || kept_read=$?
   if test "$copy_read:$kept_read" = 0:1; then
-    if test -z "$earlier"; then rm -f -- "$copy" || :
+    if test -z "$aside"; then rm -f -- "$copy" || :
     elif owned "$earlier" "$aside"; then mv -f -T "$earlier" "$copy" || :; fi
     earlier=
   fi
@@ -1661,7 +1661,10 @@ as no pair.
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. The trap puts back only an entry at the fresh name with
   the device and inode the keep recorded; where another entry stands there, the trap moves nothing and
-  leaves that entry and the new copy as they stand. Each read of a name that the trap makes has three
+  leaves that entry and the new copy as they stand. The trap reads that an earlier copy stood from the
+  device and inode the keep recorded, which the removal of the fresh name behind both renames leaves
+  set, so a failure behind that removal, with the binder's final name then holding another entry or none,
+  leaves the new copy under its final name. Each read of a name that the trap makes has three
   outcomes: the name holds the file whose device and inode the block recorded, it holds another entry or
   none, or the read failed. The function `owned` reads absence from a listing of the name's directory by
   `find` that exits 0 and names no entry of that name, so it reads no message. Where the read of either
