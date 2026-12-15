@@ -114,7 +114,7 @@ enum Open {
 /// entry on the heap.
 const INLINE: usize = 3;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) const ENTRY: usize = size_of::<Open>();
 
 /// The arrays and objects a walk is inside, outermost first: `open` entries, the first

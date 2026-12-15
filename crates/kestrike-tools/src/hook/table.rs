@@ -1,4 +1,4 @@
-//! The hook's twelve checks in run order, the paths whose change selects each, and the selection itself.
+//! This module lists the hook's checks in run order and selects checks based on which paths changed.
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
@@ -380,6 +380,8 @@ const RESTART_CORE: &str = "crates/kestrike/src/restart/";
 /// The tools library test build and the `tools` test executable both include `stand_in`.
 const STAND_IN: &str = "crates/kestrike-tools/tests/stand_in/";
 
+const STAND_IN_SIGCHLD: &str = "crates/kestrike-tools/tests/restart/sigchld.rs";
+
 /// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
 const RESTART: [&str; 4] = [
     "crates/kestrike-tools/src/restart/",
@@ -558,7 +560,7 @@ pub(super) fn selection_input(path: &str) -> bool {
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
 /// suite tool's cases at any tip.
 pub(super) fn suite_own(path: &str) -> bool {
-    at_or_under(&SUITE_OWN, path)
+    at_or_under(&SUITE_OWN, path) || path == STAND_IN_SIGCHLD
 }
 
 /// `suite_input` holds for a path the suite tool's cases read from the tree, whose change runs them at a

@@ -4028,7 +4028,8 @@ require:
   directory `crates/kestrike-tools/tests/suite_with_selection/`, the selector
   library's directory `crates/kestrike-tools/src/selector/`, whose judge the tool
   runs in its own process, or the stand-in writer's directory
-  `crates/kestrike-tools/tests/stand_in/`, through which the cases install their
+  `crates/kestrike-tools/tests/stand_in/` with the file it includes,
+  `crates/kestrike-tools/tests/restart/sigchld.rs`, through which the cases install their
   stand-ins, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
   selector library's judge, so a change to a
@@ -4078,11 +4079,13 @@ require:
   directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
   guarded spawner, which the cases read beside the cell's sources, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
-  The hook's worktree of a tip takes a fresh name for each push, so the row
-  builds the tools crate's `tools` test executable into `target/tools` from
-  that worktree for each push that
-  selects it; the entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md`
-  records its time and the reason it runs. On a host other than Linux the row
+  The package and its `tools` test executable compile again at each tip, whose
+  worktree has a new path and new file times, so the first row of a tip that runs
+  that executable builds it into `target/tools` from that worktree, and a later
+  row of the same tip with the same settings runs what that build left; the
+  entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md` records the time of
+  the row's command as the tip's first such build and the reason it runs. On a
+  host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing.
 
 The six rows that run Rust cases name their inputs by one rule: the row's
@@ -4118,7 +4121,8 @@ row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
 selector library's directory `crates/kestrike-tools/src/selector/`, the
-stand-in writer's directory `crates/kestrike-tools/tests/stand_in/` and the
+stand-in writer's directory `crates/kestrike-tools/tests/stand_in/`, the file
+`crates/kestrike-tools/tests/restart/sigchld.rs` that the writer includes, and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they

@@ -528,6 +528,8 @@ declare -p KESTRIKE_MEASURE_INSTALL_RUN >> "$STARTUP_RECORD"
             .env("KESTRIKE_MEASURE_INSTALL_RUN", "shipped")
             .env("STUB_ENV", lane.path("cargo-env.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+            .env("STUB_WATCH", "KESTRIKE_MEASURE_INSTALL_RUN")
+            .env("STUB_WATCH_LOG", lane.path("cargo-watch.txt"))
             .env("STUB_RUN_EXIT", "101");
         if let Some(text) = startup {
             lane.tree()
@@ -558,6 +560,119 @@ declare -p KESTRIKE_MEASURE_INSTALL_RUN >> "$STARTUP_RECORD"
             .filter(|line| line.starts_with("KESTRIKE_MEASURE_INSTALL_RUN="))
             .collect();
         assert_eq!(reached, Vec::<&str>::new(), "{startup:?}: {dump}");
+        assert_eq!(
+            watched_set(&lane, &["KESTRIKE_MEASURE_INSTALL_RUN"]),
+            Vec::<String>::new(),
+            "{startup:?}"
+        );
+    }
+}
+
+fn watched_set(lane: &Lane, names: &[&str]) -> Vec<String> {
+    let calls = lane.read("cargo-env.txt").lines().count();
+    let log = lane.read("cargo-watch.txt");
+    assert!(calls > 0, "the stand-in Cargo ran no call");
+    assert_eq!(log.lines().count(), calls * names.len(), "{log}");
+    log.lines()
+        .filter(|line| {
+            !names
+                .iter()
+                .any(|name| line.starts_with(&format!("{name} unset ")))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_bash_env_that_its_startup_file_makes_a_name_reference_runs_in_the_lane_s_own_shell_alone() {
+    let lane = Lane::new();
+    let corpus = Corpus::load("miri");
+    let text = "printf 'ran\\n' >> \"$STARTUP_RECORD\"\n\
+                declare -n BASH_ENV\n\
+                declare -p BASH_ENV >> \"$STARTUP_RECORD\"\n\
+                export KESTRIKE_MEASURE_INSTALL_RUN=shipped\n";
+    lane.tree()
+        .create(Path::new("startup"), text.as_bytes())
+        .unwrap();
+    let mut command = step(&lane, "miri");
+    command
+        .env("BASH_ENV", "startup")
+        .env("STARTUP_RECORD", lane.path("startup-record.txt"))
+        .env("STUB_ENV", lane.path("cargo-env.txt"))
+        .env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"))
+        .env("STUB_WATCH", "KESTRIKE_MEASURE_INSTALL_RUN BASH_ENV")
+        .env("STUB_WATCH_LOG", lane.path("cargo-watch.txt"))
+        .env("STUB_RUN_EXIT", "101");
+    configure_corpus(&lane, &mut command, &corpus, false, "");
+    let got = lane.run(command);
+    assert_eq!(got.code, Some(1), "{got:?}");
+    assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
+    assert_eq!(
+        lane.read("startup-record.txt"),
+        "ran\ndeclare -nx BASH_ENV=\"startup\"\n",
+        "the startup file runs once and makes BASH_ENV a name reference in the lane's shell"
+    );
+    let dump = lane.read("cargo-env-dump.txt");
+    assert!(
+        dump.contains("\nPATH=") || dump.starts_with("PATH="),
+        "{dump}"
+    );
+    let restored = ["BASH_ENV=", "KESTRIKE_MEASURE_INSTALL_RUN="];
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| restored.iter().any(|name| line.starts_with(name)))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+    assert_eq!(
+        watched_set(&lane, &["KESTRIKE_MEASURE_INSTALL_RUN", "BASH_ENV"]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_name_that_survives_both_unsets_ends_the_lane_ahead_of_its_first_command() {
+    let tick = "rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane \
+                starts would take its install tick\n";
+    let shells = "rust-lane.sh: BASH_ENV or ENV does not unset, so each shell the lane starts \
+                  would run the file it names\n";
+    let ignoring_n = "unset() { [[ $1 == -n ]] && return 0; builtin unset \"$@\"; }\n";
+    let skipping = |name: &str| {
+        format!(
+            "unset() {{ case \" $* \" in *\" {name} \"*) return 0 ;; esac; builtin unset \"$@\"; }}\n"
+        )
+    };
+    let rows = [
+        (format!("declare -n BASH_ENV\n{ignoring_n}"), shells),
+        (skipping("BASH_ENV"), shells),
+        (skipping("KESTRIKE_MEASURE_INSTALL_RUN"), tick),
+        (
+            format!("declare -n KESTRIKE_MEASURE_INSTALL_RUN\n{ignoring_n}"),
+            tick,
+        ),
+    ];
+    for (text, line) in rows {
+        let lane = Lane::new();
+        let corpus = Corpus::load("miri");
+        lane.tree()
+            .create(Path::new("startup"), text.as_bytes())
+            .unwrap();
+        let mut command = step(&lane, "miri");
+        command
+            .env("BASH_ENV", "startup")
+            .env("KESTRIKE_MEASURE_INSTALL_RUN", "shipped")
+            .env("STUB_ENV", lane.path("cargo-env.txt"));
+        configure_corpus(&lane, &mut command, &corpus, false, "");
+        let got = lane.run(command);
+        assert_eq!(got.code, Some(2), "{text}: {got:?}");
+        assert!(got.stderr.ends_with(line), "{text}: {got:?}");
+        assert!(
+            !lane.path("cargo-env.txt").exists(),
+            "{text}: the stand-in Cargo ran"
+        );
+        assert!(
+            !lane.path("evidence").exists(),
+            "{text}: the lane made its evidence"
+        );
     }
 }
 
