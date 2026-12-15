@@ -1165,6 +1165,15 @@ impl Resolved {
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+pub(crate) fn eio_on(dir: &Path) -> Scripted {
+    let meta = fs::metadata(dir).unwrap();
+    Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    }
+}
+
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
@@ -1419,6 +1428,11 @@ macro_rules! head_form {
     };
 }
 pub(crate) use head_form;
+
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    let said = format!("owner serving until {:?} or SIGTERM", Duration::MAX);
+    (crate::net::serving::Serving::installed(), Some(said))
+}
 
 mod held_log;
 pub(crate) use held_log::HeldLog;
