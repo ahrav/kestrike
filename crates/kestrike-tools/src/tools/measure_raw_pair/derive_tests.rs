@@ -44,6 +44,22 @@ pub(crate) fn lasting(line: &str) -> u64 {
     stamp(2) - stamp(0)
 }
 
+/// The fixture file of `which` whose last open row starts `wait_us` later than the fixture's and lasts as long
+/// from its start, and whose open part closes, and every part behind it stands, that much later.
+fn waited(which: Which, wait_us: u64) -> String {
+    let rewritten = |(at, line): (usize, &str)| match at + 1 {
+        behind if behind > OPEN_ROWS.end => later(line, wait_us) + "\n",
+        last if last == OPEN_ROWS.end => {
+            let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
+            let [start, end] = [1, 2].map(|at| wait_us + fields[at].parse::<u64>().unwrap());
+            format!("[{},{start},{end},{}\n", fields[0], fields[3])
+        }
+        _ => format!("{line}\n"),
+    };
+    let text = samples(which, 3);
+    text.lines().enumerate().map(rewritten).collect()
+}
+
 /// The volume's fixture file of seed 3 with each row of its open part failed that `fails` takes by its place
 /// among the part's rows, counted from 0, and by its text.
 pub(crate) fn failed(fails: impl Fn(usize, &str) -> bool) -> String {
@@ -353,7 +369,7 @@ fn a_part_that_drains_behind_its_span_gives_the_same_lines() {
 }
 
 /// The names of a verdict's lines and its lines' three figures.
-fn figures(verdict: &Verdict) -> Vec<(&str, [u128; 3])> {
+fn figures(verdict: &Verdict) -> Vec<(&'static str, [u128; 3])> {
     let figures = |line: &Line| (line.name(), [line.value(), line.low(), line.high()]);
     verdict.lines().iter().map(figures).collect()
 }
@@ -492,6 +508,33 @@ fn a_quantile_needs_both_ranks_of_its_interval_and_a_nearest_rank_one_row() {
     assert_eq!(ranked(&[], P50), None);
     let thousand: Vec<u64> = (1..=1000).collect();
     assert_eq!(quantile(&thousand, P90).map(|[value, ..]| value), Some(900));
+}
+
+/// A row that waited longer for its start than a `u32` of microseconds holds is read on both files, and its
+/// latency counts with the wait: it is the greatest of its operation's, 2^32 + 1 microseconds longer than the
+/// fixture's. The row is a read of one of the first two classes, whose sums stand below every rank a hit line
+/// reads: with its sum the greatest, each of those ranks holds the next sum, a microsecond longer, and the
+/// other four lines stand. Its hit stood above its class's median and stays above it.
+#[test]
+fn a_row_that_waited_more_than_an_hour_for_its_start_counts_with_its_wait() {
+    let wait = u64::from(u32::MAX) + 2;
+    let (_, above, class) = taped(3).open[2999];
+    assert!(!above && class < 2, "the last open row");
+    let read = |which| read(which, &waited(which, wait)).expect("the long wait is read");
+    let (volume, wire) = (read(Which::Volume), read(Which::Wire));
+    for (raw, which) in [(&volume, Which::Volume), (&wire, Which::Wire)] {
+        let text = samples(which, 3);
+        let fixture = lasting(text.lines().nth(3001).expect("the last open row"));
+        let longest = latencies(raw.open(), above, |_| true).pop();
+        assert_eq!(longest, Some(fixture + wait), "{which:?}");
+        assert!(fixture + wait > u64::from(u32::MAX));
+    }
+    let (whole, moved) = (fixture(), derive(&workload(), &volume, &wire));
+    let whole = derive(&workload(), &whole.0, &whole.1);
+    let (whole, moved) = (figures(&whole), figures(&moved));
+    let next = |(name, sums): (&'static str, [u128; 3])| (name, sums.map(|sum| sum + 1));
+    assert_eq!(moved[..3], [whole[0], whole[1], whole[2]].map(next));
+    assert_eq!(moved[3..], whole[3..]);
 }
 
 /// A row of the volume whose class has no counting row on the wire counts for no line and is counted in the

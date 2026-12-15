@@ -147,6 +147,7 @@ mod on_files {
     use std::path::{Path, PathBuf};
 
     use super::words;
+    use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::printed;
@@ -455,5 +456,73 @@ mod on_files {
             scratch.0.join("no-wire.samples"),
         ];
         assert_eq!(decided("linux", "aarch64", &lines(&absent, None)), refused);
+    }
+
+    /// The wire's fixture file of seed 3 with the first `rows` rows of its part `hit`, at depth 4, started at
+    /// the part's begin, each with the end the fixture gives it, and the line, counted from 1, of the last of
+    /// them.
+    fn started_together(rows: usize) -> (String, usize) {
+        let text = samples(Which::Wire, 3);
+        let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
+        let at = text.lines().position(|line| line.starts_with(opening));
+        let at = at.expect("the part's opening line");
+        let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
+        let begin = begin.expect("the part's begin").1.trim_end_matches('}');
+        let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
+            Some(row) if row < rows => {
+                let rest = line.splitn(3, ',').nth(2).expect("a row's end");
+                format!("[{begin},{begin},{rest}\n")
+            }
+            _ => format!("{line}\n"),
+        };
+        let text = text.lines().enumerate().map(rewritten).collect();
+        (text, at + 1 + rows)
+    }
+
+    /// `lines` ends at status 1, with the file's path and line and no line of its own, at a file the reader
+    /// refuses by a rule of its rows or of its workload: a part at depth 4 with five rows in flight, where one
+    /// with four in flight gives the seven lines; a row of the wire that is `ok` a second behind its start; and
+    /// a volume's file of a workload that asks for a flush, whose header names that workload and whose rows
+    /// follow the tape.
+    #[test]
+    fn lines_ends_at_a_file_refused_by_its_depth_its_lost_second_or_its_flush() {
+        let (scratch, paths) = planted("raw-pair-rules");
+        let judge = |paths: &[PathBuf; 3]| decided("linux", "aarch64", &lines(paths, None));
+        let with = |at: usize, name: &str, text: &str| {
+            let mut changed = paths.clone();
+            changed[at] = scratch.0.join(name);
+            fs::write(&changed[at], text).unwrap();
+            changed
+        };
+        let refused = |path: &Path, line: usize, reason: &str| {
+            Err((1, format!("{path:?}: line {line}: {reason}")))
+        };
+        let (four, _) = started_together(4);
+        let (text, ..) = judge(&with(2, "four.samples", &four)).expect("four rows in flight");
+        assert_eq!(text, printed(), "the rows end where the fixture's do");
+        let (five, line) = started_together(5);
+        let five = with(2, "five.samples", &five);
+        let reason = "starts with the 4 rows of the part hit in flight";
+        assert_eq!(judge(&five), refused(&five[2], line, reason));
+        let wire = samples(Which::Wire, 3);
+        let first = wire.lines().nth(2).expect("the first open row");
+        let fields: Vec<&str> = first.splitn(4, ',').collect();
+        let late = format!("{},{},1001002,{}", fields[0], fields[1], fields[3]);
+        assert_eq!(fields[1], "1002", "the row starts at 1,002");
+        let late = with(2, "late.samples", &wire.replacen(first, &late, 1));
+        let reason = "holds the outcome \"ok\" 1000000 microseconds behind its start, where the wire's row \
+                      is \"lost\"";
+        assert_eq!(judge(&late), refused(&late[2], 3, reason));
+        let flushed = WORKLOAD.replace("\"raw_flush\":false", "\"raw_flush\":true");
+        let digest = Workload::read(flushed.as_bytes()).expect("the workload reads");
+        let renamed = |which| samples(which, 3).replacen(workload().sha256(), digest.sha256(), 1);
+        let mut flush = with(0, "flush.json", &flushed);
+        flush[1] = scratch.0.join("flush-volume.samples");
+        flush[2] = scratch.0.join("flush-wire.samples");
+        fs::write(&flush[1], renamed(Which::Volume)).unwrap();
+        fs::write(&flush[2], renamed(Which::Wire)).unwrap();
+        let reason =
+            "belongs to a workload that asks for a flush, which the raw volume case refuses";
+        assert_eq!(judge(&flush), refused(&flush[1], 1, reason));
     }
 }
