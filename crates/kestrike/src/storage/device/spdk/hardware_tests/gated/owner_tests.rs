@@ -795,7 +795,7 @@ fn a_refused_gated_start_of_the_adapter_ends_the_tenure_under_its_code_with_no_d
 #[test]
 fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_of_the_canary_read()
 {
-    use crate::oracle::guard_tests::{sources, tokens};
+    use crate::oracle::guard_tests::{sources, test_source, tokens};
     fn body(source: &str, from: &str, end: &str) -> String {
         assert_eq!(source.matches(from).count(), 1, "{from}");
         let text = &source[source.find(from).unwrap()..];
@@ -832,11 +832,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/gated");
     let mut tree = Vec::new();
     sources(&gated, &gated, &mut tree);
-    tree.retain(|(path, _)| {
-        let mut parts = path.rsplit('/');
-        let name = parts.next().unwrap_or_default();
-        !(name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests")))
-    });
+    tree.retain(|(path, _)| !test_source(path));
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let mut starts = 0;
