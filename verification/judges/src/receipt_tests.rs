@@ -393,3 +393,12 @@ fn failed(verdict: crate::Verdict) -> String {
     );
     verdict.detail
 }
+
+#[test]
+fn a_file_size_limit_below_a_record_or_receipt_refuses_it() {
+    assert!(fits(4096, libc::RLIM_INFINITY));
+    assert!(fits(4096, 4096));
+    assert!(!fits(4097, 4096));
+    assert!(!fits(1, 0));
+    room(1 << 20, "record").expect("this worker's file-size limit is infinite or large");
+}

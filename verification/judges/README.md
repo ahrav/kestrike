@@ -164,7 +164,10 @@ fails after the link is refused: the judge renames the entry at the receipt's
 name into a private directory of its own beside it, removes it there only
 where it is the judge's staged receipt and renames any other file back, and
 the refusal's detail says which. A record of more bytes or values than a
-replay reads is refused before `record.json` is written.
+replay reads is refused before `record.json` is written, and a receipt or a
+record longer than the soft file-size limit (`RLIMIT_FSIZE`) is refused
+before its write; the judge binaries ignore SIGXFSZ, so a write past the
+limit fails with `EFBIG` and refuses the run.
 
 ## Checks
 
