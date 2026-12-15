@@ -2488,9 +2488,14 @@ landing on a quarantined unit writes the bytes of that unit's last owner),
 cut) and `witnessColdTakeover` (the next incarnation's takeover over a record
 that names no checkpoint).
 
-The free scheduler at `BOUND = 9` reaches a fallback at its seventh step and
-no recovery behind one, so `DroppedStaysOut` holds there over states in which
-no entry is live and the record names no cut. `preserve-fallback-safety`
+The free scheduler at `BOUND = 9` reaches a fallback at its sixth step, of a
+published cut that holds no entry, and a recovery behind that fallback at its
+ninth, where nothing was dropped. It reaches a fallback that drops an entry
+at its seventh step at the earliest and no recovery behind one, so
+`DroppedStaysOut` holds there over states in which no entry is live and the
+record names no cut, or names the dropped cut again at the eighth step under
+a store rollback, which the property exempts while the store stands
+restored. `preserve-fallback-safety`
 therefore searches `safety` from a root, the published cut S = {1, 2}, the
 host loss and the successor's takeover and fence (8 steps), for seven turns
 of the free scheduler, and must reach its last turn. Its two witnesses, each
@@ -2502,9 +2507,10 @@ that bound.
 At `BOUND = 9` the free scheduler reaches warm recovery, landings on
 quarantined units, a barrier that frees units, each refusal, an exclusion at
 recovery, a tombstone landing before completion, three tenures, a rollback
-and reopen, a deposed tenure's writes and a crash between fence and
-recovery, and the damage case adds unit damage to those schedules at
-`BOUND = 8`. Under `END` the fence removes every earlier tenure's attempt and
+and reopen, a deposed tenure's writes, a crash between fence and
+recovery, a fallback that drops a nonempty cut and the next incarnation's
+takeover behind it, and the damage case adds unit damage to those schedules
+at `BOUND = 8`. Under `END` the fence removes every earlier tenure's attempt and
 `land` draws only from pending attempts, so no bound of the free scheduler
 lands an earlier tenure's attempt after the successor's fence; a deposed
 tenure's attempts can land between the takeover CAS and the fence. The recipes offer such attempts
@@ -2881,8 +2887,9 @@ before it; the model's cold tenure appends blocks, which lie below the cut
 its first `publish` sets at its head and which no replay reads, and its
 first checkpoint is that `publish`: `startPass` waits for a named record.
 
-The free scheduler reaches a cold open at its ninth step and, at
-`BOUND = 12`, no recovery behind a fallback that loads an entry.
+The free scheduler reaches a fallback at its seventh step and a cold open
+at its eighth and, at `BOUND = 12`, no recovery behind a fallback that loads
+an entry.
 `suffix-fallback-safety` therefore searches `safety` from a root, X and Y
 durable and certified, Y's block damaged and the host lost (9 steps), for
 seven turns of the free scheduler, and must reach its last turn; its witness
