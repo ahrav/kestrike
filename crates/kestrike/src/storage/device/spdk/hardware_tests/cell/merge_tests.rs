@@ -2628,7 +2628,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 36] = [
+const RECORD_KEYS: [&str; 37] = [
     "form",
     "run",
     "cycle",
@@ -2645,6 +2645,7 @@ const RECORD_KEYS: [&str; 36] = [
     "workload_sha256",
     "wc_manifest_sha256",
     "samples_sha256",
+    "targets_sha256",
     "io",
     "shape",
     "cpus",
@@ -2737,7 +2738,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 26] = [
+    let typed: [(&str, Value); 27] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2752,6 +2753,7 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("authority", Value::Null),
         ("coverage", 1.into()),
         ("wc_manifest_sha256", 7.into()),
+        ("targets_sha256", 7.into()),
         ("kernel_read", 1.into()),
         ("exit", "0".into()),
         (counts, json!([])),
@@ -2921,7 +2923,7 @@ fn a_record_of_exit_0_that_counts_a_hit_reported_from_the_draining_state_is_refu
 }
 
 #[test]
-fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_digest_or_null() {
+fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_manifest_and_targets_or_null() {
     let other = "cell-record is not of the form the measure command writes";
     let digests = [
         Value::Null,
@@ -2935,13 +2937,29 @@ fn a_record_of_exit_0_states_its_executable_and_tools_digests_and_a_manifest_dig
             assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
         }
     }
-    for value in ["C".repeat(64), "c".repeat(63), String::new()] {
-        let refusal = form_refused("wc_manifest_sha256", value.clone().into());
-        assert!(refusal.ends_with(other), "{value}: {refusal}");
+    for key in ["wc_manifest_sha256", "targets_sha256"] {
+        for value in ["C".repeat(64), "c".repeat(63), String::new()] {
+            let refusal = form_refused(key, value.clone().into());
+            assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+        }
+        let (exit, record) = recorded(0, |record| record[key] = Value::Null).merged(None);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{key}: {record}"
+        );
+        let differing = recorded(0, |record| record[key] = "d".repeat(64).into());
+        let (exit, record) = differing.merged(None);
+        drop(differing);
+        assert_eq!(
+            (exit, &record["refusal"]),
+            (0, &Value::Null),
+            "{key}: {record}"
+        );
     }
-    let pair = recorded(0, |record| record["wc_manifest_sha256"] = Value::Null);
-    let (exit, record) = pair.merged(None);
-    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let usage = super::merge::USAGE.replace('\n', " ");
+    let stated = "or a wc_manifest_sha256 or targets_sha256 that is neither that nor null";
+    assert!(usage.contains(stated));
 }
 
 #[test]

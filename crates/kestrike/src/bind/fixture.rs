@@ -1620,7 +1620,7 @@ pub(super) const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
 /// Whether a case of this process called [`not_run`].
 static NOT_RUN: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn not_run(reason: &str) {
+pub(crate) fn not_run(reason: &str) {
     NOT_RUN.store(true, Ordering::Relaxed);
     assert!(
         std::env::var_os(REQUIRE_BODY).is_none(),
