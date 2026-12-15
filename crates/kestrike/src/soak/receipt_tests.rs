@@ -1220,6 +1220,61 @@ fn a_store_record_is_refused_where_the_store_leaves_its_name_between_the_state_l
     );
 }
 
+/// A case-folding directory resolves ASCII case variants of [`STORE_DIR`] to the same entry, so a state listing
+/// there can return the store as `Soak-Store`. `BEHIND_STATE_LISTING` renames the entry at that spelling after the
+/// listing returns it, so the lookups of [`STORE_DIR`] and of the spelling find no entry. The receipt's path runs
+/// through a descriptor of the renamed directory and reaches its file after the rename.
+#[test]
+fn a_receipt_is_refused_where_a_store_spelling_in_another_case_leaves_its_name_between_the_state_listing_and_its_lookup()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-store-case-leaves-listing");
+    let spelled = state.join("Soak-Store");
+    fs::DirBuilder::new().mode(0o700).create(&spelled).unwrap();
+    let record = spelled.join("shard-0");
+    fs::write(&record, b"a shard record").unwrap();
+    let apart = fs::symlink_metadata(state.join(STORE_DIR))
+        .err()
+        .map(|error| error.kind());
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&spelled).unwrap();
+    let receipt = held.anchored().join("shard-0");
+    let away = state.with_extension("store-away");
+    let (at, moved) = (spelled.clone(), away.clone());
+    BEHIND_STATE_LISTING.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_STATE_LISTING.take().is_none();
+    if ran {
+        fs::rename(&away, &spelled).unwrap();
+    }
+    let kept = fs::read(&record).ok();
+    drop(held);
+    drop(lock);
+    fs::remove_file(&record).unwrap();
+    fs::remove_dir(&spelled).unwrap();
+    remove(&state);
+    assert_eq!(
+        apart,
+        Some(std::io::ErrorKind::NotFound),
+        "premise: the scratch directory tells the spellings apart"
+    );
+    assert!(
+        ran,
+        "premise: the spelling stood through the state listing and left its name behind the listing"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        refused,
+        Some(format!("receipt: the {STORE_DIR} directory: {missing}")),
+        "a listed spelling of the store's name whose lookup finds no entry refuses the receipt"
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"a shard record"[..]),
+        "the file behind the spelling keeps its bytes"
+    );
+}
+
 #[test]
 fn a_receipt_link_pointed_at_another_outside_file_behind_the_last_store_check_is_refused_and_both_files_keep_their_bytes()
  {
