@@ -159,8 +159,12 @@ reserved evidence directory, which must still be the directory `reserve`
 made, and its entry; it writes the receipt into an unnamed file
 (`O_TMPFILE`) of the opened directory, syncs it, then links it at its name
 in that directory through `/proc/self/fd`, which fails where an entry
-stands at that name. A directory sync that fails after the link is refused
-with a detail that says the receipt stands.
+stands at that name. A target takes one publish. A directory sync that
+fails after the link is refused: the judge renames the entry at the receipt's
+name into a private directory of its own beside it, removes it there only
+where it is the judge's staged receipt and renames any other file back, and
+the refusal's detail says which. A record of more bytes or values than a
+replay reads is refused before `record.json` is written.
 
 ## Checks
 
