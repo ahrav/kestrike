@@ -45,6 +45,20 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
+//! The prefix is the installer's choice. `/usr/local` above is the default
+//! the build reads and the prefix three of the six install records were taken
+//! at; an install under another prefix is selected through
+//! `SPDK_PKG_CONFIG_PATH`. The installed `rte_build_config.h` names the
+//! prefix on one line, `RTE_EAL_PMD_PATH`, so the build takes the header
+//! digest with each quoted path at the install's prefix, the `prefix`
+//! variable of its libdpdk metadata, read at the prefix of the record the
+//! install selects. An install whose headers differ from that record's in
+//! their prefix alone is accepted, and one whose headers differ in anything
+//! else is refused. The record's prefix is its include root without the
+//! final `/include`; where the install's include root is another path than
+//! its prefix and `/include`, or the record's does not end in `/include`,
+//! the build compares the digest of the raw bytes.
+//!
 //! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
 //! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
 //! `DPDKBUILD_FLAGS`. A manual build on Graviton5 passes make
@@ -114,10 +128,11 @@
 //! `native/generator-digest.sh` lists. The build selects the record of the
 //! target, the sanitizer and the install's flags, with the install's include
 //! root normalized so the same install at another prefix selects the same
-//! record, then checks the record's header digest and the output's generator
-//! digest. The generated-file test checks every output's generator digest on
-//! any host, so a change to those crate files needs a regeneration on a host
-//! of each install.
+//! record, then checks the record's header digest, which it takes of the
+//! install with its prefix replaced by the record's, and the output's
+//! generator digest. The generated-file test checks every output's generator
+//! digest on any host, so a change to those crate files needs a regeneration
+//! on a host of each install.
 //!
 //! The layout tests compare named structures' size, alignment and field
 //! offsets, plus the listed reservation and status enums' size and alignment,
