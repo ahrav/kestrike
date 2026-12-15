@@ -2813,8 +2813,11 @@ one. The case
 finds those sequences, a macro call's tokens included, in those two files
 alone among the directory's sources. Both cases read tokens: neither reads
 which macro a call resolves to, a cast written `as head_form` counts as a
-match, and a `head_form` macro that another macro's expansion defines holds
-neither sequence. The scan and both cases parse a source's tokens as a file,
+match, and a `head_form` macro that another macro's expansion defines counts
+only where the source spells one of the sequences, as in that macro's body: one
+whose name alone reaches the expansion through the call's tokens spells
+neither. The
+scan and both cases parse a source's tokens as a file,
 so each refuses a source that opens with a shebang line. A `head_form!` call
 in any other place, under an outer attribute, with a name between its `!` and
 its tokens, or with

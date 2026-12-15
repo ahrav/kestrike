@@ -904,7 +904,7 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 14] = [
 
 /// Each row gives a source's relative path, its text, and whether `defining` lists it. The rows
 /// stand in path order. `Path::extension` returns `None` for the file named `.rs`.
-pub const DEFINING: [(&str, &str, bool); 7] = [
+pub const DEFINING: [(&str, &str, bool); 9] = [
     ("inner/.rs", "macro_rules! head_form {}\n", true),
     (
         "inner/aliased.rs",
@@ -912,9 +912,19 @@ pub const DEFINING: [(&str, &str, bool); 7] = [
         true,
     ),
     (
+        "inner/body.rs",
+        "macro_rules! make {\n    () => {\n        macro_rules! head_form {\n            () => {};\n        }\n    };\n}\n",
+        true,
+    ),
+    (
         "inner/deep.rs",
         "head_form! {\n    mod inner {\n        macro_rules! head_form {\n            () => {};\n        }\n    }\n}\n",
         true,
+    ),
+    (
+        "inner/fragment.rs",
+        "macro_rules! make {\n    ($name:ident) => {\n        macro_rules! $name {\n            () => {};\n        }\n    };\n}\nmake!(head_form);\n",
+        false,
     ),
     (
         "inner/nested.rs",
