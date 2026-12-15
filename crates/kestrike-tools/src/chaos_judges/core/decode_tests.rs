@@ -1186,15 +1186,14 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     let spanned = format!(r#"{{"k":[[[{inner}]]]}}"#);
     let named_behind = || {
         let plants = [every(place), every(400)];
-        let scans = || {
+        let reserved = |scan: &dyn Fn() -> Result<(), Fault>| {
             reserve();
-            let faulted = fault(&named, MAX_DEPTH);
-            let released = short();
-            reserve();
-            let spanned = members(&spanned, MAX_DEPTH);
-            (faulted, released, spanned, short())
+            let read = with_retries_planting(plants, scan).expect("the thread stands in no scope");
+            (read, short())
         };
-        with_retries_planting(plants, scans).expect("the thread stands in no scope")
+        let fault_read = || fault(&named, MAX_DEPTH).map_or(Ok(()), Err);
+        let members_read = || members(&spanned, MAX_DEPTH).map(drop);
+        (reserved(&fault_read), reserved(&members_read))
     };
     limit_address_space(libc::RLIM_INFINITY);
     assert_eq!(
@@ -1205,8 +1204,8 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     assert_eq!(
         named_behind(),
         (
-            (Some(Fault::Memory), true, Err(Fault::Memory), true),
-            (6, [place, 400])
+            ((Err(Fault::Memory), (3, [place, 400])), true),
+            ((Err(Fault::Memory), (3, [place, 400])), true)
         ),
         "with no limit each scan's walk stops at the fourth container with the reserve kept, and \
          its second reading's name is refused, retried behind the reserve's release and refused \
@@ -1228,8 +1227,8 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     assert_eq!(
         named_behind(),
         (
-            (Some(Fault::Memory), true, Err(Fault::Memory), true),
-            (4, [place, 400])
+            ((Err(Fault::Memory), (2, [place, 400])), true),
+            ((Err(Fault::Memory), (2, [place, 400])), true)
         ),
         "under the limit each scan releases the reserve ahead of its second reading, so no \
          name's refusal is retried: a place and a name for the `fault` read and for the \

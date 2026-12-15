@@ -111,21 +111,21 @@ fn a_record_of_arrays_opens_to_its_verdict_where_each_request_past_256_bytes_is_
 /// reads run in a child process, so a stack overflow terminates only the child.
 #[cfg(target_os = "linux")]
 mod short_stack {
-    use std::collections::HashSet;
+    use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
 
     use super::{INVALID, Record, Verdict};
+    use crate::chaos_judges::core::decode::ENTRY;
     use crate::json::MAX_DEPTH;
     use crate::json::tests::on_small_stack;
 
     /// `ROLE` marks the child process that runs the reads.
     const ROLE: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK";
 
-    const STACK: usize = 32 << 10;
+    /// `FRAME` marks the child that tests the stack budget with a `MAX_DEPTH * ENTRY`-byte frame.
+    const FRAME: &str = "KESTRIKE_RUN_RECORD_SHORT_STACK_FRAME";
 
-    /// An open object's entry in the scan of `decode` holds the object's name set and its first
-    /// repeated name, so a frame of `MAX_DEPTH` entries takes at least `MAX_DEPTH * ENTRY` bytes.
-    const ENTRY: usize = size_of::<HashSet<Vec<u32>>>() + size_of::<Option<Vec<u32>>>();
+    const STACK: usize = 32 << 10;
 
     const NO_OBJECT: &str = "run.json is not a JSON object";
     const TWICE: &str =
@@ -232,35 +232,43 @@ mod short_stack {
         })
     }
 
-    /// `room_within` gives the bytes of stack between the stack's floor and a local of the work
-    /// that `below` runs on a separate thread with at most `left` bytes of available stack.
-    fn room_within(left: usize) -> usize {
-        on_small_stack(|| {
-            let floor = stack_floor();
-            let mut room = 0;
-            let mut measure = || {
-                let mark = 0_u8;
-                let at = std::hint::black_box(&raw const mark).addr();
-                room = at
-                    .checked_sub(floor)
-                    .expect("the local stands above the floor");
-            };
-            let ceiling = floor.checked_add(left).expect("the stack ends in memory");
-            below(ceiling, &mut measure);
-            room
-        })
+    #[inline(never)]
+    fn entries() {
+        let frame = [0_u8; MAX_DEPTH * ENTRY];
+        std::hint::black_box(&frame);
     }
 
     #[test]
-    fn a_frame_of_max_depth_entries_exceeds_the_stack_of_a_read_within_the_budget() {
-        let (room, frame) = (room_within(STACK), MAX_DEPTH * ENTRY);
-        assert!(
-            room <= STACK,
-            "{room} bytes of stack within a budget of {STACK}"
+    fn a_frame_of_max_depth_entries_overflows_a_read_within_the_budget() {
+        const NAME: &str = "a_frame_of_max_depth_entries_overflows_a_read_within_the_budget";
+        if crate::restart::started_again(FRAME).is_some() {
+            on_small_stack(|| {
+                let ceiling = stack_floor()
+                    .checked_add(STACK)
+                    .expect("the stack ends in memory");
+                below(ceiling, &mut entries);
+            });
+            return;
+        }
+        let test = crate::restart::case_id(module_path!(), NAME);
+        let mut child =
+            Command::new(std::env::current_exe().expect("the test executable is named"));
+        child
+            .args(crate::restart::words(&test))
+            .env_remove("RUST_TEST_NOCAPTURE");
+        let start = crate::restart::Start::of(&mut child, FRAME);
+        let output = crate::restart::bounded(child, std::time::Duration::from_secs(60));
+        start.expect_taken();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGABRT),
+            "a frame of {MAX_DEPTH} entries of {ENTRY} bytes within {STACK} bytes ends the child \
+             by its abort: {stderr}"
         );
         assert!(
-            room < frame,
-            "{room} bytes of stack hold a frame of {MAX_DEPTH} entries of {ENTRY} bytes"
+            stderr.contains("has overflowed its stack"),
+            "the child reports the overflow: {stderr}"
         );
     }
 
