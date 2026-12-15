@@ -43,15 +43,15 @@ pub(crate) fn private(dir: &Path) -> Judged<()> {
 
 /// Applies [`private`] to `path`, resolved through its links, and to each directory above it;
 /// a `path` that does not exist is judged by its nearest existing ancestor, and a link that
-/// resolves to nothing is refused.
+/// does not resolve is refused.
 pub(crate) fn owned(path: &Path) -> Judged<()> {
     let mut nearest = path;
     let resolved = loop {
         match nearest.canonicalize() {
             Ok(resolved) => break resolved,
-            Err(_) if fs::symlink_metadata(nearest).is_ok() => {
+            Err(error) if fs::symlink_metadata(nearest).is_ok() => {
                 return Err(refuse(format!(
-                    "{} is a link that resolves to nothing",
+                    "{} is a link that does not resolve: {error}",
                     nearest.display()
                 )));
             }

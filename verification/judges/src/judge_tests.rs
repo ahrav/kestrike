@@ -1164,7 +1164,7 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
         .expect("a dangling .cargo link")
         .detail;
     assert!(
-        detail.contains("is a link that resolves to nothing"),
+        detail.contains("is a link that does not resolve: No such file"),
         "{detail}"
     );
     fs::remove_file(&cargo).expect("the link");
@@ -1174,7 +1174,7 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
         .expect_err("a dangling Cargo home")
         .detail;
     assert!(
-        detail.contains("is a link that resolves to nothing"),
+        detail.contains("is a link that does not resolve: No such file"),
         "{detail}"
     );
     let detail = scratch::scratch_in(&root, &root.join("inner"))
