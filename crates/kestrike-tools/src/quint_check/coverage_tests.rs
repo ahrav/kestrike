@@ -11,7 +11,7 @@ use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
 use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
 use super::super::{CaseFields, Command, forms};
-use super::{FAMILY, read, read_closing};
+use super::FAMILY;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
@@ -481,25 +481,47 @@ fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_a
 }
 
 #[test]
-fn read_refuses_a_missing_or_undecodable_model_and_a_failed_close_and_mutates_the_normalized_text()
-{
+fn the_inputs_refuse_a_missing_or_undecodable_model_and_a_failed_close_and_mutate_the_normalized_text()
+ {
     let root = Scratch::new("coverage-read");
-    let missing = read(&root.0, "coverage.qnt").unwrap_err().to_string();
-    assert!(missing.starts_with(&format!("{}: ", root.0.join("coverage.qnt").display())));
-    std::fs::write(root.0.join("coverage.qnt"), [b'a', 0xff]).unwrap();
-    let undecodable = read(&root.0, "coverage.qnt").unwrap_err().to_string();
-    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
-    let closed = read_closing(&root.0, "coverage.qnt", |file| {
-        crate::fixtures::close(file)?;
-        Err(std::io::Error::other("close failed"))
-    });
-    assert_eq!(
-        closed.unwrap_err().to_string(),
-        format!("{}: close failed", root.0.join("coverage.qnt").display())
-    );
-    std::fs::write(root.0.join("coverage.qnt"), "one\r\ntwo\rthree\n").unwrap();
+    let model = root.0.join("coverage.qnt");
     let mut f = CaseFields::new("stray");
     f.invariant = Some("safety".into());
+    let missing = DISPATCH
+        .inputs(&stray(f.clone()), &root.0)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing.starts_with(&format!("{}: ", model.display())),
+        "{missing}"
+    );
+    std::fs::write(&model, [b'a', 0xff]).unwrap();
+    let undecodable = DISPATCH
+        .inputs(&stray(f.clone()), &root.0)
+        .unwrap_err()
+        .to_string();
+    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
+    std::fs::write(&model, "module coverage {}\n").unwrap();
+    let closed = forms::framed_with(
+        &stray(f.clone()),
+        &root.0,
+        "coverage",
+        "BOUND = 9",
+        crate::fixtures::case::grouped,
+        |path| {
+            let failed = |e| Refusal(format!("{}: {e}", path.display()));
+            super::super::dispatch::read_model_closing(path, |file| {
+                crate::fixtures::close(file)?;
+                Err(std::io::Error::other("close failed"))
+            })
+            .map_err(failed)
+        },
+    );
+    assert_eq!(
+        closed.unwrap_err().to_string(),
+        format!("{}: close failed", model.display())
+    );
+    std::fs::write(&model, "one\r\ntwo\rthree\n").unwrap();
     f.mutations = vec![("one\ntwo\nthree".into(), "joined".into())];
     let texts = DISPATCH.inputs(&stray(f.clone()), &root.0).unwrap();
     assert_eq!(texts[0], ("coverage.qnt".into(), "joined\n".into()));

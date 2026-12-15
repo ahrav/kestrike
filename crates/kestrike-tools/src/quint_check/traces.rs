@@ -245,7 +245,7 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&source.join(&trace.model))?;
+            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
             digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
         }
     }

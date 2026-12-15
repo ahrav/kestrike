@@ -531,6 +531,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         "coreCase",
         &bindings,
         fixtures::case::grouped,
+        super::dispatch::read_model,
     )
 }
 

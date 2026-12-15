@@ -559,6 +559,20 @@ fn the_dispatch_refuses_a_setting_that_names_no_constant_and_any_setting_on_a_ty
 }
 
 #[test]
+fn a_loss_source_behind_a_link_and_a_parent_step_reads_the_model_the_kernel_resolves() {
+    let top = Scratch::new("loss-linked");
+    for directory in ["quint", "deep", "deep/quint", "deep/inner"] {
+        std::fs::create_dir(top.0.join(directory)).unwrap();
+    }
+    std::os::unix::fs::symlink(top.0.join("deep/inner"), top.0.join("link")).unwrap();
+    std::fs::write(top.0.join("quint/loss.qnt"), "module lexical {}\n").unwrap();
+    std::fs::write(top.0.join("deep/quint/loss.qnt"), "module physical {}\n").unwrap();
+    let case = forms::typecheck("loss").unwrap();
+    let texts = inputs(&case, &top.0.join("link/../quint")).unwrap();
+    assert_eq!(texts[0], ("loss.qnt".into(), "module physical {}\n".into()));
+}
+
+#[test]
 fn the_loss_model_read_requires_a_bounded_regular_file() {
     let scratch = Scratch::new("loss-model-file");
     let model = scratch.0.join("loss.qnt");
