@@ -2468,6 +2468,74 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     );
 }
 
+/// If the confirming lookup of another owner's record returns an error other
+/// than `NotFound` after the reader answered `NotFound`, the bind refuses
+/// with the lookup's error.
+#[test]
+fn a_confirming_lookup_that_fails_otherwise_refuses_where_the_reader_found_no_record() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root searches a directory of mode 0o000, so the case needs another user.
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        use std::io::Write;
+        let _written = writeln!(
+            io::stderr(),
+            "not run: root searches a directory of mode 0o000, so no confirming lookup fails"
+        );
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let other = fixture.root.join("owner-2");
+    fs::create_dir_all(&other).unwrap();
+    let record = mappings_path(&other);
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let acted = std::rc::Rc::new(std::cell::Cell::new((false, Ok(()))));
+    let (counted, seen, dir, name) = (
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&acted),
+        other.clone(),
+        record.clone(),
+    );
+    let ahead = super::replay_control::ahead_of("confirmAbsent", move || {
+        counted.set(counted.get() + 1);
+        let closed = fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).is_ok();
+        let lookup = fs::symlink_metadata(&name)
+            .map(drop)
+            .map_err(|error| error.kind());
+        seen.set((closed, lookup));
+    });
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let metadata = FakeMetadata::new();
+    let listed = [fixture.state_dir(), other.clone()];
+    let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
+    drop(ahead);
+    let reopened = fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).is_ok();
+    let refusal = refusal_of(&result);
+    let absent = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
+    let wrote = !untouched(&binder);
+    let recorded = mappings_path(&fixture.state_dir()).exists();
+    let driver = observed(&fixture, ENI_BDF).0;
+    if recorded {
+        drop(binder.release(&[]));
+    }
+    assert_eq!(
+        (runs.get(), acted.get(), reopened, absent),
+        (1, (true, Err(io::ErrorKind::PermissionDenied)), true, true),
+        "premise: the act ran once behind the reader's NotFound and closed the directory, a lookup of the record's name then fails with PermissionDenied, and the reopened directory holds no record"
+    );
+    assert_eq!(
+        (refusal, wrote, recorded, driver.as_deref()),
+        (
+            format!("Io(errno {})", libc::EACCES),
+            false,
+            false,
+            Some("ena")
+        ),
+        "(result, driver written, recorded, ENI driver): a confirming lookup that fails with another error than absence refuses with that error, before any driver write or record"
+    );
+}
+
 /// A bind that finds a requested device's lock held by another bind moves
 /// nothing and writes no record, and a release refuses with `Lock` while a
 /// recorded device's lock is held. A lock held before the bind refuses
@@ -4835,6 +4903,120 @@ fn a_supervised_run_that_exits_with_failure_earns_no_credit_whatever_its_output(
         [true, false, false],
         "(exit 0, exit 1, killed by SIGKILL), each with the same passing output and entry line: the credit needs a successful exit"
     );
+}
+
+#[test]
+fn a_supervised_run_earns_no_credit_without_one_passed_test_that_its_own_case_entered() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::a_supervised_case";
+    let ok = |tests: usize| {
+        format!(
+            "test result: ok. {tests} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+        )
+    };
+    let failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let rows = [
+        (
+            "one passed test that the case entered",
+            format!("running 1 test\nentered {id}\n{}\n", ok(1)),
+        ),
+        ("no entry line", format!("running 1 test\n{}\n", ok(1))),
+        (
+            "the entry line of another case",
+            format!("running 1 test\nentered {id}_other\n{}\n", ok(1)),
+        ),
+        (
+            "no test ran",
+            format!("running 0 tests\nentered {id}\n{}\n", ok(0)),
+        ),
+        (
+            "two tests ran",
+            format!("running 2 tests\nentered {id}\n{}\n", ok(2)),
+        ),
+        (
+            "a failed summary",
+            format!("running 1 test\nentered {id}\n{failed}\n"),
+        ),
+    ];
+    let credited = rows.map(|(row, stdout)| {
+        let started = Started {
+            ended: Ok(std::process::ExitStatus::from_raw(0)),
+            stdout,
+            stderr: String::new(),
+        };
+        (row, started.credited(id))
+    });
+    assert_eq!(
+        credited,
+        [
+            ("one passed test that the case entered", true),
+            ("no entry line", false),
+            ("the entry line of another case", false),
+            ("no test ran", false),
+            ("two tests ran", false),
+            ("a failed summary", false),
+        ],
+        "(output of a run that exited 0, credit): the credit needs the summary of one passed test and the entry line of the supervised case"
+    );
+}
+
+/// [`one_test_child`] returns `Err` for a child that enters and exits with failure, for a run of another case
+/// that passes one test, and for a child killed at its deadline. `Ok` requires the supervised case's entry line
+/// beside the summary of one passed test.
+#[test]
+fn one_test_child_credits_no_child_that_fails_passes_another_case_or_stalls() {
+    use std::os::unix::fs::DirBuilderExt;
+    let id = "bind::binder_tests::one_test_child_credits_no_child_that_fails_passes_another_case_or_stalls";
+    let other = "bind::binder_tests::a_supervised_run_that_exits_with_failure_earns_no_credit_whatever_its_output";
+    let child = |base: &Path| match base.file_name().and_then(std::ffi::OsStr::to_str) {
+        Some("stalls") => sleep_past_the_deadline(base),
+        row => panic!("{id}: the child side under {row:?} fails"),
+    };
+    supervision_case(id, child, |base| {
+        let minute = std::time::Duration::from_secs(60);
+        let rows = [
+            ("fails", id, minute),
+            ("passes another case", other, minute),
+            ("stalls", id, STALL),
+        ];
+        let seen = rows.map(|(row, case, deadline)| {
+            let own = base.join(row);
+            fs::DirBuilder::new().mode(0o700).create(&own).unwrap();
+            let text = match one_test_child(case, &own, deadline) {
+                Ok(()) => "Ok".to_owned(),
+                Err(failure) => failure,
+            };
+            let entry = format!("entered {case}");
+            let entered = text.lines().any(|line| line.ends_with(&entry));
+            let one_passed = (text.lines())
+                .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; "));
+            (
+                row,
+                text.lines().next().unwrap_or_default().to_owned(),
+                (row != "stalls").then_some(entered),
+                one_passed,
+            )
+        });
+        assert_eq!(
+            seen,
+            [
+                ("fails", "exit status: 101".to_owned(), Some(true), false),
+                (
+                    "passes another case",
+                    "exit status: 0".to_owned(),
+                    Some(false),
+                    true
+                ),
+                (
+                    "stalls",
+                    format!("stalled: killed at its deadline of {STALL:?} and reaped"),
+                    None,
+                    false
+                ),
+            ],
+            "(child, first line of the failure one_test_child returns, the case's entry line in its output, the summary of one passed test in it): no row returns Ok"
+        );
+    });
 }
 
 #[test]
