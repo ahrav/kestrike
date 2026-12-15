@@ -36,9 +36,10 @@
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
 //! tape's order, a key of the population as a read and a key above it as a write. A rate part holds its depth in
 //! flight for `saturation_s`, reads over the saturation section's keys and writes over the load section's, and
-//! holds its rows in the order they started, each intended at its start. It starts no object at or behind
-//! `saturation_s` from its begin, and its `end_us` is read behind the end of the last object in flight, so the
-//! depth holds over the first `saturation_s` of the part alone.
+//! holds its rows in the order they started, each intended at its start. It starts an object only on a turn
+//! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
+//! that turn, and its `end_us` is read behind the end of the last object in flight, so the depth holds over the
+//! first `saturation_s` of the part alone.
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -306,7 +307,7 @@ impl Shape {
         let lengths = sizes
             .map(|(body, metadata)| {
                 let fits = |len: &u32| u64::from(*len).next_multiple_of(UNIT) <= span;
-                length(*body, *metadata, geometry.block_size).filter(fits)
+                length(*body, *metadata, sector).filter(fits)
             })
             .collect::<Option<Vec<u32>>>()
             .ok_or("a class's object is empty or does not fit the span")?;
@@ -466,6 +467,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             // command holds, and no other code submits through the driver while the case runs. Each part
             // returns with no command outstanding, and a panic ahead of that unwinds into the case's
             // `AbortOnUnwind`, which ends the process before a buffer is acquired again or the arena unmaps.
+            // The companion cases hold no guard: their scripted driver reads and writes no buffer behind the
+            // submit call.
             let taken = unsafe {
                 match write {
                     true => self.disk.submit_write(token, range, memory),
@@ -721,6 +724,31 @@ fn names_a_commit(commit: &str) -> bool {
     commit.len() == 40 && commit.bytes().all(digit)
 }
 
+/// Checks the samples path ahead of the attach: an absolute path with no entry, in a directory that root and
+/// the running user alone can write, so no other user can replace an entry on the path before the file's
+/// creation.
+///
+/// # Errors
+///
+/// The sentence of the first check the path fails.
+fn placed(samples: &Path) -> Result<(), String> {
+    if !samples.is_absolute() {
+        return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
+    }
+    let parent = samples.parent().unwrap_or(samples);
+    // SAFETY: reads the effective user ID.
+    let private = private_state_dir(parent, unsafe { libc::geteuid() });
+    if let Err(shared) = private {
+        return Err(format!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        ));
+    }
+    match samples.symlink_metadata() {
+        Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Creates the samples file at `path` for its owner alone. The open fails for an existing entry, a link at the
 /// path included, so an earlier run's file keeps its bytes.
 fn created(path: &Path) -> std::io::Result<std::fs::File> {
@@ -762,22 +790,7 @@ fn the_raw_volume_is_timed() {
     );
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
-    assert!(
-        samples.is_absolute(),
-        "KESTRIKE_RAW_SAMPLES is an absolute path"
-    );
-    let parent = samples.parent().unwrap_or(samples);
-    // SAFETY: reads the effective user ID.
-    let private = private_state_dir(parent, unsafe { libc::geteuid() });
-    if let Err(shared) = private {
-        panic!(
-            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
-        );
-    }
-    assert!(
-        samples.symlink_metadata().is_err(),
-        "KESTRIKE_RAW_SAMPLES names a path that holds an entry"
-    );
+    placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let (lock, env) = bound();
     let depth = u32::try_from(plan.concurrency.saturating_mul(4)).unwrap_or(u32::MAX);
     let depth = depth.max(QUEUE);
