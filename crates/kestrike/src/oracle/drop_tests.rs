@@ -4211,3 +4211,128 @@ fn a_drop_step_of_a_tenure_with_no_fence_is_malformed() {
         assert!(malformed, "{judged:?}");
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Across {
+    Covered,
+    CoveredAheadOfTheRestore,
+    Uncovered,
+}
+
+fn restored_across_the_hits_response(across: Across, refused: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, at: Across| {
+        if at == across {
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo: 2, hi: 2 });
+            s.close(cover, Some(Outcome::Acknowledged));
+        }
+    };
+    let later = OpId(900);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    if refused {
+        s.close(first, Some(REFUSED));
+    } else {
+        s.close_custody(first, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    s.evict(K, A);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    invalidate(&mut s, Across::CoveredAheadOfTheRestore);
+    let again = s.open(later, ActionKind::Restore, K, Some(A));
+    invalidate(&mut s, Across::Covered);
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.close(again, None);
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == later) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn a_cover_that_a_restore_across_the_hits_response_can_precede_leaves_the_hit_explained() {
+    let across = |across: Across, refused: bool| {
+        let (served, hit) = restored_across_the_hits_response(across, refused);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [removed, later] = restores[..] else {
+            panic!("two restores in the hit's tenure: {restores:?}");
+        };
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(first.pending_effect(), !refused, "{across:?}");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert!(retry.pending_effect() && log.tag(retry) == T1_SECOND);
+        for row in [removed, later, eviction, lookup] {
+            assert_eq!(log.tag(row), T1_THIRD, "{across:?}");
+            assert!(row.records_event() && !row.evidence.is_recovery());
+        }
+        assert_eq!((removed.cut, later.cut), (Some(OTHER_CUT), Some(OTHER_CUT)));
+        assert!(removed.responded < eviction.responded && eviction.responded < lookup.invoked);
+        assert!(later.invoked.is_some() && lookup.invoked < later.invoked);
+        assert!(later.invoked < lookup.responded && lookup.responded < later.responded);
+        assert_eq!(
+            invalidation.is_some(),
+            across != Across::Uncovered,
+            "{across:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert_eq!(log.domain(invalidation), T1_THIRD, "{across:?}");
+            assert!(lookup.invoked < invalidation.invoked, "{across:?}");
+            assert!(invalidation.responded < lookup.responded, "{across:?}");
+            assert_eq!(
+                invalidation.responded < later.invoked,
+                across == Across::CoveredAheadOfTheRestore,
+                "{across:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (shape, refused) in [
+        (Across::Covered, false),
+        (Across::Covered, true),
+        (Across::Uncovered, false),
+        (Across::Uncovered, true),
+    ] {
+        let explained = check(&across(shape, refused).0);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{shape:?} {refused}: {explained:?}"));
+        }
+    }
+    let (served, hit) = across(Across::CoveredAheadOfTheRestore, false);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("CoveredAheadOfTheRestore: {:?}", check(&served)));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}

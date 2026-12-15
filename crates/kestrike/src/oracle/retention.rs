@@ -752,7 +752,7 @@ impl Member<'_> {
                     && restore.records_event()
                     && self.names(restore)
                     && self.log.tag(restore) == self.serving
-                    && restore.interval().1 < self.hit.interval().1
+                    && restore.interval().0 < self.hit.interval().1
                     && !ordered(self.hit, restore, self.serving)
                     && !removed(restore)
             });
