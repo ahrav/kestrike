@@ -414,7 +414,7 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
     process::refuse_ignored_sigchld()?;
-    let ignored = process::ignored(libc::SIGTERM)
+    let ignored = children::ignored(libc::SIGTERM)
         .map_err(|error| format!("SIGTERM's disposition cannot be read: {error}"))?;
     if ignored {
         return Err(

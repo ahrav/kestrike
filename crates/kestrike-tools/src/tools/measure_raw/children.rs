@@ -196,6 +196,18 @@ fn stopped_by_id(
     })
 }
 
+pub(super) fn ignored(signal: libc::c_int) -> io::Result<bool> {
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action makes `sigaction` write the current disposition into `current`,
+    // writable storage for one `sigaction` that outlives the call.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `sigaction` returned 0, so it filled `current`.
+    let current = unsafe { current.assume_init() };
+    Ok(current.sa_sigaction == libc::SIG_IGN)
+}
+
 pub(super) fn adopting() -> io::Result<()> {
     let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
     // SAFETY: `prctl` reads its arguments by value for `PR_SET_CHILD_SUBREAPER`.
