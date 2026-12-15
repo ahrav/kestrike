@@ -1153,9 +1153,9 @@ pub(super) fn warm_objects() -> Held {
     (1..=4).map(|n| (n, replaced(n))).collect()
 }
 
-/// Flips, in the expectation `held`, the first object of [`KEYS`] that the tenures changed from the warm volume's:
-/// an object they filled is dropped, and a warm object they invalidated is kept with its warm bytes. Returns the
-/// object. Panics when `held` is the warm volume's set.
+/// Flips, in the expectation `held`, the first object of [`KEYS`] that differs from the warm volume's: it drops an
+/// object the tenures filled, and puts a warm object they invalidated back with its warm bytes. Returns the object,
+/// and panics if `held` holds the warm volume's objects unchanged.
 pub(super) fn flip_changed(held: &mut Held) -> u8 {
     let warm = warm_objects();
     let changed = (KEYS.clone())
