@@ -1056,3 +1056,34 @@ fn a_passing_test_that_prints_nothing_is_credited() {
     let verdict = judged(&out(&silent), 0);
     assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
 }
+
+#[test]
+fn each_condition_of_the_sigkill_reading_holds_on_its_own() {
+    let mine = killed("kestrike-3c361fa4b6fa55d7");
+    let open = format!("\nrunning 1 test\ntest {PATH} ... ");
+    let alone = libtest(
+        &open,
+        &format!("{FINISHED}{KESTRIKE}{mine}"),
+        101,
+        "kestrike",
+        PATH,
+    );
+    expect(
+        &alone,
+        Outcome::Incomplete,
+        "(137)",
+        "the row's binary alone",
+    );
+    let busy = format!("{}{open}", block_passed("a sibling ran it"));
+    let verdict = libtest(
+        &busy,
+        &format!("{FINISHED}{CAMPAIGN}{KESTRIKE}{mine}"),
+        101,
+        "kestrike",
+        PATH,
+    );
+    assert_ne!(verdict.outcome, Outcome::Incomplete, "{}", verdict.detail);
+    let later = format!("{FINISHED}{KESTRIKE}{SPDK}{mine}");
+    let verdict = libtest(&open, &later, 101, "kestrike", PATH);
+    assert_ne!(verdict.outcome, Outcome::Incomplete, "{}", verdict.detail);
+}
