@@ -542,7 +542,7 @@ impl<C: Call> Call for Changing<C> {
     }
 }
 
-fn check_with(exercise: &Exercise, miss: Option<u64>) -> (i32, Value, Value) {
+fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Value, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,
@@ -560,7 +560,7 @@ fn check_with(exercise: &Exercise, miss: Option<u64>) -> (i32, Value, Value) {
     let held = exercise.clone();
     let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
     let result = tagged(&String::from_utf8(out).unwrap(), "RESULT").unwrap_or(Value::Null);
-    let name = record_name("check", 2);
+    let name = record_name("check", ordinal);
     let report = state::read(&exercise.base.state, &name).unwrap().unwrap();
     (
         exit,
@@ -613,13 +613,13 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
             &mut standing,
         );
         let tapped = check(exercise);
-        let whole = check_with(exercise, None);
-        let failing = check_with(exercise, Some(key));
+        let whole = check_with(exercise, None, 2);
+        let failing = check_with(exercise, Some(key), 2);
         let mut unowed = record.clone();
         unowed.owed = 0;
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&unowed).as_bytes()).unwrap();
-        let passing = check_with(exercise, Some(key));
+        let passing = check_with(exercise, Some(key), 2);
         let another = Given {
             instant: Some(Instant::PayloadWrite),
             ..given
@@ -640,7 +640,16 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let skipping: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         let grown = rows() - before;
         let reused = reusing(exercise, changing(None, Some(key)), &mut clock_us);
-        let other = check_with(exercise, None);
+        let other = check_with(exercise, None, 2);
+        let number = super::instants::ask(dir, base, 2).unwrap();
+        let begun = Reading::now();
+        let answered = || {
+            let record = Record::read(dir, base, 2).unwrap();
+            record.is_some_and(|record| record.ask == Some(number))
+        };
+        while !answered() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let standing = (plain, String::from_utf8(standing).unwrap());
         let missing = (refused, skipped, skipping, grown);
         (
@@ -708,13 +717,43 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
     assert_eq!(
         (reused, &tally.other, tally.exact),
-        (1, &vec![key], 0),
-        "{tally:?}"
+        (0, &vec![key], 0),
+        "a reuse that met other bytes exits 0 behind a record that holds the key: {tally:?}"
     );
     assert_eq!(
         (other.0, verdict(&other.1)),
         (0, (false, json!("check:1"))),
         "a hit with other bytes in the reuse record"
+    );
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, twice, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let name = record_name("instant", 1);
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        let served = check_with(exercise, None, 3);
+        let lost = check_with(exercise, Some(key), 3);
+        std::fs::remove_file(dir.join(record_name("instant", 2))).unwrap();
+        let unrecorded = check_with(exercise, None, 3);
+        (served, lost, unrecorded)
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (served, lost, unrecorded) = twice;
+    assert_eq!(
+        (served.0, verdict(&served.1).0, &served.2["interruptions"]),
+        (0, true, &json!(2)),
+        "every filled key is served behind both interruptions: {}",
+        served.2
+    );
+    assert_eq!(
+        (lost.0, verdict(&lost.1), &lost.2["interrupted"]),
+        (0, (false, json!("check:missed-fill")), &json!(2)),
+        "a fill owed at the first interruption and lost at the second recovery"
+    );
+    let why = unrecorded.2["no_result"].as_str().unwrap_or_default();
+    assert_eq!((unrecorded.0, &unrecorded.1), (1, &Value::Null), "{why}");
+    assert!(
+        why.contains("start 2 acknowledged acts and left no record"),
+        "{why}"
     );
 }
 
@@ -739,7 +778,7 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
     let (fill, gone, later) = (Op::Fill, Op::Invalidate, SESSION + 1);
     let missed = BTreeSet::from([0, 1, 2]);
     let judge =
-        |acts: &[(Op, u64, u64, u64)], owed| misses(&rows_of(acts), Some(SESSION), owed, &missed);
+        |acts: &[(Op, u64, u64, u64)], owed| misses(&rows_of(acts), &[(SESSION, owed)], &missed);
     let once = [(fill, 0, 1, SESSION)];
     assert_eq!(
         judge(&once, 1),
@@ -797,6 +836,31 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
         judge(&recovered, 1),
         (1, 0),
         "an invalidation of a later session binds nothing of the interrupted one"
+    );
+    let cut_twice = |acts: &[(Op, u64, u64, u64)], owed: [u64; 2]| {
+        let sessions = [(SESSION, owed[0]), (later, owed[1])];
+        misses(&rows_of(acts), &sessions, &missed)
+    };
+    let kept = [(fill, 0, 1, SESSION), (fill, 3, 1, later)];
+    assert_eq!(
+        cut_twice(&kept, [1, 1]),
+        (1, 0),
+        "a fill owed at the first interruption binds behind the second"
+    );
+    assert_eq!(
+        cut_twice(&kept, [0, 1]),
+        (0, 1),
+        "a fill beyond the first session's owed binds in neither"
+    );
+    assert_eq!(
+        cut_twice(&recovered, [1, 0]),
+        (0, 1),
+        "an invalidation of the second interrupted session binds"
+    );
+    assert_eq!(
+        cut_twice(&recovered, [1, 2]),
+        (1, 0),
+        "and a fill inside the second session's owed behind it binds last"
     );
     assert_eq!(
         judge(&[(fill, 3, 1, SESSION)], 1),
@@ -916,7 +980,13 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
         let read = (&ledger, (1, 1));
-        let (report, verdict) = ruled(&interrupted, reused, read, &missed, (result, report));
+        let (report, verdict) = ruled(
+            std::slice::from_ref(&interrupted),
+            reused,
+            read,
+            &missed,
+            (result, report),
+        );
         let reason = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
         (reason, report)
     };
@@ -959,6 +1029,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
     let read = (&ledger, (1, 1));
+    let held = [held];
     let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
     assert_eq!(
         verdict.map(|result| result["reason_code"].clone()),
@@ -968,6 +1039,28 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     assert_eq!(
         (&report["no_result"], &report["covered"]),
         (&Value::Null, &json!(0))
+    );
+    let silent = || Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: None,
+        record: None,
+    };
+    let unmissed = BTreeSet::new();
+    let rule = |ledger: &Ledger| {
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (ledger, (1, 1));
+        ruled(&[silent()], None, read, &unmissed, (result, report)).1
+    };
+    let unrecorded = rule(&ledger).unwrap_err();
+    assert!(
+        unrecorded.contains("start 1 acknowledged acts and left no record"),
+        "a start with no instant whose owner left no record of what it owes: {unrecorded}"
+    );
+    assert!(
+        rule(&rows_of(&[])).is_ok(),
+        "a session that acknowledged no act owes nothing"
     );
 }
 
