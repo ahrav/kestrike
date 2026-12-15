@@ -298,31 +298,19 @@ pub(super) fn spare_nonce(drawn: [u8; 16]) -> [u8; 16] {
 /// resources in the scene's scope, after the scene's own links.
 fn scene_incarnations(
     storage: Storage<TestPlatform>,
-    (config, formatted): (OwnerConfig, bool),
-    (first, [sources, second_sources], put): (ClientConfig, [u32; 2], &[u32]),
+    settings: (OwnerConfig, bool),
+    shape: (ClientConfig, [u32; 2], &[u32]),
     drawn: Option<Drawn<'_>>,
     successors: Vec<Successor>,
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
-    let nonces = drawn.as_ref().map(|drawn| drawn.nonces);
-    let nonce = |actor: usize| {
-        move |bytes: &mut [u8; 16]| match nonces {
-            Some(drawn) => {
-                *bytes = drawn[actor];
-                Ok(())
-            }
-            None => super::auth::os_entropy(bytes),
-        }
-    };
+    let (first, [sources, _], _) = shape;
     let later = successors.len();
     let later_buffers: Vec<_> = (0..later).map(|_| arena(16)).collect();
     let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources)).collect();
     let later_packets: Vec<_> = (0..3 * later)
         .map(|_| super::packet::test_arena(32, 16384))
         .collect();
-    fn view(arena: &BufferArena<TestPlatform>) -> super::packet::PacketPool<'_> {
-        super::packet::PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
-    }
     let later_receive: Vec<_> = (0..later).map(|n| view(&later_packets[3 * n])).collect();
     let later_pools: Vec<[_; 2]> = (0..later)
         .map(|n| {
@@ -338,96 +326,11 @@ fn scene_incarnations(
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap())
         })
         .collect();
-    // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
-    let buffers = crate::storage::volume_fixture::arena_with(
-        (super::BUFFERS_PER_READ * config.request_slots).max(16),
-        (2 * storage.fill_capacity() as u32).max(4),
-    );
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
-    let packets = [0; 4].map(|_| super::packet::test_arena(32, 16384));
-    let receive = view(&packets[0]);
-    let sourcing = arena(sources);
-    let spare_sourcing = arena(sources);
-    let second_sourcing = (second_sources > 0).then(|| arena(second_sources));
-    let pools = [view(&packets[1]), view(&packets[2]), view(&packets[3])];
-    let releases = [first.caps.slots, 4, first.caps.slots]
-        .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap());
+    let arenas = Arenas::new(&storage, &settings.0, shape.1);
+    let pools = Pools::over(&arenas, &first);
+    let scene = built(&storage, (&arenas, &pools), settings, shape, drawn.as_ref());
     let clean = [Faults::default(); 2];
-    let ((end0, owner0, net0), (end1, owner1, net1)) = match &drawn {
-        Some(drawn) => (
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
-        ),
-        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
-    };
-    let ends = vec![owner0, owner1];
-    let (owner, control) = if formatted {
-        start_owner(&storage, &buffers, &receive, ends, config, put, nonce(0))
-    } else {
-        let (disk, control) = device_with(7, crate::storage::owner_fixture::BUFFER);
-        let volume = crate::storage::Volume::attach(
-            &storage,
-            &buffers,
-            disk,
-            crate::storage::portable::scripted::ScriptedClock::trusted(),
-            crate::storage::ServingAuthority::fixture(),
-            crate::storage::owner_fixture::DEPTH,
-            crate::storage::owner_fixture::TICK,
-            &mut EngineBudget::new(1 << 24),
-        )
-        .map_err(|(error, _)| error)
-        .expect("attach");
-        let device = Device { volume, control };
-        start_on(device, &storage, &receive, ends, (config, put), nonce(0))
-    }
-    .unwrap();
-    let nets = [net0, net1];
-    let spare_end = end0.rejoin();
-    let routes = super::client_tests::routes();
-    let clients = [
-        configured_client(
-            0,
-            first,
-            &pools[0],
-            &releases[0],
-            end0,
-            super::memory::sources(&sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
-            nonce(1),
-            routes.clone(),
-        ),
-        configured_client(
-            1,
-            super::owner_tests::client_config(1),
-            &pools[1],
-            &releases[1],
-            end1,
-            second_sourcing.as_ref().map_or_else(Box::default, |arena| {
-                super::memory::sources(arena, second_sources, &mut EngineBudget::new(1 << 20))
-                    .unwrap()
-            }),
-            nonce(2),
-            routes,
-        ),
-    ];
-    let mut scene = assemble((owner, control), nets, &storage, clients, &sourcing, 0);
-    let spare = move |bytes: &mut [u8; 16]| match nonces {
-        Some(drawn) => {
-            *bytes = spare_nonce(drawn[1]);
-            Ok(())
-        }
-        None => super::auth::os_entropy(bytes),
-    };
-    scene.buffers = Some(&buffers);
-    scene.spare = Some(configured_client(
-        0,
-        first,
-        &pools[2],
-        &releases[2],
-        spare_end,
-        super::memory::sources(&spare_sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
-        spare,
-        super::client_tests::routes(),
-    ));
     let mut links: Vec<_> = scene.nets.iter().map(Rc::clone).collect();
     let fresh = (0..later)
         .map(|n| {
@@ -460,6 +363,50 @@ fn scene_incarnations(
         })
         .collect();
     body(scene, fresh);
+    recorded(&links);
+}
+
+/// One [`scene_drawn`] scene for each entry of `cells`, its storage and
+/// its draws, every owner under `config` with PUT granted to `put`. Every
+/// scene's arenas, pools and release sets live in this one scope, so the
+/// scenes share one pair of lifetimes and one transport can join link ends
+/// of several. `body` takes the scenes in the order of `cells`, and a scene
+/// is built whole as `body` takes it: its links launch, its owner starts
+/// and its clients open their sessions after everything `body` did with
+/// the scene before it.
+pub(super) fn scenes_drawn(
+    cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
+) {
+    let (first, sources) = (client_config(0), [SOURCES, 0]);
+    // Arenas are declared before the pools that view them, and pools before the scenes over both.
+    let arenas: Vec<_> = cells
+        .iter()
+        .map(|(storage, _)| Arenas::new(storage, &config, sources))
+        .collect();
+    let pools: Vec<_> = arenas
+        .iter()
+        .map(|arenas| Pools::over(arenas, &first))
+        .collect();
+    let mut links = Vec::new();
+    let mut scenes =
+        cells
+            .iter()
+            .zip(arenas.iter().zip(&pools))
+            .map(|((storage, drawn), memory)| {
+                let shape = (first, sources, put);
+                let scene = built(storage, memory, (config, true), shape, Some(drawn));
+                links.extend(scene.nets.iter().map(Rc::clone));
+                scene
+            });
+    body(&mut scenes);
+    recorded(&links);
+}
+
+/// Asserts that every fault each of `links` drew was a recorded choice.
+fn recorded(links: &[Rc<RefCell<Net<'_>>>]) {
     for net in links {
         assert_eq!(
             net.borrow().draw_error(),
@@ -467,6 +414,174 @@ fn scene_incarnations(
             "every link draw was a recorded choice"
         );
     }
+}
+
+/// A packet pool over `arena`'s receive buffers.
+fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
+    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
+}
+
+/// The arenas one scene takes its memory from.
+struct Arenas {
+    /// The owner's buffer arena.
+    buffers: BufferArena<TestPlatform>,
+    /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
+    packets: [BufferArena<TestPlatform>; 4],
+    sourcing: BufferArena<TestPlatform>,
+    spare_sourcing: BufferArena<TestPlatform>,
+    /// Client 1's source arena, when it holds source slots.
+    second_sourcing: Option<BufferArena<TestPlatform>>,
+}
+
+impl Arenas {
+    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`.
+    fn new(
+        storage: &Storage<TestPlatform>,
+        config: &OwnerConfig,
+        [sources, second_sources]: [u32; 2],
+    ) -> Self {
+        Self {
+            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
+            buffers: crate::storage::volume_fixture::arena_with(
+                (super::BUFFERS_PER_READ * config.request_slots).max(16),
+                (2 * storage.fill_capacity() as u32).max(4),
+            ),
+            packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
+            sourcing: arena(sources),
+            spare_sourcing: arena(sources),
+            second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
+        }
+    }
+}
+
+/// The packet pools over one scene's [`Arenas`] and its clients' release sets.
+struct Pools<'m> {
+    receive: PacketPool<'m>,
+    /// The pools, and under them the release sets, of client 0, client 1 and the spare, in that order.
+    clients: [PacketPool<'m>; 3],
+    releases: [Releases; 3],
+}
+
+impl<'m> Pools<'m> {
+    /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
+    fn over(arenas: &'m Arenas, first: &ClientConfig) -> Self {
+        let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
+        Self {
+            receive,
+            clients,
+            releases: [first.caps.slots, 4, first.caps.slots]
+                .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
+        }
+    }
+}
+
+/// One scene over `storage` and its own `arenas` and `pools`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0, and the spare joins client 0's link.
+fn built<'s, 'm>(
+    storage: &'s Storage<TestPlatform>,
+    (arenas, pools): (&'m Arenas, &'m Pools<'m>),
+    (config, formatted): (OwnerConfig, bool),
+    (first, [sources, second_sources], put): (ClientConfig, [u32; 2], &[u32]),
+    drawn: Option<&Drawn<'_>>,
+) -> Scene<'s, 'm> {
+    let nonces = drawn.map(|drawn| drawn.nonces);
+    let nonce = |actor: usize| {
+        move |bytes: &mut [u8; 16]| match nonces {
+            Some(drawn) => {
+                *bytes = drawn[actor];
+                Ok(())
+            }
+            None => super::auth::os_entropy(bytes),
+        }
+    };
+    let Arenas {
+        buffers,
+        sourcing,
+        spare_sourcing,
+        second_sourcing,
+        ..
+    } = arenas;
+    let Pools {
+        receive,
+        clients: pools,
+        releases,
+    } = pools;
+    let clean = [Faults::default(); 2];
+    let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
+        Some(drawn) => (
+            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
+            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
+        ),
+        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
+    };
+    let ends = vec![owner0, owner1];
+    let (owner, control) = if formatted {
+        start_owner(storage, buffers, receive, ends, config, put, nonce(0))
+    } else {
+        let (disk, control) = device_with(7, crate::storage::owner_fixture::BUFFER);
+        let volume = crate::storage::Volume::attach(
+            storage,
+            buffers,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            crate::storage::ServingAuthority::fixture(),
+            crate::storage::owner_fixture::DEPTH,
+            crate::storage::owner_fixture::TICK,
+            &mut EngineBudget::new(1 << 24),
+        )
+        .map_err(|(error, _)| error)
+        .expect("attach");
+        let device = Device { volume, control };
+        start_on(device, storage, receive, ends, (config, put), nonce(0))
+    }
+    .unwrap();
+    let nets = [net0, net1];
+    let spare_end = end0.rejoin();
+    let routes = super::client_tests::routes();
+    let clients = [
+        configured_client(
+            0,
+            first,
+            &pools[0],
+            &releases[0],
+            end0,
+            super::memory::sources(sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
+            nonce(1),
+            routes.clone(),
+        ),
+        configured_client(
+            1,
+            super::owner_tests::client_config(1),
+            &pools[1],
+            &releases[1],
+            end1,
+            second_sourcing.as_ref().map_or_else(Box::default, |arena| {
+                super::memory::sources(arena, second_sources, &mut EngineBudget::new(1 << 20))
+                    .unwrap()
+            }),
+            nonce(2),
+            routes,
+        ),
+    ];
+    let mut scene = assemble((owner, control), nets, storage, clients, sourcing, 0);
+    let spare = move |bytes: &mut [u8; 16]| match nonces {
+        Some(drawn) => {
+            *bytes = spare_nonce(drawn[1]);
+            Ok(())
+        }
+        None => super::auth::os_entropy(bytes),
+    };
+    scene.buffers = Some(buffers);
+    scene.spare = Some(configured_client(
+        0,
+        first,
+        &pools[2],
+        &releases[2],
+        spare_end,
+        super::memory::sources(spare_sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
+        spare,
+        super::client_tests::routes(),
+    ));
+    scene
 }
 
 /// A scene over a started owner and its two clients: the clients open their
