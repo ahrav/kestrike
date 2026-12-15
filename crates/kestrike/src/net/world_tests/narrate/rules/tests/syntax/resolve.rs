@@ -42,21 +42,50 @@ impl Corpus {
             .filter(|(path, _)| !omitted.contains(path.as_str()))
             .map(|(path, text)| index::parse(path, text))
             .collect();
-        let mut module_errors = Vec::new();
-        let modules::Map {
-            labels: mut modules,
-            inactive,
-        } = modules::map(
-            files
+        let possible = files
+            .iter()
+            .map(|file| (file.path.as_str(), &file.possible_modules))
+            .collect();
+        // A file that only known-false routes reach contributes no owner,
+        // diagnostic or include, so the map is read again without the dead
+        // files until the dead set holds.
+        let mut dead = BTreeSet::new();
+        let mut rounds = 0;
+        let (mut modules, inactive, mut module_errors) = loop {
+            rounds += 1;
+            let mut errors = Vec::new();
+            let included = files
                 .iter()
-                .map(|file| (file.path.as_str(), file.modules.as_slice())),
-            &omitted,
-            &files
-                .iter()
+                .filter(|file| !dead.contains(file.path.as_str()))
                 .flat_map(|file| file.includes.iter().map(String::as_str))
-                .collect(),
-            &mut module_errors,
-        );
+                .collect();
+            let routes = modules::Routes {
+                omitted: &omitted,
+                included: &included,
+                dead: &dead,
+                possible: &possible,
+            };
+            let map = modules::map(
+                files
+                    .iter()
+                    .map(|file| (file.path.as_str(), file.modules.as_slice())),
+                &routes,
+                &mut errors,
+            );
+            let next: BTreeSet<&str> = files
+                .iter()
+                .map(|file| file.path.as_str())
+                .filter(|path| map.inactive.contains(*path))
+                .collect();
+            if next == dead {
+                break (map.labels, map.inactive, errors);
+            }
+            if rounds > files.len() {
+                errors.push("dead module routes did not stabilize".into());
+                break (map.labels, map.inactive, errors);
+            }
+            dead = next;
+        };
         module_errors.sort_unstable();
         module_errors.dedup();
         // A file that every route reaches through a known-false `mod`

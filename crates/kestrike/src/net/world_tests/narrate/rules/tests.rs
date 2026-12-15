@@ -3862,3 +3862,98 @@ fn a_conditional_block_binding_leaves_the_outer_helper_reported() {
         assert_ast_rules(ast_scan(&source), rules);
     }
 }
+
+/// A file that only known-false routes reach claims no owner, raises no
+/// module diagnostic and keeps no file through its `include!`, and its own
+/// children follow it under the lookup mode of its route. A name a macro
+/// of the declaring file can declare keeps the file a possible live route,
+/// and an `include!` path names its file however it is spelled.
+#[test]
+fn a_dead_route_contributes_no_owner_and_drops_its_children() {
+    let live = "pub fn raise() { Failure::Violation(0, \"live\"); }";
+    let raise = |rule: &str| format!("pub fn raise() {{ Failure::Violation(0, \"{rule}\"); }}");
+    let cases: Vec<(Vec<(&str, String)>, &[&str])> = vec![
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod dead; mod live;".into()),
+                ("dead.rs", "#[path = \"live.rs\"] mod alias;".into()),
+                ("live.rs", live.into()),
+            ],
+            &["live"],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod dead;".into()),
+                ("dead.rs", format!("#[path = \"missing.rs\"] mod gone;\n{}", raise("dead"))),
+            ],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod dead; #[cfg(any())] mod other;".into()),
+                ("dead.rs", "include!(\"other.rs\");".into()),
+                ("other.rs", raise("other")),
+            ],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] #[path = \"generated/off.rs\"] mod off;".into()),
+                ("generated/off.rs", "mod child;".into()),
+                ("generated/child.rs", raise("child")),
+            ],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] #[path = \"generated/off.rs\"] mod off;\n#[path = \"generated/child.rs\"] mod child;".into()),
+                ("generated/off.rs", "mod child;".into()),
+                ("generated/child.rs", raise("child")),
+            ],
+            &["child"],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod child;\nwrap! { mod child; }".into()),
+                ("child.rs", raise("child")),
+            ],
+            &["child"],
+        ),
+        (
+            vec![
+                ("lib.rs", "#[cfg(any())] mod child;\ncfg_if! { if #[cfg(unix)] { mod child; } }".into()),
+                ("child.rs", raise("child")),
+            ],
+            &["child"],
+        ),
+        (
+            vec![("lib.rs", "#[cfg(any())] mod child;".into()), ("child.rs", raise("child"))],
+            &[],
+        ),
+        (
+            vec![
+                ("lib.rs", "include!(\"./tree.rs\");\n#[cfg(any())] #[path = \"tree.rs\"] mod tree;".into()),
+                ("tree.rs", raise("tree")),
+            ],
+            &["tree"],
+        ),
+        (
+            vec![
+                ("lib.rs", "mod sub;\n#[cfg(any())] mod shared;".into()),
+                ("sub/mod.rs", "include!(\"../shared.rs\");".into()),
+                ("shared.rs", raise("shared")),
+            ],
+            &["shared"],
+        ),
+    ];
+    for (files, rules) in cases {
+        let sources: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let report = ast_fixture(&sources, false).scan();
+        let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
+        assert_eq!(found, rules, "{sources:?}: {report:?}");
+        assert!(report.failures.is_empty(), "{sources:?}: {report:?}");
+    }
+}

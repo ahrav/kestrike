@@ -63,7 +63,7 @@ fn fallback(path: &str) -> String {
     format!("{}/", stem.unwrap_or(path))
 }
 
-fn joined(dir: &Path, path: &str) -> Option<PathBuf> {
+pub(super) fn joined(dir: &Path, path: &str) -> Option<PathBuf> {
     let mut result = dir.to_path_buf();
     for component in Path::new(path).components() {
         match component {
@@ -158,12 +158,28 @@ fn inactive_target<'a>(
     }
 }
 
+/// The routes of a module map: `dead` holds the files whose every route
+/// passes a known-false declaration, which contribute no owner, body or
+/// path diagnostic; `possible` holds, by source, the module names a macro
+/// of that source can declare.
+pub(super) struct Routes<'a, 'b> {
+    pub(super) omitted: &'b BTreeSet<&'a str>,
+    pub(super) included: &'b BTreeSet<&'a str>,
+    pub(super) dead: &'b BTreeSet<&'a str>,
+    pub(super) possible: &'b BTreeMap<&'a str, &'a BTreeSet<String>>,
+}
+
 pub(super) fn map<'a>(
     files: impl Iterator<Item = (&'a str, &'a [Declaration])>,
-    omitted: &BTreeSet<&str>,
-    included: &BTreeSet<&str>,
+    routes: &Routes<'a, '_>,
     failures: &mut Vec<String>,
 ) -> Map {
+    let Routes {
+        omitted,
+        included,
+        dead,
+        possible,
+    } = *routes;
     let files: BTreeMap<_, _> = files.collect();
     let mut owners: BTreeMap<&str, Modes> = BTreeMap::new();
     let mut edges = BTreeMap::new();
@@ -171,7 +187,7 @@ pub(super) fn map<'a>(
         let mut errors = Vec::new();
         let mut next: BTreeMap<_, Edge<'_>> = BTreeMap::new();
         let mut bodies = BTreeMap::new();
-        for (&source, declarations) in &files {
+        for (&source, declarations) in files.iter().filter(|(source, _)| !dead.contains(*source)) {
             for declaration in declarations.iter().filter(|declaration| declaration.active) {
                 let site = declaration.place;
                 let name = declaration.label.clone();
@@ -268,20 +284,42 @@ pub(super) fn map<'a>(
     // file that no active declaration owns is a root of its own, as the
     // crate's `include!` root is, unless a known-false declaration names it
     // and no `include!` does.
-    let mut routed_inactive = BTreeSet::new();
-    for (&source, declarations) in &files {
-        let mode = owners.get(source).copied().unwrap_or_default();
-        for declaration in declarations
+    // A dead file's own declarations are routes the build never takes
+    // either, read with the lookup mode its dead route implies. A name a
+    // macro of the source can declare is a possible live route.
+    let mut inactive_modes: BTreeMap<&str, Modes> = BTreeMap::new();
+    let mut work: Vec<(&str, Modes, bool)> = files
+        .keys()
+        .map(|&source| {
+            let mode = owners.get(source).copied().unwrap_or_default();
+            (source, mode, dead.contains(source))
+        })
+        .collect();
+    while let Some((source, mode, dead_source)) = work.pop() {
+        for declaration in files[source]
             .iter()
-            .filter(|declaration| !declaration.active && !declaration.is_inline)
+            .filter(|declaration| !declaration.is_inline && (dead_source || !declaration.active))
         {
+            let reachable = possible
+                .get(source)
+                .is_some_and(|names| names.contains(&declaration.external.name));
             if let Some(target) = inactive_target(&files, source, declaration, mode)
+                && !edges.contains_key(target)
                 && !included.contains(target)
+                && !reachable
             {
-                routed_inactive.insert(target);
+                let has_path = declaration.external.path.is_some();
+                let entry = inactive_modes.entry(target).or_default();
+                let before = *entry;
+                entry.explicit |= has_path;
+                entry.plain |= !has_path;
+                if *entry != before {
+                    work.push((target, *entry, true));
+                }
             }
         }
     }
+    let routed_inactive: BTreeSet<&str> = inactive_modes.keys().copied().collect();
     let mut labels = BTreeMap::new();
     let mut inactive = BTreeSet::new();
     for &path in files.keys() {

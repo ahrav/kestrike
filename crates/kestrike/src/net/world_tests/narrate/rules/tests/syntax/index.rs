@@ -212,6 +212,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             functions: Vec::new(),
             modules: Vec::new(),
             includes: Vec::new(),
+            possible_modules: BTreeSet::new(),
         },
         owner: 0,
         function: None,
@@ -852,6 +853,7 @@ impl<'ast> Visit<'ast> for Index {
                 );
             }
             if item.content.is_none() {
+                self.file.possible_modules.insert(name(&item.ident));
                 return;
             }
         }
@@ -1389,7 +1391,10 @@ impl<'ast> Visit<'ast> for Index {
             let base = std::path::Path::new(&self.file.path)
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new(""));
-            if let Some(path) = base.join(path).to_str() {
+            // The path takes the form of the module map's file keys.
+            if let Some(path) = modules::joined(base, &path)
+                && let Some(path) = path.to_str()
+            {
                 self.file.includes.push(path.to_owned());
             }
         }
@@ -2206,6 +2211,9 @@ impl Index {
         // A forwarded attribute can carry a `path` to any `mod` the tokens
         // write.
         module |= (forwarded || words.contains("path")) && words.contains("mod");
+        if words.contains("mod") {
+            self.file.possible_modules.extend(words.iter().cloned());
+        }
         // The positional readers above name the marker's place. Beside them
         // the scan reads the marker's words: tokens that hold `Failure` with
         // `Violation` or with `type`, or `Violation` with `type`, can build
