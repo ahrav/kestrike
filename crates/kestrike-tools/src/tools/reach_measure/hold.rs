@@ -305,7 +305,9 @@ fn launched(
         }
     }
     called.store(true, Ordering::SeqCst);
+    let requested = !watching || INTERRUPT.recorded().is_some();
     let signal = INTERRUPT.recorded().unwrap_or(signal);
+    let cut = if requested { by_signal(signal) } else { UNREAD };
     let began = Instant::now();
     let (mut id, mut pin) = (None, None);
     let mut killed = false;
@@ -326,11 +328,7 @@ fn launched(
                 }
                 if let Some(status) = reaped_within(&mut child, REAP) {
                     let ours = killed && status.signal() == Some(libc::SIGKILL);
-                    return Launch::Cut(if ours {
-                        by_signal(signal)
-                    } else {
-                        code(status)
-                    });
+                    return Launch::Cut(if ours { cut } else { code(status) });
                 }
                 say(&format!(
                     "reach-measure: {name} ({}) stays unreaped {} seconds after its SIGKILL",
@@ -339,7 +337,7 @@ fn launched(
                 ));
                 return Launch::Cut(UNREAD);
             }
-            Some(Err(_)) => return Launch::Cut(by_signal(signal)),
+            Some(Err(_)) => return Launch::Cut(cut),
             None => {}
         }
         let left = REAP.saturating_sub(began.elapsed());
@@ -412,13 +410,15 @@ fn stopped(
                     "reach-measure: the stop of {name} ({pid}) failed: {error}"
                 ));
             }
-            if !ended_within(pid, ESCALATE) {
+            let mut state = ended_within(pid, ESCALATE);
+            if state == Some(false) {
                 if group {
                     let _ = by_id(pid, true, libc::SIGKILL);
                 }
                 let _ = child.kill();
+                state = ended_within(pid, REAP);
             }
-            if group && ended_within(pid, REAP) {
+            if group && state == Some(true) {
                 let _ = drained(pid, signal, name);
             }
             let _ = reaped_within(&mut child, REAP);
@@ -450,13 +450,15 @@ fn stopped(
             say(&format!(
                 "reach-measure: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
-            if !ended_within(pid, ESCALATE) {
+            let mut state = ended_within(pid, ESCALATE);
+            if state == Some(false) {
                 if group {
                     let _ = by_id(pid, true, libc::SIGKILL);
                 }
                 let _ = process::killed_through(&descriptor);
+                state = ended_within(pid, REAP);
             }
-            if group && ended_within(pid, REAP) {
+            if group && state == Some(true) {
                 let _ = drained(pid, signal, name);
             }
             let _ = reaped_within(&mut child, REAP);
@@ -478,15 +480,18 @@ fn stopped(
     }
 }
 
-/// `ended_within` leaves `pid` unreaped. It returns `true` on `Held::Ended`, even if the final
-/// poll occurs after `bound`.
-fn ended_within(pid: u32, bound: Duration) -> bool {
+/// `ended_within` leaves `pid` unreaped. It returns `Some(true)` on `Held::Ended`, even if the
+/// final poll occurs after `bound`, `Some(false)` when `process::held` reports `Held::Running`
+/// and `began.elapsed() >= bound`, and `None` where `process::held` answers `Held::Gone` or
+/// fails.
+fn ended_within(pid: u32, bound: Duration) -> Option<bool> {
     let began = Instant::now();
     loop {
         match process::held(pid) {
-            Ok(Held::Ended(_)) => return true,
+            Ok(Held::Ended(_)) => return Some(true),
             Ok(Held::Running) if began.elapsed() < bound => thread::sleep(LOOK),
-            _ => return false,
+            Ok(Held::Running) => return Some(false),
+            Ok(Held::Gone) | Err(_) => return None,
         }
     }
 }
@@ -588,7 +593,7 @@ fn ended(
                 None => ESCALATE.saturating_sub(at.elapsed()),
             };
             if killed.is_some() && time.is_zero() {
-                break Ok(false);
+                break Ok(ready_now(descriptor.as_raw_fd(), open));
             }
             left = Some(timespec(time));
         }
