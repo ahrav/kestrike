@@ -280,7 +280,7 @@ fn a_join_case_whose_module_the_joins_model_lacks_is_a_crash() {
     let fault = model_gap(&top.0, &cases, &model, "Covered").unwrap_err();
     assert_eq!(
         fault.to_string(),
-        "Crash: quint/check.py cannot list the properties of joins.qnt: joins.qnt declares no module absent_join"
+        "Crash: quint-check cannot list the properties of joins.qnt: joins.qnt declares no module absent_join"
     );
 }
 
@@ -304,7 +304,7 @@ fn a_join_case_s_module_name_of_any_length_and_text_is_read_as_plain_text() {
     );
     let model = Value::String("quint/joins.qnt".into());
     let fault = model_gap(&top.0, &cases, &model, "Covered").unwrap_err();
-    let head = "Crash: quint/check.py cannot list the properties of joins.qnt: joins.qnt declares no module aaa";
+    let head = "Crash: quint-check cannot list the properties of joins.qnt: joins.qnt declares no module aaa";
     assert!(fault.to_string().starts_with(head));
     let cases = format!(
         "[{}]",

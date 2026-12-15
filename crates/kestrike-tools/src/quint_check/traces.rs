@@ -460,6 +460,12 @@ fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> 
             path.display()
         )));
     }
+    if u64::try_from(bytes.len()).is_ok_and(|read| read < size) {
+        return Err(Refusal(format!(
+            "{} shrank while it was read",
+            path.display()
+        )));
+    }
     Ok(bytes)
 }
 
