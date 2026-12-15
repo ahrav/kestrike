@@ -513,11 +513,12 @@ fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
 
 /// The shape holds each class's range length and the commands of the longest: one where the transfer takes the
 /// large object, two at half that transfer, and one for an object of exactly the transfer. FLUSH and the other
-/// refusals name their cause before any command: a flushed plan, a geometry the device layer's own check refuses
-/// (a block that is no power of two from 512 to 4,096 bytes, a capacity or a transfer below one unit, a queue of
-/// no command), named ahead of the shape's own refusals and in that check's words, a span above the validated
-/// capacity, a queue below the concurrency's commands, an object of more commands than a row counts, an object
-/// that does not fit the span, and a tape row of no class.
+/// refusals name their cause before any command. A geometry the device layer's own check refuses (a block that is
+/// no power of two from 512 to 4,096 bytes, a capacity or a transfer below one unit, a queue of no command) is
+/// named first, ahead of every refusal of the shape's own, a flushed plan's among them, and in that check's
+/// words. Behind it stand a flushed plan, a span above the validated capacity, a queue below the concurrency's
+/// commands, an object of more commands than a row counts, an object that does not fit the span, and a tape row
+/// of no class.
 #[test]
 fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cannot_run() {
     let (read, rows) = (plan(), tape());
@@ -594,8 +595,10 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
         };
         let named = geometry_refused(&format!("BlockSize {{ block_size: {block_size} }}"));
         assert_eq!(refused(&read, &rows, odd), named);
-        // The device layer's refusal stands ahead of the shape's own: the span is above this device as well.
+        // The device layer's refusal stands ahead of the shape's own: the span is above this device as well, and
+        // the flushed plan is one the shape refuses on any device.
         assert_eq!(refused(&wide, &rows, odd), named);
+        assert_eq!(refused(&flushed, &rows, odd), named);
     }
     assert_eq!(
         refused(&read, &rows, geometry(4095, 8)),
@@ -1255,6 +1258,48 @@ fn a_rate_part_that_filled_its_rows_ends_the_run_with_no_line_of_the_part() {
         "the rows' storage holds 7 rows, fewer than the tape's open section"
     );
     assert!(out.is_empty() && submitted().len() == base);
+}
+
+/// A sink that takes `room` bytes and refuses every write behind them.
+struct Short {
+    room: usize,
+}
+
+impl std::io::Write for Short {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = self.room.checked_sub(bytes.len());
+        self.room = taken.ok_or_else(|| std::io::Error::other("the sink is full"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A samples file that is not written ends the run by that name with no command outstanding, wherever the write
+/// fails: at the header behind the prefill, at the open part's lines and at a rate part's. A refusal of the run
+/// stands between the prefill and the parts, each of which returns behind its last completion, so the case can
+/// stop the controller behind any of them.
+#[test]
+fn a_samples_file_that_is_not_written_ends_the_run_with_no_command_outstanding() {
+    let (arena, mut disk) = scripted("unwritten", 256 << 10);
+    // The header is over 200 bytes and under 400, the open part's eight rows take 400 more, and a rate part's
+    // rows over ten thousand: the three sinks refuse the header, the open part and the first rate part.
+    let mut submits = Vec::new();
+    for room in [0, 400, 4000] {
+        let (base, mut out) = (submitted().len(), Short { room });
+        let refused = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out).unwrap_err();
+        assert_eq!(refused, "the samples file is not written: the sink is full");
+        assert!(idle(), "a sink of {room} bytes");
+        submits.push(submitted().len() - base);
+    }
+    assert_eq!(
+        submits[..2],
+        [4096, 4104],
+        "the prefill's writes, and the open part's eight commands behind them"
+    );
+    assert!(submits[2] > 4204, "a rate part ran: {}", submits[2]);
 }
 
 /// The prefill writes the plan's span and nothing behind it. On a volume of 2 GiB the plan's 1 GiB is 5,461

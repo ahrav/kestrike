@@ -420,25 +420,25 @@ struct Shape {
 impl Shape {
     /// Reads the block, the longest transfer, the capacity and the queue from the geometry as the device layer's
     /// own [`DeviceGeometry::validate`] passes it, the check of the attach path, so the shape admits no device
-    /// that check refuses.
+    /// that check refuses. That check stands first, ahead of every refusal of the shape's own.
     ///
     /// # Errors
     ///
-    /// A plan that sets `raw_flush`, a geometry the device layer refuses (a block that is no power of two from
-    /// 512 to 4,096 bytes, a capacity or a largest transfer below one [`UNIT`], a queue of no command), a device
-    /// that holds fewer bytes than the plan's span, a class whose object is empty or does not fit the span, a
-    /// tape whose load or saturation section holds no row, which a rate part draws its keys from, a tape row of
-    /// no class, an object of more commands than a row counts, and a queue that holds fewer commands than
-    /// `concurrency` objects of the longest class take.
+    /// In this order: a geometry the device layer refuses (a block that is no power of two from 512 to 4,096
+    /// bytes, a capacity or a largest transfer below one [`UNIT`], a queue of no command), a plan that sets
+    /// `raw_flush`, a device that holds fewer bytes than the plan's span, a class whose object is empty or does
+    /// not fit the span, a tape whose load or saturation section holds no row, which a rate part draws its keys
+    /// from, a tape row of no class, an object of more commands than a row counts, and a queue that holds fewer
+    /// commands than `concurrency` objects of the longest class take.
     fn of(plan: &Plan, tape: &Tape, geometry: DeviceGeometry) -> Result<Self, String> {
+        let valid = geometry.validate().map_err(|refusal| {
+            format!("the device layer refuses the volume's geometry: {refusal:?}")
+        })?;
         if plan.raw_flush {
             return Err(
                 "the plan sets raw_flush, and the driver holds no flush command".to_owned(),
             );
         }
-        let valid = geometry.validate().map_err(|refusal| {
-            format!("the device layer refuses the volume's geometry: {refusal:?}")
-        })?;
         let span = plan.volume_gib.checked_mul(1 << 30);
         let span = span
             .filter(|span| *span <= valid.capacity())
