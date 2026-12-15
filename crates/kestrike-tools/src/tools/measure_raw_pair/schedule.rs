@@ -5,6 +5,10 @@
 //! A part of a raw samples file holds at most `bounds::COUNT_MAX` rows, and its open part holds
 //! `requests_per_second * steady_s` rows: [`open_rows`] refuses a workload above that count, and
 //! [`Schedule::of`] refuses it before it builds the tape.
+//!
+//! A schedule holds 16 bytes for each open row of the steady span, and a byte for each object of the population
+//! in each of the two other sections. The tape's text is held a line at a time, and a row of the open section
+//! behind the steady span is read and dropped.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -115,8 +119,9 @@ impl Schedule {
     ///
     /// # Errors
     ///
-    /// [`Unbuilt::Rows`] for a workload whose open part holds more rows than a part may, ahead of the tape, and
-    /// [`Unbuilt::Tape`] where `seed` is none of the workload's seeds.
+    /// [`Unbuilt::Tape`] with [`TapeError::Seed`] where `seed` is none of the workload's seeds, whatever the
+    /// workload's count of rows, and [`Unbuilt::Rows`] for a workload whose open part holds more rows than a
+    /// part may. Both stand ahead of the tape: no line of it is printed.
     ///
     /// # Panics
     ///
@@ -124,7 +129,15 @@ impl Schedule {
     /// another name, a row that is no array of five members, a member that is no number where a tape holds one,
     /// or a class above `u8::MAX`. A workload holds 64 classes at most, so `write` prints the classes 0 to 63.
     pub fn of(workload: &Workload, seed: u64) -> Result<Schedule, Unbuilt> {
-        open_rows(workload)?;
+        Self::of_within(workload, seed, COUNT_MAX)
+    }
+
+    /// [`of`](Self::of) with `cap` as the most rows a part holds.
+    fn of_within(workload: &Workload, seed: u64, cap: u64) -> Result<Schedule, Unbuilt> {
+        if !workload.seeds().contains(&seed) {
+            return Err(Unbuilt::Tape(TapeError::Seed));
+        }
+        open_rows_within(workload, cap)?;
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
         let mut schedule = Schedule {

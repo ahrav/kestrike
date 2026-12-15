@@ -1147,8 +1147,9 @@ fn a_row_of_the_volume_lasts_no_longer_than_the_case_writes() {
 
 /// A row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second on, the
 /// wire case's rule of a lost exchange: each outcome is read on its side of the second and refused on the other
-/// side, for a hit and a fill of the open part and for a fill of a rate part, the row behind the last part's
-/// 800 at line 4,811.
+/// side, for a hit and a fill of the open part, for a hit of a rate part, the last of its 500 rows at line
+/// 3,756 with the lines behind it moved on, and for a fill of a rate part, the row behind the last part's 800 at
+/// line 4,811.
 #[test]
 fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
     assert_eq!(LOST_US, 1_000_000);
@@ -1182,6 +1183,17 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
         };
         sides(&lasting, at);
     }
+    let moved = shifted(&text, 3757, 1 << 21);
+    assert!(line(&moved, 3756).contains("\"hit\"") && line(&moved, 3757).contains("\"end_us\""));
+    let start = stamps(line(&moved, 3756))[1];
+    let lasting = |span: u64, word: &str| {
+        let text = changed(&moved, 3756, |line| {
+            with_stamps(&outcome(line, word), [start, start, start + span])
+        });
+        let read = read(Which::Wire, &text);
+        read.map(|raw| raw.rate(false).samples()[499].ok())
+    };
+    sides(&lasting, 3756);
     let lasting = |span: u64, word: &str| {
         let text = drained_of(Which::Wire, 1, span, 10_021_039 + span);
         let text = changed(&text, 4811, |line| Some(outcome(line, word)));

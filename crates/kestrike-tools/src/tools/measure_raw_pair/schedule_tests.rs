@@ -99,9 +99,11 @@ fn paced(rate: u64, steady_s: u64) -> Workload {
 }
 
 /// The open part of a workload holds `requests_per_second * steady_s` rows, and a part holds at most 33,554,432:
-/// a workload of exactly that count is taken and one of a row more is refused with a sentence. The schedule of
-/// a workload above the count is refused ahead of its tape: the tape of the widest workload the reader admits,
-/// 86,400,000,000 open rows, is never built.
+/// a workload of exactly that count is taken and one of a row more is refused with a sentence. A schedule is
+/// built where its workload's open rows are exactly the most a part may hold, with every one of them, and is
+/// refused a row above that, ahead of its tape: the tape of the widest workload the reader admits,
+/// 86,400,000,000 open rows, is never built. A seed that is none of the workload's is the tape's fault,
+/// whatever the workload's count.
 #[test]
 fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_of_its_tape() {
     assert_eq!(COUNT_MAX, 33_554_432);
@@ -117,8 +119,16 @@ fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_o
     assert!(matches!(open_rows_within(&workload(), 3000), Ok(3000)));
     let refused = open_rows_within(&workload(), 2999);
     assert!(matches!(refused, Err(Unbuilt::Rows(3000))));
-    let widest = Schedule::of(&paced(1_000_000, 86_400), 3);
-    assert!(matches!(widest, Err(Unbuilt::Rows(86_400_000_000))));
+    let most = Schedule::of_within(&workload(), 3, 3000);
+    let most = most.expect("a schedule of exactly the most rows is built");
+    assert_eq!(most.open().len(), 3000);
+    let refused = Schedule::of_within(&workload(), 3, 2999);
+    assert!(matches!(refused, Err(Unbuilt::Rows(3000))));
+    let widest = paced(1_000_000, 86_400);
+    let refused = Schedule::of(&widest, 3);
+    assert!(matches!(refused, Err(Unbuilt::Rows(86_400_000_000))));
+    let refused = Schedule::of(&widest, 4);
+    assert!(matches!(refused, Err(Unbuilt::Tape(TapeError::Seed))));
     let seed = Schedule::of(&workload(), 4).unwrap_err();
     assert_eq!(seed.to_string(), "the seed is none of the workload's seeds");
 }
