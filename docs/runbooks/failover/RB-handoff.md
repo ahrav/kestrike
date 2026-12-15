@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -122,10 +122,18 @@
   `Gate::handoff`). Wait for that move's end, which the controller's `Command::HostMoved` records, and send
   again. `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
-  included (`Gate::check`), so the gate cannot read that shard's pair. Record the decision, release
-  `{directory_lock}`, read the reports and escalate as [RB-wave](RB-wave.md) step 4 states for `inventory`, and
-  once no such entry stands start again at step 1, under a fresh lock and read, while the escalation stands as
-  that step states. The admitted target reads `draining`
+  included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
+  host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this
+  gate, which keeps the name, and the zone's volume listing shows the owner host's instance or the
+  target's attached to that volume, or cannot show that volume's attachments; or the gate holds an unreleased
+  action on a shard the directory omits with that action's volume unnamed, or its names passed their bound,
+  each of which refuses every handoff ([RB-wave](RB-wave.md) step 4 states the four causes). Record the decision, release
+  `{directory_lock}`, read the reports and the attachment listings and escalate as [RB-wave](RB-wave.md) step 4
+  states for `inventory`, and once the directory lists the shard again or a fresh report reads the volume
+  retired or deleted, or that step's two reads show the end of the
+  attachment of the owner host and of the target, start again at step 1, under a fresh lock and read, while the
+  escalation stands as that step states. An entry that only leaves the reports ends no naming, and the gate
+  refuses the handoff again. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off
@@ -209,7 +217,11 @@
   `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick, and its
   last check refuses the retry `inventory` while a fresh report of the owner host or of the target lists a volume
   of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`
-  (`Gate::check`). The published `gate` pair is the zone's one answer for the tick and names no action: a latched
+  (`Gate::check`), and under each other cause of step 2's `inventory`: the volume listing shows the owner host's
+  instance or the target's attached to a volume named under such a shard, or cannot show that volume's
+  attachments, the gate holds an unreleased action on such a shard with that action's volume unnamed, or its
+  names passed their bound. The published `gate` pair is the zone's one answer for the tick and names no
+  action: a latched
   halt and a zone input read ahead of every retry, and of several resumed actions the pair reads the refusal of
   the first in admission order (`Gate::advance`), so `Held` with `inventory` alone does not show that this
   handoff's retry was refused. Read it from the gate's record of step 2's action and from nothing else: the
