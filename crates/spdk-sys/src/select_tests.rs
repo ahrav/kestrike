@@ -498,6 +498,31 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh")
 }
 
+/// A caller-exported Bash function can shadow a same-named stub; Bash sources the caller's `BASH_ENV` file
+/// before running the script.
+/// A colon in `stub`'s path would split its `PATH` entry, so `bash` panics on one.
+fn bash(stub: &Path) -> Command {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap_or_else(|error| std::panic!("{} cannot stand in PATH: {error}", stub.display()));
+    let scratch = stub.parent().unwrap();
+    let mut bash = Command::new("bash");
+    bash.env_clear()
+        .env("PATH", path)
+        .env("HOME", scratch)
+        .env("TMPDIR", scratch)
+        .env("LC_ALL", "C");
+    bash
+}
+
+#[test]
+#[should_panic(expected = "/scratch:colon/stub cannot stand in PATH")]
+fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
+    let _ = bash(Path::new("/scratch:colon/stub"));
+}
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -540,12 +565,10 @@ fn the_build_records_the_version_of_the_compiler_cc_selects() {
     let script = script();
     build_stubs(&stub, "", "");
     executable(&stub, "stubclang", "echo 'stub clang 2.0'\n");
-    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
-    let built = std::process::Command::new("bash")
+    let built = bash(&stub)
         .arg(&script)
         .arg("build")
         .arg(&prefix)
-        .env("PATH", path)
         .env("CC", "stubclang")
         .output()
         .unwrap();
@@ -630,8 +653,7 @@ fn built(root: &Path, case: &str, midr: Option<&[u8]>) -> Built {
     let cloned = stub.join("cloned");
     assert!(read_if_present(&cloned).is_none(), "an earlier case cloned");
     let prefix = dir.join("prefix");
-    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
-    let output = Command::new("bash")
+    let output = bash(&stub)
         .args([
             "-c",
             r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
@@ -639,14 +661,10 @@ fn built(root: &Path, case: &str, midr: Option<&[u8]>) -> Built {
         .arg(script())
         .arg(&register)
         .arg(&prefix)
-        .env("PATH", path)
         .env("STUB_WORDS", &dir)
         // Under this locale's collation the bracket range `a-f` admits `é`. A host without the locale
         // runs Bash in the C locale, where `[a-f]` and `[abcdef]` both match only ASCII `a` through `f`.
         .env("LC_ALL", "en_US.UTF-8")
-        .env_remove("CC")
-        .env_remove("CFLAGS")
-        .env_remove("LDFLAGS")
         .output()
         .unwrap();
     let words = |name: &str| {
@@ -880,7 +898,6 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/install.sh");
-    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
     for (args, reason) in [
         (
             &["build", "opt/spdk", "--target-arch=x86-64-v2"][..],
@@ -903,12 +920,7 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
             "the configure option --libdir=/elsewhere/lib moves the installation away from PREFIX",
         ),
     ] {
-        let refused = std::process::Command::new("bash")
-            .arg(&script)
-            .args(args)
-            .env("PATH", &path)
-            .output()
-            .unwrap();
+        let refused = bash(&stub).arg(&script).args(args).output().unwrap();
         let stderr = std::string::String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success(), "{args:?}: {stderr}");
         assert!(stderr.contains(reason), "{args:?}: {stderr}");
@@ -916,11 +928,10 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     let occupied = root.join("occupied");
     std::fs::create_dir_all(occupied.join("lib")).unwrap();
     std::fs::write(occupied.join("lib/librte_net_stale.a"), "!<arch>\n").unwrap();
-    let refused = std::process::Command::new("bash")
+    let refused = bash(&stub)
         .arg(&script)
         .arg("build")
         .arg(&occupied)
-        .env("PATH", &path)
         .output()
         .unwrap();
     let stderr = std::string::String::from_utf8_lossy(&refused.stderr);
@@ -936,39 +947,53 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// What `native/install.sh build` finds when it lists a PREFIX.
-enum Listing {
-    /// An empty listing: the build proceeds to `git clone`.
-    Empty,
-    /// A listing with an entry: the build stops and reports PREFIX as occupied.
-    Entry,
-    /// On `ls` failure, the build stops and reports PREFIX with this error text.
-    Failed(&'static str),
-    /// The lookup of PREFIX ends at this entry of the scratch root: the build stops and reports both paths.
-    Unresolved(&'static str),
+/// Each prefix-case row specifies the expected outcome of `native/install.sh build`.
+enum Answer {
+    /// The build accepts PREFIX and reaches `git clone`.
+    ReachesClone,
+    Component,
+    /// The refusal names this path under the scratch root as PREFIX's parent.
+    Parent(&'static str),
+    NoDirectory,
+    Unlisted,
+    Occupied,
 }
 
-/// `measure` hashes every archive under `PREFIX/lib`, so an empty starting PREFIX keeps earlier installs'
-/// archives out of this build's lineage.
-/// `native/install.sh build` reaches `git clone` with a PREFIX that is absent, an empty directory or a link
-/// to an empty directory.
-/// Before `git clone` the build refuses as occupied a PREFIX that holds a hidden entry alone or an entry
-/// whose name is one line feed, and a link to an absent target.
-/// The build reports the PREFIX path and the `ls` error for a self-referential link.
-/// If mode 0300 prevents `ls` from reading PREFIX, the build reports the permission error.
-/// If `ls` reads the mode 0300 PREFIX, as under root, it lists `lib` and the build reports PREFIX as occupied.
-/// The build reports a PREFIX whose path runs through a self-referential link or an executable file.
-/// If mode 0600 denies the search of a directory, the build reports a PREFIX under that directory.
-/// If the user searches the mode 0600 directory, as root does, the build reaches `git clone`.
+/// `Restricted` restores mode 0700 on drop so the owner can list and remove the scratch tree after a panic.
+struct Restricted<'a>(&'a Path);
+
+impl<'a> Restricted<'a> {
+    fn new(dir: &'a Path, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Restricted<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let restored = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+        // A panic raised while a row's panic unwinds would abort the process and lose the row's report.
+        if !std::thread::panicking() {
+            restored.unwrap();
+        }
+    }
+}
+
+/// The test skips both permission rows when the process can list a mode 0300 directory.
 #[test]
-fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_failed_listing_or_lookup()
- {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+fn the_build_reaches_git_clone_for_an_absent_or_empty_prefix_and_refuses_every_other_before_it() {
+    use std::os::unix::fs::symlink;
     let root = crate::generators_tests::scratch("install-prefix");
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 1\n");
-    let cloned = stub.join("cloned");
+    executable(
+        &stub,
+        "git",
+        "printf '%s\\n' \"${1:-}\" >> \"$(dirname \"$0\")/called\"\nexit 1\n",
+    );
+    let called = stub.join("called");
     std::fs::create_dir(root.join("empty")).unwrap();
     symlink("empty", root.join("link-to-empty")).unwrap();
     std::fs::create_dir(root.join("hidden-entry")).unwrap();
@@ -982,90 +1007,106 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
     std::fs::write(closed.join("lib/librte_net_stale.a"), "!<arch>\n").unwrap();
     let unsearched = root.join("mode-0600");
     std::fs::create_dir(&unsearched).unwrap();
-    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
+    let register = root.join("no-register");
     // The stub's `git clone` fails, so a build that reaches it exits nonzero as a refused build does.
-    let built = |prefix: &Path| {
-        let output = Command::new("bash")
+    let built = |prefix: &Path, variables: &[(&str, &str)]| {
+        let output = bash(&stub)
+            .args([
+                "-c",
+                r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
+            ])
             .arg(script())
-            .arg("build")
+            .arg(&register)
             .arg(prefix)
-            .env("PATH", &path)
-            // The rows name the errors of `ls` as the C locale words them.
-            .env("LC_ALL", "C")
+            .envs(variables.iter().copied())
             .output()
             .unwrap();
-        let reached = read_if_present(&cloned).is_some();
-        if reached {
-            std::fs::remove_file(&cloned).unwrap();
+        let words = read_if_present(&called);
+        if words.is_some() {
+            std::fs::remove_file(&called).unwrap();
         }
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(!output.status.success(), "{}: {stderr}", prefix.display());
-        (reached, stderr)
+        (words, stderr)
     };
-    let judged = |prefix: &Path, listing: Listing, (reached, stderr): (bool, String)| {
+    let judged = |prefix: &Path, answer: Answer, (words, stderr): (Option<String>, String)| {
         let prefix = prefix.display();
-        let refusal = match listing {
-            Listing::Empty => {
-                assert!(reached, "{prefix}: {stderr}");
+        let refusal = match answer {
+            Answer::ReachesClone => {
+                assert_eq!(words.as_deref(), Some("clone\n"), "{prefix}: {stderr}");
                 assert!(!stderr.contains("install.sh:"), "{prefix}: {stderr}");
                 return;
             }
-            Listing::Entry => std::vec![std::format!(
-                "install.sh: {prefix} is occupied; the controlled build installs into an empty PREFIX"
-            )],
-            Listing::Failed(error) => std::vec![
-                std::format!("install.sh: {prefix} cannot be listed (ls: "),
-                std::format!(
-                    ": {error}); the controlled build installs into a PREFIX it lists as empty"
-                ),
-            ],
-            Listing::Unresolved(ancestor) => std::vec![std::format!(
-                "install.sh: {prefix} cannot be looked up: {} stands in its path and is no directory this \
-                 user can search",
-                root.join(ancestor).display()
-            )],
+            Answer::Component => std::format!(
+                "{prefix} holds an empty component, `.` or `..`; name PREFIX by plain names alone"
+            ),
+            Answer::Parent(parent) => std::format!(
+                "{prefix} names no entry, and its parent {} is no directory this user can search",
+                root.join(parent).display()
+            ),
+            Answer::NoDirectory => std::format!(
+                "{prefix} is no directory; the controlled build installs into an empty directory"
+            ),
+            Answer::Unlisted => std::format!("{prefix} cannot be listed (ls exited "),
+            Answer::Occupied => std::format!(
+                "{prefix} is occupied; the controlled build installs into an empty PREFIX"
+            ),
         };
-        assert!(!reached, "{prefix}: the refused build reached git clone");
-        for part in refusal {
-            assert!(stderr.contains(&part), "{prefix}: {stderr}");
-        }
+        assert_eq!(words, None, "{prefix}: the refused build called git");
+        assert!(
+            stderr.contains(&std::format!("install.sh: {refusal}")),
+            "{prefix}: {stderr}"
+        );
     };
-    for (name, listing) in [
-        ("absent", Listing::Empty),
-        ("empty", Listing::Empty),
-        ("link-to-empty", Listing::Empty),
-        ("hidden-entry", Listing::Entry),
-        ("line-feed-name", Listing::Entry),
-        ("link-to-nothing", Listing::Entry),
-        (
-            "link-to-itself",
-            Listing::Failed("Too many levels of symbolic links"),
-        ),
-        (
-            "link-to-itself/under",
-            Listing::Unresolved("link-to-itself"),
-        ),
-        ("stub/git/under", Listing::Unresolved("stub/git")),
-        // An ancestor name cut at its trailing line feed would name the searchable directory above it.
+    for (name, answer) in [
+        ("absent", Answer::ReachesClone),
+        ("...", Answer::ReachesClone),
+        ("empty", Answer::ReachesClone),
+        ("link-to-empty", Answer::ReachesClone),
+        ("hidden-entry", Answer::Occupied),
+        ("line-feed-name", Answer::Occupied),
+        ("link-to-nothing", Answer::NoDirectory),
+        ("link-to-itself", Answer::NoDirectory),
+        ("stub/git", Answer::NoDirectory),
+        ("absent-parent/under", Answer::Parent("absent-parent")),
+        ("link-to-itself/under", Answer::Parent("link-to-itself")),
+        ("stub/git/under", Answer::Parent("stub/git")),
         (
             "line-feed-name/\n/under",
-            Listing::Unresolved("line-feed-name/\n"),
+            Answer::Parent("line-feed-name/\n"),
         ),
+        // Once an install made `absent`, this spelling would name the occupied directory.
+        ("absent/../hidden-entry", Answer::Component),
+        ("empty/.", Answer::Component),
+        ("empty/", Answer::Component),
+        ("empty//absent", Answer::Component),
     ] {
         let prefix = root.join(name);
-        judged(&prefix, listing, built(&prefix));
+        judged(&prefix, answer, built(&prefix, &[]));
     }
-    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o300)).unwrap();
-    let listing = match std::fs::read_dir(&closed) {
-        Ok(_) => Listing::Entry,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            Listing::Failed("Permission denied")
+    // GNU `ls` exits 0 under this value and warns on standard error.
+    let warning = [("QUOTING_STYLE", "no-such-style")];
+    let empty = root.join("empty");
+    judged(&empty, Answer::ReachesClone, built(&empty, &warning));
+    // The exported `ls` function lists nothing.
+    let function = [("BASH_FUNC_ls%%", "() { :; }")];
+    let occupied = root.join("hidden-entry");
+    judged(&occupied, Answer::Occupied, built(&occupied, &function));
+    {
+        let _closed = Restricted::new(&closed, 0o300);
+        let _unsearched = Restricted::new(&unsearched, 0o600);
+        if std::fs::read_dir(&closed).is_ok() {
+            std::eprintln!(
+                "the_build_reaches_git_clone_for_an_absent_or_empty_prefix_and_refuses_every_other_before_it: \
+                 this process lists a mode 0300 directory, as root does, so the modes bind nothing and the \
+                 rows of the mode 0300 PREFIX and of the PREFIX under a mode 0600 directory are skipped"
+            );
+        } else {
+            judged(&closed, Answer::Unlisted, built(&closed, &[]));
+            let under = unsearched.join("under");
+            judged(&under, Answer::Parent("mode-0600"), built(&under, &[]));
         }
-        Err(error) => std::panic!("{}: {error}", closed.display()),
-    };
-    let build = built(&closed);
-    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
-    judged(&closed, listing, build);
+    }
     let kept: Vec<_> = std::fs::read_dir(&closed)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1075,76 +1116,44 @@ fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_fai
         std::fs::read_to_string(closed.join("lib/librte_net_stale.a")).unwrap(),
         "!<arch>\n"
     );
-    let under = unsearched.join("under");
-    std::fs::set_permissions(&unsearched, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let listing = match std::fs::symlink_metadata(&under) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Listing::Empty,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            Listing::Unresolved("mode-0600")
-        }
-        other => std::panic!("{}: {other:?}", under.display()),
-    };
-    let build = built(&under);
-    std::fs::set_permissions(&unsearched, std::fs::Permissions::from_mode(0o700)).unwrap();
-    judged(&under, listing, build);
     assert!(std::fs::read_dir(&unsearched).unwrap().next().is_none());
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// `native/install.sh build` stops before `git clone` when the path of MIDR_EL1 runs through a
-/// self-referential link or an executable file, and reports the register's path with that entry.
-/// A register that is a self-referential link exists, so the build reports the failed read.
 #[test]
-fn the_build_stops_before_it_clones_when_the_lookup_or_the_read_of_midr_el1_fails() {
+fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
+    use std::os::unix::fs::symlink;
     let root = crate::generators_tests::scratch("install-register");
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 1\n");
-    std::os::unix::fs::symlink("link-to-itself", root.join("link-to-itself")).unwrap();
-    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
-    let unresolved = |name: &str, ancestor: &str| {
-        std::format!(
-            "install.sh: {} cannot be looked up: {} stands in its path and is no directory this user can \
-             search",
-            root.join(name).display(),
-            root.join(ancestor).display()
-        )
-    };
-    for (name, reason) in [
-        (
-            "link-to-itself/midr_el1",
-            unresolved("link-to-itself/midr_el1", "link-to-itself"),
-        ),
-        (
-            "stub/git/midr_el1",
-            unresolved("stub/git/midr_el1", "stub/git"),
-        ),
-        (
-            "link-to-itself",
-            std::format!(
-                "install.sh: reading {} failed",
-                root.join("link-to-itself").display()
-            ),
-        ),
-    ] {
-        let prefix = root.join("prefix");
-        let output = Command::new("bash")
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/called\"\nexit 1\n");
+    symlink("link-to-itself", root.join("link-to-itself")).unwrap();
+    symlink("nowhere", root.join("link-to-nothing")).unwrap();
+    let prefix = root.join("prefix");
+    for name in ["link-to-itself", "link-to-nothing"] {
+        let register = root.join(name);
+        let output = bash(&stub)
             .args([
                 "-c",
                 r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
             ])
             .arg(script())
-            .arg(root.join(name))
+            .arg(&register)
             .arg(&prefix)
-            .env("PATH", &path)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{name}: {stderr}");
-        assert!(stderr.contains(&reason), "{name}: {stderr}");
         assert!(
-            read_if_present(&stub.join("cloned")).is_none(),
-            "{name}: the refused build reached git clone"
+            stderr.contains(&std::format!(
+                "install.sh: reading {} failed",
+                register.display()
+            )),
+            "{name}: {stderr}"
+        );
+        assert!(
+            read_if_present(&stub.join("called")).is_none(),
+            "{name}: the refused build called git"
         );
         assert!(
             !prefix.exists(),

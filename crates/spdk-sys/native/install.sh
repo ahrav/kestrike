@@ -13,11 +13,10 @@
 # `build` installs under PREFIX alone, so a `--prefix` or `--libdir` among the
 # CONFIGURE_OPTIONs is refused, and PREFIX starts absent or empty, so the
 # lineage measures this build's archives alone.
-# `build` lists an existing PREFIX before it clones, and refuses one whose
-# listing fails or shows an entry.
-# If both `-e` and `-L` fail for PREFIX or MIDR_EL1, `build` treats the path
-# as absent when the nearest existing ancestor is a directory the build user
-# can search. Under any other ancestor `build` stops before it clones.
+# `build` requires an absolute PREFIX with nonempty components other than `.`
+# and `..`. An absent PREFIX needs a parent directory the build user can
+# search. An existing PREFIX is a directory that `ls -A` lists as empty.
+# `build` refuses any other PREFIX before it clones.
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
@@ -37,9 +36,10 @@
 # appends `-Dplatform=v2` to DPDKBUILD_FLAGS. `v2` is the DPDK platform of
 # Neoverse V2 (part 0xd4f), so the install's flags name `-mcpu=neoverse-v2`
 # and the install selects the record <target>-neoverse-v2. A host with no
-# MIDR_EL1 file builds with MAKE_VARIABLES unchanged. When MIDR_EL1 is
-# present, `build` requires `0x` followed by 1 to 16 hexadecimal digits.
-# Malformed input stops `build` before cloning.
+# MIDR_EL1 entry builds with MAKE_VARIABLES unchanged. When MIDR_EL1 names an
+# entry, a dangling link included, `build` reads it and requires `0x` followed
+# by 1 to 16 hexadecimal digits. A failed read or malformed input stops
+# `build` before cloning.
 #
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
@@ -100,18 +100,6 @@ absolute() {
   done
 }
 
-# `absent` returns 1 for an existing entry, including a dangling symlink. If both entry tests fail, `absent`
-# returns 0 when the nearest existing ancestor is a searchable directory and calls `die` otherwise.
-absent() {
-  local dir=$1
-  absolute "$1"
-  [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
-  # `${dir%/*}` preserves trailing line feeds in ancestor names.
-  until dir=${dir%/*}; dir=${dir:-/}; [ -e "$dir" ] || [ -L "$dir" ]; do :; done
-  [ -d "$dir" ] && [ -x "$dir" ] \
-    || die "$1 cannot be looked up: $dir stands in its path and is no directory this user can search"
-}
-
 patches() {
   (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
     | sha256sum | cut -c1-64
@@ -119,7 +107,8 @@ patches() {
 
 dpdk_platform() {
   local midr
-  ! absent "$MIDR_EL1" || return 0
+  # A dangling link names an entry; the read below fails on it.
+  [ -e "$MIDR_EL1" ] || [ -L "$MIDR_EL1" ] || return 0
   # The format check maps NUL to SOH, because Bash drops NUL bytes from a command substitution.
   midr=$(tr '\0' '\1' < "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
   [[ $midr =~ ^0x[0123456789abcdefABCDEF]{1,16}$ ]] \
@@ -256,7 +245,7 @@ record() (
 )
 
 build() (
-  local prefix=$1 entries tree spdk dpdk option platform variable variables=()
+  local prefix=$1 parent entries tree spdk dpdk option platform variable variables=()
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -265,12 +254,22 @@ build() (
     esac
   done
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
-  # `build` can infer that PREFIX is empty from an empty listing only when `ls` succeeds. `ls -q` writes a line feed
-  # of a name as `?`, so a name made of line feeds survives the command substitution.
-  if ! absent "$prefix"; then
-    entries=$(ls -Aq -- "$prefix" 2>&1) \
-      || die "$prefix cannot be listed (${entries:-ls exited $?}); the controlled build installs into a PREFIX it lists as empty"
-    [ -z "$entries" ] || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
+  # Plain components keep PREFIX naming the same entry before and after the install creates directories.
+  absolute "$prefix"
+  [[ $prefix/ != *//* && $prefix/ != */./* && $prefix/ != */../* ]] \
+    || die "$prefix holds an empty component, \`.\` or \`..\`; name PREFIX by plain names alone"
+  if [ ! -e "$prefix" ] && [ ! -L "$prefix" ]; then
+    # Under a searchable parent directory, a failed entry test shows that PREFIX is absent.
+    parent=${prefix%/*}
+    parent=${parent:-/}
+    [ -d "$parent" ] && [ -x "$parent" ] \
+      || die "$prefix names no entry, and its parent $parent is no directory this user can search"
+  else
+    [ -d "$prefix" ] || die "$prefix is no directory; the controlled build installs into an empty directory"
+    # Command substitution strips trailing line feeds; the `.` mark keeps a name made of line feeds as an entry.
+    entries=$(command ls -A -- "$prefix" && echo .) \
+      || die "$prefix cannot be listed (ls exited $?); the controlled build installs into a PREFIX it lists as empty"
+    [ "$entries" = . ] || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
   fi
   platform=$(dpdk_platform)
   for variable in "${MAKE_VARIABLES[@]}"; do
@@ -303,7 +302,7 @@ build() (
 )
 
 case "${1:-}" in
-  build) [ $# -ge 2 ] || die "usage: install.sh build PREFIX [CONFIGURE_OPTION...]"; absolute "$2"; shift; build "$@" ;;
+  build) [ $# -ge 2 ] || die "usage: install.sh build PREFIX [CONFIGURE_OPTION...]"; shift; build "$@" ;;
   record) [ $# -eq 2 ] || die "usage: install.sh record PREFIX"; absolute "$2"; record "$2" ;;
   measure) [ $# -eq 4 ] || die "usage: install.sh measure LIBDIR INCLUDEDIR DIR"; absolute "$2" "$3" "$4"; measure "$2" "$3" "$4" ;;
   normalize) shift; for line; do normalize_include_root "$line"; echo; done ;;
