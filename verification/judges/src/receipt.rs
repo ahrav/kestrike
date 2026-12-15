@@ -21,8 +21,13 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn evidence(&self) -> &Path {
-        &self.evidence
+    /// While `reserved` holds the descriptor, the returned path identifies the same directory
+    /// across renames.
+    pub fn evidence(&self) -> PathBuf {
+        match self.reserved.borrow().as_ref() {
+            Some(held) => PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd())),
+            None => self.evidence.clone(),
+        }
     }
 }
 

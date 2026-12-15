@@ -114,7 +114,9 @@ regular file, a FIFO included, and a file of more than 64 MiB.
 file, at which no entry stands, and whose directory resolves outside the
 resolved root, and opens that directory. `receipt::reserve` makes
 `FILE.evidence/` at mode 0700 in the opened directory, which fails where any
-entry stands at that name, and holds it open. `receipt::publish` syncs a
+entry stands at that name, and holds it open; `Target::evidence` then names
+it through that descriptor (`/proc/self/fd/N`), so each record lands in the
+directory `reserve` made. `receipt::publish` syncs a
 reserved evidence directory, which must still be the directory `reserve`
 made, and its entry; it writes the receipt into an unnamed file
 (`O_TMPFILE`) of the opened directory, syncs it, then links it at its name

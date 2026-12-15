@@ -190,13 +190,13 @@ fn launch(line: &str) -> Option<&str> {
     stem_of(path).map(|_| path)
 }
 
-/// `names` matches a `Running` path within cargo's report text: at the start or after a `/`,
-/// and before a space or the text's end.
 fn names(command: &str, path: &str) -> bool {
-    command.match_indices(path).any(|(at, _)| {
-        let (before, after) = (&command[..at], &command[at + path.len()..]);
-        (before.is_empty() || before.ends_with('/')) && (after.is_empty() || after.starts_with(' '))
-    })
+    let Some(at) = command.find(path) else {
+        return false;
+    };
+    let (before, after) = (&command[..at], &command[at + path.len()..]);
+    let prefix = before.is_empty() || (!path.starts_with('/') && before.ends_with('/'));
+    prefix && !before.contains(' ') && (after.is_empty() || after.starts_with(' '))
 }
 
 fn marker(line: &str) -> Option<&str> {
@@ -528,7 +528,11 @@ fn decide(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Result<Ver
             name(last)
         ));
     }
-    if let Some(&(other, _)) = active.iter().find(|&&(index, _)| Some(index) != ran.mine) {
+    let named = active
+        .iter()
+        .filter(|&&(index, _)| Some(index) != ran.mine)
+        .min_by_key(|&&(_, word)| word == "ok");
+    if let Some(&(other, _)) = named {
         return Ok(match ran.mine {
             None if code == 0 => absent(),
             _ => mismatch(format!(

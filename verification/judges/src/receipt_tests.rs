@@ -190,8 +190,9 @@ fn an_evidence_directory_that_cannot_sync_or_was_replaced_leaves_no_receipt() {
     let file = scratch.path().join("replaced.json");
     let stood = target(&root, &file).expect("a target");
     reserve(&stood).expect("the evidence directory");
-    fs::rename(stood.evidence(), scratch.path().join("moved")).expect("the directory moves");
-    fs::write(stood.evidence(), "a file").expect("a file in its place");
+    let shelf = scratch.path().join("replaced.json.evidence");
+    fs::rename(&shelf, scratch.path().join("moved")).expect("the directory moves");
+    fs::write(&shelf, "a file").expect("a file in its place");
     let detail = publish(&stood, &json!({"key": 1}))
         .expect_err("a replaced evidence directory")
         .detail;
@@ -264,4 +265,23 @@ fn a_relative_root_is_resolved_before_it_holds_a_receipt() {
             "{root} {file}: {detail}"
         );
     }
+}
+
+#[test]
+fn records_land_in_the_evidence_directory_reserve_made_after_its_parent_moves() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let first = scratch.path().join("first");
+    fs::create_dir(&first).expect("a directory");
+    let stood = target(&root, &first.join("receipt.json")).expect("a target");
+    reserve(&stood).expect("the evidence directory");
+    let moved = scratch.path().join("moved");
+    fs::rename(&first, &moved).expect("the directory moves");
+    fs::create_dir_all(first.join("receipt.json.evidence")).expect("a replacement shelf");
+    record(&stood.evidence(), &json!({"row": 1})).expect("a record");
+    assert!(moved.join("receipt.json.evidence/record.json").is_file());
+    assert!(!first.join("receipt.json.evidence/record.json").exists());
+    publish(&stood, &json!({"key": 1})).expect("the receipt");
+    assert!(moved.join("receipt.json").is_file());
 }

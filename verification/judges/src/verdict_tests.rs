@@ -460,6 +460,27 @@ fn output_outside_the_libtest_forms_is_a_tool_failure() {
             "{case}: {}",
             verdict.detail
         );
+        let detailed = verdict.detail.starts_with("unparsed test output: ")
+            || verdict.detail.starts_with("the run exited ");
+        assert!(detailed, "{case}: {}", verdict.detail);
+    }
+    let announced = [
+        ("announced zero", "running 0 tests\ntest"),
+        ("announced two", "running 2 tests\ntest"),
+    ];
+    for (case, head) in announced {
+        let verdict = judged(&body.replacen("running 1 test\ntest", head, 1), 0);
+        expect(&verdict, Outcome::ToolFailure, "announced", case);
+    }
+    let contradicts = result(&total.replace("0 failed", "1 failed"));
+    for (case, printed) in [("plain", "body ran"), ("not run", "not run: x")] {
+        let verdict = judged(&contradicts.replace("body ran", printed), 0);
+        expect(
+            &verdict,
+            Outcome::ToolFailure,
+            "ended before its result",
+            case,
+        );
     }
 }
 
@@ -747,12 +768,58 @@ fn a_sigkill_reads_only_cargos_last_report_after_ps_running_line() {
         "a later report of another signal",
     );
     let spaced = mine.replace("/work/tree/", "/work/a tree/");
-    let verdict = libtest(&open, &format!("{two}{spaced}"), 101, "kestrike", PATH);
+    refused(
+        &open,
+        &format!("{two}{spaced}"),
+        101,
+        "a relative path under a spaced prefix",
+    );
+    let exe = "/work/a tree/target/debug/deps/kestrike-3c361fa4b6fa55d7";
+    let absolute = format!("{FINISHED}{CAMPAIGN}     Running unittests src/lib.rs ({exe})\n");
+    let verdict = libtest(&open, &format!("{absolute}{spaced}"), 101, "kestrike", PATH);
     expect(
         &verdict,
         Outcome::Incomplete,
         "(137)",
-        "a path with a space",
+        "an absolute path with a space",
+    );
+    let argument = format!(
+        "error: test failed\n  process didn't exit successfully: `/usr/bin/other \
+         --exact {exe}` (signal: 9, SIGKILL: kill)\n"
+    );
+    refused(
+        &open,
+        &format!("{absolute}{argument}"),
+        101,
+        "an argument naming P",
+    );
+}
+
+#[test]
+fn a_test_that_prints_its_own_whole_trailer_is_refused_as_ambiguous() {
+    let nested = format!(
+        "\nsuccesses:\n    {PATH}\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \
+         5849 filtered out; finished in 0.02s\n\nmore output"
+    );
+    let verdict = judged(&passed(&nested), 0);
+    expect(
+        &verdict,
+        Outcome::ToolFailure,
+        "unparsed test output",
+        "nested",
+    );
+}
+
+#[test]
+fn a_failing_sibling_is_the_one_named_when_p_ran_no_block() {
+    let ran = format!("{FINISHED}{CAMPAIGN}{SPDK}");
+    let out = format!("{}{}", block_passed("x"), block_failed(PANIC));
+    let verdict = libtest(&out, &ran, 101, "kestrike", PATH);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "the test binary spdk_sys ran",
+        "the failed one",
     );
 }
 
