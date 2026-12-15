@@ -696,8 +696,17 @@ pub(crate) fn suffix_block(
     lsn: u64,
     records: &[super::super::super::recovery::delta::Record],
 ) -> Vec<u8> {
+    suffix_block_on(shard(), session, lsn, records)
+}
+
+pub(crate) fn suffix_block_on(
+    shard: crate::net::ownership::Shard,
+    session: u64,
+    lsn: u64,
+    records: &[super::super::super::recovery::delta::Record],
+) -> Vec<u8> {
     let block = super::super::super::recovery::delta::Block {
-        shard: shard(),
+        shard,
         session,
         lsn,
     };
