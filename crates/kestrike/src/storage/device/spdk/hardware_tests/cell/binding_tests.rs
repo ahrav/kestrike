@@ -10658,6 +10658,10 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
     };
     let relinked = "ln() {\n  command ln \"$@\" || return\n  command rm -f -- \"${!#}\"\n  \
                     printf 'foreign\\n' > \"${!#}\"\n}\n";
+    let unplaced = concat!(
+        "mv() {\n  case \"${!#}\" in */bind-t-h) return 1 ;; esac\n",
+        "  test \"${@: -2:1}\" != \"$earlier\" || return 1\n  command mv \"$@\"\n}\n",
+    );
     let fresh_name = |name: &str| {
         let rest = name.strip_prefix("measure.");
         rest.is_some_and(|rest| {
@@ -10894,6 +10898,15 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
                 "",
                 &released,
                 entries(&[]),
+            ),
+            (
+                "unplaced",
+                "the binder's rename refused and the put-back refused ahead of its effect",
+                true,
+                unplaced.to_owned(),
+                "",
+                &both,
+                entries(&[staged, ("measure.XXXXXX", "standing")]),
             ),
         ] {
             let kind = dir.join(format!("kind-{at}-{row}"));
