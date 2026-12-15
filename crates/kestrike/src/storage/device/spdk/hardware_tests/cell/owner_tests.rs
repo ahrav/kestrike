@@ -4263,12 +4263,17 @@ fn a_store_cleanup_keeps_a_directory_that_takes_the_staging_name_ahead_of_its_re
     let removed = dir.join("soak-store.removed");
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
+    let checks = std::cell::Cell::new(0);
     let taken = |_: &std::fs::File| {
         use std::os::unix::fs::DirBuilderExt;
-        let made = std::fs::DirBuilder::new().mode(0o700).create(&removed);
-        made.map(|()| false)
+        checks.set(checks.get() + 1);
+        if checks.get() == 2 {
+            std::fs::DirBuilder::new().mode(0o700).create(&removed)?;
+        }
+        Ok(false)
     };
     let cut = remove_store_with(dir, &taken).unwrap_err();
+    assert_eq!(checks.get(), 2, "the reader's calls ahead of the rename");
     assert_eq!(cut.what, "soak-store AlreadyExists");
     assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
     assert!(removed.is_dir(), "the rename replaced nothing");
