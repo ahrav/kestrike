@@ -1,7 +1,9 @@
 //! `measure-raw-pair plan --workload FILE` prints the plan the raw cases run by.
 //!
 //! `run` returns the exit status: 0 once the plan is written whole, 1 for an input refused or unread, 2 for a
-//! usage fault, 3 where the plan is not written whole. A run that exits 1 or 2 leaves standard output empty.
+//! usage fault or a target other than 64-bit Linux on x86-64 or aarch64, 3 where the plan is not written whole:
+//! standard output is not duplicated, or a write to it returns an error. A run that exits 1 or 2 leaves
+//! standard output empty.
 //! A workload whose open part holds more rows than a part of a raw samples file may is a refused input, for
 //! every word: no raw case's file of it would be read.
 
@@ -24,8 +26,8 @@ and raw_flush, each name and its values separated by single spaces.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread, with standard output empty. Exit 2 for a usage fault or a
-target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where a write of the
-output returns an error.";
+target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
+standard output or a write of the output returns an error.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {

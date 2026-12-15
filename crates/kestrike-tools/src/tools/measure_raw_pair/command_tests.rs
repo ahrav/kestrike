@@ -2,12 +2,9 @@
 //! with its sentence.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::PathBuf;
 
 use super::{Word, arguments, decided};
-use crate::paths::tests::Scratch;
-use crate::tools::measure_raw_pair::raw::tests::WORKLOAD;
 
 fn words(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
@@ -23,7 +20,10 @@ fn the_word_takes_its_flag_and_another_form_is_a_usage_fault() {
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
         (&["plan"], "--workload is missing"),
-        (&["plan", "--workload", "w", "--seed", "3"], ""),
+        (
+            &["plan", "--workload", "w", "--seed", "3"],
+            "unknown argument \"--seed\"",
+        ),
     ];
     for (args, reason) in faults {
         let fault = arguments(&words(args)).expect_err("a usage fault");
@@ -38,9 +38,20 @@ fn the_word_takes_its_flag_and_another_form_is_a_usage_fault() {
 
 /// `plan` writes the workload's plan, and a workload file that is missing or reads as no workload ends the run
 /// at status 1 with a sentence that names its path. So does a workload whose open part holds a row more than a
-/// part of a raw samples file may, where one of exactly that count is planned.
+/// part of a raw samples file may, where one of exactly that count is planned. The case reads files, which the
+/// tool reads on its supported targets alone.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
+    use std::fs;
+
+    use crate::paths::tests::Scratch;
+    use crate::tools::measure_raw_pair::raw::tests::WORKLOAD;
+
     let scratch = Scratch::new("raw-pair-plan");
     let plan = |name: &str, text: Option<&str>| {
         let path = scratch.0.join(name);
@@ -49,7 +60,10 @@ fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
         }
         let mut args = words(&["plan", "--workload"]);
         args.push(path.clone().into());
-        (path, decided("linux", "x86_64", &args))
+        (
+            path,
+            decided(std::env::consts::OS, std::env::consts::ARCH, &args),
+        )
     };
     let (_, written) = plan("workload.json", Some(WORKLOAD));
     let text = written.unwrap();

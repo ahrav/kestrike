@@ -5,7 +5,7 @@ use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::workload;
 
 /// The workload whose plan and tape the cache crate's raw cases pin in their own fixtures.
-const SMALL: &str = r#"{
+pub(crate) const SMALL: &str = r#"{
  "kind": "io2",
  "inputs": [],
  "sizes": {
@@ -61,4 +61,29 @@ raw_flush false
     let flushed = SMALL.replace("\"raw_flush\": false", "\"raw_flush\": true");
     let flushed = Workload::read(flushed.as_bytes()).unwrap();
     assert!(text(&flushed).ends_with("raw_flush true\n"));
+}
+
+/// Each figure stands under its own name: a workload whose single figures all differ prints each under the name
+/// the workload file gives it, so no two of them have changed places.
+#[test]
+fn each_figure_of_the_plan_stands_under_its_own_name() {
+    let varied = SMALL
+        .replace("\"population_objects\": 4", "\"population_objects\": 7")
+        .replace("\"volume_gib\": 1", "\"volume_gib\": 3")
+        .replace("\"concurrency\": 2", "\"concurrency\": 6")
+        .replace("\"steady_s\": 1", "\"steady_s\": 9")
+        .replace("\"saturation_s\": 1", "\"saturation_s\": 5")
+        .replace("\"restart_span_s\": 1", "\"restart_span_s\": 8")
+        .replace("\"refill_cap_s\": 1", "\"refill_cap_s\": 11");
+    let varied = Workload::read(varied.as_bytes()).unwrap();
+    let expected = "object_bytes 8192 15743 241011 8076
+metadata_bytes 48 48 48 0
+population_objects 7
+volume_gib 3
+concurrency 6
+steady_s 9
+saturation_s 5
+raw_flush false
+";
+    assert_eq!(text(&varied), expected);
 }

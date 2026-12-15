@@ -1,6 +1,8 @@
 //! The schedule's cases: the rows it keeps of a tape are the tape's own, for the steady span alone.
 
-use super::{Entry, Schedule, Unbuilt, open_rows, open_rows_within};
+use std::io::Write;
+
+use super::{ByLine, Entry, Schedule, Unbuilt, open_rows, open_rows_within};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::tape::TapeError;
 use crate::measure::workload::Workload;
@@ -55,6 +57,33 @@ fn the_schedule_holds_the_tape_s_rows_for_the_steady_span() {
         (single.load().len(), single.saturation().len()),
         (1, 1),
         "the smallest population gives each cycle one row"
+    );
+}
+
+/// The writer a tape is printed into hands on each line once and whole: a line that arrives over three writes,
+/// two lines and an empty one in a single write, and no bytes that no line feed has ended.
+#[test]
+fn the_tape_s_writer_hands_on_each_line_whole() {
+    let mut lines: Vec<String> = Vec::new();
+    {
+        let mut sink = ByLine {
+            line: Vec::new(),
+            take: |line: &str| lines.push(line.to_owned()),
+        };
+        let writes: [&[u8]; 4] = [
+            b"[0,\"ge",
+            b"t\",2,",
+            b"1,1]\n{\"section\":\"open\"}\n\n[1]\n",
+            b"held",
+        ];
+        for bytes in writes {
+            assert_eq!(sink.write(bytes).unwrap(), bytes.len());
+        }
+        sink.flush().unwrap();
+    }
+    assert_eq!(
+        lines,
+        ["[0,\"get\",2,1,1]", "{\"section\":\"open\"}", "", "[1]"]
     );
 }
 
