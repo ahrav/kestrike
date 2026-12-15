@@ -232,6 +232,7 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
         std::fs::remove_file(&second).ok();
     }
     std::fs::write(&path, b"no watermark\n").unwrap();
+    std::fs::hard_link(&path, &second).unwrap();
     let undecoded = FileLog::new(path.clone()).unwrap().reload();
     let undecoded = undecoded.map_err(|error| (error.kind(), error.to_string() == LINKED));
     std::fs::remove_dir_all(&directory).unwrap();
@@ -251,6 +252,6 @@ fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
     assert_eq!(
         undecoded,
         Err((std::io::ErrorKind::InvalidData, false)),
-        "control: a file under one name that does not decode refuses with the same kind and another text"
+        "a file under two names that does not decode refuses with the same kind and the decode's text"
     );
 }
