@@ -286,9 +286,9 @@ fn the_install_s_flags_open_with_its_include_root_once() {
 /// or is absent, give no prefixes. The record's include root is its line's first `-I` token other
 /// than `-Inative`. Each checked-in record's include root gives the prefix it was taken at, so an
 /// install at that prefix is digested with two equal prefixes. The words the build script hands
-/// the digest script open with `--prefixes`, the install's prefix and the record's, in that
-/// order, ahead of the include root, and are the include root alone where the rule gives no
-/// prefixes. `native/install.sh record` holds the same rule, and the case
+/// the digest script ahead of the install's flags open with `--prefixes`, the install's prefix
+/// and the record's, in that order, ahead of the include root, and are the include root alone
+/// where the rule gives no prefixes. `native/install.sh record` holds the same rule, and the case
 /// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest` of the
 /// tools crate holds it there.
 #[test]
@@ -320,6 +320,7 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     assert_eq!(prefixes("/opt/spdk", "/opt/spdk/include/", &local), None);
     for recorded in [
         line("-I/usr/local/headers"),
+        line("-I/usr/local/xinclude"),
         line("-I/usr/local/include/"),
         "Target: x. Flags: -Inative".to_string(),
     ] {

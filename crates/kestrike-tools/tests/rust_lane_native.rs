@@ -1249,15 +1249,16 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
 /// prefix replaced is the first's and differs from the raw one. Where the row gives prefixes the
 /// install's digest is the first's, and where it gives none, its raw digest: `record` accepts
 /// the record that holds that value and refuses the one that holds the other, naming that value
-/// as the install's. The rows that give none: a record's root that ends in another name or in a
-/// slash, and an install whose metadata names a directory beside its include root, its own
-/// with a slash behind it, the directory above it, or none.
+/// as the install's. The rows that give none: a record's root whose last name only ends in
+/// `include` or that ends in a slash, and an install whose metadata names a directory beside
+/// its include root, its own with a slash behind it, the directory above it, or none.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
     let pair = relocated(&lane, digest_crate(&lane));
     let machine = machine();
-    let (root, second) = (shown(&pair.first.join("include")), shown(&pair.second));
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    let root = format!("{first}/include");
     let (ended, aside, slashed, above) = (
         format!("{root}/"),
         format!("{second}/usr"),
@@ -1266,7 +1267,7 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     );
     let rows: [(&str, Option<&str>, bool); 7] = [
         (&root, None, true),
-        ("/elsewhere/headers", None, false),
+        ("/elsewhere/xinclude", None, false),
         (&ended, None, false),
         (&root, Some(&aside), false),
         (&root, Some(&slashed), false),
@@ -1283,6 +1284,11 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
         );
         let raw = digest(&lane, &pair.krate, None, &pair.second);
         assert_ne!(raw, pair.digest, "{row}: the header names no prefix");
+        let replaced = digest(&lane, &pair.krate, Some([named, &first]), &pair.second);
+        assert_eq!(
+            replaced, pair.digest,
+            "{row}: the header names another prefix"
+        );
         let (taken, other) = match gives {
             true => (&pair.digest, &raw),
             false => (&raw, &pair.digest),
