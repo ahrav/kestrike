@@ -32,7 +32,9 @@ failed line, which the refusal names. The hit gate's file is refused where its h
 from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, and where more of its GETs stand between admission and end at one instant than its
-header's slots.
+header's slots. Its header names no kind and no workload digest: its lines take their kind, and
+the large row its size, from the workload file given, and the record's workload_sha256 is that
+file's digest, which the samples file does not attest.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line of the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the

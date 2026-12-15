@@ -1,7 +1,10 @@
 //! [`text`] writes the record of one run: one JSON object on one line, which no `MEASURE` line
 //! reads.
 //!
-//! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`; `seed`;
+//! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
+//! the workload file the command was given, which a driver's header names and the hit gate's
+//! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
+//! their kind, and its large row its size, from that file; `seed`;
 //! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
 //! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
 //! takes as its run starts, just behind the start of its sample clock);

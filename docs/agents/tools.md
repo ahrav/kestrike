@@ -2919,7 +2919,10 @@ owner, which the cell writes on every line; and no more GETs stand between `admi
 at one instant than the header's `slots`, a GET counting up to the instant before its end: the cell's
 client admits a GET only into a free request slot and frees the slot behind the GET's end. Its lines
 hold no count of compared bytes:
-the cell gives a GET the stratum `hit` only behind its own comparison of every returned byte. Any other
+the cell gives a GET the stratum `hit` only behind its own comparison of every returned byte. Its
+header names no kind and no workload digest, where a driver's header names both: the hit gate's lines
+take their kind, and `hit-latency-large-p99` its size, from the workload file the command is given,
+and the samples file attests neither, so the caller gives the kind's own workload file. Any other
 first line is refused.
 
 A driver's file gives seven lines, `MEASURE {"target": "<kind>.<row>", "value": V, "low": L, "high": H}`:
@@ -2942,7 +2945,8 @@ a note for each row left out.
 syncs the record's bytes ahead of the lines and not the directory that holds its entry, so the record
 stands for every reader behind the tool's end and a host crash behind it can leave no entry at FILE. The
 record is one JSON object on one line that no line reads: `form` (2, or `"hit-gate"`),
-`workload_sha256`, `seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times
+`workload_sha256` (the digest of the workload file given, which the hit gate's file does not attest),
+`seed`, `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times
 1,000, exact whatever the header's number: a wall reading of whole milliseconds that the cell takes
 as its run starts, just behind the start of its sample clock, where a driver reads its own as that
 clock reads 0), `outcomes` and `owners` (the count of rows by outcome and by the owner that answered;
