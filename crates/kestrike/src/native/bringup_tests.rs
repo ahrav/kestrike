@@ -37,7 +37,7 @@ use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
     Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, register};
+use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
@@ -139,6 +139,10 @@ enum Plant {
     UnprovenDrop,
     /// The script builds the header pool over the caller's device id.
     ForeignPool,
+    /// The caller's stop returns a proof from another registration's device lease.
+    ForeignProof,
+    /// The port's stop stage returns a proof from another registration's device lease.
+    ForeignStop,
 }
 
 /// The calling thread's core under the script.
@@ -237,6 +241,16 @@ fn refused(step: RegistrationStep) -> RegistrationError {
         page: None,
         retained: false,
     }
+}
+
+/// `foreign_proof` leaks the second registration, its arena, and its environment to keep them alive after returning its device lease's stop proof.
+fn foreign_proof() -> DeviceStopped {
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(new_arena()));
+    let mut other = register(env, arena, &Fake::iommu(), config().dma).unwrap();
+    let proof = other.device_attached().stopped();
+    std::mem::forget(other);
+    proof
 }
 
 /// A pool over `mock` that serves `lease`'s device, its kind claimed as a native pool's constructor claims it.
@@ -555,6 +569,9 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::NoRepeat) {
             return Err(Unproven);
         }
+        if self.script.plants(Plant::ForeignStop) {
+            return Ok(foreign_proof());
+        }
         stop_port(port)
     }
 
@@ -709,6 +726,9 @@ impl CallerStage<TestPlatform> for Caller {
         }
         if self.script.plants(Plant::NoProof) {
             return Ok(None);
+        }
+        if self.script.plants(Plant::ForeignProof) {
+            return Ok(Some(foreign_proof()));
         }
         Ok(self.lease.take().map(DeviceLease::stopped))
     }
@@ -1258,6 +1278,12 @@ fn each_refused_release_stage_ends_the_release_there() {
             0,
         ),
         (
+            Plant::ForeignProof,
+            ReleaseStage::CallerStop,
+            Cause::Registration(refused(RegistrationStep::DeviceStop)),
+            0,
+        ),
+        (
             Plant::Refuse(ReleaseStage::PortStop),
             ReleaseStage::PortStop,
             Cause::Unproven,
@@ -1478,6 +1504,22 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let ran = [stop, port, receive];
     assert_eq!(ended.release, Err(held(header, foreign, &ran)));
     assert_eq!(downs(&log), [stop, port, receive, header]);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+
+    // Failure at `Stage::Map` precedes pool acquisition, so the foreign port proof reaches the registration. The registration rejects the proof before teardown arms the watchdog or runs undo.
+    let mut process = Process::new();
+    let (ended, log) = process.served(Some(Stage::Map), Some(Plant::ForeignStop));
+    assert_eq!(ended.body, Err(planted(Stage::Map)));
+    let foreign = Cause::Registration(RegistrationError {
+        step: RegistrationStep::DeviceStop,
+        code: None,
+        page: None,
+        retained: false,
+    });
+    assert_eq!(ended.release, Err(held(undo, foreign, &[stop, port])));
+    assert_eq!(downs(&log), [stop, port]);
+    assert_eq!(process.stages.armed, 0, "no teardown watchdog");
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 }
