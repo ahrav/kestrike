@@ -552,7 +552,9 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// `new` returns `InvalidInput` if `path` lacks a file name or has a file name ending in `.tmp` in any ASCII case.
+    /// `new` returns `InvalidInput` if `path` lacks a file name or continues past it, as `watermark/` and
+    /// `watermark/.` do, or if that name ends in `.tmp` in any ASCII case once its bytes outside ASCII and then its
+    /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do.
     /// The record writer appends `.tmp` to each record path for staging.
     /// Reserving that suffix keeps record paths distinct from staging paths.
     pub fn new(path: PathBuf) -> io::Result<Self> {
