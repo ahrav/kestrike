@@ -1891,6 +1891,64 @@ fn private() -> Cut {
     Cut::new("the state directory is no private directory")
 }
 
+#[test]
+fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_line_of_its_clean_stop()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let (plan, ours) = (plan(), BuildScratch::new());
+    let (locked, aside) = (ours.path().join("state"), ours.path().join("aside"));
+    let private = || std::fs::DirBuilder::new().mode(0o700).create(&locked);
+    private().unwrap();
+    let stored = ours.with_state(|held| stored_at(&locked, held));
+    let (mut lock, _) = stored.unwrap();
+    let (armed, swapped) = (Cell::new(false), Cell::new(false));
+    let arm = || armed.set(true);
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+    let mut bench = Stored::new(&arena, &plan, &mut lock, &locked, (&now, &left));
+    bench.retarget = Some((1, &arm));
+    bench.interrupt = Some((2, 0));
+    let (media, prefix) = (Rc::clone(&bench.sim.media), bench.prefix);
+    let published = std::cell::RefCell::new(None);
+    let mut tick = ticking(&now, &left);
+    let clock = || {
+        let formatted = || media.borrow()[..prefix].iter().any(|&byte| byte != 0);
+        if armed.get() && !swapped.get() && formatted() {
+            let unpublished = state::read(&locked, state::OWNER).unwrap();
+            assert_eq!(unpublished, None, "the swap stands ahead of the clean stop");
+            std::fs::rename(&locked, &aside).unwrap();
+            private().unwrap();
+            swapped.set(true);
+        }
+        if swapped.get() && published.borrow().is_none() {
+            *published.borrow_mut() = state::read(&aside, state::OWNER).unwrap();
+        }
+        tick()
+    };
+    let ran = five_phases(&mut bench, &locked, &plan, &tape, clock);
+    assert!(swapped.get(), "the swap stands behind the load's format");
+    assert_eq!(ran.cut, Some(Cut::new("clock")), "the second zeroing");
+    let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
+    assert_eq!(bench.stretches, order);
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&locked), none, "the substitute");
+    let opens: Vec<_> = (ran.opens.iter())
+        .map(|open| (open.open, open.owner_file, open.fallback))
+        .collect();
+    let read = [(Opened::Cold, false, false), (Opened::Cold, true, true)];
+    assert_eq!(opens, read, "the restart finds the owner file");
+    let owner: Option<String> = published.into_inner();
+    let owner = owner.expect("the held directory's owner line");
+    let scope = state::read(&aside, state::SCOPE).unwrap();
+    let scope = scope.expect("the held directory's scope line");
+    let scope = super::owner::OwnerScope::parse(&scope);
+    let digest = super::tools::sha256_of(owner.as_bytes());
+    assert_eq!(scope.map(|scope| scope.owner_sha256), Some(digest));
+}
+
 /// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
 #[test]
 fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_s_directory() {
