@@ -1606,6 +1606,47 @@ fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_memb
     assert!(!revived_at(&served, hit));
 }
 
+/// The expired lookup and the retry overlap in real time, so their clock samples alone can order them.
+fn retried_across_an_expired_lookup(lookup: u64, retry: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let early = s.begin_lookup(K, ClockSample::Seconds(lookup));
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_clock(ClockSample::Seconds(retry));
+    s.end_lookup(early, Outcome::Expired, Some(A));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(3));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// An expired lookup of the member shows the cold tenure holding the member's label at the lookup. When the
+/// tenure's clock places that lookup before the retry, the label stood before the retry could land, so the retry
+/// cannot account for the subsequent hit on `(K, A)`.
+#[test]
+fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_unexplained() {
+    let (served, hit) = retried_across_an_expired_lookup(1, 2);
+    let retry = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let used = (served.rows().iter())
+        .find(|row| row.outcome == Some(Outcome::Expired))
+        .expect("the expired lookup");
+    assert!(used.invoked < retry.invoked && retry.invoked < used.responded);
+    assert_eq!((used.sample(), retry.sample()), (Some(1), Some(2)));
+    assert_eq!((used.tenure, retry.tenure), (None, None));
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let unordered = check(&retried_across_an_expired_lookup(2, 2).0);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };

@@ -635,8 +635,12 @@ impl Member<'_> {
         let tenure = activation.tenure;
         let served = |publication: &Row| {
             self.live.iter().any(|used| {
+                let used_in = self.log.tag(used);
                 self.used(used)
-                    && (used.interval().1 < publication.interval().0 || self.log.tag(used) < tenure)
+                    && (used.interval().1 < publication.interval().0
+                        || used_in < tenure
+                        || (used_in == tenure
+                            && precedes(self.live, used, publication, tenure, self.log)))
             })
         };
         let published = self.live.iter().any(|publication| {
