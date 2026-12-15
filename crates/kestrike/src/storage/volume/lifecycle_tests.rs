@@ -109,7 +109,7 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
 /// `Cancelled` only, however late its deadline passes.
 #[test]
 fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal() {
-    deadline_over_a_held_command(false);
+    timed_out_read(false);
 }
 
 /// The command's hold ends ahead of the deadline's step, the order of
@@ -119,14 +119,14 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
 #[test]
 #[should_panic(expected = "at the deadline")]
 fn negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held() {
-    deadline_over_a_held_command(true);
+    timed_out_read(true);
 }
 
-/// A read whose command the device holds across its deadline, then a read
-/// cancelled before its deadline. With `released_early` the hold on the
-/// first read's command ends between the tick before the deadline and the
-/// deadline's step; otherwise it ends after the two later ticks.
-fn deadline_over_a_held_command(released_early: bool) {
+/// A read that ends `TimedOut` at its deadline, then a read cancelled
+/// before its deadline. The device holds the first read's command through
+/// the tick before the deadline; with `released_early` the hold ends there,
+/// ahead of the deadline's step, and otherwise after the two later ticks.
+fn timed_out_read(released_early: bool) {
     let storage = storage(1);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);

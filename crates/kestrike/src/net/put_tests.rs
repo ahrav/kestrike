@@ -3720,8 +3720,9 @@ fn a_cancel_during_writes_keeps_the_fill_until_its_writes_end() {
 }
 
 /// The disk runs both writes to their end ahead of the cancel, so the
-/// cancel finds no write in flight and the census reading that requires the
-/// fill live behind the cancel finds none.
+/// upload publishes and leaves the census before the cancel arrives, and
+/// the census reading that requires the fill live behind the cancel finds
+/// none.
 #[test]
 #[should_panic(expected = "the fill drains its writes")]
 fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
@@ -3729,9 +3730,9 @@ fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
 }
 
 /// A cancel of an upload whose two fragments arrived. With `writes_ended`
-/// the disk runs for twenty turns between the fragments and the cancel;
-/// otherwise the owner polls with the disk untouched, so both writes are in
-/// flight at the cancel.
+/// the disk runs for twenty turns between the fragments and the cancel, in
+/// which both writes end and the upload publishes; otherwise the owner polls
+/// with the disk untouched, so both writes are in flight at the cancel.
 fn cancel_after_both_fragments(writes_ended: bool) {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 10);
@@ -3742,6 +3743,14 @@ fn cancel_after_both_fragments(writes_ended: bool) {
         }
         if writes_ended {
             scene.turns(20);
+            let published = scene
+                .replies(1)
+                .iter()
+                .any(|reply| reply.kind == Kind::PutResult);
+            assert!(
+                published,
+                "premise: the upload publishes ahead of the cancel"
+            );
         } else {
             scene.polls(2);
         }

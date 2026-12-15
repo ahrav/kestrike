@@ -592,14 +592,15 @@ fn fence(volume: &mut super::super::volume_fixture::TestVolume<'_, '_>, events: 
     }
 }
 
-/// What a fill's write terminal delivered after `events` left: the events
-/// themselves, the write and failed counts the events and one storage poll
-/// added, the counts the terminal then added, the custody check's count and
-/// held tokens after that poll and before the device runs beside the
-/// write's token, the publication's result, the index lookup's result, and
-/// the table's pending commands at the end.
+/// What a fill's write terminal delivered after `events` left: the write
+/// and failed counts the events and one storage poll added, the counts the
+/// terminal then added, the custody check's count and held tokens after
+/// that poll and before the device runs beside the write's token, the
+/// publication's result, the index lookup's result, and the table's
+/// pending commands at the end.
 #[derive(Debug)]
 struct LateWrite {
+    /// The events the run applied; they label a judgment's failure.
     events: Vec<Event>,
     fenced: (u64, u64),
     counted: (u64, u64),
