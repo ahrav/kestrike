@@ -19,9 +19,8 @@ configuration with its one `INVARIANT` or `INVARIANTS` section set to `INVARIANT
 and each `PROPERTY` or `PROPERTIES` section dropped, since a liveness property is another
 check. The file name holds NAME, so the commands, and with them the receipt's key, differ from
 one conjunct to another. Before it writes, the judge requires `tla` of the copy to be a
-directory and refuses an entry of it that is a link or no regular file or directory, as it
-reads them at that moment. TLC's class path is the jar alone, so the copy's files reach TLC as
-TLA+ modules and not as Java classes.
+directory and refuses an entry of it that is a link, a Java `.class` or `.jar` file, or no
+regular file or directory, as it reads them at that moment.
 
 TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
 it the same way: runs of letters, digits and `_`, string literals with their escapes, and

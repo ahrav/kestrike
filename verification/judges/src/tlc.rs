@@ -158,11 +158,12 @@ impl Selectors {
         for entry in fs::read_dir(&dir).map_err(fail)? {
             let entry = entry.map_err(fail)?;
             let kind = entry.file_type().map_err(fail)?;
-            if !kind.is_file() && !kind.is_dir() {
-                let name = entry.file_name();
+            let name = entry.file_name();
+            let named = name.to_string_lossy();
+            let java = named.ends_with(".class") || named.ends_with(".jar");
+            if java || (!kind.is_file() && !kind.is_dir()) {
                 return Err(refuse(format!(
-                    "the copy's tla/{} is a link or no regular file",
-                    name.to_string_lossy()
+                    "the copy's tla/{named} is a link, a Java class or jar, or no regular file"
                 )));
             }
         }
@@ -296,7 +297,7 @@ fn configuration(text: &str, invariant: &str) -> Judged<String> {
             )));
         }
         let Some(keyword) = KEYWORDS.iter().copied().find(|key| *key == token.text) else {
-            let operand = token.text.bytes().all(word);
+            let operand = operator(token.text) || token.text == "TypeOK";
             valued[token.line] |= operand && heads[token.line].is_some();
             continue;
         };

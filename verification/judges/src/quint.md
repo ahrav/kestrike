@@ -49,8 +49,8 @@ that divides by zero; the cases cut the paths of the `at` lines. The other cases
 
 An unmet witness's detail starts `unmet witness: ` and states the counts without naming I; a
 violation's detail is `Quint: invariant I is violated`, the expectation a mutant of the row
-should hold in full. The witness counts must be possible: W at most E and E at most N, or the
-run is a tool failure.
+should hold in full. In a passing run the witness counts must be possible, W at most E and E
+at most N, or the run is a tool failure.
 
 ## Pins
 

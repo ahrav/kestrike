@@ -251,6 +251,7 @@ fn a_configuration_without_one_whole_invariants_line_is_refused() {
         ),
         ("INVARIANTS\nSPECIFICATION Spec\n", bare("INVARIANTS", 1)),
         ("INVARIANT }\nSPECIFICATION Spec\n", bare("INVARIANT", 1)),
+        ("INVARIANT 123\nSPECIFICATION Spec\n", bare("INVARIANT", 1)),
         (
             "SPECIFICATION Spec\nINVARIANTS \\* a note\n",
             bare("INVARIANTS", 2),
@@ -410,7 +411,7 @@ fn a_linked_models_directory_or_configuration_is_refused() {
     let refused = chosen.prepare(&leaf).expect_err("a linked configuration");
     assert_eq!(
         refused,
-        refuse("the copy's tla/Device.cfg is a link or no regular file")
+        refuse("the copy's tla/Device.cfg is a link, a Java class or jar, or no regular file")
     );
     assert!(!leaf.join("tla").join(chosen.checked()).exists());
     let mutant = ledger::Mutant {
