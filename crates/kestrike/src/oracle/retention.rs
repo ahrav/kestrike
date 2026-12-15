@@ -600,8 +600,8 @@ thread_local! {
     pub(super) static ORDER_SEARCH_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(SEARCH_BOUND) };
 }
 
-/// `Residency` tracks the member's state as the search orders restores and
-/// removals within one tenure.
+/// `Residency` tracks the member's state as the search orders restores,
+/// removals and lookups within one tenure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Residency {
     Unheld,
@@ -616,7 +616,8 @@ impl Residency {
     fn after(self, step: &Row) -> Option<Self> {
         match (step.kind, self) {
             (ActionKind::Restore, _) => Some(Self::Held),
-            (ActionKind::VisibilityEnded, Self::Unheld) => None,
+            (ActionKind::Lookup, Self::Held | Self::Start) => Some(self),
+            (ActionKind::Lookup, _) | (ActionKind::VisibilityEnded, Self::Unheld) => None,
             (ActionKind::VisibilityEnded, _) | (_, Self::Held | Self::Start) => Some(Self::Removed),
             _ => None,
         }
@@ -1116,7 +1117,10 @@ impl Member<'_> {
 
     /// Whether some legal order of the member's restores and removals in
     /// `capture`'s tenure places every removal of `removals` ahead of the
-    /// restore `hold`.
+    /// restore `hold`. A hit or an expired lookup of the member that
+    /// [`precedes`] orders before the capture is a step of the order: it
+    /// needs the member resident and preserves residency. Each order
+    /// places every such lookup that precedes `hold`.
     ///
     /// # Errors
     ///
@@ -1135,11 +1139,22 @@ impl Member<'_> {
                 && self.names(row)
                 && self.log.tag(row) == tenure
         });
+        let lookups = (self.live.iter().copied()).filter(|row| {
+            row.kind == ActionKind::Lookup
+                && matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
+                && self.names_hit(row)
+                && self.log.tag(row) == tenure
+                && precedes(self.live, row, capture, tenure, self.log)
+        });
         let rows: Vec<&Row> = (restores.chain(removals.iter().copied()))
+            .chain(lookups)
             .chain([capture])
             .collect();
         let captured = rows.len() - 1;
-        let restored = captured - removals.len();
+        let restored = (rows.iter())
+            .take_while(|row| row.kind == ActionKind::Restore)
+            .count();
+        let removed = restored + removals.len();
         let Some(held) = (rows[..restored].iter()).position(|row| std::ptr::eq(*row, hold)) else {
             return Ok(false);
         };
@@ -1171,16 +1186,18 @@ impl Member<'_> {
                 && self.placed(row, tenure)
                 && self.agrees(row, tenure)
         });
-        let removing = pick(restored..captured, &|_| true);
-        if pick(restored..captured, &|removal| follows(held, removal)) & removing != 0 {
+        let removing = pick(restored..removed, &|_| true);
+        if pick(restored..removed, &|removal| follows(held, removal)) != 0 {
             return Ok(false);
         }
+        let looked = pick(removed..captured, &|_| true);
+        let ahead = pick(removed..captured, &|lookup| follows(lookup, held));
         let supplying = pick(0..restored, &|restore| !follows(captured, restore));
         let behind = pick(0..restored, &|restore| {
             restore == held || follows(held, restore)
         });
         let waits: Vec<u128> = (0..rows.len())
-            .map(|at| self.awaited(&rows, at, tenure) & (supplying | removing))
+            .map(|at| self.awaited(&rows, at, tenure) & (supplying | removing | looked))
             .collect();
         let (absent, resident): (&[Residency], &[Residency]) = if published {
             (
@@ -1191,26 +1208,22 @@ impl Member<'_> {
             (&[Residency::Unheld], &[Residency::Start])
         };
         let mut budget = SearchBudget::new(limit);
-        let mut some = |steps: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
-            for &start in starts {
-                if fits(
-                    &rows,
-                    (&before, &waits),
-                    (steps, removing),
-                    start,
-                    &mut budget,
-                )? {
-                    return Ok(true);
+        let mut some =
+            |steps: u128, goal: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
+                for &start in starts {
+                    if fits(&rows, (&before, &waits), (steps, goal), start, &mut budget)? {
+                        return Ok(true);
+                    }
                 }
-            }
-            Ok(false)
-        };
-        let starts = if some(supplying | removing, absent)? {
+                Ok(false)
+            };
+        let all = supplying | removing | looked;
+        let starts = if some(all, removing | looked, absent)? {
             absent
         } else {
             resident
         };
-        some((supplying & !behind) | removing, starts)
+        some(all & !behind, removing | ahead, starts)
     }
 
     fn awaited(&self, rows: &[&Row], at: usize, tenure: Tenure) -> u128 {

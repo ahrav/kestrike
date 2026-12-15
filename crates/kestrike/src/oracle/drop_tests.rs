@@ -4181,6 +4181,77 @@ fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+fn restored_around_a_lookup(outcome: Outcome) -> (History, OpId) {
+    let around = OpId(900);
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.expire(K, A, 1);
+    let first = s.open(around, ActionKind::Restore, K, Some(A));
+    let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(lookup, outcome, (outcome == Outcome::Expired).then_some(A));
+    s.restore(K, A, OTHER_CUT);
+    let expiry = s.begin_expire(K, A, 1);
+    s.close(first, None);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == around) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
+    let around = |outcome: Outcome| {
+        let (served, hit) = restored_around_a_lookup(outcome);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let [inner, outer] = restores[..] else {
+            panic!("two restores in the capturing tenure: {restores:?}");
+        };
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let [leading, last] = expiries[..] else {
+            panic!("two expiries in the capturing tenure: {expiries:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op != hit)
+            .expect("the lookup inside the restore");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert_eq!(lookup.outcome, Some(outcome));
+        assert_eq!(lookup.label, (outcome == Outcome::Expired).then_some(A));
+        assert_eq!(log.tag(lookup), T1_SECOND);
+        assert!(leading.responded < outer.invoked && outer.invoked < lookup.invoked);
+        assert!(lookup.responded < inner.responded && inner.responded < last.invoked);
+        assert!(last.invoked < outer.responded && outer.responded < last.responded);
+        assert!(last.responded < capture.responded);
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        (served, hit)
+    };
+    let (served, hit) = around(Outcome::Expired);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let held = check(&around(MISSING).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filled {
     AheadOfTheEviction,
