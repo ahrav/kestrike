@@ -214,7 +214,7 @@ use crate::storage::{
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
-use super::power_cuts::{excluded, halt, seen, waiting_metadata};
+use super::power_cuts::{halt, seen, waiting_metadata};
 use super::*;
 
 /// The records layout `arm_warm` requires the volume to admit. `units` is the
@@ -1672,6 +1672,12 @@ fn admits_between(world: &mut Mixed<'_, '_, '_>) -> bool {
     fencing.is_some_and(|fencing| fencing.admits(&key(2), BETWEEN))
 }
 
+/// Whether `fencing`'s coverage excludes version 0 of key `n`.
+pub(super) fn excluded(fencing: Option<&Fencing>, n: u8) -> bool {
+    let coverage = fencing.and_then(Fencing::coverage);
+    coverage.is_some_and(|coverage| coverage.excludes(&key(n), CacheVersion(0)))
+}
+
 /// Takes INVALIDATE(key `n`, `[version, version]`) and writes its coverage
 /// page over the family's store; whether that write acknowledged exactly
 /// the entry.
@@ -1886,12 +1892,9 @@ fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
         g: warm.successor >> 32,
         a: warm.successor & 0xFFFF_FFFF,
     };
-    let loaded = |n: u8| {
-        warm.probe_kept
-            .as_ref()
-            .is_some_and(|kept| kept.contains(&n))
-    };
-    let restored = |n: u8| resident_unit(storage, n).is_some() || (n == 2 && loaded(n));
+    let probe = warm.probe_kept.as_ref();
+    let probe_held_2 = probe.is_some_and(|kept| kept.contains(&2));
+    let restored = |n: u8| resident_unit(storage, n).is_some() || (n == 2 && probe_held_2);
     let omitted = !restored(2) && warm.served.contains(&1);
     let missing = warm.missed.contains(&2);
     let mut rows = Script::new();

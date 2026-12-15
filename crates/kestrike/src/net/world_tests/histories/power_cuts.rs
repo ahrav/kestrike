@@ -44,7 +44,7 @@ use crate::storage::{
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
     PAGES_FENCED, PASS_PUBLISHED, PASS_STARTED, PROBED, RELAUNCHED, SUFFIX_LANDED, SUFFIX_OPENED,
-    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, invalidate_at,
+    advance, arm_warm, bumped, close_first, excluded, fence_pages, fill_2, fill_3, invalidate_at,
     judged as judged_restart, look_ready, look_up, mark_landed, open_tenure_suffix, pass_ready,
     publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit, start_pass,
     suffix_landed, warm_state,
@@ -659,12 +659,6 @@ fn twin(world: &mut Mixed<'_, '_, '_>) -> Option<Twin> {
         session,
         fencing,
     })
-}
-
-/// Whether `fencing`'s coverage excludes version 0 of key `n`.
-pub(super) fn excluded(fencing: Option<&Fencing>, n: u8) -> bool {
-    let coverage = fencing.and_then(Fencing::coverage);
-    coverage.is_some_and(|coverage| coverage.excludes(&key(n), crate::storage::CacheVersion(0)))
 }
 
 fn resident_keys(storage: &Storage<TestPlatform>, keys: &[u8]) -> Vec<u8> {

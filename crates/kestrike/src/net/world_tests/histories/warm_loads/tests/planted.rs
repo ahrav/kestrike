@@ -290,6 +290,16 @@ fn judge_covered_served(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     judge_covered(world, now)
 }
 
+/// Hands the judgment key 2 as a key the probe under the successor's
+/// coverage held at its load's end.
+fn judge_covered_probe_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let kept = warm_state(world).probe_kept.as_mut();
+        kept.map(|kept| kept.push(2)).is_some()
+    });
+    judge_covered(world, now)
+}
+
 static GET_CANCELLED: [Step; 12] = replaced(
     WL2_KEPT,
     "look-up",
@@ -473,6 +483,12 @@ static UNACKNOWLEDGED: [Step; 15] = replaced(
     step("judge-covered", always, judge_covered_unacknowledged),
 );
 
+static PROBE_KEPT: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered", always, judge_covered_probe_kept),
+);
+
 static COVERED_SERVED: [Step; 15] = replaced(
     WL7_OMITTED,
     "judge-covered",
@@ -511,16 +527,18 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// successor that loads under no coverage restores key 2, and the judgment
 /// fails its restore row by the covered-restore rule. A `wl7` judgment
 /// with no acknowledgment marked holds no INVALIDATE row and fails the
-/// omitted entry by the loss rule. A `wl7` judgment handed key 2 as
-/// served, with the load's omission witnessed, fails by the rule of a hit
-/// an acknowledged invalidation covered.
+/// omitted entry by the loss rule. A `wl7` judgment handed key 2 as held
+/// by the probe under the successor's coverage, with the successor's slot
+/// gone and its read missing, fails by the covered-restore rule. A `wl7`
+/// judgment handed key 2 as served, with the load's omission witnessed,
+/// fails by the rule of a hit an acknowledged invalidation covered.
 #[test]
 fn each_planted_change_ends_under_its_named_premise_or_rule() {
     let lost = Expect::Violation(Obligation::Restart, LOST);
     let covered = Expect::Violation(Obligation::History, COVERED_RESTORE);
     let covered_hit = Expect::Violation(Obligation::History, COVERED_HIT);
     let looked: &[&str] = &[LOADED_OPEN, LOOKED_UP];
-    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 11] = [
+    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 12] = [
         (
             "get-cancelled",
             &GET_CANCELLED,
@@ -571,6 +589,7 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             &[KEY_2_INVALIDATED, BLOCK_UNWRITTEN, LOADED_OPEN],
         ),
         ("unacknowledged", &UNACKNOWLEDGED, lost, &[KEY_2_OMITTED]),
+        ("probe-kept", &PROBE_KEPT, covered, &[KEY_2_MISSING]),
         (
             "covered-served",
             &COVERED_SERVED,
