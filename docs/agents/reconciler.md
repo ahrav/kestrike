@@ -110,7 +110,11 @@ error behind which it can still commit, so a write that commits behind a
 later read stays charged until the debt's evidence or its bound ends it.
 A write that sent nothing or
 that the store refused, behind a failed read of the record or a record
-that conflicts, leaves the debts as they stand. The
+that conflicts, leaves the debts as they stand. So does a write whose
+call ended before its first request byte, at the credential refresh or
+at the connect: the store client returns it as refused
+(`Refusal::Unsent`), and an error behind which a write can still commit
+is one whose request may have reached the store. The
 plan leaves that debt out where it places the same volume again, on the
 host the debt charges: a write that returned an error and did not commit
 keeps that host's slot for its retry, and every other attachment on the
