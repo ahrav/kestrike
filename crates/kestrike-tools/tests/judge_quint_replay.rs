@@ -53,6 +53,12 @@ use crate::scratch_support::scratch_root;
 const COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 /// `BLOB` identifies the script blob at that commit.
 const BLOB: &str = "e3587bee08aafa337d0784ca114dd9bfb4770ab1";
+/// [`overlay`] requires exactly one line of the head's program to match `CLEAN`.
+const CLEAN: &str = r#"assert git("status", "--porcelain", "--untracked-files=all") == "", "the worktree holds a change""#;
+/// [`overlay`] requires `over.step` to be `STEP`.
+const STEP: &str = "step 5 of command";
+/// [`overlay`] requires the head's `over` to name the blobs of the sweep recording at `SWEEP`.
+const SWEEP: &str = "src/quint_check/sweep_recorded.json";
 
 /// `ROWS` pairs each word with the count of rows the document holds for it.
 const ROWS: [(&str, usize); 6] = [
@@ -352,6 +358,128 @@ fn held(rows: &[Row]) -> Result<(), String> {
     Ok(())
 }
 
+/// `invocation` returns the exact text [`overlay`] requires for the head's `command`.
+fn invocation(
+    base: &str,
+    over: &str,
+    blobs: &[(String, String)],
+    registry: &str,
+    sha256: &str,
+) -> String {
+    let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
+    let pinned: Vec<String> = blobs
+        .iter()
+        .map(|(path, blob)| format!("{path} {blob}"))
+        .collect();
+    format!(
+        "1. A new checkout TREE at the base {base}. \
+         2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
+         over.changed, the text of its blob of over.blobs written at that path, and the registry \
+         of SHA-256 {sha256} written at {registry}: the model's text is `model` of the head of \
+         crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
+         program's is the lines of \
+         crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
+         feed behind it, and the registry is the one of the commit that holds these rows. \
+         3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
+         base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
+         {registry} and for each path of over.paths, and no other line; `git hash-object PATH` \
+         gives the blob over.blobs names for each path: {pinned}; `sha256sum {registry}` gives \
+         {sha256}. \
+         4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
+         its standard output written to a new file outside TREE, with PROGRAM the text under \
+         program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
+         the program's assertion of a clean worktree is lifted for the overlay, and the check \
+         of step 3 stands in its place. \
+         5. The head the program prints holds no over, and its normalization ends ahead of the \
+         two entries on incidental data: this step lays over behind commit, sets command to \
+         this text and appends those two entries to normalization.",
+        paths = paths.join(" "),
+        pinned = pinned.join(", "),
+    )
+}
+
+/// `swept` returns the `over` of the sweep recording's head.
+fn swept() -> Object {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(SWEEP);
+    let text = fs::read_to_string(&path).expect("the sweep recording reads");
+    let Ok(Value::Object(mut whole)) = json::parse_unique(&text) else {
+        panic!("the sweep recording is no JSON object");
+    };
+    let Some(Value::Object(mut head)) = whole.remove("recorded") else {
+        panic!("the sweep recording holds no head");
+    };
+    let Some(Value::Object(over)) = head.remove("over") else {
+        panic!("the sweep recording's head holds no over");
+    };
+    over
+}
+
+/// `overlay` validates the head's `over` and `command` against its commit, program, registry,
+/// and `sweep`, the `over` of the sweep recording.
+fn overlay(head: &Object, sweep: &Object) -> Result<(), String> {
+    let base = text_of(member(head, "commit", "the head")?, "the head's commit")?;
+    let over = object_of(member(head, "over", "the head")?, "the head's over")?;
+    let of = "the head's over";
+    let second = text_of(member(over, "commit", of)?, "over.commit")?;
+    let paths = texts_of(member(over, "paths", of)?, "over.paths")?;
+    let blobs = pairs_of(member(over, "blobs", of)?, "over.blobs")?;
+    if !blobs.iter().map(|(path, _)| path).eq(&paths) {
+        return Err("over.blobs names other paths than over.paths".into());
+    }
+    let changed = texts_of(member(over, "changed", of)?, "over.changed")?;
+    if let Some(path) = changed.iter().find(|path| !paths.contains(path)) {
+        return Err(format!(
+            "over.changed names {path}, which over.paths does not list"
+        ));
+    }
+    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
+    let path = text_of(
+        member(registry, "path", "the head's registry")?,
+        "the registry's path",
+    )?;
+    let sha256 = text_of(
+        member(registry, "sha256", "the head's registry")?,
+        "the digest",
+    )?;
+    let laid = text_of(member(over, "registry", of)?, "over.registry")?;
+    if laid != path {
+        return Err(format!(
+            "over.registry names {laid}, and the head's registry is {path}"
+        ));
+    }
+    if over.len() != 6 {
+        return Err("the head's over holds other members than its six".into());
+    }
+    let step = text_of(member(over, "step", of)?, "over.step")?;
+    if step != STEP {
+        return Err(format!(
+            "over.step reads {step:?}, and {STEP:?} writes the member"
+        ));
+    }
+    let program = text_of(member(head, "program", "the head")?, "the program")?;
+    let asserted = program.lines().filter(|line| *line == CLEAN).count();
+    if asserted != 1 {
+        return Err(format!(
+            "the program asserts a clean worktree on {asserted} lines"
+        ));
+    }
+    if program.contains("\"over\"") {
+        return Err("the program writes a member over".into());
+    }
+    let command = text_of(member(head, "command", "the head")?, "the command")?;
+    if command != invocation(&base, &second, &blobs, &path, &sha256) {
+        return Err(
+            "the head's command is not the invocation its commit, over and registry give".into(),
+        );
+    }
+    for key in ["commit", "paths", "blobs", "changed"] {
+        if member(over, key, of)? != member(sweep, key, "the sweep recording's over")? {
+            return Err(format!("over.{key} is not the sweep recording's"));
+        }
+    }
+    Ok(())
+}
+
 /// `document` reads the recorded document from `text`.
 ///
 /// # Errors
@@ -377,6 +505,7 @@ fn document(text: &str) -> Result<Document, String> {
             "the document was recorded from the blob {blob}, and the replay holds it to {BLOB}"
         ));
     }
+    overlay(head, &swept())?;
     let shared = texts_of(member(whole, "shared", "the document")?, "the shared texts")?;
     let rows = items_of(member(whole, "rows", "the document")?, "the rows")?
         .iter()
@@ -1508,6 +1637,118 @@ fn a_document_recorded_from_another_commit_or_blob_is_refused() {
             "{refusal}"
         );
     }
+}
+
+fn nested<'a>(head: &'a mut Object, key: &str) -> &'a mut Object {
+    match head.get_mut(key) {
+        Some(Value::Object(inner)) => inner,
+        _ => panic!("the head holds no object {key}"),
+    }
+}
+
+#[test]
+fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused() {
+    let text = text();
+    let Ok(Value::Object(whole)) = json::parse_unique(&text) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Object(head)) = whole.get("recorded") else {
+        panic!("the document holds no head");
+    };
+    let sweep = swept();
+    assert_eq!(overlay(head, &sweep), Ok(()));
+    let refused = |sweep: &Object, change: &dyn Fn(&mut Object)| {
+        let mut head = head.clone();
+        change(&mut head);
+        overlay(&head, sweep).expect_err("a changed head is refused")
+    };
+    let word = |text: &str| Value::String(text.into());
+    let invoked = "the head's command is not the invocation its commit, over and registry give";
+    let (model, joins) = ("quint/watermark.qnt", "quint/joins.qnt");
+    let other = "0".repeat(40);
+    assert_eq!(
+        refused(&sweep, &|head| head.insert("commit", word(&other))),
+        invoked
+    );
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "registry")
+            .insert("sha256", word(&"0".repeat(64)))),
+        invoked
+    );
+    for path in [model, joins] {
+        assert_eq!(
+            refused(&sweep, &|head| nested(nested(head, "over"), "blobs")
+                .insert(path, word(&other))),
+            invoked,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "over")
+            .insert("commit", word(&other))),
+        invoked
+    );
+    let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
+    let program = text_of(head.get("program").expect("a program"), "the program").unwrap();
+    assert_eq!(
+        refused(&sweep, &|head| head.insert(
+            "command",
+            word(&stated.replace("is lifted for the overlay", "holds"))
+        )),
+        invoked
+    );
+    assert_eq!(
+        refused(&sweep, &|head| head
+            .insert("program", word(&program.replace(CLEAN, "pass")))),
+        "the program asserts a clean worktree on 0 lines"
+    );
+    assert_eq!(
+        refused(&sweep, &|head| head.insert(
+            "program",
+            word(&format!("{program}\nHEAD[\"over\"] = OVER\n"))
+        )),
+        "the program writes a member over"
+    );
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "over")
+            .insert("step", word("step 4 of command"))),
+        format!("over.step reads \"step 4 of command\", and {STEP:?} writes the member")
+    );
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "over")
+            .insert("registry", word("verification/quint/other.json"))),
+        format!(
+            "over.registry names verification/quint/other.json, and the head's registry is {REGISTRY}"
+        )
+    );
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "over")
+            .insert("changed", Value::Array(vec![word("quint/window.qnt")]))),
+        "over.changed names quint/window.qnt, which over.paths does not list"
+    );
+    assert_eq!(
+        refused(&sweep, &|head| {
+            nested(nested(head, "over"), "blobs").remove(joins);
+        }),
+        "over.blobs names other paths than over.paths"
+    );
+    assert_eq!(
+        refused(&sweep, &|head| nested(head, "over")
+            .insert("tree", word(&other))),
+        "the head's over holds other members than its six"
+    );
+    let mut moved = Object::new();
+    for (key, value) in sweep.iter() {
+        moved.insert(key.clone(), value.clone());
+    }
+    nested(&mut moved, "blobs").insert(joins, word(&other));
+    assert_eq!(
+        refused(&moved, &|_| ()),
+        "over.blobs is not the sweep recording's"
+    );
+    let wired = document(&text.replace(STEP, "step 4 of command"))
+        .expect_err("the document's reader holds the head to its overlay");
+    assert!(wired.starts_with("over.step reads "), "{wired}");
 }
 
 #[test]
