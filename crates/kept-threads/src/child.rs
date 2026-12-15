@@ -48,8 +48,10 @@
 //! unreaped children where the kernel refuses the kill or where no exit
 //! record comes inside [`GRACE`] behind the kill. If the launch
 //! fails, `start` returns its error. If the first wait for the child
-//! fails, `start` keeps the child in that list, sends it no signal and
-//! returns the error. A child can remain running after a wait error.
+//! fails, `start` waits for it once more at the handoff to that list,
+//! keeps the child there where that wait returns `Ok(None)` or an error
+//! other than `ECHILD`, and returns the first wait's error. A child can
+//! remain running after a wait error.
 //!
 //! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
 //! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
@@ -354,9 +356,10 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If the first wait for the child fails. The module then keeps the
-    ///   child, and a later start reaps it once a wait returns its exit
-    ///   record.
+    /// - If the first wait for the child fails. The module then waits once
+    ///   more at the handoff, and [`UNREAPED`] keeps the child where that
+    ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
+    ///   start reaps a kept child once a wait returns its exit record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
@@ -413,7 +416,8 @@ impl ExactChild {
         let settled = match launched.try_wait() {
             Ok(status) => status.is_some(),
             // The child may still run. The module's list retains it with
-            // its descriptor until a wait returns its exit record.
+            // its descriptor where the handoff's wait returns `Ok(None)` or
+            // an error other than `ECHILD`.
             Err(error) => {
                 drop(launched.pipes());
                 reap_unreaped(Some(launched));
