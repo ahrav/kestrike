@@ -182,6 +182,7 @@ const STALLED_PRELAUNCH: &str = "storage::device::spdk::hardware_tests::cell::co
 const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard";
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
+pub(super) const KIND_GATE_ROWS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written";
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
@@ -505,7 +506,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (STARTED_MERGE, 2),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5)]
+    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5), (KIND_GATE_ROWS, 2)]
         .into_iter()
         .filter(|_| head_form);
     let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
@@ -917,7 +918,7 @@ fn a_first_line_that_stands_at_or_past_the_child_limit_starts_no_count() {
     assert!(counted.is_some(), "a found line counts from its reading");
 }
 
-/// `unfinished_behind_its_first_line` starts the 200 ms limit for `LINGERING` when a launch clock reading detects the first line in `said`. `first_line_reading` allows `CHILD_LIMIT_S` seconds for that line. `since_the_spawn` measures that interval on `base` from the launch's first post-spawn reading, after the spawn guard wait.
+/// `unfinished_behind_its_first_line` starts the 200 ms limit for `LINGERING` when a launch clock reading detects the first line in `said`. `first_line_reading` allows `CHILD_LIMIT_S` seconds for that line.
 ///
 /// # Panics
 ///
