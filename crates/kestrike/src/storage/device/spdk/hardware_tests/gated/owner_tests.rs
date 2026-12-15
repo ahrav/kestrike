@@ -2478,12 +2478,19 @@ fn listed(dir: &Path) -> Vec<String> {
 }
 
 fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
+    use crate::bind::Word;
     use std::os::unix::ffi::OsStrExt;
     let name = |path: &std::path::Path| std::ffi::CString::new(path.as_os_str().as_bytes());
     let (one, other) = (name(one)?, name(other)?);
-    let (cwd, flags) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
-    // SAFETY: `one` and `other` are `CString`s owned by this function, so both pointers name readable NUL-terminated strings until `renameat2` returns.
-    match unsafe { libc::renameat2(cwd, one.as_ptr(), cwd, other.as_ptr(), flags) } {
+    let cwd = Word::from(libc::AT_FDCWD);
+    let (from, to) = (
+        one.as_ptr().expose_provenance() as Word,
+        other.as_ptr().expose_provenance() as Word,
+    );
+    let words = [cwd, from, cwd, to, Word::from(libc::RENAME_EXCHANGE), 0];
+    // SAFETY: `renameat2` takes `AT_FDCWD` and the flags by value and reads the NUL-terminated string at each
+    // address. `one` and `other` are `CString`s that this function owns and leaves unchanged until the call returns.
+    match unsafe { crate::bind::raw(libc::SYS_renameat2, words) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -2682,6 +2689,72 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_fails_its_case_by_the_refuse
             "errno {errno}: the state's entries"
         );
     }
+}
+
+/// For the calling thread's lifetime, the filter answers `renameat2` with `ENOSYS` and allows every other system
+/// call.
+fn answer_renameat2_with_enosys() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_renameat2 as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(
+            libc::BPF_RET,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
+        ),
+    ];
+    crate::seccomp::install(&filter, 0);
+}
+
+/// A dedicated child isolates filter installation from the test runner.
+#[test]
+fn a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_and_leaves_the_state_directory()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::owner_tests::a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_and_leaves_the_state_directory",
+        Duration::from_secs(60),
+        || {
+            let setup = owner_setup();
+            let state = crate::scratch::own_dir(&setup.state, "state", 0o700);
+            let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+            let beside = listed(&setup.state);
+            let unfiltered = StandIn::placed(&state, None).map(|stand_in| stand_in.holds(&lock));
+            let filtered = std::thread::scope(|threads| {
+                let filtered = threads.spawn(|| {
+                    answer_renameat2_with_enosys();
+                    let refused = StandIn::placed(&state, None).err();
+                    refused.map(|refused| (refused.kind(), refused.to_string()))
+                });
+                filtered.join().unwrap()
+            });
+            assert_eq!(
+                unfiltered.map_err(|refused| refused.to_string()),
+                Ok(true),
+                "premise: with no filter the exchange places a stand-in"
+            );
+            let os = io::Error::from_raw_os_error(libc::ENOSYS);
+            let named = format!(
+                "the kernel refuses renameat2(RENAME_EXCHANGE) for {}: {os}",
+                state.display()
+            );
+            assert_eq!(filtered, Some((io::ErrorKind::Unsupported, named)));
+            assert_eq!(listed(&setup.state), beside, "the entries beside the state");
+            let stands = std::fs::symlink_metadata(&state).unwrap();
+            assert!(lock.directory().is(&stands).unwrap(), "the state directory");
+        },
+    );
 }
 
 fn kept(dir: &std::path::Path, name: &str, limit: usize) -> Option<Vec<u8>> {
