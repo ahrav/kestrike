@@ -50,24 +50,35 @@
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
 //!
-//! Under an ignored `SIGCHLD`, a second child of the same process that
-//! takes the tool's released PID between the spawn and the confirming wait
-//! passes the confirmation. The runner sends no signal by PID while
-//! `SIGCHLD` is ignored or set with `SA_NOCLDWAIT`, since the kernel then
-//! releases an exited tool at once and its PID can name another process:
-//! a stop or a drop that would signal by PID, behind a refused open or a
-//! refused signal through the descriptor, returns an error that says so,
-//! sends nothing, makes no wait behind it, and leaves the tool running.
-//! After the wait reports the tool running, the runner reads the `SIGCHLD`
-//! disposition once before it signals by PID. The PID still names the tool
-//! at the signal if the tool stays running or waitable from that wait
-//! through the signal, which holds while the disposition keeps exited
-//! children waitable and only the runner's waits reap the tool.
-//! Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT` in
-//! that span, before or after the read, the kernel releases a tool that
-//! exits under that disposition. Another waiter in the same process can
-//! also reap the tool in that span. The PID can then name another process
-//! at the signal.
+//! A wait by PID finds the tool itself only if the tool held its PID from
+//! the spawn to that wait. The kernel releases the tool earlier at an exit
+//! while the `SIGCHLD` disposition was `SIG_IGN` or had `SA_NOCLDWAIT`
+//! set, or when another waiter of the process reaps it. If the process
+//! then has another child with the reused PID, the wait confirms that
+//! child, even with a waitable disposition at the wait, and the
+//! descriptor opened for the PID names that child. A wait that fails with
+//! `ECHILD` ends the path by PID.
+//!
+//! Before a signal by PID, after the kernel refuses to open the
+//! descriptor or deliver a signal through it, the runner reads the
+//! `SIGCHLD` disposition once, after the wait that reports the tool
+//! running. Where that read finds the disposition `SIG_IGN` or with
+//! `SA_NOCLDWAIT` set, the kernel releases an exited tool at once and its
+//! PID can name another process, so the runner sends nothing and makes no
+//! further wait: a stop returns an error reporting the refusal to signal
+//! by PID, and a drop ends silently. The read shows the disposition at
+//! that instant alone. Given a wait that found the tool itself, the PID
+//! still names the tool at the signal if the tool stays running or
+//! waitable from that wait through the signal, which holds while the
+//! disposition keeps exited children waitable and only the runner's waits
+//! reap the tool. Where another thread ignores `SIGCHLD` or sets it with
+//! `SA_NOCLDWAIT` in that span, before or after the read, the kernel
+//! releases a tool that exits under that disposition. If another thread
+//! restores a disposition that keeps exited children waitable before the
+//! read, the check permits signaling even if the kernel has already
+//! released the tool. Another waiter in the same process can also reap
+//! the tool in that span. The PID can then name another process at the
+//! signal.
 //!
 //! A stopped tool may already have changed host state. The refusal leaves
 //! that state as the tool left it, and the caller reconciles it under the
@@ -898,25 +909,33 @@ fn children_stay_waitable() -> io::Result<bool> {
 const UNWAITABLE: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so the tool's PID can name another \
                           process: no signal is sent by PID";
 
-/// Sends `SIGKILL` to `child` by its PID where [`children_stay_waitable`]
-/// holds: the caller's wait just found the tool running, and while the
-/// `SIGCHLD` disposition keeps exited children waitable, the kernel keeps
-/// the tool's PID for it until this process reaps it. Where the kernel
-/// releases exited children at once, the PID can name another process by
-/// the time of the signal, so the call sends none.
+/// Sends `SIGKILL` to `child` by its PID where one read of the `SIGCHLD`
+/// disposition by [`children_stay_waitable`] finds that the kernel keeps
+/// exited children until a wait reaps them. Where the read finds the
+/// handler set to `SIG_IGN` or the `SA_NOCLDWAIT` flag set, the PID can
+/// name another process by the time of the signal, so the call sends
+/// none.
 ///
-/// The check reads the disposition once, after the caller's wait and
-/// before the signal. Where another thread ignores `SIGCHLD` or sets it
+/// The caller's wait just found a running child at the tool's PID. That
+/// child is the tool itself only if the tool held its PID from the spawn
+/// to the wait: another child of the process with a reused PID passes a
+/// wait by PID. Given a wait that found the tool itself, the PID still
+/// names the tool at the signal while the disposition keeps exited
+/// children waitable and only the runner's waits reap the tool, from the
+/// caller's wait through the signal. The read shows the disposition at
+/// that instant alone. Where another thread ignores `SIGCHLD` or sets it
 /// with `SA_NOCLDWAIT` between that wait and the signal, the kernel
-/// releases a tool that exits under that disposition. Another waiter in
-/// the same process can also reap the tool between the wait and the
-/// signal. The PID can then name another process at the signal.
+/// releases a tool that exits under that disposition, even if the read
+/// finds a restored disposition. Another waiter in the same process can
+/// also reap the tool between the wait and the signal. The PID can then
+/// name another process at the signal.
 ///
 /// # Errors
 ///
-/// `Unsupported`, with no signal sent, where `SIGCHLD` is ignored or set
-/// with `SA_NOCLDWAIT`; the `sigaction` error, with no signal sent; and
-/// the `kill` error.
+/// The call returns `Unsupported` before signaling if the read finds
+/// `SIGCHLD` ignored or set with `SA_NOCLDWAIT`. It returns the
+/// `sigaction` error before signaling if the read fails, and the `kill`
+/// error if the signal fails.
 fn kill_by_pid(child: &mut Child) -> io::Result<()> {
     if !children_stay_waitable()? {
         return Err(io::Error::new(io::ErrorKind::Unsupported, UNWAITABLE));

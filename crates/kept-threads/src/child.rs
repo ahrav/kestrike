@@ -51,16 +51,22 @@
 //! fails, `start` keeps the child in that list, sends it no signal and
 //! returns the error. A child can remain running after a wait error.
 //!
-//! The module's list of unreaped children holds each child's process
-//! descriptor as a number in the descriptor table of the thread that
-//! created the child, and a thread that reaps from the list resolves that
-//! number in its own table. Threads that add descriptors to the list or
-//! reap from it must share one descriptor table. A thread with a private
-//! table, as after `unshare(CLONE_FILES)`, and a thread of the shared
-//! table can each resolve a number kept by the other to a different open
-//! file, and the reap's wait and close then apply to that file.
-//! At startup, a supervisor tries to reap exited children from the list.
-//! It adds its child to the list if cleanup leaves the child unreaped.
+//! A child's process descriptor is a number in the descriptor table of
+//! the thread that ran [`Launch::spawn`]. Each thread resolves the
+//! descriptor number in its own table. From the launch until the
+//! descriptor closes, these threads must use one descriptor table: the
+//! launching thread, including when a [`Start`] calls [`Launch::spawn`];
+//! each thread that waits for, signals, finishes, kills or drops the
+//! supervisor; and each thread that adds a child to the list of unreaped
+//! children or sweeps that list. A handle may move between threads that
+//! share the table. The caller upholds this rule.
+//! Each supervisor sweeps the list at startup. A failed launch and a
+//! cleanup add a child they left unreaped. A thread with a private table,
+//! as after `unshare(CLONE_FILES)`, and a thread of the shared table can
+//! each resolve a number of the other to a different open file. A wait
+//! then goes through that file and can take another child's exit record.
+//! A sweep closes the number where `Launched::released` reports the entry
+//! released and keeps the entry otherwise.
 //!
 //! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
 //! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
@@ -109,6 +115,9 @@ pub use launch::{Launch, Launched, signals_sent};
 /// [`Launch::spawn`] and returns that call's result. An `Ok` return hands
 /// the child's cleanup to the supervisor; a [`Launched`] that the `Start`
 /// drops instead neither kills nor reaps its child.
+///
+/// The thread on which a `Start` calls [`Launch::spawn`] is the launching
+/// thread of the module's descriptor-table rule.
 pub type Start = fn(&mut Launch) -> io::Result<Launched>;
 
 /// The environment variable that names the one test ID whose body a child
@@ -157,14 +166,9 @@ pub const GRACE: Duration = Duration::from_secs(5);
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
 ///
-/// Each kept descriptor is a number in the descriptor table of the thread
-/// that created its child. A sweep waits through that number in the
-/// sweeping thread's table and closes it where the wait returns an exit
-/// record or `ECHILD`. Threads that start children through this crate, or
-/// whose cleanup moves a child here, must share one descriptor table. A
-/// thread with a private table, as after `unshare(CLONE_FILES)`, and a
-/// thread of the shared table can each resolve a number kept by the other
-/// to a different open file, which the sweep then waits through.
+/// The sweeping thread resolves each stored descriptor in its own table
+/// and drops each entry that `Launched::released` reports released. The
+/// sweeping thread must share the launching thread's descriptor table.
 static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It

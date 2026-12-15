@@ -151,19 +151,26 @@
 //!   behind a wait that found it running, as for every refused open
 //!   (`tool`). The check refuses 0, which a seccomp filter's error answer
 //!   returns, and each value that `/proc` does not show as a process
-//!   descriptor of the tool's PID. Before a signal by PID, the runner
-//!   reads the `SIGCHLD` disposition once, after the wait that found the
-//!   tool running. Where the `SIGCHLD` action is `SIG_IGN` or carries
-//!   `SA_NOCLDWAIT`, the runner refuses to signal the tool by PID and a
-//!   stop reports the refusal as an error. The PID still names the tool at
-//!   the signal if the tool stays running or waitable from that wait
-//!   through the signal, which holds while the disposition keeps exited
-//!   children waitable and only the runner's waits reap the tool.
+//!   descriptor of the tool's PID. A wait by PID finds a running child at
+//!   the tool's PID, and that child is the tool itself only if the tool
+//!   held its PID from the spawn to that wait. The wait also matches
+//!   another child of the same process if the kernel assigns that child
+//!   the tool's PID. Before a signal by PID, the
+//!   runner reads the `SIGCHLD` disposition once, after that wait. Where
+//!   the read finds the handler set to `SIG_IGN` or the `SA_NOCLDWAIT`
+//!   flag set, the runner refuses to signal the tool by PID: a stop
+//!   reports the refusal as an error and a drop ends silently. The read
+//!   shows the disposition at that instant alone. Given a wait that found
+//!   the tool itself, the PID still names the tool at the signal if the
+//!   tool stays running or waitable from that wait through the signal,
+//!   which holds while the disposition keeps exited children waitable and
+//!   only the runner's waits reap the tool.
 //!   Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT`
 //!   between the wait and the signal, the kernel releases a tool that
-//!   exits under that disposition. Another waiter in the same process can
-//!   also reap the tool between the wait and the signal. The PID can then
-//!   name another process at the signal (`tool`).
+//!   exits under that disposition, even if the read finds a restored
+//!   disposition. Another waiter in the same process can also reap the
+//!   tool between the wait and the signal. The PID can then name another
+//!   process at the signal (`tool`).
 
 mod authority;
 #[cfg(test)]
