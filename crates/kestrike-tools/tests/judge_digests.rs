@@ -1472,25 +1472,28 @@ fn closure_of(lock: &[u8]) -> (Vec<u8>, Vec<(String, String)>) {
     (text, packages)
 }
 
+fn pin(line: &[u8]) -> Option<&[u8]> {
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let start = line
+        .iter()
+        .position(|byte| !blank(byte))
+        .unwrap_or(line.len());
+    let value = line[start..].strip_prefix(b"STABLE: \"")?;
+    let end = value.iter().position(|byte| *byte == b'"');
+    Some(&value[..end.filter(|end| *end > 0)?])
+}
+
+fn pin_lines(workflow: &[u8]) -> Vec<&[u8]> {
+    let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let lines = workflow.split(ends);
+    lines.filter(|line| pin(line).is_some()).collect()
+}
+
 /// `pin_line_of` gives the workflow's line that starts, behind spaces and tabs, with
 /// `STABLE: "`, and a line feed. It gives `None` where the pin, the text up to the next `"`,
 /// holds a character outside `!` to `~`.
 fn pin_line_of(workflow: &[u8]) -> Option<Vec<u8>> {
-    fn pin(line: &[u8]) -> Option<&[u8]> {
-        let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
-        let start = line
-            .iter()
-            .position(|byte| !blank(byte))
-            .unwrap_or(line.len());
-        let value = line[start..].strip_prefix(b"STABLE: \"")?;
-        let end = value.iter().position(|byte| *byte == b'"');
-        Some(&value[..end.filter(|end| *end > 0)?])
-    }
-    let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
-    let lines: Vec<&[u8]> = workflow
-        .split(ends)
-        .filter(|line| pin(line).is_some())
-        .collect();
+    let lines = pin_lines(workflow);
     let shown: Vec<_> = lines
         .iter()
         .map(|line| String::from_utf8_lossy(line))
@@ -3299,6 +3302,17 @@ fn the_case_s_readings_and_the_reader_agree_on_a_byte_outside_utf_8_off_the_line
     assert_eq!(hashed(lock, &marked), hexdigest(held.as_bytes()));
 }
 
+#[test]
+fn the_case_s_reading_and_the_reader_hash_a_byte_outside_utf_8_behind_the_pin_as_it_stands() {
+    let workflow = "../../.github/workflows/agent-checks.yml";
+    let (head, tail) = PLANTED_WORKFLOW
+        .split_once("\"1.99.0\"")
+        .expect("the planted pin");
+    let trailed = [head.as_bytes(), b"\"1.99.0\" # \xff", tail.as_bytes()].concat();
+    let line = hexdigest(b"  STABLE: \"1.99.0\" # \xff\n");
+    assert_eq!(hashed(workflow, &trailed), line);
+}
+
 /// The lock file of [`PLANTED_LOCK`] with `held`, which the tools package reaches, as the first
 /// entry on the line behind the `version` line.
 const HEADED_LOCK: &str = "\
@@ -3770,19 +3784,7 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     }
     let workflow = ".github/workflows/agent-checks.yml";
     let text = fs::read(top().join(workflow)).unwrap_or_else(|error| panic!("{workflow}: {error}"));
-    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
-    let pins = text
-        .split(|byte| matches!(byte, b'\n' | b'\r'))
-        .filter_map(|line| {
-            let start = line.iter().position(|byte| !blank(byte));
-            line[start.unwrap_or(line.len())..].strip_prefix(b"STABLE: \"")
-        })
-        .filter(|rest| {
-            rest.iter()
-                .position(|byte| *byte == b'"')
-                .is_some_and(|end| end > 0)
-        })
-        .count();
+    let pins = pin_lines(&text).len();
     assert_eq!(
         pins, 1,
         "{workflow} holds one STABLE line with a pin, which the launcher reads"
@@ -3818,9 +3820,8 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     let lock =
         fs::read(top().join("Cargo.lock")).unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
     let (closure, packages) = closure_of(&lock);
-    let entries = lock
-        .windows(b"[[package]]\n".len())
-        .filter(|window| window == b"[[package]]\n")
+    let entries = String::from_utf8_lossy(&lock)
+        .matches("[[package]]\n")
         .count();
     assert!(
         packages.len() < entries,

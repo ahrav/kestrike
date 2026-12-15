@@ -394,40 +394,40 @@ extern "C" fn forked() {
         };
         if let Some(line) = failed {
             tests::before_the_line();
-            let _a_line_left_out_ends_the_child_alike = told(line);
+            let _a_line_left_out_ends_the_child_alike = told(libc::STDERR_FILENO, line);
             libc::kill(libc::getpid(), libc::SIGKILL);
             libc::_exit(UNSIGNALLED);
         }
     }
 }
 
-/// `told` attempts at most one write of `line` to descriptor 2 and returns true only for a full
-/// write. For a regular file or a character device, `told` calls `write`. For a pipe, a FIFO or
-/// a socket, it calls [`unwaited`]. For any other type, or where `fstat` fails, it writes
-/// nothing. Post-fork use of `told` requires async-signal-safe implementations of `fstat`,
+/// `told` attempts at most one write of `line` to `descriptor` and returns true only for a full
+/// write. For a regular file or a character device on which `tcgetattr` fails, `told` calls
+/// `write`. For a pipe, a FIFO or a socket, it calls [`unwaited`]. For a character device on
+/// which `tcgetattr` succeeds, for any other type, or where `fstat` fails, it writes nothing.
+/// Post-fork use of `told` requires async-signal-safe implementations of `fstat`, `tcgetattr`,
 /// `write` and `libc::syscall`.
-fn told(line: &[u8]) -> bool {
-    // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the call.
-    // `write` reads the `line.len()` bytes of `line`.
-    unsafe {
+fn told(descriptor: RawFd, line: &[u8]) -> bool {
+    // SAFETY: all-zero bytes are a valid `stat` and a valid `termios`, which `fstat` and
+    // `tcgetattr` write and which outlive the calls. `write` reads the `line.len()` bytes of
+    // `line`.
+    let wrote = unsafe {
         let mut found: libc::stat = std::mem::zeroed();
-        if libc::fstat(libc::STDERR_FILENO, &raw mut found) != 0 {
+        let mut terminal: libc::termios = std::mem::zeroed();
+        if libc::fstat(descriptor, &raw mut found) != 0 {
             return false;
         }
         match found.st_mode & libc::S_IFMT {
+            libc::S_IFCHR if libc::tcgetattr(descriptor, &raw mut terminal) == 0 => return false,
             libc::S_IFREG | libc::S_IFCHR => {
-                let wrote = libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
-                usize::try_from(wrote).is_ok_and(|wrote| wrote == line.len())
+                usize::try_from(libc::write(descriptor, line.as_ptr().cast(), line.len()))
             }
-            libc::S_IFIFO | libc::S_IFSOCK => {
-                let wrote = unwaited(libc::STDERR_FILENO, line);
-                usize::try_from(wrote).is_ok_and(|wrote| wrote == line.len())
-            }
-            _ => false,
+            libc::S_IFIFO | libc::S_IFSOCK => usize::try_from(unwaited(descriptor, line)),
+            _ => return false,
         }
-    }
+    };
+    wrote.is_ok_and(|wrote| wrote == line.len())
 }
-
 /// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
 /// `RWF_NOWAIT`. An `EAGAIN` error indicates that the requested write would block. On success,
 /// `unwaited` returns the byte count; on error, `libc::syscall` sets `errno` and returns -1.
@@ -472,8 +472,7 @@ union Control {
 /// sends one record that carries a process descriptor of the caller, waits for [`ACK`] and
 /// returns true only after restoring the caller's signal mask. If `handed` blocks `ACK` and
 /// `acknowledged` never reaches `Some(true)`, `ACK` stays blocked and a late acknowledgment
-/// stays pending. The send retries and the
-/// acknowledgment wait share a budget of
+/// stays pending. The send retries and the acknowledgment wait share a budget of
 /// `wait / SLICE_MS` tries. `handed` allocates nothing and calls async-signal-safe functions,
 /// so a fork handler may call it.
 fn handed(report: RawFd, wait: libc::c_int) -> bool {

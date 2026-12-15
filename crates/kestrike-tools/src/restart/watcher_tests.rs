@@ -1,7 +1,7 @@
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read as _};
-use std::os::fd::{AsRawFd as _, BorrowedFd, IntoRawFd as _, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::panic::AssertUnwindSafe;
@@ -1471,23 +1471,26 @@ fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sig
     drop(far);
     REPORT.store(near.into_raw_fd(), Ordering::SeqCst);
     let (heard, said) = io::pipe().expect("the pipe is made");
+    let kept = fcntl_dupfd_cloexec(io::stderr(), FLOOR).expect("the role's standard error is kept");
     FILLING.store(true, Ordering::SeqCst);
     // SAFETY: the role writes nothing while descriptor 2 names the pipe. The child runs the fork
     // handler and then `_exit`, an async-signal-safe call.
-    let (child, begun, restored) = unsafe {
-        let kept = libc::dup(libc::STDERR_FILENO);
-        let placed = kept >= 0 && libc::dup2(said.as_raw_fd(), libc::STDERR_FILENO) == 2;
+    let (forked, begun, restored) = unsafe {
+        let placed = libc::dup2(said.as_raw_fd(), libc::STDERR_FILENO) == 2;
         let child = if placed { libc::fork() } else { -1 };
         if child == 0 {
             libc::_exit(0);
         }
+        let forked = (child, io::Error::last_os_error());
         let begun = Instant::now();
-        let restored = libc::dup2(kept, libc::STDERR_FILENO) == 2 && libc::close(kept) == 0;
-        (child, begun, restored)
+        let restored = libc::dup2(kept.as_raw_fd(), libc::STDERR_FILENO) == 2;
+        (forked, begun, restored)
     };
-    assert!(restored, "the role's standard error is put back");
-    assert!(child > 0, "the case forks: {}", io::Error::last_os_error());
+    drop(kept);
+    let (child, error) = forked;
+    assert!(child > 0, "the case forks: {error}");
     let child = Owned::forked(child);
+    assert!(restored, "the role's standard error is put back");
     let status = ExitStatus::from_raw(child.until(begun, BOUND, "the child of a full pipe"));
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
     let full = unwaited(said.as_raw_fd(), b".") == -1
@@ -1496,6 +1499,34 @@ fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sig
     drop(heard);
 }
 
+/// `terminal` opens a new pseudo-terminal and returns its controller and its terminal end.
+fn terminal() -> io::Result<[OwnedFd; 2]> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: `controller` keeps `raw` valid for `grantpt`, `unlockpt`, and `ptsname_r`, which
+    // writes at most `name.len()` bytes into `name`.
+    unsafe {
+        let controller = libc::posix_openpt(flags);
+        if controller < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let controller = OwnedFd::from_raw_fd(controller);
+        let raw = controller.as_raw_fd();
+        if libc::grantpt(raw) != 0 || libc::unlockpt(raw) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        match libc::ptsname_r(raw, name.as_mut_ptr(), name.len()) {
+            0 => {}
+            error => return Err(io::Error::from_raw_os_error(error)),
+        }
+        match libc::open(name.as_ptr(), flags) {
+            -1 => Err(io::Error::last_os_error()),
+            end => Ok([controller, OwnedFd::from_raw_fd(end)]),
+        }
+    }
+}
+
+/// The pipe and socket receive the line through [`unwaited`].
 #[test]
 fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere() {
     const NAME: &str =
@@ -1504,41 +1535,35 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
         again(NAME, |_| ());
         return;
     }
-    let on_two = |target: Option<RawFd>| {
-        // SAFETY: Only `told(UNHANDED)` attempts to write to descriptor 2 while the role redirects
-        // or closes it.
-        unsafe {
-            let kept = libc::dup(libc::STDERR_FILENO);
-            let placed = match target {
-                Some(target) => kept >= 0 && libc::dup2(target, libc::STDERR_FILENO) == 2,
-                None => kept >= 0 && libc::close(libc::STDERR_FILENO) == 0,
-            };
-            let whole = placed && told(UNHANDED);
-            let restored = libc::dup2(kept, libc::STDERR_FILENO) == 2 && libc::close(kept) == 0;
-            assert!(placed && restored, "descriptor 2 is placed and put back");
-            whole
-        }
-    };
+    let (mut heard, said) = io::pipe().expect("the pipe is made");
+    let (mut near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
+    for unwritten in [said.as_raw_fd(), far.as_raw_fd()] {
+        let number = u32::try_from(unwritten).expect("a descriptor's number");
+        filtered([libc::SYS_write; 2], Some(number), REFUSED).expect("the role's filter is set");
+    }
+    let mut line = vec![0; UNHANDED.len() + 1];
+    assert!(told(said.as_raw_fd(), UNHANDED), "a pipe with room");
+    let read = heard.read(&mut line).expect("the pipe reads");
+    assert_eq!(&line[..read], UNHANDED);
+    assert!(told(far.as_raw_fd(), UNHANDED), "a socket with room");
+    let read = near.read(&mut line).expect("the socket reads");
+    assert_eq!(&line[..read], UNHANDED);
+    fill(said.as_raw_fd());
+    assert!(!told(said.as_raw_fd(), UNHANDED), "a full pipe");
     let memory = rustix::fs::memfd_create("watcher-line", rustix::fs::MemfdFlags::CLOEXEC)
         .expect("a file on tmpfs is made");
-    assert!(on_two(Some(memory.as_raw_fd())), "a regular file on tmpfs");
+    assert!(
+        told(memory.as_raw_fd(), UNHANDED),
+        "a regular file on tmpfs"
+    );
     let kept = fs::read(format!("/proc/self/fd/{}", memory.as_raw_fd()));
     assert_eq!(kept.expect("the file reads"), UNHANDED);
     let null = File::options().write(true).open("/dev/null");
     let null = null.expect("the null device opens");
-    assert!(on_two(Some(null.as_raw_fd())), "the null device");
-    let (mut heard, said) = io::pipe().expect("the pipe is made");
-    assert!(on_two(Some(said.as_raw_fd())), "a pipe with room");
-    let mut line = vec![0; UNHANDED.len() + 1];
-    let read = heard.read(&mut line).expect("the pipe reads");
-    assert_eq!(&line[..read], UNHANDED);
-    let (mut near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
-    assert!(on_two(Some(far.as_raw_fd())), "a socket with room");
-    let read = near.read(&mut line).expect("the socket reads");
-    assert_eq!(&line[..read], UNHANDED);
-    fill(said.as_raw_fd());
-    assert!(!on_two(Some(said.as_raw_fd())), "a full pipe");
-    assert!(!on_two(None), "a closed descriptor");
+    assert!(told(null.as_raw_fd(), UNHANDED), "the null device");
+    let [_controller, end] = terminal().expect("a pseudo-terminal opens");
+    assert!(!told(end.as_raw_fd(), UNHANDED), "a terminal");
+    assert!(!told(-1, UNHANDED), "a closed descriptor");
 }
 
 #[test]

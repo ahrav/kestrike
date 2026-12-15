@@ -287,7 +287,8 @@ process that left its starter's group and a child of a process that forked and r
 are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
-Linux 6.9.
+Linux 6.9, and the two cases of the failure line on a pipe need Linux 6.4, where a pipe takes a
+write with `RWF_NOWAIT`. A terminal on descriptor 2 takes no failure line.
 
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`

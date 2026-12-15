@@ -106,7 +106,7 @@ pub(crate) fn answer(case: &str, path: &Path) -> String {
 }
 
 /// `holder`'s pre-exec hook returns `UNEXEMPT` if `parent_process_death_signal()` reports an
-/// existing signal or returns an error.
+/// existing signal; the hook propagates read errors.
 const UNEXEMPT: libc::c_int = libc::EALREADY;
 
 /// `holder` starts the role `case` on `path` and returns the guard after reading `"held\n"` from
@@ -116,8 +116,9 @@ const UNEXEMPT: libc::c_int = libc::EALREADY;
 ///
 /// # Panics
 ///
-/// `holder` panics with the child's standard output where the line is another one, and where
-/// [`within`] does.
+/// `holder` includes the child's standard output in the panic message if the stderr read fails
+/// or yields a line other than `"held\n"`. It also panics where [`within`] does, where the role's
+/// hook returns `UNEXEMPT`, and where the role does not start.
 pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::process::CommandExt;
@@ -130,8 +131,10 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
     // through rustix, and `getppid`, which are async-signal-safe, and it allocates nothing.
     unsafe {
         command.pre_exec(move || {
-            if !matches!(rustix::process::parent_process_death_signal(), Ok(None)) {
-                return Err(io::Error::from_raw_os_error(UNEXEMPT));
+            match rustix::process::parent_process_death_signal() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(io::Error::from_raw_os_error(UNEXEMPT)),
+                Err(error) => return Err(error.into()),
             }
             if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
                 return Err(io::Error::last_os_error());
@@ -143,10 +146,9 @@ pub(crate) fn holder(case: &str, path: &Path) -> Reaped {
         });
     }
     let started = crate::restart::exempt(|| command.spawn());
-    assert!(
-        !started
-            .as_ref()
-            .is_err_and(|error| error.raw_os_error() == Some(UNEXEMPT)),
+    assert_ne!(
+        started.as_ref().err().and_then(io::Error::raw_os_error),
+        Some(UNEXEMPT),
         "the role starts under crate::restart::exempt, so no fork handler requests SIGKILL for it \
          ahead of its hook"
     );
