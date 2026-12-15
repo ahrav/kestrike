@@ -23,7 +23,14 @@ pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
-        Self::under(&std::env::temp_dir())
+        let base = std::env::temp_dir();
+        match base.is_absolute() {
+            true => Self::under(&base),
+            false => {
+                let working = std::env::current_dir().expect("the working directory");
+                Self::under(&working.join(base))
+            }
+        }
     }
 
     pub(crate) fn under(root: &std::path::Path) -> Self {
