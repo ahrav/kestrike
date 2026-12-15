@@ -3551,11 +3551,11 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
     let usage = USAGE.replace('\n', " ");
     assert!(usage.contains(cut), "{cut}");
     let repeated = concat!(
-        "A command that stops between its identity's link and the removal of cell-identity.tmp, or whose claim ",
-        "is cut as identity-unsynced while cell-identity and cell-identity.tmp link one file, leaves both names. ",
-        "While both stand, each later measure or start of that run, cycle, size and device that reaches the mark ",
-        "is cut as identity-unsynced, until the cell's pass that empties the state directory, or the operator on ",
-        "the rig at rest, removes both.",
+        "While cell-identity.tmp holds a command's line under a second link, at cell-identity or at the ",
+        "cell-identity.<pid>.aside of an identity's removal that stopped, each later measure or start of that ",
+        "run, cycle, size and device that reaches the mark is cut as identity-unsynced, until the cell's pass ",
+        "that empties the state directory, or the operator on the rig at rest, removes the mark and its second ",
+        "link. The next command that goes on to claim or admit removes a mark with one link.",
     );
     assert!(usage.contains(repeated), "{repeated}");
 }

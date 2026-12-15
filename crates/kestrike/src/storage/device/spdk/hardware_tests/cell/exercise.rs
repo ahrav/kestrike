@@ -218,10 +218,13 @@ open record fails, where an identity record that start wrote stays behind a fail
 directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
 cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped
 before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed
-verdict or by the admission; a refusal of the identity record comes first, exit 2. A failed sync that admits a
-standing identity record is a refused state directory, exit 2, and so are a mark under a second link that holds
-another line and
+verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's
+sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is
+for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
+While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
+device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the mark and its
+second link.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
