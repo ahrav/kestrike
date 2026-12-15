@@ -832,6 +832,8 @@
             "failover::report::status::build::tests::a_self_suspecting_host_counts_while_its_report_is_fresh",
             "failover::report::status::build::tests::a_served_shard_past_its_standby_target_takes_a_row",
             "failover::report::status::build::tests::a_serving_entry_below_the_record_s_tenure_reads_stale",
+            "failover::report::status::build::tests::a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row",
+            "failover::report::status::build::tests::a_serving_shard_keeps_its_row_while_its_owner_entry_carries_a_window_refusal",
             "failover::report::status::build::tests::a_shard_enrolling_past_the_stuck_bound_counts_from_the_start_of_its_enrollment",
             "failover::report::status::build::tests::a_single_reach_record_past_its_target_reads_unneeded_and_its_shared_twin_reads_past",
             "failover::report::status::build::tests::a_stale_dwell_belongs_to_its_claimed_tenure",
