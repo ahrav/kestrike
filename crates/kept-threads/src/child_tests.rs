@@ -4604,10 +4604,46 @@ fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() 
     });
 }
 
-#[test]
-fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
-    let id = "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it";
-    run(id, DEADLINE, || {
+/// `Cleanup` selects the call that ends a case's supervisor.
+#[derive(Clone, Copy)]
+enum Cleanup {
+    Finish,
+    Drop,
+}
+
+impl Cleanup {
+    /// `keeps` returns the time spent ending `child`'s supervisor. For
+    /// `Cleanup::Finish`, it also checks that `finish` returned
+    /// [`Outcome::Unreaped`].
+    fn keeps(self, child: ExactChild) -> Duration {
+        let began = Instant::now();
+        let outcome = match self {
+            Self::Finish => Some(child.finish(began)),
+            Self::Drop => {
+                drop(child);
+                None
+            }
+        };
+        let took = began.elapsed();
+        if let Some(outcome) = outcome {
+            let told = format!("{outcome:?}");
+            assert!(
+                matches!(outcome, Outcome::Unreaped { .. }),
+                "{}",
+                told.lines().next().unwrap_or_default()
+            );
+        }
+        took
+    }
+}
+
+/// The listener replies 0 to the cleanup's `SIGKILL` while the child keeps
+/// running, and holds the next wait past [`GRACE`]. The cleanup takes at
+/// least `hold` but less than `GRACE + Duration::from_secs(2)` and leaves
+/// the running child in `UNREAPED`. A later sweep reaps the child after it
+/// exits.
+fn stands_past_the_grace(id: &'static str, cleanup: Cleanup) {
+    run(id, DEADLINE, move || {
         let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
             .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
@@ -4633,15 +4669,8 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
                 Ok(continued())
             },
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = child.finish(began);
-        let took = began.elapsed();
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
-        );
+        let sent = signals_sent();
+        let took = cleanup.keeps(child);
         assert!(
             took >= hold && took < GRACE + Duration::from_secs(2),
             "{took:?}"
@@ -4666,10 +4695,26 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
 }
 
 #[test]
-fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
-    let id =
-        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child";
-    run(id, DEADLINE, || {
+fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    stands_past_the_grace(
+        "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it",
+        Cleanup::Finish,
+    );
+}
+
+#[test]
+fn a_drop_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    stands_past_the_grace(
+        "child::tests::a_drop_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it",
+        Cleanup::Drop,
+    );
+}
+
+/// The listener passes the cleanup's `SIGKILL` to the kernel and fails the
+/// next wait with `EIO`. The cleanup returns within [`GRACE`] and leaves
+/// the child in `UNREAPED` for later reaping.
+fn fails_its_first_wait(id: &'static str, cleanup: Cleanup) {
+    run(id, DEADLINE, move || {
         let stalled = control("stall");
         let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
         let (mut killed, mut failed) = (false, false);
@@ -4688,14 +4733,9 @@ fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
                 Ok(continued())
             },
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = stalled.finish(began);
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
-        );
+        let sent = signals_sent();
+        let took = cleanup.keeps(stalled);
+        assert!(took < GRACE, "{took:?}");
         assert_eq!(signals_sent() - sent, 1);
         let listed = UNREAPED
             .lock()
@@ -4711,6 +4751,22 @@ fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
             "a later sweep leaves child {pid}"
         );
     });
+}
+
+#[test]
+fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    fails_its_first_wait(
+        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child",
+        Cleanup::Finish,
+    );
+}
+
+#[test]
+fn a_drop_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    fails_its_first_wait(
+        "child::tests::a_drop_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child",
+        Cleanup::Drop,
+    );
 }
 
 #[test]
