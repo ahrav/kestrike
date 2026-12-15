@@ -18,7 +18,7 @@ use super::device::{
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
-use super::owner::{Cpus, Shape, cpus, recover_store, startable};
+use super::owner::{Cpus, Shape, cpus, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
@@ -1093,7 +1093,6 @@ pub(crate) fn tenures<T>(
         Ok(held) => held,
         Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
     };
-    // The stop mark, the store's recovery and the tenure's close act on the directory the tenure's lock holds.
     let of = &Tenures {
         state: &held,
         ..*of
@@ -1127,7 +1126,13 @@ fn driven<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
-    if let Err(cut) = recover_store(lock.0.state_dir()) {
+    // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
+    let held = binding::held_state(&lock);
+    let recovered = match held == lock.0.state_dir() {
+        true => recover_store(&held),
+        false => recover_held_store(&held),
+    };
+    if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
     let arena = match arena(of.shape, TestPlatform::linux()) {
@@ -1988,6 +1993,19 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+pub(crate) fn kind_gate(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    host: Host,
+    state: &Path,
+    word: &str,
+    kind: Kind<'_>,
+) -> Result<Box<dyn Steps>, i32> {
+    binding::without_eni(var)
+        .and_then(|()| kind(Binder::new(host, state.to_owned())))
+        .and_then(|binder| binder.attached(word).map(|()| binder))
+        .map_err(|reason| usage(&reason))
+}
+
 /// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
 pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     let _said = super::said::Deferred::begin();
@@ -2025,12 +2043,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let binder = binding::without_eni(var)
-        .and_then(|()| kind(Binder::new(host, inputs.state.clone())))
-        .and_then(|binder| binder.attached(&workload.kind).map(|()| binder));
-    let binder = match binder {
+    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {
         Ok(binder) => binder,
-        Err(reason) => return usage(&reason),
+        Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {

@@ -116,6 +116,14 @@ test process, for a targets copy whose `memfd_create` is refused. In `cell/bindi
 start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
 of it.
 
+The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
+`cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the
+record step's outcome by directory, `ErrnoOn` with the device and inode of the directory it is given: the sync
+fails where it syncs that directory, and a sync of another directory runs. In `cell/binding_start.rs` it is the
+plain `Errno`, which fails the next directory sync whichever directory it syncs, since the `Scripted` of the start
+commit holds an outcome by its step alone. No command of the cell calls it, so a baseline and a run differ by no
+call of it.
+
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,
 `nvme` or `hdd`: the serial of the recorded volume ID for `ebs` and `hdd`, and the stated serial for `nvme`. In
@@ -1415,9 +1423,10 @@ as no pair.
   the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
   directory that stands.
 - The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
-  the packages the executable links, but for the named lines: `kept-threads`, `litrs`, `proc-macro2`, `quote`
+  the packages the executable links, but for the named lines: `kept-threads`, `proc-macro2`, `quote`
   and `syn` are libraries that a
-  later tree's test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
+  later tree's test executable links and the start form's does not, and `litrs` is such a library in the
+  later trees whose `crates/kestrike/Cargo.toml` names it. A later build runs every Cargo command with `--locked` under the file
   its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
   filters, is the commit's. The start
@@ -1504,10 +1513,11 @@ as no pair.
   alone in a child process, which the test targets take with the feature `child` alone, and the checks under
   which the binder's tool runner owns a process descriptor, which the library takes with no feature, so the
   listing names the crate once, with that one feature. The third is a parser of Rust literals from
-  crates.io, a dev-dependency of the library's test targets taken with no feature: the
-  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
-  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
-  cell's directory uses it. The sixth is a parser of Rust syntax trees from crates.io, a dev-dependency of the
+  crates.io, a dev-dependency of the library's test targets, taken with no feature, in the trees whose
+  `crates/kestrike/Cargo.toml` names it: in those trees the
+  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it and
+  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind. No file of the
+  cell's directory uses it, and the listing of a tree whose manifest leaves it out holds no such line. The sixth is a parser of Rust syntax trees from crates.io, a dev-dependency of the
   library's test targets taken with the features
   `full` and `visit` beside its defaults: the test modules under `net/world_tests/narrate/rules/tests/syntax/`
   parse the cache crate's sources with it. The fourth, a dev-dependency of the same targets, gives those
@@ -1551,8 +1561,8 @@ as no pair.
   crate's dependencies as Cargo resolves them: Cargo 1.99.0 refuses the function's
   read, a `cargo tree -p litrs` over every feature, for a package outside the workspace
   (`cannot specify features for packages outside of workspace`). The tracked `Cargo.lock` holds that crate:
-  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, the
-  manifest asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
+  its entry there names the version 1.1.0, crates.io as the source, a checksum and no dependency, a
+  manifest that names the crate asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
   that file, which `locked` holds to the commit's blob. At that version the crate takes a dependency through
   a feature alone, and a feature the crate is taken with stands in its line of the listing, so the filter
   leaves such a line to the `cmp`. The block makes no call of `depends` for `proc-macro2`, `quote` and `syn`
