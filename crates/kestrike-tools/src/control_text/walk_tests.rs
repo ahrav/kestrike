@@ -9,6 +9,48 @@ use crate::paths::tests::Scratch;
 
 use super::module_scopes;
 use super::recorded_tests::padded;
+use super::walk::{Declared, Input, walk, walk_with};
+
+fn replaced(path: &Path, text: &str) {
+    let other = path.with_extension("other");
+    fs::write(&other, text).unwrap();
+    fs::rename(&other, path).unwrap();
+}
+
+#[test]
+fn a_module_file_swapped_behind_its_open_gives_the_text_of_the_file_the_open_found() {
+    let scratch = Scratch::new("module-swap");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let conventional = || Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let walked = |input: Input, step: &mut dyn FnMut(&Path)| {
+        walk_with(input, &[], &mut Declared::default(), step).unwrap()
+    };
+    let plain = |input: Input| walk(input, &[], &mut Declared::default()).unwrap();
+
+    fs::write(&flat, "flat").unwrap();
+    let swap = &mut |path: &Path| replaced(path, "later");
+    assert_eq!(walked(conventional(), swap), ["flat"]);
+    assert_eq!(plain(conventional()), ["later"]);
+
+    fs::write(&flat, "flat").unwrap();
+    let gone = &mut |path: &Path| fs::remove_file(path).unwrap();
+    assert_eq!(walked(conventional(), gone), ["flat"]);
+    assert!(plain(conventional()).is_empty());
+
+    fs::write(&nested, "nested").unwrap();
+    assert_eq!(walked(conventional(), swap), ["nested"]);
+    assert_eq!(plain(conventional()), ["later"]);
+
+    fs::write(&flat, "flat").unwrap();
+    assert_eq!(walked(Input::Override(flat.clone()), swap), ["flat"]);
+    assert_eq!(plain(Input::Override(flat.clone())), ["later"]);
+}
 
 #[test]
 fn selectors_distinguish_invalid_names_from_absent_packages() {

@@ -5,10 +5,14 @@ use std::io::{Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 use crate::paths::tests::Scratch;
 
-use super::roots::{crate_roots, open_sibling, open_source, sibling_text};
+use super::roots::{
+    crate_roots, open_sibling, open_source, open_source_with, read_source, sibling_text,
+    source_text,
+};
 
 fn flags(file: &File) -> i32 {
     // SAFETY: `file` holds the descriptor open and F_GETFL reads no third argument.
@@ -18,13 +22,13 @@ fn flags(file: &File) -> i32 {
 }
 
 #[test]
-fn ordinary_source_opens_block_while_sibling_opens_refuse_final_links() {
+fn source_opens_follow_a_final_link_and_sibling_opens_refuse_it() {
     let scratch = Scratch::new("source-open");
     let regular = scratch.0.join("regular");
     File::create_new(&regular).unwrap();
     let link = scratch.0.join("link");
     symlink(&regular, &link).unwrap();
-    assert_eq!(
+    assert_ne!(
         flags(&open_source(&link).unwrap().unwrap()) & libc::O_NONBLOCK,
         0
     );
@@ -36,6 +40,68 @@ fn ordinary_source_opens_block_while_sibling_opens_refuse_final_links() {
         open_sibling(&link).unwrap_err().raw_os_error(),
         Some(libc::ELOOP)
     );
+}
+
+fn fifo(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+fn cleared(path: &Path) {
+    fs::remove_dir(path)
+        .or_else(|_| fs::remove_file(path))
+        .unwrap();
+}
+
+#[test]
+fn an_entry_swapped_behind_its_open_is_read_as_the_file_the_open_found() {
+    let scratch = Scratch::new("source-swap");
+    let path = scratch.0.join("module.rs");
+    let other = scratch.0.join("other.rs");
+    let renamed = || {
+        fs::write(&other, "second").unwrap();
+        fs::rename(&other, &path).unwrap();
+    };
+    let directory = || {
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+    };
+    let pipe = || {
+        fs::remove_file(&path).unwrap();
+        fifo(&path);
+    };
+    let swaps: [(&dyn Fn(), Option<&str>); 3] = [
+        (&renamed, Some("second")),
+        (&directory, None),
+        (&pipe, None),
+    ];
+    for (swap, later) in swaps {
+        fs::write(&path, "first").unwrap();
+        let file = open_source_with(&path, swap).unwrap().unwrap();
+        assert_eq!(source_text(file, &path).unwrap(), "first");
+        assert_eq!(read_source(&path).unwrap().as_deref(), later);
+        cleared(&path);
+    }
+}
+
+#[test]
+fn a_directory_or_a_fifo_at_the_open_is_no_source_after_a_file_takes_its_path() {
+    let scratch = Scratch::new("source-kind");
+    let path = scratch.0.join("module.rs");
+    let other = scratch.0.join("other.rs");
+    let replace = || {
+        fs::write(&other, "text").unwrap();
+        cleared(&path);
+        fs::rename(&other, &path).unwrap();
+    };
+    fs::create_dir(&path).unwrap();
+    assert!(open_source_with(&path, replace).unwrap().is_none());
+    assert_eq!(read_source(&path).unwrap().as_deref(), Some("text"));
+    fs::remove_file(&path).unwrap();
+    fifo(&path);
+    assert!(open_source_with(&path, replace).unwrap().is_none());
+    assert_eq!(read_source(&path).unwrap().as_deref(), Some("text"));
 }
 
 #[test]

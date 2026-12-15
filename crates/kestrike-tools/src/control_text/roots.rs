@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -53,10 +54,37 @@ pub(super) fn sibling_text(mut file: File) -> Option<String> {
 }
 
 pub(super) fn open_source(path: &Path) -> Result<Option<File>, PathError> {
-    if !ownership::is_file(path)? {
+    open_source_with(path, || {})
+}
+
+/// `open_source_with` follows symbolic links, opens `path` once and checks the type through the
+/// descriptor it returns, so the file a caller reads is the file the check saw. `O_NONBLOCK` makes
+/// the open of a FIFO return at once, and `O_NOCTTY` keeps a terminal from becoming the process's
+/// controlling terminal. A path replacement during `step` leaves the subsequent type check bound
+/// to the opened file.
+///
+/// # Errors
+///
+/// The open fails with `EACCES` for an entry this process may not read, a directory included. On
+/// Linux, `O_NONBLOCK` makes the open fail with `EWOULDBLOCK` if a conflicting write lease would
+/// make it wait.
+pub(super) fn open_source_with(
+    path: &Path,
+    step: impl FnOnce(),
+) -> Result<Option<File>, PathError> {
+    if path.as_os_str().as_bytes().contains(&0) {
         return Ok(None);
     }
-    let file = File::open(path).map_err(|e| PathError::new(path, e))?;
+    let opened = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if ownership::ignored(&error) => return Ok(None),
+        Err(error) => return Err(PathError::new(path, error)),
+    };
+    step();
     let regular = file
         .metadata()
         .map_err(|e| PathError::new(path, e))?
@@ -64,14 +92,19 @@ pub(super) fn open_source(path: &Path) -> Result<Option<File>, PathError> {
     Ok(regular.then_some(file))
 }
 
-pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
-    let Some(mut file) = open_source(path)? else {
-        return Ok(None);
-    };
+/// `source_text` attempts to close `file` even if the read fails. If both operations fail, the
+/// close error takes precedence.
+pub(super) fn source_text(mut file: File, path: &Path) -> Result<String, PathError> {
     let mut text = String::new();
     let read = file.read_to_string(&mut text);
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
-    Ok(Some(newlines(text)))
+    Ok(newlines(text))
+}
+
+pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
+    open_source(path)?
+        .map(|file| source_text(file, path))
+        .transpose()
 }
 
 pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
