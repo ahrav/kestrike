@@ -1571,6 +1571,102 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
     }
 }
 
+fn single_reach_rows() -> impl Iterator<Item = (DeviceKind, (u16, u16))> {
+    (IDENTITIES.into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
+}
+
+/// `assume_label` gives S4 of a single-reach row its label at open and leaves every other verdict to its mechanism. On a device without a volatile write cache S1 to S3 read the verdicts they read with no selection, the record is supplied and the kind attaches. The selection covers its own kind on its own thread until the guard drops, and `ebs` keeps its table under it.
+#[test]
+fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
+    for (kind, pci) in single_reach_rows() {
+        let at = format!("{kind} on {}", crate::bind::format_pci(pci));
+        let quiet = facts(Fields {
+            vwc: 0,
+            ..fields_of(kind, pci)
+        });
+        let unselected = record_at(kind, pci, &quiet, true);
+        assert_eq!(unselected.loss().verdict(), NO_MECHANISM, "{at}");
+        assert!(unselected.unsupplied() && !attaches_kind(kind, pci), "{at}");
+        {
+            let _label = super::acceptance::assume_label(kind);
+            let loss = mechanism(kind, pci, Supply::Loss);
+            assert_eq!(loss, Some(Mechanism::LabelAtOpen), "{at}");
+            let labelled = record_at(kind, pci, &quiet, true);
+            assert_eq!(labelled.loss().verdict(), LABEL_AT_OPEN, "{at}");
+            let read = matches!(labelled.loss().reading(), LossReading::LabelAtOpen { .. });
+            assert!(read, "{at}: {labelled}");
+            assert_eq!(
+                [0, 1, 2].map(|slot| labelled.verdicts()[slot]),
+                [0, 1, 2].map(|slot| unselected.verdicts()[slot]),
+                "{at}: S1 to S3 read the verdicts their mechanisms judge"
+            );
+            assert_eq!(labelled.durable().verdict(), ACCEPTED_S1, "{at}");
+            let atomic = labelled.atomic().verdict();
+            assert!([ACCEPTED_S2, SEALED].contains(&atomic), "{at}: {atomic}");
+            assert_eq!(labelled.ownership().verdict(), SINGLE_REACH, "{at}");
+            assert!(labelled.accepted() && !labelled.unsupplied(), "{at}");
+            assert!(attaches_kind(kind, pci), "{at}");
+            for (other, other_pci) in IDENTITIES {
+                let labels = mechanism(other, other_pci, Supply::Loss);
+                let own = other == kind;
+                assert_eq!(labels == Some(Mechanism::LabelAtOpen), own, "{at}: {other}");
+            }
+            let apart = std::thread::spawn(move || mechanism(kind, pci, Supply::Loss));
+            assert_eq!(apart.join().unwrap(), None, "{at}: another thread");
+        }
+        assert_eq!(mechanism(kind, pci, Supply::Loss), None, "{at}: the drop");
+        assert!(!attaches_kind(kind, pci), "{at}: the drop");
+    }
+    let ebs = record(DeviceKind::Ebs, &facts(EBS), true);
+    let _label = super::acceptance::assume_label(DeviceKind::Ebs);
+    let row = SUPPLIES.map(|supply| mechanism(DeviceKind::Ebs, EBS_PCI, supply));
+    assert_eq!(row, FULL);
+    assert_eq!(record(DeviceKind::Ebs, &facts(EBS), true), ebs);
+}
+
+/// Under `assume_label` a device with a volatile write cache reads S1 and S2 refused by the persistence profile while S4 reads its label: the record is supplied and not accepted. `assume_supplies` accepts the same device unjudged, and the drop of its guard restores the label selection it replaced.
+#[test]
+fn a_volatile_write_cache_refuses_s1_under_the_label_selection() {
+    let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    )));
+    for (kind, pci) in single_reach_rows() {
+        let at = format!("{kind} on {}", crate::bind::format_pci(pci));
+        let caching = facts(Fields {
+            vwc: 1,
+            ..fields_of(kind, pci)
+        });
+        let _label = super::acceptance::assume_label(kind);
+        let judged = record_at(kind, pci, &caching, true);
+        assert_eq!(
+            judged.verdicts(),
+            [cached, cached, SINGLE_REACH, LABEL_AT_OPEN],
+            "{at}"
+        );
+        assert_eq!(
+            *judged.durable().reading(),
+            Observation::Read(CacheReading {
+                volatile_write_cache: true
+            }),
+            "{at}"
+        );
+        assert!(!judged.accepted() && !judged.unsupplied(), "{at}");
+        let text = judged.to_string();
+        let s1 = text.lines().find(|line| line.starts_with("S1 ")).unwrap();
+        assert_eq!(
+            s1, "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+            "{at}"
+        );
+        {
+            let _assumed = super::acceptance::assume_supplies(kind);
+            let unjudged = record_at(kind, pci, &caching, true);
+            assert!(unjudged.accepted(), "{at}: {unjudged}");
+        }
+        let again = record_at(kind, pci, &caching, true);
+        assert_eq!(again, judged, "{at}: the label selection stands again");
+    }
+}
+
 const MAPPED: Provenance<'static> = Provenance {
     instance: "i-0123456789abcdef0",
     boot: "6f2a9a1c-0000-4000-8000-000000000001",

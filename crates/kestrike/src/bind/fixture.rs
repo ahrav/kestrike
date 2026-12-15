@@ -150,6 +150,7 @@ pub(crate) struct Live(());
 
 impl Live {
     pub(crate) fn enter() -> Self {
+        observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self(())
     }
@@ -157,9 +158,38 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
     }
+}
+
+/// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Start,
+    End,
+}
+
+type Observer = Box<dyn FnMut(Edge)>;
+
+thread_local! {
+    /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
+    pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
+}
+
+fn observed(edge: Edge) {
+    let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
+        return;
+    };
+    observer(edge);
+    EDGES.set(Some(observer));
+}
+
+/// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
+/// [`LIVE`], as in a one-case child, the count is that case's own.
+pub(crate) fn memberships() -> u32 {
+    *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
