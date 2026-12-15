@@ -1402,9 +1402,12 @@ A run goes through these steps:
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its
-   record, first move an entry at `corpus/` that is no directory, a
-   file or a symlink, out of the root; then move the directory to keep
-   to `corpus/`; then move every other
+   record, first move every entry at `corpus/` other than the directory
+   to keep, a directory included, out of the root; then, where the
+   directory to keep stands at another name, rename it to the vacant
+   name `corpus/` with `mv -T`, which refuses a file, a symlink or a
+   filled directory at that name and replaces an empty one; then move
+   every other
    entry at a corpus name, files and symlinks included, and a directory
    at `.corpus.swap.tmp`, out of the
    root; then remove `corpus.swap`: a start
