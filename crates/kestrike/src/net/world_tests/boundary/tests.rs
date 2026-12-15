@@ -585,13 +585,13 @@ fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
 
 /// The restart run's tape replays every turn: an execution that reads each
 /// decision from the tape of the first takes the same turns and leaves the
-/// same sampled state (`Ran::seen`) after each. Two inputs stand on no
-/// tape: the schedule of the scoped workers that run the busy shares of
-/// each warm load that ends `Open`, which is the host's, and the thread's
-/// fixture session sequence, under which the second execution runs later
-/// sessions. The two executions sample that schedule twice. No bundle
-/// records the run, so this replay in one process stands where a listed
-/// history has its recorded bundle's replay.
+/// same sampled state (`Ran::seen`) after each. The tape does not hold the
+/// schedule of the scoped workers that run the busy shares of each warm
+/// load that ends `Open`, which is the host's, or the thread's fixture
+/// session sequence, under which the second execution runs later sessions.
+/// The two executions sample that schedule twice. No bundle records the
+/// run, so this replay in one process stands where a listed history has
+/// its recorded bundle's replay.
 #[test]
 fn the_restart_run_replays_its_tape_turn_for_turn() {
     let (ran, first, _) = restart_ran(ROOT, true, Plant::None);
