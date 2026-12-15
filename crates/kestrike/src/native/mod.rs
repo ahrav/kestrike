@@ -139,7 +139,7 @@ pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
-pub(crate) use env_latch_tests::{refused_pre_init, valid_attempt};
+pub(crate) use env_latch_tests::refused_pre_init;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};

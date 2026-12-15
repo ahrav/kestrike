@@ -5568,9 +5568,7 @@ fn stalled_by<L>(
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     command.env(name, root).stdin(marker).stderr(out);
-    if let Some((extra, value)) = extra_env {
-        command.env(extra, value);
-    }
+    command.envs(extra_env);
     command.env_remove(super::extend::NOTIFY_SOCKET);
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdout(printed).spawn();
@@ -9073,8 +9071,12 @@ const NATIVE_PARSES: usize = 400;
 const NATIVE_PORTS: usize = 2000;
 const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
 
-/// OpenSSL rejects the `openssl` row's configuration because the section header lacks a closing `]`.
-const MALFORMED_OPENSSL_CONF: &[u8] = b"[ section\n";
+/// For the `openssl` row, OpenSSL queues two errors in order: a system error for the include of a name
+/// that is absent from `/proc/self`, then a parse error for the section header's missing closing `]`.
+const MALFORMED_OPENSSL_CONF: &[u8] = b".include /proc/self/kestrike-absent.cnf\n[ section\n";
+
+/// The failed `stat` detail identifies the include error in OpenSSL's queue.
+const ABSENT_INCLUDE: &str = "calling stat(/proc/self/kestrike-absent.cnf)";
 
 fn stalled_native_child(root: &Path) {
     use super::binding::HeldLog;
@@ -9126,7 +9128,12 @@ fn stalled_native_child(root: &Path) {
                     .take(NATIVE_PORTS)
                     .all(|refused| refused),
                 "openssl" => {
-                    let refused = crate::native::valid_attempt();
+                    let config = crate::native::EnvConfig {
+                        core: 0,
+                        hugepage_dir: Path::new("/dev/hugepages"),
+                        allowed: &[],
+                    };
+                    let refused = crate::native::Environment::initialize(&config).err();
                     refused == Some(crate::native::EnvError::Init(-libc::EINVAL))
                 }
                 _ => {
@@ -9134,11 +9141,9 @@ fn stalled_native_child(root: &Path) {
                 }
             };
             put("logged", &logged.to_string());
-            if row == "openssl" {
-                return false;
-            }
             let (stopped, until) = match row.as_str() {
                 "unwind" => panic!("the row's tenure unwinds"),
+                "openssl" => return false,
                 "dpdk" => (
                     Stopped::Unproven("the row's stop is unproven".to_owned()),
                     None,
@@ -9303,6 +9308,9 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             Ok(())
         };
         let signalled = row != "openssl";
+        // The signalled path frees one 4096-byte page and waits for the child to block on another
+        // write before it signals. The `openssl` row's drain can fit in that page, and its child then
+        // ends without blocking again, so the row reads its failed end record unsignalled.
         let (text, ended) = stalled_by(
             case,
             (STALLED_NATIVE, root),
@@ -9321,23 +9329,28 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let lines: Vec<&str> = native.split_inclusive('\n').collect();
         if row == "openssl" {
             let (held, live) = lines.split_at(lines.len().saturating_sub(2));
-            let spdk = |line: &str, told: &str| {
-                let one = |text: &str| line.matches(text).count() == 1;
-                line.starts_with('[') && one(told) && one("*ERROR*: ")
+            let single = |line: &&str| line.matches("*ERROR*: ").count() == 1;
+            let spdk = |line: &&str, told: &str| {
+                line.starts_with('[') && single(line) && line.contains(told)
             };
             let failed = ":spdk_env_init: *ERROR*: Failed to initialize OpenSSL\n";
             let (first, queue) = held.split_first().unwrap_or((&"", &[]));
             assert!(spdk(first, failed), "{row}: {held:?}");
-            let queued = |line: &&str| spdk(line, ":openssl_error_logged: *ERROR*: ");
-            assert!(
-                !queue.is_empty() && queue.iter().all(queued),
-                "{row}: {held:?}"
-            );
-            let malformed = |line: &&str| line.contains("missing close square bracket");
-            assert!(queue.iter().any(malformed), "{row}: {held:?}");
-            let single = |line: &&str| line.matches("*ERROR*: ").count() == 1;
-            let whole = parsed(live) && live.iter().all(single);
-            assert!(whole && live.len() == 2, "{row}: {live:?}");
+            let callback = ":openssl_error_logged: *ERROR*: ";
+            let queued = queue.iter().all(|line| spdk(line, callback));
+            assert!(queued, "{row}: {held:?}");
+            let once = |reason: &str| {
+                let named = queue.iter().enumerate();
+                let mut named = named.filter(|(_, line)| line.contains(reason));
+                match (named.next(), named.next()) {
+                    (Some((at, _)), None) => Some(at),
+                    _ => None,
+                }
+            };
+            let both = once(ABSENT_INCLUDE).zip(once("missing close square bracket"));
+            let ordered = both.is_some_and(|(absent, malformed)| absent < malformed);
+            assert!(ordered, "{row}: each queued error once, in order: {held:?}");
+            assert!(parsed(live) && live.iter().all(single), "{row}: {live:?}");
             continue;
         }
         let count = lines.iter().position(|line| line.starts_with("cell: "));
