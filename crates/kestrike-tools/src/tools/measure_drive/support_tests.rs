@@ -7,10 +7,12 @@
 //! values come from code apart from the driver's own files. The rows a stopped run leaves and some
 //! stamps of the schedule cases are compared with a run of the driver on a rig with no fault.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
+use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::{Admission, Client, Decided, Decision, Plan, StandIn, Stop, TURN_US, Tape};
 use crate::measure::reader::{Value, parse};
@@ -303,6 +305,10 @@ pub(super) struct Rig {
     pub(super) puts: Vec<(u64, Vec<u8>, Vec<u8>)>,
     /// The clock at each turn's start and the count of requests in flight there.
     pub(super) turns: Vec<(u64, usize)>,
+    /// The sample clock at each turn's end.
+    pub(super) turn_ends: Vec<u64>,
+    /// The microseconds a [`Slow`] writer of this rig has added to the rig's clock.
+    written_us: Rc<Cell<u64>>,
     /// The requests the stand-in has yet to decide, by their tokens.
     named: HashMap<u64, Named>,
     places: HashMap<(Call, u64), usize>,
@@ -344,6 +350,14 @@ impl Rig {
         turns.map(|(_, flying)| *flying).collect()
     }
 
+    /// A samples writer that moves this rig's clock at each write it takes.
+    pub(super) fn slow_writer(&self) -> Slow {
+        Slow {
+            out: Vec::new(),
+            written_us: Rc::clone(&self.written_us),
+        }
+    }
+
     /// Counts one offer or one turn of the driver against [`CALLS`].
     fn spend(&mut self) {
         self.calls += 1;
@@ -371,6 +385,25 @@ impl Rig {
         let shared = self.named.insert(token, named);
         assert_eq!(shared, None, "two requests in flight share token {token}");
         Admission::Admitted
+    }
+}
+
+/// A samples writer that takes time: each write adds one microsecond to the clock of the rig it
+/// was made for, so the sample clock moves while the driver writes a line.
+pub(super) struct Slow {
+    pub(super) out: Vec<u8>,
+    written_us: Rc<Cell<u64>>,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.written_us.set(self.written_us.get() + 1);
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -406,6 +439,7 @@ impl Client for Rig {
             fresh.reverse();
         }
         let now_us = self.inner.now_us();
+        self.turn_ends.push(now_us + self.written_us.get());
         for mut one in fresh {
             let request = self.named.remove(&one.token);
             let request = request.expect("the stand-in decides a request in flight");
@@ -450,7 +484,7 @@ impl Client for Rig {
     }
 
     fn now_us(&self) -> u64 {
-        ORIGIN_US + self.inner.now_us()
+        ORIGIN_US + self.inner.now_us() + self.written_us.get()
     }
 
     fn unix_us(&self) -> u64 {

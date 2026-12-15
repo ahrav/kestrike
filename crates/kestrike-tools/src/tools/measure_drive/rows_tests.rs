@@ -267,3 +267,29 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         assert_eq!((*last, full.len() as u64), (1, turns), "{flying:?}");
     }
 }
+
+#[test]
+fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    // The writer moves the client's clock at each write, so the clock reads later behind a
+    // phase's rows than at the end of the phase's last turn.
+    let mut slow = rig.slow_writer();
+    let ended = super::drive(&mut rig, &case.tape, &mut slow);
+    assert!(ended.is_ok(), "{ended:?}");
+    let file = File::read(&String::from_utf8(slow.out).expect("the samples file is UTF-8"));
+    assert_eq!(file.spans.len(), 3);
+    for span in &file.spans {
+        let end_us = span.end_us.expect("each phase closes");
+        assert!(!span.rows.is_empty(), "phase {} writes rows", span.name);
+        // The phase's last turn is the last that ends by the phase's end stamp.
+        let turns = rig.turn_ends.iter().rev();
+        let last = turns.copied().find(|ended_us| *ended_us <= end_us);
+        assert_eq!(
+            Some(end_us),
+            last,
+            "phase {} ends where its last turn ends",
+            span.name
+        );
+    }
+}
