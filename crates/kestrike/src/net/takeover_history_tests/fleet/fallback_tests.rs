@@ -1132,6 +1132,58 @@ fn a_stall_window_of_a_shard_that_did_not_stall_fails_the_stalled_volume_rule() 
     }
 }
 
+#[test]
+fn a_stall_window_that_leaves_its_shards_history_counts_no_move_and_fails_the_move_rule() {
+    let brief = run_shared(&Config::impaired_brief(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&brief), Verdict::Pass);
+    let [(stalled, from, until)] = brief.volumes.stall_versions[..] else {
+        panic!("one stall window: {:?}", brief.volumes.stall_versions);
+    };
+    let history = hosts::history_at(&brief, stalled as usize - 1);
+    let len = history.expect("the stalled shard's history").len();
+    assert!(len >= 2, "a history of two versions or more");
+    assert!(from <= until.unwrap_or(len) && until.unwrap_or(len) <= len);
+    let moved = |window| hosts::moved_in_stall(&brief, window);
+    assert!(moved((stalled, from, until)).is_some());
+    let whole = moved((stalled, 0, Some(len)));
+    assert_eq!(whole, moved((stalled, 0, None)));
+    assert!(whole.is_some(), "a window that ends at the history's end");
+    assert_eq!(
+        moved((stalled, len, Some(len))),
+        Some(0),
+        "a window that opens at its end"
+    );
+    let outside = [
+        ("a window of shard zero", (0, from, until)),
+        (
+            "a window that ends past the history",
+            (stalled, from, Some(len + 1)),
+        ),
+        (
+            "a window that opens past its end",
+            (stalled, len, Some(len - 1)),
+        ),
+        (
+            "an open window that opens past the history",
+            (stalled, len + 1, None),
+        ),
+    ];
+    for (name, window) in outside {
+        assert_eq!(moved(window), None, "{name}");
+        if window.0 == 0 {
+            continue;
+        }
+        let mut report = brief.clone();
+        report.volumes.stall_versions[0] = window;
+        let at = format!("shard {stalled} holds a stall window outside its history");
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Fail(hosts::MOVED_TWICE, at),
+            "{name}"
+        );
+    }
+}
+
 /// `WAIT_EXIT` requires exactly one history row for the shard.
 #[test]
 fn a_doubled_history_whose_first_row_holds_the_transfer_scripts_no_wait_exit() {
