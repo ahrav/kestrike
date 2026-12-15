@@ -3322,6 +3322,8 @@ pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
 /// drop spans two consecutive versions with the same tenure: the first names a checkpoint and a suffix with
 /// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
 /// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
+/// The damaged arm requires exactly one `Settle` row for the shard with `serving` set, and the history's last
+/// record must carry that recovery's tenure and host.
 pub(super) fn fallback_witnesses(
     report: &super::Report,
     damaged: bool,
@@ -3375,6 +3377,8 @@ pub(super) fn fallback_witnesses(
         .filter(|last| last.host == shard.owner);
     if damaged {
         let judged = retention.judged;
+        let mut settled = (report.evidence.settle.iter()).filter(|row| row.shard == id);
+        let serving = matches!((settled.next(), settled.next()), (Some(row), None) if row.serving);
         // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
         // where (g, a) is the post-drop tenure.
         let reopened = drop.zip(last).is_some_and(|(at, last)| {
@@ -3386,8 +3390,13 @@ pub(super) fn fallback_witnesses(
                     && record.owner == last.host
                     && (record.owner, record.active) == (cleared.owner, cleared.active)
             });
+            let ended = versions.last().is_some_and(|record| {
+                tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
+            });
             (last.tenure.g, last.tenure.a) == (g, a + 2)
                 && bumped
+                && ended
+                && serving
                 && last.sweep == Some((0, 0))
                 && judged == super::oracles::Judged::Passed
         });

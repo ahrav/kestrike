@@ -561,11 +561,40 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let last = legal.shards[FAULTED].recoveries.last().copied();
     let last = last.expect("the cold recovery");
     assert_eq!((last.tenure, last.host), (cold, cleared.owner));
+    let id = legal.shards[FAULTED].placement.shard;
+    assert_eq!(legal.evidence.settle[FAULTED].shard, id);
+    let unserving: Edit<'_> = &|report| report.evidence.settle[FAULTED].serving = false;
+    let unsettled: Edit<'_> = &|report| {
+        report.evidence.settle.remove(FAULTED);
+    };
+    let twice_settled: Edit<'_> = &|report| {
+        let row = report.evidence.settle[FAULTED].clone();
+        report.evidence.settle.push(row);
+    };
+    let superseded: Edit<'_> = &|report| {
+        let records = &mut report.evidence.histories[FAULTED].1;
+        let last = *records.last().expect("a record");
+        assert_eq!(tenure_of(&last), cold);
+        records.push(ShardRecord {
+            attempts: last.attempts + 1,
+            ..last
+        });
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let version = *stored.last().expect("a stored version") + 1;
+        stored.push(version);
+    };
     for (name, edit) in [
         ("no recovery", unrecovered),
         ("a sweep that served an object", warm),
         ("a recovery on another host", elsewhere),
         ("cold records and an activation of another owner", moved),
+        (
+            "a cold tenure that serves nothing when the run ends",
+            unserving,
+        ),
+        ("no settle row of the faulted shard", unsettled),
+        ("two settle rows of the faulted shard", twice_settled),
+        ("a last record of a later tenure", superseded),
     ] {
         assert_eq!(hosts::expected(&altered(edit)), reopened, "{name}");
     }
