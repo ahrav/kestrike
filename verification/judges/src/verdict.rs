@@ -500,7 +500,11 @@ fn decide(out: &str, err: &str, code: i32, stem: &str, path: &str) -> Result<Ver
         let inert = |front: Vec<Block>| {
             front.len() == mine && front.iter().all(|block| matches!(block, Block::Inert(_)))
         };
-        if code == 101 && ran.killed(mine) && blocks(out, path, mine).is_ok_and(inert) {
+        let failed = blocks(out, path, total.saturating_add(1)).is_ok_and(|found| {
+            found.len() == total
+                && matches!(found.get(mine), Some(Block::Ran { word: "FAILED", .. }))
+        });
+        if code == 101 && !failed && ran.killed(mine) && blocks(out, path, mine).is_ok_and(inert) {
             let detail = format!("the test binary {stem} was ended by a SIGKILL (137)");
             return Ok(Verdict::new(Outcome::Incomplete, detail));
         }
