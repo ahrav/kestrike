@@ -117,7 +117,7 @@ fn same(spelled: &Path, real: &Path, named: &str) -> Result<(), String> {
     }
     Err(format!(
         "{named} names another directory than {}, the path its links resolve to by their text; \
-         name the directory by that path",
+         name PREFIX through that path",
         real.display()
     ))
 }

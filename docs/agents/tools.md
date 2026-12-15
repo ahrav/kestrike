@@ -2838,12 +2838,17 @@ No run of the four steps with root stands behind this text.
    `sudo -u <account> test -r PREFIX/lib/pkgconfig/libdpdk.pc` succeeds.
 
 Where PREFIX holds an entry, `mkdir` of step 2 fails, `build` refuses PREFIX as occupied, and
-neither changes the entry: `build` takes nothing from an earlier install. A replacement install is
-built under a fresh PREFIX or on a clean guest, and the registration takes no job until the checked
-install stands at the path its workflow reads. After a `build` that stopped in its `record` step
-with the install complete, `install.sh record PREFIX` writes the lineage once the record's header
-digest equals the install's, in place of a second `build`. A `build` that stopped ahead of `record`
-left a partial install, which `record` refuses.
+neither changes the entry: `build` takes nothing from an earlier install. A replacement is built
+at the same path, since the record's header digest follows the prefix. The registration takes no
+job, root removes the old tree of that directory of its own (`rm -rf PREFIX`, for a PREFIX of this
+route alone and never for a shared hierarchy such as `/usr/local`), and the route starts again at
+step 2; or the guest is replaced by a clean one. The registration takes jobs again once the checks
+of step 4 pass on the install at the path its workflow reads. An empty PREFIX that stands and that
+the user cannot write is removed with `rmdir PREFIX`, which fails on an occupied one, ahead of
+step 2. After a `build` that stopped in its `record` step, `install.sh record PREFIX` writes the
+lineage once the record's header digest equals the install's, in place of a second `build`.
+`record` refuses an install without the `build.txt` that `build` writes behind its measurement, so
+a `build` that stopped ahead of that file is built again.
 
 `arm-part FILE` reads an Arm main ID register in the text form Linux gives `MIDR_EL1` under
 `/sys/devices/system/cpu/cpu<n>/regs/identification/`: `0x`, 1 to 16 hexadecimal digits of either case
@@ -2880,11 +2885,14 @@ exit 0, and exits 1 with one line for a PREFIX outside this rule:
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
 - The kernel reaches one directory through one mount by PREFIX as spelled and by its resolved path,
-  or by the parent of each for a PREFIX that names no entry: `statx` gives both the same device,
-  inode and mount ID. The word resolves a link by its text, and the kernel follows a link of procfs
-  such as `/proc/<pid>/root` into that process's view of the file system, where the same text can
-  name another directory. Such a PREFIX is refused with
-  `native-install: PREFIX names another directory than <path>, the path its links resolve to by their text; name the directory by that path`.
+  or by the parent of each for a PREFIX that names no entry: `statx` gives both the same device and
+  inode, and the same mount ID where the kernel's `statx` reports one. The word resolves a link by
+  its text, and the kernel follows a link of procfs such as `/proc/<pid>/root` into that process's
+  view of the file system, where the same text can name another directory. Such a PREFIX is refused
+  with
+  `native-install: PREFIX names another directory than <path>, the path its links resolve to by their text; name PREFIX through that path`,
+  where `<path>` is the resolved directory, or the resolved parent of a PREFIX that names no entry.
+  A `statx` the kernel or a filter refuses is a refusal of the PREFIX with that error.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
   a directory the user cannot search or list are refused this way.
@@ -2901,7 +2909,8 @@ the header bytes the digest covers; a record also needs every other header byte 
 Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends with the line
 `prefix PREFIX resolves to PATH`. Neither `build.txt` nor the install record holds such a line, and a
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file. Behind the install
-`build` compares the directory PREFIX names with the directory of the printed path (`-ef`) and stops
+`build` compares the directory of the path it configured under with the directory of the printed
+path (`-ef`), which are one path for a spelling with `.`, `..` or a repeated slash, and stops
 ahead of `build-inputs.txt` where they differ, with
 `install.sh: PREFIX no longer names PATH, the directory the build judged before its clone`: a link of
 PREFIX that changed during the build left the install in a directory the word did not judge.
