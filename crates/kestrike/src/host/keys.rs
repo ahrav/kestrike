@@ -24,7 +24,8 @@
 //!   it stands while a start that read the earlier configuration can still open it. A start then reads one
 //!   configuration beside the key file that configuration was written for, wherever its two reads fall, and a
 //!   power loss leaves the earlier pair or the new one. A change of the configuration alone is that one
-//!   replacement.
+//!   replacement. The loader never removes a key file, and when an earlier key file may be removed is the
+//!   writer's rule to state.
 
 use std::path::Path;
 

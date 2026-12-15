@@ -187,7 +187,9 @@ pub struct Client {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
-    /// link or a mount that leads under either root is the owner lock's directory check to refuse.
+    /// link into either root, and a second mount of a root itself, is the owner lock's directory check to
+    /// refuse. A bind mount of a directory below a root passes that check, as its doc states, so that the
+    /// state directory stands on storage that outlasts a boot is the operator's to hold.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file, and the directories above
     /// it, to the file rules.
