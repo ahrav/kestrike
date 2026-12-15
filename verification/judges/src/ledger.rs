@@ -216,9 +216,9 @@ pub fn pins(project: &Path, wanted: &[&str]) -> Judged<BTreeMap<String, String>>
             return Err(refuse(format!("{shown}:{number}: a malformed tools item")));
         }
         let version = words[2..].join(" ");
-        if !content.ends_with(&format!(" {version}")) {
+        if content.trim_start() != format!("- {name} {version}") {
             return Err(refuse(format!(
-                "{shown}:{number}: a tools item's version holds other space than one between words"
+                "{shown}:{number}: a tools item holds other space than one between its words"
             )));
         }
         if found.insert(name.to_string(), version).is_some() {

@@ -125,7 +125,7 @@ impl Selectors {
     }
 }
 
-const KEYWORDS: [&str; 18] = [
+const KEYWORDS: &[&str] = &[
     "CONSTANT",
     "CONSTANTS",
     "INIT",
@@ -146,8 +146,17 @@ const KEYWORDS: [&str; 18] = [
     "ALIAS",
 ];
 
-fn keyword(line: &str) -> Option<&str> {
-    line.split_whitespace().next()
+fn header(line: &str) -> Option<&str> {
+    let word = line.split_whitespace().next()?;
+    (!line.starts_with(char::is_whitespace) && KEYWORDS.contains(&word)).then_some(word)
+}
+
+fn stray(line: &str) -> bool {
+    let code = line.split("\\*").next().unwrap_or_default();
+    let opened = header(line).is_some();
+    code.split_whitespace()
+        .enumerate()
+        .any(|(at, word)| KEYWORDS.contains(&word) && !(at == 0 && opened))
 }
 
 fn quiet(line: &str) -> bool {
@@ -158,10 +167,7 @@ fn quiet(line: &str) -> bool {
 fn ends(lines: &[&str], at: usize) -> bool {
     match lines[at + 1..].iter().find(|line| !quiet(line)) {
         None => true,
-        Some(next) => {
-            !next.starts_with(char::is_whitespace)
-                && keyword(next).is_some_and(|word| KEYWORDS.contains(&word))
-        }
+        Some(next) => header(next).is_some(),
     }
 }
 
@@ -177,9 +183,14 @@ pub fn configuration(text: &str, invariant: &str) -> Judged<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut rewritten = String::new();
     let mut invariants = 0;
+    if let Some(at) = lines.iter().position(|line| stray(line)) {
+        return Err(refuse(format!(
+            "the configuration's line {} holds a section keyword past its first word",
+            at + 1
+        )));
+    }
     for (at, line) in lines.iter().enumerate() {
-        let section = keyword(line).filter(|_| !line.starts_with(char::is_whitespace));
-        let replaced = match section {
+        let replaced = match header(line) {
             Some("INVARIANT" | "INVARIANTS") => {
                 invariants += 1;
                 format!("INVARIANTS TypeOK {invariant}\n")
