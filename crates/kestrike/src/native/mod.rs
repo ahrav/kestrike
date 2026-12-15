@@ -38,6 +38,15 @@
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]).
+//! - [`bring_up`] composes those pieces for one process from one
+//!   [`DataplaneConfig`]: the arena ahead of the environment, then the
+//!   registration, the caller's own device ([`CallerStage`]), the port, the
+//!   receive view, the packet pools and the burst. It lends the burst and
+//!   the view to its caller's body and releases through one ordered path,
+//!   which a stop and a failed start both run and which ends with the arena
+//!   unmapped. A release stage that refuses ends that path as [`Held`]:
+//!   behind an unproven stop no pool releases, no undo is attempted and the
+//!   arena stays mapped. A process starts once.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state the transport retains:
 //!     each packet mempool's boxed ops state and a payload pool's
@@ -69,6 +78,9 @@
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
+mod bringup;
+#[cfg(test)]
+mod bringup_tests;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
@@ -122,6 +134,10 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use bringup::{
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
+    ReleaseStage, Returned, Stage, StartError, bring_up,
+};
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
 };

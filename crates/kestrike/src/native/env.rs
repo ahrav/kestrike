@@ -434,7 +434,6 @@ pub struct Environment {
 }
 
 impl Environment {
-    #[cfg(test)]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }

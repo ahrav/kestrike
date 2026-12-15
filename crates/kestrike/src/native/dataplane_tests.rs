@@ -14,7 +14,7 @@ use crate::bind::{
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
-fn mappings(volume: bool) -> Mappings {
+pub(super) fn mappings(volume: bool) -> Mappings {
     Mappings {
         instance: "i-0123456789abcdef0".into(),
         boot: "boot".into(),

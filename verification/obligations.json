@@ -3848,6 +3848,46 @@
         }
       ],
       "reference": "the fixture kernel's own count (bind/fake_disk.rs): the open files a case stands outside the binder as entries of the tree, the binder's descriptors while they stay open, the soft block size it sets at an open that finds none and at no other, and its note at each unbind write of the nvme driver of the open files that stood outside the binder; the device calls in order (Disks::calls) and the log a killed child leaves; first_open_size against a table of geometries on 4,096-, 16,384- and 65,536-byte pages; each control names a case and the text of its body whose assertion fails with one clause taken out of recount, of first_open_size, of the call in Binder::move_recorded or of the refusal's Display arm, seventeen clauses, each by a run of that one weakened tree outside the repository; the fixture states the kernel's rule and is no kernel, so the rule on a device (a first open alone sets the size, a set needs CAP_SYS_ADMIN) rests on the run on one loop device that RB-bind-volume states under What has been run, whose sets went through the count's own claim, and a set through a descriptor without the claim, which answers EBUSY while another holder claims the device, rests on a reading of the kernel's blkdev_bszset; no such run is part of this record, and neither is an NVMe namespace, a device of 4,096-byte logical blocks or a multipath head"
+    },
+    {
+      "id": "b-failed-start-leaves-arena-releasable",
+      "property": "b-failed-start-leaves-arena-releasable; b-bringup-unwinds-each-failed-step; b-second-start-refused",
+      "transition": "a start of the dataplane's bring-up (native/bringup.rs run) over scripted stages whose values are the crate's own (a detached environment, a registration over the scripted DMA port, a detached port over a scripted PCI function, mock packet pools over the start's own heap arena, and a scripted caller's stage that leases a device) with one acquisition stage failing, each of the sixteen stages once; a start whose peer has no recorded next hop; a second start in the process; a start with an unreadable core or an invalid arena configuration",
+      "invariant": "a failure at an acquisition stage returns that stage's typed error and calls no later stage; the one release path then runs, in order, exactly the release stages of what the start acquired and reports them: the arena's release returns Complete for every stage behind the arena's, and an initialized environment finishes; nothing asks the supervisor to contain; a start in a process whose environment stage ran, whether it served or failed there, returns its own error and calls no stage; a start refused at the arena's stage, by its configuration or for an unreadable core, calls no later stage and leaves the environment unspent, so a later start runs",
+      "job": "workspace",
+      "tests": [
+        "native::bringup_tests::each_failed_stage_ends_with_its_error_the_arena_released_and_the_environment_finished",
+        "native::bringup_tests::a_peer_without_a_next_hop_fails_the_start_at_its_stations",
+        "native::bringup_tests::a_second_start_is_refused_and_reaches_no_stage",
+        "native::bringup_tests::a_start_without_a_core_or_a_valid_configuration_reaches_no_stage"
+      ],
+      "controls": [
+        {
+          "test": "native::bringup_tests::negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_arena",
+          "violation": "the release held at ArenaRelease: ReleaseBlocked"
+        }
+      ],
+      "reference": "the arena's own release (storage/device/arena.rs BufferArena::release), which refuses while a device pool serves a kind, a registration's hold stands or a buffer is held; the registration's device count and the environment's registration count, which run for real under the scripted stages; the order table of native/bringup_tests.rs, UP and DOWN, where DOWN names beside each release stage the acquisition it ends; the control plants a header pool whose release returns its proof and leaves its kind served, at a start that fails at the burst, and the same check then fails at the arena's release. No native environment, device or hugepage runs in these cases"
+    },
+    {
+      "id": "b-stop-tears-down-in-order",
+      "property": "b-stop-tears-down-in-order; b-teardown-runs-in-order",
+      "transition": "a start of the dataplane's bring-up (native/bringup.rs run) over the scripted stages that reaches its body and gets back its transport, or the port the body took and stopped itself; a start with no caller's stage and no peer; a release with one refusing stage, each once: the caller's stop proof, an unproven port stop, the receive, header and payload pools, an undo the DMA port fails, a teardown watchdog that cannot start, one expired at the undo and one expired at the environment's finish, the port's close, the caller's detach, and an arena a kept pool blocks",
+      "invariant": "a stop runs the release stages in one order and reports them: the burst gives the port back, the caller's stage gives its stop proof, the port stops with its proof, the receive, header and payload pools release behind that proof, the registration takes the port's proof and is undone under the teardown watchdog, the port closes on the undo's proof, the caller's stage detaches, the environment finishes, the view drops and the arena releases last; a port the body stopped itself keeps its lease until the release takes its proof; a refused release stage ends the release at that stage with its cause and the stages that ran ahead of it, and no stage behind it is called, so behind an unproven stop no pool releases, no undo is attempted, no environment finishes and no arena is released; an unproven stop and an expired watchdog each ask the caller's supervisor once, and no other refusal asks it",
+      "job": "workspace",
+      "tests": [
+        "native::bringup_tests::a_stop_releases_in_order_and_reports_every_stage",
+        "native::bringup_tests::each_refused_release_stage_ends_the_release_there",
+        "native::bringup_tests::a_port_the_body_stopped_releases_from_its_own_proof",
+        "native::bringup_tests::a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage"
+      ],
+      "controls": [
+        {
+          "test": "native::bringup_tests::negative_control_the_arena_s_release_ahead_of_a_pool_fails_the_stop_s_order",
+          "violation": "the release held at ArenaRelease: ReleaseBlocked"
+        }
+      ],
+      "reference": "the order table of native/bringup_tests.rs, UP and DOWN, against the calls the scripted stages and the scripted caller's stage record; the arena's own release (storage/device/arena.rs BufferArena::release), the registration's undo (native/registration.rs ArenaRegistration::unregister, which refuses a leased device without its proof and an expired watchdog), the port's stop and close (native/ena.rs) and the environment's finish (native/env.rs Environment::finish_with), which run for real under the scripted stages; the control plants a receive pool whose release takes effect behind the arena's, and the same check then fails at the arena's release. No native environment, device or hugepage runs in these cases"
     }
   ]
 }

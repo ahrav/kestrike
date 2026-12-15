@@ -122,11 +122,25 @@ pub(super) fn unarmed_pool(
     kind: PoolKind,
     role: Role,
 ) -> MockPool {
+    // SAFETY: the arena is leaked, so its backing stays mapped.
+    unsafe { unarmed_pool_over(arena, kind, role) }
+}
+
+/// [`unarmed_pool`] over an arena its owner may release.
+///
+/// # Safety
+///
+/// Nothing reads the returned pool's state or objects once the arena's backing is unmapped.
+pub(super) unsafe fn unarmed_pool_over(
+    arena: &BufferArena<TestPlatform>,
+    kind: PoolKind,
+    role: Role,
+) -> MockPool {
     let spec = arena.config().pool(kind);
     let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(kind) + layout.mbuf_offset;
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the caller keeps the backing mapped while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             role,
@@ -152,11 +166,21 @@ pub(super) fn unarmed_pool(
 
 /// A mock pool of `count` payload descriptors in leaked memory.
 pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32) -> MockPool {
+    // SAFETY: the arena is leaked, so its backing stays mapped.
+    unsafe { payload_pool_over(arena, count) }
+}
+
+/// [`payload_pool`] over an arena its owner may release.
+///
+/// # Safety
+///
+/// Nothing reads the returned pool's state once the arena's backing is unmapped.
+pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count: u32) -> MockPool {
     let stride = (64 + size_of::<sys::rte_mbuf>() + PRIVATE).next_power_of_two();
     let memory: &'static mut [u64] =
         Box::leak(vec![0u64; stride / 8 * count as usize + 8].into_boxed_slice());
     let base = memory.as_mut_ptr().expose_provenance().next_multiple_of(64) + 64;
-    // SAFETY: the arena is leaked, so its backing stays mapped.
+    // SAFETY: the caller keeps the backing mapped while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
             Role::Payload,
