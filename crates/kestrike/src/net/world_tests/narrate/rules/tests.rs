@@ -1565,6 +1565,208 @@ fn a_history_writes_the_text_of_a_catalog_constant_an_expression_names() {
     }
 }
 
+#[test]
+fn a_method_in_a_macro_of_a_trait_impl_is_a_visible_helper() {
+    let report = ast_scan(
+        "impl Trait for Type { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"caller\"); } }",
+    );
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(report.helpers.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("send is a visible helper"),
+        "{report:?}"
+    );
+    for (source, rule) in [
+        (
+            "impl Type { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"inherent\"); } }",
+            "inherent",
+        ),
+        (
+            "impl Trait for Type { fn run(&self) { mod inner { fn send(rule: &str) { Violation { rule }; } fn call() { send(\"inner\"); } } } }",
+            "inner",
+        ),
+    ] {
+        assert_ast_rules(ast_scan(source), &[rule]);
+    }
+}
+
+#[test]
+fn a_static_of_an_extern_block_blocks_remote_constant_credit() {
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    let sink = "Failure::Violation(0, RULE_TEXT);";
+    for (local, ending) in [
+        (
+            format!(
+                "unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
+            ),
+            "unsupported initializer for RULE_TEXT",
+        ),
+        (
+            format!(
+                "extern \"C\" {{ static mut RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
+            ),
+            "unsupported initializer for RULE_TEXT",
+        ),
+        (
+            format!(
+                "fn run() {{ {sink} unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }} }}"
+            ),
+            "unsupported named rule source",
+        ),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan();
+        assert!(report.rules.is_empty(), "{local}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{local}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{local}: {report:?}");
+    }
+    for local in [
+        format!(
+            "#[cfg(false)] unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
+        ),
+        format!(
+            "unsafe extern \"C\" {{ #[cfg(false)] static RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
+        ),
+        format!(
+            "fn run() {{ {sink} #[cfg(false)] unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }} }}"
+        ),
+        format!(
+            "fn run() {{ {sink} }}\nfn other() {{ unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }} }}"
+        ),
+    ] {
+        assert_ast_rules(
+            ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
+            &["remote"],
+        );
+    }
+}
+
+#[test]
+fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    let declarations = [
+        "static RULE_TEXT: &str = \"local\";",
+        "static mut RULE_TEXT: &str = \"local\";",
+        "use other::DEFAULT as RULE_TEXT;",
+        "use other::{Marker, DEFAULT as RULE_TEXT};",
+        "unsafe extern \"C\" { static RULE_TEXT: &'static str; }",
+    ];
+    for declaration in declarations {
+        for local in [
+            format!("fn run() {{ wrap! {{ {declaration} }} Failure::Violation(0, RULE_TEXT); }}"),
+            format!("wrap! {{ {declaration} }}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"),
+        ] {
+            let report =
+                ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan();
+            assert!(report.rules.is_empty(), "{local}: {report:?}");
+            assert_eq!(report.failures.len(), 1, "{local}: {report:?}");
+            assert!(
+                report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"),
+                "{local}: {report:?}"
+            );
+        }
+        let local = format!(
+            "const RULE_TEXT: &str = \"actual\";\nwrap! {{ {declaration} }}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}"
+        );
+        assert_ast_rules(
+            ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
+            &["actual"],
+        );
+    }
+}
+
+#[test]
+fn an_alias_of_a_module_keyword_binds_no_rule_constant() {
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    let sink = "Failure::Violation(0, RULE_TEXT);";
+    for local in [
+        format!(
+            "mod provider {{}}\nuse crate::provider::{{self as RULE_TEXT}};\nconst RULE_TEXT: &str = \"actual\";\nfn run() {{ {sink} }}"
+        ),
+        format!(
+            "mod provider {{}}\nfn run() {{ const RULE_TEXT: &str = \"actual\"; use crate::provider::{{self as RULE_TEXT}}; {sink} }}"
+        ),
+        format!(
+            "mod provider {{}}\nfn run() {{ use crate::provider::{{self as RULE_TEXT}}; const RULE_TEXT: &str = \"actual\"; {sink} }}"
+        ),
+        format!(
+            "fn run() {{ const RULE_TEXT: &str = \"actual\"; use super as RULE_TEXT; {sink} }}"
+        ),
+    ] {
+        assert_ast_rules(
+            ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan(),
+            &["actual"],
+        );
+    }
+}
+
+#[test]
+fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
+    for source in [
+        "fn send(rule: &str) { { use other::DEFAULT as rule; Violation { rule }; } } fn run() { send(\"decoy\"); }",
+        "fn send(rule: &str) { { use other::{Marker, DEFAULT as rule}; Violation { rule }; } } fn run() { send(\"decoy\"); }",
+        "fn send(rule: &str) { { use other::rule; Violation { rule }; } } fn run() { send(\"decoy\"); }",
+        "fn run() { let rule = \"decoy\"; { Violation { rule }; use other::rule; } }",
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("unsupported named rule source"),
+            "{source}: {report:?}"
+        );
+    }
+    let local = "const RULE_TEXT: &str = \"own\";\nfn run() { use other::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }";
+    let other = "const RULE_TEXT: &str = \"other\";";
+    let report = ast_fixture(&[("fixture.rs", local), ("other.rs", other)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("unsupported named rule source"),
+        "{report:?}"
+    );
+    for source in [
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::send; send(\"imported\"); } }",
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use std::fmt::Debug; send(\"imported\"); } }",
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use other::DEFAULT as _; send(\"imported\"); } }",
+    ] {
+        assert_ast_rules(ast_scan(source), &["imported"]);
+    }
+}
+
+#[test]
+fn a_borrow_of_an_aggregate_value_leaves_its_operands_unchanged() {
+    for write in [
+        "let (ref mut slot, _) = (rule, 0); *slot = replace();",
+        "let [ref mut slot] = [rule]; *slot = replace();",
+        "let ref mut slot = (rule, 0).0; *slot = replace();",
+        "let slot = &mut (rule, 0); slot.0 = replace();",
+        "let slot = &mut [rule]; slot[0] = replace();",
+    ] {
+        let source = format!("fn run() {{ let rule = \"kept\"; {write} Violation {{ rule }}; }}");
+        assert_ast_rules(ast_scan(&source), &["kept"]);
+    }
+    for write in [
+        "rule += replace();",
+        "let ref mut slot = rule; *slot = replace();",
+        "let slot = &mut rule; *slot = replace();",
+        "let slot = &mut (rule); *slot = replace();",
+    ] {
+        let source = format!("fn run() {{ let rule = \"old\"; {write} Violation {{ rule }}; }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("rule binding can be changed"),
+            "{source}: {report:?}"
+        );
+    }
+    assert_ast_rules(
+        ast_scan("fn run() { let rule = \"old\"; let _copy = rule; Violation { rule }; }"),
+        &["old"],
+    );
+}
+
 /// The world scope holds exactly the cataloged texts the single-owner
 /// world's source writes outside its tests. `HISTORY_SHARED` contains
 /// exactly the oracle texts that originate in a history source's own

@@ -103,7 +103,7 @@ impl Index {
         }
         .visit_pat(pat);
         if borrowed {
-            self.mark_written(expr);
+            self.mark_place_written(expr);
         }
         for (ident, mutable, value) in found {
             self.bind(&ident, Binding::rule(value, mutable));

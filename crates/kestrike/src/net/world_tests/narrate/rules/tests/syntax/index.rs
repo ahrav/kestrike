@@ -95,6 +95,9 @@ struct Index {
     history_ending: bool,
     is_failure_impl: bool,
     is_trait_impl: bool,
+    /// Whether the visited item stands directly in a macro's parsed input,
+    /// outside every block of that input.
+    macro_items: bool,
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
     macro_names: Vec<String>,
@@ -117,6 +120,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         is_failure_impl: false,
         is_trait_impl: false,
+        macro_items: false,
         macro_names: Vec::new(),
     };
     match syn::parse_file(text) {
@@ -136,6 +140,32 @@ fn rule_name(word: &str) -> bool {
         && word
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A `use` alias for `self`, `crate` or `super` binds only in the type
+/// namespace.
+fn module_keyword(ident: &Ident) -> bool {
+    ident == "self" || ident == "crate" || ident == "super"
+}
+
+fn rule_renames<'a>(tree: &'a syn::UseTree, out: &mut Vec<&'a Ident>) {
+    use syn::UseTree;
+    match tree {
+        UseTree::Path(path) => rule_renames(&path.tree, out),
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                rule_renames(tree, out);
+            }
+        }
+        UseTree::Rename(alias)
+            if !module_keyword(&alias.ident)
+                && name(&alias.ident) != name(&alias.rename)
+                && rule_name(&name(&alias.rename)) =>
+        {
+            out.push(&alias.rename);
+        }
+        _ => {}
+    }
 }
 
 fn compound_write(op: &syn::BinOp) -> bool {
@@ -239,6 +269,7 @@ impl Index {
     fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
         let local_impl = associated && !self.scopes.is_empty();
         let quoted = !self.macro_names.is_empty() && !self.scopes.is_empty();
+        let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
@@ -277,6 +308,7 @@ impl Index {
         self.visit_block(body);
         self.scopes = scopes;
         self.function = previous;
+        self.is_trait_impl = trait_impl;
     }
 
     fn named_closure(&mut self, ident: &Ident, closure: &syn::ExprClosure) -> usize {
@@ -347,14 +379,8 @@ impl Index {
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
         // The macro decides what its input expands to, so a header there
         // counts as a possible declaration of the constant.
-        if let Some(origin) = self.macro_names.last() {
-            let event = Event::Opaque {
-                name: origin.clone(),
-                words: BTreeSet::new(),
-                constants: BTreeSet::from([name(ident)]),
-                sink: false,
-            };
-            return self.push(ident.span(), event);
+        if !self.macro_names.is_empty() {
+            return self.quoted(ident);
         }
         let value = literal(expr);
         let string_type = matches!(ty, syn::Type::Reference(ty) if matches!(&*ty.elem, syn::Type::Path(path) if path.path.is_ident("str")));
@@ -395,10 +421,10 @@ impl<'ast> Visit<'ast> for Index {
             match expr {
                 Expr::Assign(assign) => self.mark_written(&assign.left),
                 Expr::Binary(binary) if compound_write(&binary.op) => {
-                    self.mark_written(&binary.left)
+                    self.mark_place_written(&binary.left)
                 }
                 Expr::Reference(reference) if reference.mutability.is_some() => {
-                    self.mark_written(&reference.expr)
+                    self.mark_place_written(&reference.expr)
                 }
                 _ => {}
             }
@@ -437,9 +463,11 @@ impl<'ast> Visit<'ast> for Index {
         if let Some((_, items)) = &item.content {
             self.inline.push(part);
             let scopes = std::mem::take(&mut self.scopes);
+            let trait_impl = std::mem::replace(&mut self.is_trait_impl, false);
             for item in items {
                 self.visit_owned_item(item);
             }
+            self.is_trait_impl = trait_impl;
             self.scopes = scopes;
             self.inline.pop();
         } else {
@@ -458,7 +486,7 @@ impl<'ast> Visit<'ast> for Index {
         self.function(
             &item.sig,
             &item.block,
-            !matches!(item.vis, Visibility::Inherited),
+            self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
             false,
         );
     }
@@ -498,10 +526,25 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        if self.scopes.is_empty() {
+        if self.macro_items {
+            self.quoted(&item.ident);
+        } else if self.scopes.is_empty() {
             self.unavailable(&item.ident);
         }
         visit::visit_item_static(self, item);
+    }
+
+    fn visit_item_foreign_mod(&mut self, item: &'ast syn::ItemForeignMod) {
+        if self.macro_items || self.scopes.is_empty() {
+            for ident in self.foreign_statics(item) {
+                if self.macro_items {
+                    self.quoted(ident);
+                } else {
+                    self.unavailable(ident);
+                }
+            }
+        }
+        visit::visit_item_foreign_mod(self, item);
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
@@ -525,8 +568,16 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if self.scopes.is_empty() {
-            self.renamed_bindings(&item.tree);
+        if self.macro_items || self.scopes.is_empty() {
+            let mut renames = Vec::new();
+            rule_renames(&item.tree, &mut renames);
+            for ident in renames {
+                if self.macro_items {
+                    self.quoted(ident);
+                } else {
+                    self.unavailable(ident);
+                }
+            }
         }
         self.import(&item.tree, &mut Vec::new());
         visit::visit_item_use(self, item);
@@ -658,6 +709,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
+        let macro_items = std::mem::replace(&mut self.macro_items, false);
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Const(item)) = stmt
                 && self.active(&item.attrs)
@@ -675,10 +727,16 @@ impl<'ast> Visit<'ast> for Index {
                 && self.active(&item.attrs)
             {
                 self.unavailable(&item.ident);
+            } else if let Stmt::Item(Item::ForeignMod(item)) = stmt
+                && self.active(&item.attrs)
+            {
+                for ident in self.foreign_statics(item) {
+                    self.unavailable(ident);
+                }
             } else if let Stmt::Item(Item::Use(item)) = stmt
                 && self.active(&item.attrs)
             {
-                self.renamed_bindings(&item.tree);
+                self.block_imports(&item.tree);
             } else if let Stmt::Item(Item::Fn(item)) = stmt
                 && self.active(&item.attrs)
             {
@@ -691,6 +749,7 @@ impl<'ast> Visit<'ast> for Index {
         for stmt in &block.stmts {
             self.visit_stmt(stmt);
         }
+        self.macro_items = macro_items;
         self.scopes.pop();
     }
 
@@ -828,9 +887,11 @@ impl<'ast> Visit<'ast> for Index {
             .parse2(mac.tokens.clone())
         {
             self.macro_names.push(path);
+            let macro_items = std::mem::replace(&mut self.macro_items, true);
             for item in &items {
                 self.visit_item(item);
             }
+            self.macro_items = macro_items;
             self.macro_names.pop();
         } else {
             self.opaque(mac.path.span(), &path, &mac.tokens);
@@ -863,19 +924,52 @@ impl Index {
         }
     }
 
-    fn renamed_bindings(&mut self, tree: &syn::UseTree) {
+    /// A name that a macro's parsed input declares is a possible declaration:
+    /// the expansion determines whether it emits that declaration.
+    fn quoted(&mut self, ident: &Ident) {
+        let event = Event::Opaque {
+            name: self.macro_names.last().cloned().unwrap_or_default(),
+            words: BTreeSet::new(),
+            constants: BTreeSet::from([name(ident)]),
+            sink: false,
+        };
+        self.push(ident.span(), event);
+    }
+
+    fn foreign_statics<'a>(&mut self, item: &'a syn::ItemForeignMod) -> Vec<&'a Ident> {
+        let mut statics = Vec::new();
+        for foreign in &item.items {
+            if let syn::ForeignItem::Static(foreign) = foreign
+                && self.active(&foreign.attrs)
+            {
+                statics.push(&foreign.ident);
+            }
+        }
+        statics
+    }
+
+    /// A `use` in a block binds each name it brings in to an unknown value,
+    /// which hides an outer binding of that name: every alias other than `_`
+    /// and an alias of a module keyword, and each unrenamed name of a rule
+    /// constant's spelling or of an enclosing rule binding.
+    fn block_imports(&mut self, tree: &syn::UseTree) {
         use syn::UseTree;
         match tree {
-            UseTree::Path(path) => self.renamed_bindings(&path.tree),
+            UseTree::Path(path) => self.block_imports(&path.tree),
             UseTree::Group(group) => {
                 for tree in &group.items {
-                    self.renamed_bindings(tree);
+                    self.block_imports(tree);
                 }
             }
-            UseTree::Rename(alias)
-                if name(&alias.ident) != name(&alias.rename) && rule_name(&name(&alias.rename)) =>
-            {
+            UseTree::Rename(alias) if !module_keyword(&alias.ident) && alias.rename != "_" => {
                 self.unavailable(&alias.rename)
+            }
+            UseTree::Name(leaf)
+                if !module_keyword(&leaf.ident)
+                    && (rule_name(&name(&leaf.ident))
+                        || matches!(self.lookup(&name(&leaf.ident)), Some(Binding::Rule(..)))) =>
+            {
+                self.unavailable(&leaf.ident)
             }
             _ => {}
         }
@@ -934,6 +1028,21 @@ impl Index {
             let site = self.site(span);
             let value = self.value(&args[0], &[]);
             self.file.functions[id].returns.push((site, value));
+        }
+    }
+
+    /// The scan treats a borrow or a compound assignment as a possible write
+    /// to the place it names: a path, or a dereference, field or index of a
+    /// place.
+    fn mark_place_written(&mut self, expr: &Expr) {
+        match peel(expr) {
+            place @ Expr::Path(_) => self.mark_written(place),
+            Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {
+                self.mark_place_written(&node.expr)
+            }
+            Expr::Field(node) => self.mark_place_written(&node.base),
+            Expr::Index(node) => self.mark_place_written(&node.expr),
+            _ => {}
         }
     }
 
