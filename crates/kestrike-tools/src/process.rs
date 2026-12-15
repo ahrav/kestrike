@@ -11,7 +11,7 @@
 //! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
 //! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
 //! While a child runs, `tla-check` checks the record after each successful child poll in `Java::observe` of `tla_check::run`. The `lane-supervise` poll reads the record through its predicate.
-//! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause. Each judge wait uses [`exited_within`] and ends on exit or timeout.
+//! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -825,7 +825,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 ///
 /// An empty program fails with `ENOENT` before any command is built, which is the kernel's
 /// answer for an empty path: the library would start a name without a `/` by a search of its own
-/// behind a `fork`. Under [`Overlong::Refused`], a search path with a single overlong entry yields an empty candidate list.
+/// behind a `fork`.
 /// After this function applies its settings and checks, the per-candidate search returns `ENOENT` for an empty list, even if an argument contains a NUL byte.
 /// On the hook path the library's startup checks and the child's setup run first, and the hook's empty search then fails with `ENOENT`.
 ///
