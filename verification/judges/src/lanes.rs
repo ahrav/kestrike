@@ -49,7 +49,7 @@ pub struct Lane {
     pub plan: fn(&BTreeMap<String, String>) -> Judged<Plan>,
 }
 
-fn words(text: &[&str]) -> Vec<String> {
+pub(crate) fn words(text: &[&str]) -> Vec<String> {
     text.iter().map(|word| word.to_string()).collect()
 }
 
