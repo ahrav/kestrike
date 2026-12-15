@@ -657,7 +657,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   so the controller opens no phase on the successor of a lost gate until step 5's cause is repaired and
   `{approver}` agrees: record the lost halt and escalate to `{escalation_owner}`. Where the controller's record
   reads the lost gate `Halted`, step 5 reads that halt's reason. Where the record shows the lost gate no halt,
-  its cause is unknown: record its last published state as evidence of the lost gate, and the read that shows
+  its cause is unknown: record its last published state, where one exists, as evidence of the lost gate, and the read that shows
   whether the lost gate latched a halt behind its last published status is `TBD - BLOCKS EXECUTION`, so the
   successor's phase stays closed. Step 6's own precondition and target proof cannot be read on that successor: a closed
   phase publishes no `gate`, grades no action and answers an `Abandon` `Closed`. Before that open the controller
@@ -673,7 +673,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   last deploy phase, from `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no
   `ZoneLoop::actuate` between the reading and the `open_deploy`: the deploy phase of an actuation can latch a
   halt that no status published ahead of it shows, so every other reading counts as no reading. A state of
-  `Held` with `rebuilding` counts as no reading, unless the controller's record shows that the live gate held
+  `Held` with `rebuilding` counts as no reading, unless a reading that counts for the reopen, as above, shows that the live gate held
   no halt ahead of it: a gate whose rebuild is refused reads `Held` with `rebuilding` ahead of a halt it still
   holds (`Gate::advance`). Where the live gate reads `Halted`, or the controller holds no reading of its state,
   the controller reopens no phase until step 5's cause is repaired and
@@ -714,7 +714,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   restarted toward the target; and for a host that gained a shard in a color recorded done, the host, the shard and the escalation; and for a host kept in place past this step's timeout, the host, the digest it last reported or that none could be read, the withheld move and the escalation; and for a refused `HostMove`, the host, the refusal's reason and the controller's recorded time of the first refusal on the gate's clock, and past the bound or at a refusal that stands for the gate's life the withheld move, the partial rollout and the escalation; and for a later color left unsent past this step's bound, the color, the host, the shard and the unanswered escalation. For a wave stopped at the read of the lists and the shard records, the stop it met,
   the shard and its stored format where a stored record met it, and each host the wave restarted toward the
   target. For a wave stopped at a restarted owner found on a build other than the release's target, the
-  owner, the build it ran and each host the wave restarted toward the target.
+  owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose record
+  shows no halt, its last published state where one exists, that its cause is unknown, the closed successor
+  and the escalation; for a reopen, the reading of the live gate it counted and the time it took that reading.
 
 ### Step 4: A held wave
 
