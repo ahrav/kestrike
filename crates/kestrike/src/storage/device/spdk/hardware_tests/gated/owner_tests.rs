@@ -1740,24 +1740,20 @@ struct StandIn<'s> {
 
 impl<'s> StandIn<'s> {
     fn new(state: &'s std::path::Path) -> Self {
-        Self::by(state, exchanged)
+        Self::by(state, None)
     }
 
-    fn by(
-        state: &'s std::path::Path,
-        exchange: impl FnOnce(&Path, &Path) -> io::Result<()>,
-    ) -> Self {
-        Self::placed(state, exchange).unwrap_or_else(|refused| panic!("{refused}"))
+    fn by(state: &'s std::path::Path, refusal: Option<i32>) -> Self {
+        Self::placed(state, refusal).unwrap_or_else(|refused| panic!("{refused}"))
     }
 
-    /// `placed` requires `exchange` to preserve `state` on error. It returns that error through [`named`] if the
-    /// reserved directory's removal succeeds and the removal's error otherwise.
-    fn placed(
-        state: &'s std::path::Path,
-        exchange: impl FnOnce(&Path, &Path) -> io::Result<()>,
-    ) -> io::Result<Self> {
+    fn placed(state: &'s std::path::Path, refusal: Option<i32>) -> io::Result<Self> {
         let held = crate::scratch::own_dir(state.parent().unwrap(), "held", 0o700);
-        match exchange(state, &held) {
+        let exchange = match refusal {
+            None => exchanged(state, &held),
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+        };
+        match exchange {
             Ok(()) => Ok(Self { path: state, held }),
             Err(error) => {
                 std::fs::remove_dir(&held)?;
@@ -1860,7 +1856,7 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
     };
     let before = listed();
     let missing = path.join("no-directory");
-    let refused = StandIn::placed(&missing, exchanged).err();
+    let refused = StandIn::placed(&missing, None).err();
     let refused = refused.map(|error| error.kind());
     assert_eq!(refused, Some(io::ErrorKind::NotFound));
     assert_eq!(listed(), before, "the entries beside the refused name");
@@ -1883,8 +1879,7 @@ fn a_placement_the_filesystem_refuses_fails_its_case_by_the_refusal_s_name_and_l
         state.display()
     );
     for errno in [libc::EINVAL, libc::ENOSYS] {
-        let refuses = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(errno));
-        let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, refuses)));
+        let failed = std::panic::catch_unwind(|| drop(StandIn::by(&state, Some(errno))));
         let failed = failed.expect_err("a refused exchange fails the case");
         let said = failed.downcast_ref::<String>().expect("the panic's text");
         let os = io::Error::from_raw_os_error(errno).to_string();
