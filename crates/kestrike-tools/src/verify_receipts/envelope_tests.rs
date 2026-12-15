@@ -499,7 +499,8 @@ fn an_install_name_off_the_shape_of_a_record_is_a_gap_ahead_of_every_lookup() {
     let top = scratch.0.join("loop");
     symlink("loop", &top).unwrap();
     let direct = Path::new(INSTALLS).join("built");
-    for shaped in [direct.clone(), scratch.0.join(&direct)] {
+    let longest = Path::new(INSTALLS).join("a".repeat(255));
+    for shaped in [direct.clone(), scratch.0.join(&direct), longest] {
         let fault = lineage_of(&top, &shaped, "unrecorded").unwrap_err();
         assert!(fault.starts_with("OSError: symlink loop from "), "{fault}");
     }
@@ -513,6 +514,7 @@ fn an_install_name_off_the_shape_of_a_record_is_a_gap_ahead_of_every_lookup() {
         Path::new("/").join(deep(1 << 20)).join(&direct),
         Path::new("/").join(deep(2048)).join(&direct),
         Path::new(INSTALLS).join("deeper/built"),
+        Path::new(INSTALLS).join("a".repeat(256)),
         Path::new("/top").join(INSTALLS).join("deeper/built"),
         Path::new("repo").join(&direct),
         Path::new(INSTALLS).join(".."),
@@ -639,6 +641,7 @@ fn the_status_of_the_named_entry_decides_whether_a_record_is_absent() {
     fs::write(installs.join("plain"), "Target: p\n").unwrap();
     fs::create_dir(installs.join("deeper")).unwrap();
     symlink("plain/child/../../missing", installs.join("through")).unwrap();
+    symlink("plain/child/../../../x", installs.join("outward")).unwrap();
     symlink("nothing", installs.join("dangling")).unwrap();
     // The lookup of `through` fails at the file `plain` with `ENOTDIR`, and the resolver's
     // rewrite of that link is the absent entry `missing`.
@@ -647,9 +650,16 @@ fn the_status_of_the_named_entry_decides_whether_a_record_is_absent() {
         installs.join("missing")
     );
     assert_eq!(
-        lineage_of(&top.0, &name("through"), "unrecorded"),
-        system(&installs.join("through"), libc::ENOTDIR)
+        crate::paths::resolve(&installs.join("outward")).unwrap(),
+        installs.parent().unwrap().join("x")
     );
+    for link in ["through", "outward"] {
+        assert_eq!(
+            lineage_of(&top.0, &name(link), "unrecorded"),
+            system(&installs.join(link), libc::ENOTDIR),
+            "{link}"
+        );
+    }
     for absent in [name("dangling"), name("missing")] {
         assert_eq!(
             lineage_of(&top.0, &absent, "unrecorded"),
@@ -668,6 +678,20 @@ fn the_status_of_the_named_entry_decides_whether_a_record_is_absent() {
 }
 
 #[test]
+fn an_entry_name_of_255_bytes_is_read_and_one_of_256_bytes_is_a_gap() {
+    let top = top("lineage-entry");
+    let longest = Path::new(INSTALLS).join("a".repeat(255));
+    fs::write(top.0.join(&longest), "Target: t\n").unwrap();
+    assert_eq!(lineage_of(&top.0, &longest, "unrecorded"), Ok(Vec::new()));
+    let over = Path::new(INSTALLS).join("a".repeat(256));
+    assert_eq!(
+        fs::metadata(top.0.join(&over)).unwrap_err().raw_os_error(),
+        Some(libc::ENAMETOOLONG)
+    );
+    assert_eq!(lineage_of(&top.0, &over, "unrecorded"), no_record(&over));
+}
+
+#[test]
 fn a_status_read_through_a_directory_without_search_is_a_fault() {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
@@ -681,16 +705,43 @@ fn a_status_read_through_a_directory_without_search_is_a_fault() {
     let closed = installs.join("closed");
     fs::create_dir(&closed).unwrap();
     symlink("closed/../missing", installs.join("behind")).unwrap();
+    symlink("closed/sub/../../../x", installs.join("outward")).unwrap();
     assert_eq!(
         crate::paths::resolve(&installs.join("behind")).unwrap(),
         installs.join("missing")
     );
-    let name = Path::new(INSTALLS).join("behind");
+    let names = ["behind", "outward"].map(|link| Path::new(INSTALLS).join(link));
     fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
-    let found = lineage_of(&top.0, &name, "unrecorded");
+    let rewritten = crate::paths::resolve(&installs.join("outward"));
+    let found = names
+        .each_ref()
+        .map(|name| lineage_of(&top.0, name, "unrecorded"));
     fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(found, system(&installs.join("behind"), libc::EACCES));
-    assert_eq!(lineage_of(&top.0, &name, "unrecorded"), no_record(&name));
+    assert_eq!(rewritten.unwrap(), installs.parent().unwrap().join("x"));
+    assert_eq!(
+        found,
+        ["behind", "outward"].map(|link| system(&installs.join(link), libc::EACCES))
+    );
+    for name in &names {
+        assert_eq!(lineage_of(&top.0, name, "unrecorded"), no_record(name));
+    }
+}
+
+#[test]
+fn an_absolute_top_is_judged_with_no_read_of_the_working_directory() {
+    let top = top("lineage-removed");
+    let scratch = Scratch::new("lineage-linked-top");
+    let linked = scratch.0.join("top");
+    symlink(&top.0, &linked).unwrap();
+    let here = scratch.0.join("here");
+    fs::create_dir(&here).unwrap();
+    let name = Path::new(INSTALLS).join("native");
+    let found = in_directory(&here, || {
+        fs::remove_dir(&here).unwrap();
+        let removed = std::env::current_dir().map_err(|error| error.kind());
+        (removed, lineage_of(&linked, &name, "unrecorded"))
+    });
+    assert_eq!(found, (Err(io::ErrorKind::NotFound), Ok(Vec::new())));
 }
 
 #[test]

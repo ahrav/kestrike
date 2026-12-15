@@ -123,6 +123,10 @@ const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 /// lookup.
 const INSTALL_BYTES: usize = libc::PATH_MAX as usize;
 
+/// [`record_name`] rejects an entry name of more than `NAME_MAX` bytes ahead of every file-system
+/// lookup.
+const ENTRY_BYTES: usize = libc::NAME_MAX as usize;
+
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
 const LINEAGE_LINES: [&str; 6] = [
@@ -390,7 +394,10 @@ fn record_name(install: &OsStr) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let named = spelled(Path::new(install));
-    let below = Path::new(INSTALLS).join(named.file_name()?);
+    let entry = named
+        .file_name()
+        .filter(|entry| entry.len() <= ENTRY_BYTES)?;
+    let below = Path::new(INSTALLS).join(entry);
     if !named.ends_with(&below) {
         return None;
     }
@@ -466,15 +473,17 @@ pub(super) fn lineage_gaps_with(
     }
     let installs = root.join(INSTALLS);
     let named = root.join(&below);
-    let record = resolved(&named)?;
-    if resolved(&installs)? != installs || record.parent() != Some(installs.as_path()) {
-        return Ok(gap());
-    }
-    match (calls.status)(&named) {
-        Ok(entry) if entry.is_file() => {}
-        Ok(_) => return Ok(gap()),
+    let entry = match (calls.status)(&named) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(gap()),
         Err(error) => return Err(Fault::system(&named, &error)),
+    };
+    let record = resolved(&named)?;
+    if !entry.is_file()
+        || resolved(&installs)? != installs
+        || record.parent() != Some(installs.as_path())
+    {
+        return Ok(gap());
     }
     (calls.step)();
     let bytes = read_once(&root, &below, READ_LIMIT)?;
