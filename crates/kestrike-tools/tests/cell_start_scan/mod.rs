@@ -124,6 +124,53 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// `definition` returns the body tokens of `macro_rules! head_form` when it is the file's sole
+/// top-level macro item named `head_form` and has an empty attribute list.
+fn definition(text: &str) -> Result<String, String> {
+    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
+    let defined = file.items.iter().filter_map(|item| match item {
+        syn::Item::Macro(item)
+            if item
+                .ident
+                .as_ref()
+                .is_some_and(|ident| ident == "head_form") =>
+        {
+            Some(item)
+        }
+        _ => None,
+    });
+    let defined: Vec<&syn::ItemMacro> = defined.collect();
+    let [item] = defined.as_slice() else {
+        return Err(format!("{} definitions of head_form", defined.len()));
+    };
+    if !item.attrs.is_empty() || !item.mac.path.is_ident("macro_rules") {
+        return Err("head_form is defined under an attribute or by another macro".to_owned());
+    }
+    Ok(item.mac.tokens.to_string())
+}
+
+#[test]
+fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none() {
+    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
+    let read = |name: &str| fs::read_to_string(cell.join(name)).unwrap_or_else(|e| panic!("{e}"));
+    let tokens = |text: &str| text.parse::<TokenStream>().map(|tokens| tokens.to_string());
+    let arm = tokens("($($tokens:tt)*) => { $($tokens)* };").ok();
+    let start = tokens("($($tokens:tt)*) => {};").ok();
+    assert_eq!(definition(&read("binding.rs")).ok(), arm);
+    assert_eq!(definition(rows::HEAD_FORM).ok(), arm);
+    assert_eq!(definition(&read("binding_start.rs")).ok(), start);
+    let mut failed = Vec::new();
+    for (row, (held, planted)) in rows::HEAD_FORM_PLANTS.into_iter().enumerate() {
+        let planted = rows::HEAD_FORM.replacen(held, planted, 1);
+        let read = definition(&planted);
+        if planted == rows::HEAD_FORM || read.as_ref().ok() == arm.as_ref() {
+            failed.push(format!("plant {}: read {read:?}", row + 1));
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+}
+
 #[derive(Default)]
 struct Through {
     function: String,

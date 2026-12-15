@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 82] = [
+pub const KINDS: [(&str, &str); 91] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -661,6 +661,78 @@ pub const KINDS: [(&str, &str); 82] = [
     (
         "fn borrowed() {\n    let g = spawn_quiet();\n    let ref g = g;\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
         "5|run",
+    ),
+    (
+        "fn case() {\n    let g = spawn_quiet();\n    super::binding::head_form! {\n        c.status();\n    }\n}\n",
+        "4|.status()",
+    ),
+    (
+        "head_form! {\nmacro_rules! head_form {\n    ($($tokens:tt)*) => {};\n}\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "7|.status()|g",
+    ),
+    (
+        "head_form! {\nfn free() {\n    crate::exact_child::run(id, deadline, body);\n}\nfn held() {\n    let g = spawn_quiet();\n    crate::exact_child::run(id, deadline, body);\n}\n}\n",
+        "3|run|crate::exact_child, 7|run",
+    ),
+    (
+        "head_form! {\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n}\n",
+        "5|.status()|g",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+        "2|spawn_quiet, 3|.status()",
+    ),
+    (
+        "use super::*;\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "mod inner {\n    head_form! {\n        fn case() {\n            let g = spawn_quiet();\n            c.status();\n        }\n    }\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_formed! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
+];
+
+/// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
+/// uses as its baseline.
+pub const HEAD_FORM: &str = concat!(
+    "macro_rules! head_form {\n    ($($tokens:tt)*) => {\n        $($tokens)*\n    };\n}\n",
+    "pub(crate) use head_form;\n",
+);
+
+/// Each plant holds the text it replaces in [`HEAD_FORM`] and its replacement.
+pub const HEAD_FORM_PLANTS: [(&str, &str); 7] = [
+    ("        $($tokens)*\n", ""),
+    (
+        "        $($tokens)*\n",
+        "        $($tokens)*\n        fn extra() {}\n",
+    ),
+    (
+        "        $($tokens)*\n",
+        "        mod held { $($tokens)* }\n",
+    ),
+    (
+        "        $($tokens)*\n",
+        "        $($tokens)*\n        $($tokens)*\n",
+    ),
+    (
+        "    ($($tokens:tt)*) => {\n",
+        "    () => {};\n    ($($tokens:tt)*) => {\n",
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#[cfg(any())]\nmacro_rules! head_form {\n",
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmacro_rules! head_form {\n    ($($tokens:tt)*) => {};\n}\n",
     ),
 ];
 

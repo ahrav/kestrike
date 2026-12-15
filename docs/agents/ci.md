@@ -2783,7 +2783,16 @@ source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. The spawner takes the spawn
+its whole path. The credit is a read of syntax. A source whose one item is a
+call of a macro whose path ends in `head_form`, with no outer attribute on the
+call, reads as a source of the items that the call's tokens parse to. The head
+form's `head_form!`, in the directory's `binding.rs`, expands to its tokens,
+and the start form's, in `binding_start.rs`, to nothing; the case
+`the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none`
+holds the head form's definition to that one arm, so the scan reads there the
+items the build compiles. A `head_form!` call in any other place, under an
+outer attribute or with tokens that parse to no items, reads as any macro's
+tokens. The spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
 holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,
@@ -2849,7 +2858,12 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. They are cases of the `tools` test executable:
+beside the cell's sources, and those two are the scan's scope. Cases of other
+modules of the library's test process start children with no spawn guard, and
+a child that such a case forks outside the guard keeps a copy of a cell
+ledger's lock until it executes, so a cell case that opens a ledger twice
+meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook has no row for them: before pushing a
