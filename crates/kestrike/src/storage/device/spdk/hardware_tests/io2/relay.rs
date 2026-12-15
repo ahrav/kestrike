@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::super::cell::json;
 use super::super::cell::record::{Ended, membered};
 use super::pass::GAP_S;
 use super::tenure::{Captured, SHARE_PERCENT};
@@ -29,10 +30,11 @@ pub(crate) struct Copies {
     pub(crate) capture: Vec<u8>,
 }
 
-/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the file's kind and no other key, so a file whose root holds another key is refused here, as the judge refuses it.
+/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the file's kind and no other key, so a file whose root holds another key is refused here, as the judge refuses it. The file is read by the cell's reader first, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, where the copies would hold one value of the key.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
     let unread =
         || "the targets file: no object of a kind and of rows that each hold an id".to_owned();
+    json::parse(targets).map_err(|_| unread())?;
     let root: Value = serde_json::from_slice(targets).map_err(|_| unread())?;
     let kind = root.get("kind").and_then(Value::as_str);
     let rows = root.get("targets").and_then(Value::as_array);
@@ -137,7 +139,7 @@ pub(crate) fn record(
     })
 }
 
-/// `amended` adds the capture arm to a run's end. `record` goes under `capture`. Where the run ended with exit 0, `lines` follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm.
+/// `amended` adds the capture arm to a run's end. `record` goes under `capture`. Where the run ended with exit 0, `lines` follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line.
 pub(crate) fn amended(
     mut ended: Ended,
     lines: &[String],

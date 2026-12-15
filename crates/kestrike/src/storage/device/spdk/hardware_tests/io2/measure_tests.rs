@@ -16,8 +16,8 @@ use super::super::cell::tape::Tape;
 use super::super::cell::tools::{Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
-    Arms, CAPTURE_SAMPLES, End, Judging, gate, published_capture, relayed, reread, reserved,
-    reserved_input, shed_capture, stale, standing_of,
+    Arms, CAPTURE_SAMPLES, End, Judging, gate, identity, published_capture, relayed, reread,
+    resealed, reserved, reserved_input, shed_capture, stale, standing_of,
 };
 use super::relay::{CAPTURED, SUFFIX, copies};
 use super::tenure::Captured;
@@ -506,7 +506,7 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     assert!(open.samples.text() == text && !named.exists());
 }
 
-/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, and where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it. A path at another name, or at that name in another directory, is not.
+/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it, and where the input's path leads through a link whose own target passes that entry, though the path as given and the file it leads to both stand outside the state directory. A path of links with no end is held as reserved. A path at another name, or at that name in another directory, is not.
 #[test]
 fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
     let (state, other) = (Dir::new(), Dir::new());
@@ -550,6 +550,31 @@ fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
     std::os::unix::fs::symlink(elsewhere.path(), &at_name).unwrap();
     let below = at_name.join("workload.json");
     assert!(reserved(outward.path(), &below), "below a link at the name");
+
+    let (inward, aside) = (Dir::new(), Dir::new());
+    let staging = inward.path().join(format!("{CAPTURE_SAMPLES}.tmp"));
+    std::os::unix::fs::symlink(elsewhere.path(), &staging).unwrap();
+    let alias = aside.path().join("alias");
+    std::os::unix::fs::symlink(&staging, &alias).unwrap();
+    let through = alias.join("workload.json");
+    assert_eq!(
+        std::fs::canonicalize(&through).unwrap(),
+        file.canonicalize().unwrap()
+    );
+    assert!(
+        reserved(inward.path(), &through),
+        "through a link whose target passes the staging name"
+    );
+    assert!(
+        !reserved(outward.path(), &through),
+        "another state directory"
+    );
+    let round = aside.path().join("round");
+    std::os::unix::fs::symlink(&round, &round).unwrap();
+    assert!(
+        reserved(inward.path(), &round.join("below")),
+        "a path of links with no end"
+    );
 }
 
 /// Each of the six input variables is refused by its own name where its path stands at the capture samples' name, the targets path as the variable gives it and not as the checked inputs name its sealed copy; a run whose inputs stand elsewhere is not refused.
@@ -612,6 +637,42 @@ fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_re
     assert!(named.is_dir());
 }
 
+/// Behind a tenure that released its lock, the run takes the owner lock again by the state directory's name only where that name still leads to the directory it was admitted in: another private directory at the name, which the plain lock takes, is refused, and so is a run whose admitted directory was not read.
+#[test]
+fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = Dir::new();
+    let admitted = identity(&OwnerLock::acquire(state.path()).unwrap());
+    assert!(admitted.is_some());
+    let again = resealed(state.path(), admitted);
+    assert_eq!(again.as_ref().and_then(identity), admitted);
+    drop(again);
+    assert!(
+        resealed(state.path(), None).is_none(),
+        "no admitted directory"
+    );
+
+    let moved = std::path::PathBuf::from(format!("{}.moved", state.path().display()));
+    std::fs::rename(state.path(), &moved).unwrap();
+    std::fs::create_dir(state.path()).unwrap();
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let plain = OwnerLock::acquire(state.path()).ok();
+    let other = plain.as_ref().and_then(identity);
+    drop(plain);
+    let refused = resealed(state.path(), admitted).is_none();
+    std::fs::remove_dir_all(state.path()).unwrap();
+    std::fs::rename(&moved, state.path()).unwrap();
+    assert!(
+        other.is_some() && other != admitted,
+        "premise: the plain lock takes the other directory"
+    );
+    assert!(refused, "another directory at the admitted name");
+    assert!(
+        resealed(state.path(), admitted).is_some(),
+        "the admitted directory, back at its name"
+    );
+}
+
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
 #[test]
 fn a_refusal_ahead_of_the_bind_leaves_the_cell_s_standing_for_its_step() {
@@ -671,6 +732,46 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
         "no judge run on samples that were not published"
     );
     assert_eq!(ended.record["capture"]["samples_sha256"], Value::Null);
+}
+
+/// The arm "none" is judged and checked ahead of the capture samples' judge run, so a check that fails behind that run is the capture arm's alone: where the state directory's name leads to another directory once the capture judge has run, the run still ends with exit 0 and the arm "none"'s lines, and `RECORD` states the refused check as the capture judge's.
+#[test]
+fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let state = run.state.path();
+    let moved = std::path::PathBuf::from(format!("{}.moved", state.display()));
+    let (here, there) = (quoted(state), quoted(&moved));
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let swapped = moved.is_dir();
+    if swapped {
+        std::fs::remove_dir(state).unwrap();
+        std::fs::rename(&moved, state).unwrap();
+    }
+    assert!(
+        swapped,
+        "premise: the capture judge ran and moved the directory"
+    );
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &membered(&NONE_LINES)),
+        "{}",
+        ended.record
+    );
+    let record = &ended.record;
+    assert_eq!(
+        (&record["judge"], &record["limit"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        record["capture"]["judge"],
+        "the state directory's path names another directory than the locked one"
+    );
 }
 
 /// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
@@ -856,7 +957,7 @@ fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
     assert_ne!(judging.none.targets, judging.capture.targets);
 }
 
-/// The capture samples are published under the owner lock at their own name, with the digest of their text; no lock, and an entry at the name that is no regular file, publish nothing.
+/// The capture samples are published under the owner lock at their own name, with the digest of their text; no lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link.
 #[test]
 fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
     let dir = Dir::new();
@@ -873,42 +974,69 @@ fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
     std::fs::create_dir(&named).unwrap();
     assert_eq!(published_capture(Some(&lock), "text\n"), None);
     assert!(named.is_dir(), "another writer's entry stays");
+    std::fs::remove_dir(&named).unwrap();
+    let elsewhere = Dir::new();
+    let file = elsewhere.path().join("another");
+    std::fs::write(&file, "another writer's\n").unwrap();
+    std::os::unix::fs::symlink(&file, &named).unwrap();
+    assert_eq!(published_capture(Some(&lock), "text\n"), None);
+    assert!(named.is_symlink(), "another writer's link stays");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "another writer's\n"
+    );
 }
 
-/// The workload file is read again behind the input check: its bytes are taken where they parse to the workload the check read, and a file that changed, or cannot be read, is refused by the variable's name.
+/// The workload file is read ahead of the input check and again behind it: its bytes are taken where the two reads hold the same bytes and those parse to the workload the check read. A file that changed between the two reads is refused by the variable's name, also where both forms parse to one workload (another spacing, or another nonzero miss share, which makes another tape), as is a file that parses to another workload than the check's or cannot be read at either end.
 #[test]
-fn a_workload_file_that_changed_behind_the_input_check_is_refused() {
+fn a_workload_file_that_changed_around_the_input_check_is_refused() {
     let dir = Dir::new();
     let inputs = inputs(dir.path(), false);
     let golden = include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
     let checked = Workload::parse(golden.as_bytes()).unwrap();
-    let changed = "KESTRIKE_CELL_WORKLOAD: the file changed behind the input check";
-    assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
-        "no file"
-    );
+    let first = Some(golden.as_bytes());
+    let changed = Err("KESTRIKE_CELL_WORKLOAD: the file changed around the input check".to_owned());
+    assert_eq!(reread(&inputs, &checked, first), changed, "no file");
     std::fs::write(&inputs.workload, golden).unwrap();
-    assert_eq!(reread(&inputs, &checked), Ok(golden.as_bytes().to_vec()));
-    let spaced = golden.replace("\"steady_s\": 2", "\"steady_s\":  2");
-    std::fs::write(&inputs.workload, &spaced).unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Ok(spaced.into_bytes()),
-        "the same workload"
+        reread(&inputs, &checked, first),
+        Ok(golden.as_bytes().to_vec())
     );
+    assert_eq!(
+        reread(&inputs, &checked, None),
+        changed,
+        "no read ahead of the check"
+    );
+    let spaced = golden.replace("\"steady_s\": 2", "\"steady_s\":  2");
+    let shared = golden.replace("\"miss_share\": 0.25", "\"miss_share\": 0.75");
+    for (other, why) in [
+        (&spaced, "another spacing"),
+        (&shared, "another miss share"),
+    ] {
+        assert_ne!(other, golden, "{why}");
+        let parsed = Workload::parse(other.as_bytes()).unwrap();
+        assert_eq!(
+            format!("{parsed:?}"),
+            format!("{checked:?}"),
+            "premise: {why} parses to the workload the check read"
+        );
+        std::fs::write(&inputs.workload, other).unwrap();
+        assert_eq!(reread(&inputs, &checked, first), changed, "{why}");
+        let same = reread(&inputs, &checked, Some(other.as_bytes()));
+        assert_eq!(same, Ok(other.as_bytes().to_vec()), "{why} at both reads");
+    }
     let longer = golden.replace("\"steady_s\": 2", "\"steady_s\": 3");
     assert_ne!(longer, golden);
-    std::fs::write(&inputs.workload, longer).unwrap();
+    std::fs::write(&inputs.workload, &longer).unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
+        reread(&inputs, &checked, Some(longer.as_bytes())),
+        changed,
         "another steady span"
     );
     std::fs::write(&inputs.workload, "{").unwrap();
     assert_eq!(
-        reread(&inputs, &checked),
-        Err(changed.to_owned()),
+        reread(&inputs, &checked, Some(b"{")),
+        changed,
         "no workload"
     );
 }

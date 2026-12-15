@@ -40,18 +40,22 @@ io2 volume, which it binds as that text's volume: run its own ignored case in pl
 with that text's variables, less KESTRIKE_CELL_STEP, which this entry refuses.
 A run has two arms on one tape and one seed. The arm capture runs first, in a tenure of its own: a zeroing, a
 cold open, a load of the same population, then the steady rows whose key lies below the population and the
-saturation rows, with one capture pass in flight that writes its checkpoint units at one pace and publishes
-nothing. The arm none is that text's five phases. The capture tenure's samples file is cell-samples-capture in
+saturation rows, with one capture pass in flight that publishes nothing: inside the two spans it writes its
+checkpoint units no closer than one pace, and behind the saturation it writes the units left with no pace.
+The arm none is that text's five phases. The capture tenure's samples file is cell-samples-capture in
 the state directory: an input at or below that name there is refused as one at a name of that text's run is,
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
-no regular file stands at the name. The judge runs
-on each samples file. Of the capture file's lines the run relays hit-latency-p50, hit-latency-p99 and
-hit-throughput, each with -capture behind its target's name; with a targets file each judge run reads a copy
-of it: the rows with no -capture suffix, and the -capture rows with the suffix taken off.
-The capture lines are printed only where the pass stood in flight for 95 percent or more of each capture span
-and released for none of either, ran to its end with its cut proven intact, and the capture samples' judge
-exited 0; RECORD's capture states the capture samples' digest, the tenure's open, each span's length with the
-microseconds in flight and released, the pass's units and pace, and what kept the lines back.";
+no regular file stands at the name. The judge runs on the first samples file, and behind its exit 0 on the
+capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
+none of either, ran to its end with its cut proven intact, and the capture samples were published. Of that
+run's lines the run relays those of hit-latency-p50, hit-latency-p99 and hit-throughput, each with -capture
+behind its target's name, where that judge exited 0. With a targets file each judge run reads a copy of it
+that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
+fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
+-capture behind them, with the suffix taken off.
+RECORD's capture states the capture samples' digest, the tenure's open, each span's length with the
+microseconds in flight and released, the pass's units and pace, and what kept the lines back: the tenure's or
+the pass's cut and the capture judge's refusal, each null where there was none.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
@@ -110,13 +114,16 @@ impl Judging {
     }
 }
 
-/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its digest. A failed write removes the file, unless another writer's entry stands at its name.
+/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its digest. A failed write removes the file, unless another writer's entry stands at its name or at its staging name: a refusal ahead of the write (an entry at the name that is no regular file, a staging name that links another file) and a file replaced behind the write leave what stands there.
 pub(super) fn published_capture(sealing: Option<&OwnerLock>, text: &str) -> Option<String> {
     let held = binding::held_state(sealing?);
     match state::publish(&held, CAPTURE_SAMPLES, text.as_bytes()) {
         Ok(()) => Some(sha256_of(text.as_bytes())),
         Err(error) => {
-            if !state::replaced(&error) {
+            let another = state::replaced(&error)
+                || state::foreign_staging(&error)
+                || error.kind() == std::io::ErrorKind::AlreadyExists;
+            if !another {
                 let _ = state::remove(&held, CAPTURE_SAMPLES);
             }
             None
@@ -134,7 +141,7 @@ pub(super) fn shed_capture(sealing: Option<&OwnerLock>, captured: &mut Captured)
     digest
 }
 
-/// Removes the capture samples that an earlier run left in the held state directory `held`, with that run's record and samples. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there.
+/// Removes the capture samples that an earlier run left in the held state directory `held`; the cell's `begun` removes that run's record and samples one step ahead. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there.
 pub(super) fn stale(held: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(held.join(CAPTURE_SAMPLES)) {
         Ok(entry) if entry.is_file() => {}
@@ -146,7 +153,7 @@ pub(super) fn stale(held: &Path) -> Result<(), String> {
         .map_err(|error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind()))
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. The cell's own check of the inputs reserves the names its run writes, and this name is none of them.
+/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved. The cell's own check of the inputs reserves the names its run writes, and this name is none of them.
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     fn resolved(path: &Path) -> PathBuf {
         let standing = |above: &Path| {
@@ -156,14 +163,28 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
         };
         (path.ancestors().find_map(standing)).unwrap_or_else(|| path.to_owned())
     }
+    fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
+        let levels: Vec<&Path> = path.ancestors().collect();
+        levels.into_iter().rev().any(|level| {
+            let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
+                return false;
+            };
+            let parent = resolved(parent);
+            let entry = parent.join(name);
+            let Ok(target) = std::fs::read_link(&entry) else {
+                return own(&entry);
+            };
+            let through = |fewer| walked(&parent.join(&target), fewer, own);
+            own(&entry) || links.checked_sub(1).is_none_or(through)
+        })
+    }
     let state = resolved(state);
     let own = |entry: &Path| {
         let first = (entry.strip_prefix(&state).ok()).and_then(|below| below.components().next());
         (first.and_then(|first| first.as_os_str().to_str()))
             .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
     };
-    let entry = |level: &Path| Some(resolved(level.parent()?).join(level.file_name()?));
-    own(&resolved(path)) || (path.ancestors().filter_map(entry)).any(|entry| own(&entry))
+    own(&resolved(path)) || walked(path, 40, &own)
 }
 
 /// The variable of the first input path that [`reserved`] holds of the run's state directory. The targets path is read from `var`, since the checked inputs name the sealed copy in its place.
@@ -187,6 +208,19 @@ pub(super) fn reserved_input(
     given.iter().find_map(held)
 }
 
+/// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
+pub(super) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let held = std::fs::metadata(binding::held_state(lock)).ok()?;
+    Some((held.dev(), held.ino()))
+}
+
+/// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the admission's lock held, `admitted`. Another directory at the name is left as it stands: the run then seals nothing, as a run that cannot take the lock does.
+pub(super) fn resealed(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+    let lock = OwnerLock::acquire(state).ok()?;
+    (admitted.is_some() && identity(&lock) == admitted).then_some(lock)
+}
+
 /// Hands back a device whose bind this run did not complete. A run that holds no record of its bind hands nothing back.
 pub(super) fn unwound(
     device: &Device,
@@ -204,7 +238,7 @@ pub(super) fn unwound(
     })
 }
 
-/// The relay of the judge for one span's samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`].
+/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`].
 pub(crate) fn relayed(
     (inputs, tools): (&Inputs, &Tools),
     kind: &str,
@@ -242,7 +276,7 @@ pub(super) struct End<'e> {
 }
 
 impl End<'_> {
-    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the first samples file. Where that judge returned its lines and `capture` stands with its samples file published, the judge runs over the capture samples as well, between the same two checks of the state directory. `capture`'s record goes into `RECORD` whatever the run's end.
+    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the first samples file between two checks of the state directory, with the tools' recheck behind it. Only behind an end with exit 0, and where `capture` stands with its samples file published, the judge runs over the capture samples as well, through [`End::capture_judged`]: a refusal of that run, a late end included, is the capture arm's alone and stands in `RECORD`'s `capture`. `capture`'s record goes into `RECORD` whatever the run's end.
     pub(super) fn judged(
         &self,
         ran: Result<&Ran, String>,
@@ -254,30 +288,31 @@ impl End<'_> {
         let (kept, install_run) = (provenance.samples_sha256.is_some(), provenance.install_run);
         let samples = inputs.state.join(SAMPLES);
         let (mut now, mut after) = (clock_us, clock_us);
-        let mut capture_judged = None;
+        let mut judging = None;
         let judge = || {
             let judge = || {
                 let tools = self.tools.as_ref().map_err(Clone::clone)?;
-                let judging = Judging::of(inputs)?;
+                let of = Judging::of(inputs)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
-                let lines = judged((&judging.none, tools), self.kind, &samples, clock)?;
-                if let Some(arm) = capture {
-                    let clock: Clock<'_> = (&mut now, limit_us);
-                    capture_judged = capture_lines((&judging, tools), self.kind, arm, clock);
-                }
+                let lines = judged((&of.none, tools), self.kind, &samples, clock)?;
                 binding::state_held(self.sealing, &inputs.state)?;
-                tools.unchanged((&mut now, limit_us)).map(|()| lines)
+                tools.unchanged((&mut now, limit_us))?;
+                judging = Some(of);
+                Ok(lines)
             };
             guarded(kept, judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
-        let Some((captured, digest)) = capture else {
+        let Some(arm) = capture else {
             return ended;
         };
-        let judged = capture_judged.as_ref();
-        let record = record(captured, digest, judged, self.rate);
-        let lines = judged.and_then(|judged| judged.as_ref().ok());
+        let judged = match (ended.exit, &judging, self.tools) {
+            (0, Some(judging), Ok(tools)) => self.capture_judged((judging, tools), arm),
+            _ => None,
+        };
+        let record = record(arm.0, arm.1, judged.as_ref(), self.rate);
+        let lines = judged.as_ref().and_then(|judged| judged.as_ref().ok());
         amended(
             ended,
             lines.map_or(&[][..], Vec::as_slice),
@@ -285,9 +320,29 @@ impl End<'_> {
             install_run,
         )
     }
+
+    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`] where, behind that run, the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
+    fn capture_judged(
+        &self,
+        (judging, tools): (&Judging, &Tools),
+        arm: (&Captured, Option<&str>),
+    ) -> Option<Result<Vec<String>, String>> {
+        let (inputs, limit_us) = (self.inputs, self.limit_us);
+        let mut now = clock_us;
+        let clock: Clock<'_> = (&mut now, limit_us);
+        let lines = capture_lines((judging, tools), self.kind, arm, clock)?;
+        Some(lines.and_then(|lines| {
+            binding::state_held(self.sealing, &inputs.state)?;
+            tools.unchanged((&mut now, limit_us))?;
+            match inside(clock_us(), limit_us) {
+                true => Ok(lines),
+                false => Err("the limit passed in the capture samples' judge run".to_owned()),
+            }
+        }))
+    }
 }
 
-/// `command` holds the lines SPDK and DPDK log, and each line the run sends through `said`, until the run returns.
+/// `command` holds each line the run sends through `said` until the run returns. The lines SPDK and DPDK log are held until then as well, unless a stop mark's failed write sets them aside to the error stream earlier, while the process keeps the owner lock and writes the mark again.
 fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { HeldLog::begin() };
@@ -306,12 +361,16 @@ pub(super) fn gate(
     admitted(var, host, state, word).map_err(|reason| usage(&reason))
 }
 
-/// The workload file's bytes, read again behind the input check, where they parse to the workload that check read.
-pub(super) fn reread(inputs: &Inputs, workload: &Workload) -> Result<Vec<u8>, String> {
-    let changed = || "KESTRIKE_CELL_WORKLOAD: the file changed behind the input check".to_owned();
+/// The workload file's bytes, read again behind the input check, where they are the bytes `first` read ahead of that check and parse to the workload the check read. The parsed workload keeps less than the file holds (a miss share as whether it is nonzero, for one), and the tape is made from the file, so the two reads are held to each other byte for byte: the check's own read stood between them.
+pub(super) fn reread(
+    inputs: &Inputs,
+    workload: &Workload,
+    first: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    let changed = || "KESTRIKE_CELL_WORKLOAD: the file changed around the input check".to_owned();
     let bytes = regular(&inputs.workload).map_err(|_| changed())?;
     let again = Workload::parse(&bytes).map_err(|_| changed())?;
-    match format!("{again:?}") == format!("{workload:?}") {
+    match first == Some(&bytes[..]) && format!("{again:?}") == format!("{workload:?}") {
         true => Ok(bytes),
         false => Err(changed()),
     }
@@ -321,6 +380,11 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
+    if var("KESTRIKE_CELL_STEP").is_some() {
+        // Refused ahead of the input check, which would build the step gate from the variable's descriptors.
+        return usage("KESTRIKE_CELL_STEP: this entry takes no step gate");
+    }
+    let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let checked = match checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
@@ -346,7 +410,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         return usage(name);
     }
     let limit_us = plan.limit_us;
-    let bytes = match reread(&inputs, &workload) {
+    let bytes = match reread(&inputs, &workload, first.as_deref()) {
         Ok(bytes) => bytes,
         Err(reason) => return usage(&reason),
     };
@@ -370,6 +434,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Err(reason) => return usage(&reason),
     };
     // Subsequent state-directory operations use the directory held by the admission lock.
+    let admitted = identity(&lock);
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
         ..inputs
@@ -404,16 +469,17 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         unstopped: false,
         unproven: false,
     };
+    // `begun` retires an earlier run's record and samples whatever it returns, so that run's capture samples go as well.
+    let earlier = begun(&binding::held_state(&lock), &device, left);
+    let stale = stale(&binding::held_state(&lock));
+    let earlier = earlier.and(stale.map_err(|why| (why, standing_of(device.step))));
     let Concluded {
         ran,
         released,
         teardown,
         unstopped,
         unproven,
-    } = match begun(&binding::held_state(&lock), &device, left)
-        .and_then(|()| {
-            stale(&binding::held_state(&lock)).map_err(|why| (why, standing_of(device.step)))
-        })
+    } = match earlier
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
@@ -470,12 +536,11 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Err((why, standing)) => unbound(why, standing),
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let (sealing, digest) = match &ran {
-        Ok(ran) => published(&inputs.state, ran.samples.text(), custody),
-        Err(_) => (
-            custody.or_else(|| OwnerLock::acquire(&inputs.state).ok()),
-            None,
-        ),
+    // A tenure with every stop proven released its lock, so the lock is taken again by the name: the run seals only in the directory it was admitted in.
+    let custody = custody.or_else(|| resealed(&inputs.state, admitted));
+    let (sealing, digest) = match (&ran, custody) {
+        (Ok(ran), Some(lock)) => published(&inputs.state, ran.samples.text(), Some(lock)),
+        (_, custody) => (custody, None),
     };
     provenance.samples_sha256 = digest;
     let capture_sha256 =

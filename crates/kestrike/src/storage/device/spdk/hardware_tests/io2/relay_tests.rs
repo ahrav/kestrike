@@ -35,7 +35,7 @@ fn judged(kind: &str) -> Vec<String> {
     ]
 }
 
-/// Each copy holds the file's kind. A row whose id ends with `-capture` stands in the capture arm's copy under its twin's id, with its other members as they were, and every other row stands unchanged in the arm "none"'s copy.
+/// Each copy holds the file's kind. A row of a capture measure with `-capture` behind its id stands in the capture arm's copy under its twin's id, with its other members as they were, and a row of a measure of the arm "none" stands unchanged in that arm's copy. A file that is no object of a kind and of rows, or that the judge's grammar refuses (a key twice in one object, at the root or in a row of either arm or of neither, or an integer past 64 bits), gives no copy.
 #[test]
 fn the_targets_copies_split_the_rows_by_the_capture_suffix_and_take_it_off() {
     let Copies { none, capture } = copies(TARGETS.as_bytes()).unwrap();
@@ -74,6 +74,11 @@ fn the_targets_copies_split_the_rows_by_the_capture_suffix_and_take_it_off() {
         r#"{"kind": "io2", "targets": [{"measure": "hit-throughput"}]}"#,
         r#"{"kind": "io2", "targets": [{"id": 7}]}"#,
         r#"{"kind": "io2", "targets": [], "notes": 1}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "value": 1}], "targets": []}"#,
+        r#"{"kind": "ebs", "kind": "io2", "targets": []}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "id": "io2.fill-throughput"}]}"#,
+        r#"{"kind": "io2", "targets": [{"id": "ebs.hit-throughput", "value": 1, "value": 2}]}"#,
+        r#"{"kind": "io2", "targets": [{"id": "io2.hit-throughput", "value": 18446744073709551616}]}"#,
     ] {
         assert_eq!(
             copies(refused.as_bytes()),
