@@ -1669,7 +1669,11 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             let at = dir.join("cell-open.1");
             match row {
                 Left::Vacant => {}
-                Left::StagingStands => std::fs::write(dir.join("cell-open.1.tmp"), FOREIGN)?,
+                Left::StagingStands => {
+                    let staging = dir.join("cell-open.1.tmp");
+                    std::fs::write(&staging, FOREIGN)?;
+                    *planted.lock().unwrap() = Some(identity(&staging));
+                }
                 Left::Link if absent(&at) => {
                     std::os::unix::fs::symlink("cell-tenure.1", &at)?;
                     *planted.lock().unwrap() = Some(identity(&at));
@@ -1694,6 +1698,9 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         if row == Left::StagingStands {
             let staging = state::read_bounded(&setup.state, "cell-open.1.tmp", FOREIGN.len());
             assert_eq!(staging.unwrap().as_deref(), Some(FOREIGN), "{label}");
+            let planted = (planted.lock().unwrap()).expect("the premise: the staging file");
+            let staging = identity(&setup.state.join("cell-open.1.tmp"));
+            assert_eq!(staging, planted, "{label}: the staging file by its inode");
         }
         let path = setup.state.join("cell-open.1");
         match row {
@@ -1738,50 +1745,90 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
 #[test]
 fn an_accepted_line_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_returns_its_refusal()
 {
-    let setup = owner_setup();
-    let staging = setup.state.join("cell-open.1.tmp");
-    std::fs::write(&staging, FOREIGN).unwrap();
-    let planted = identity(&staging);
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, drivers) = rig(&arena);
-    let returned = std::sync::Mutex::new(Vec::new());
-    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
-        let written = put(dir, name, bytes, form);
-        if name.starts_with("cell-open.") {
-            let refused = written.as_ref().is_err_and(state::foreign_staging);
-            returned.lock().unwrap().push((form, refused));
+    for arrives in [false, true] {
+        let setup = owner_setup();
+        let staging = setup.state.join("cell-open.1.tmp");
+        std::fs::write(&staging, FOREIGN).unwrap();
+        let planted = identity(&staging);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let accepted = Arc::new(std::sync::Mutex::new(None));
+        let arrived = Planted::default();
+        if arrives {
+            let (state, line, arrived) = (
+                setup.state.clone(),
+                Arc::clone(&accepted),
+                Arc::clone(&arrived),
+            );
+            let counted = Rc::clone(&drivers);
+            rig.watch = Some(Box::new(move |control| match control {
+                Some(_) => counted.set(counted.get() + 1),
+                None => {
+                    let line: Option<Vec<u8>> = line.lock().unwrap().clone();
+                    let line = line.expect("the premise: the accepted line's first write");
+                    arrival(&state, &line, &arrived)();
+                }
+            }));
         }
-        written
-    };
-    let run = Run {
-        publish: &publish,
-        ..Run::of(1)
-    };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-    let label = format!("{tenured:?}");
-    assert_eq!(
-        *returned.lock().unwrap(),
-        [(Put::First, true)],
-        "{label}: one first write, refused for the staging file"
-    );
-    assert_eq!(
-        identity(&staging),
-        planted,
-        "{label}: the staging file by its inode"
-    );
-    assert_eq!(
-        std::fs::read(&staging).unwrap(),
-        FOREIGN,
-        "{label}: its bytes"
-    );
-    assert_eq!(tenured.open, Opened::Refused, "{label}");
-    let kept = "cell-open.1's staging name holds another writer's entry, which stays";
-    let reason = tenured.reason.as_deref().unwrap_or_default();
-    assert!(reason.contains(kept), "{label}");
-    let open = record(&setup, "cell-open.1");
-    assert_eq!(open["open"], "refused", "{label}");
-    assert_eq!(tenured.record, Recorded::Written, "{label}");
-    assert_eq!((drivers.get(), rig.stops), (1, 1), "{label}");
+        let returned = std::sync::Mutex::new(Vec::new());
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let written = put(dir, name, bytes, form);
+            if name.starts_with("cell-open.") {
+                let refused = written.as_ref().is_err_and(state::foreign_staging);
+                returned.lock().unwrap().push((form, refused));
+                *accepted.lock().unwrap() = Some(bytes.to_vec());
+            }
+            written
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let label = format!("arrives {arrives}: {tenured:?}");
+        assert_eq!(
+            *returned.lock().unwrap(),
+            [(Put::First, true)],
+            "{label}: one first write, refused for the staging file"
+        );
+        assert_eq!(
+            identity(&staging),
+            planted,
+            "{label}: the staging file by its inode"
+        );
+        assert_eq!(
+            std::fs::read(&staging).unwrap(),
+            FOREIGN,
+            "{label}: its bytes"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{label}");
+        let kept = "cell-open.1's staging name holds another writer's entry, which stays";
+        let reason = tenured.reason.as_deref().unwrap_or_default();
+        assert!(reason.contains(kept), "{label}");
+        let path = setup.state.join("cell-open.1");
+        match arrives {
+            false => {
+                let open = record(&setup, "cell-open.1");
+                assert_eq!(open["open"], "refused", "{label}");
+                assert_eq!(tenured.record, Recorded::Written, "{label}");
+            }
+            true => {
+                let line = accepted.lock().unwrap().clone();
+                assert_eq!(
+                    std::fs::read(&path).ok(),
+                    line,
+                    "{label}: the entry's bytes"
+                );
+                let arrived = (arrived.lock().unwrap()).expect("the premise: the entry arrived");
+                assert_eq!(identity(&path), arrived, "{label}: the entry by its inode");
+                assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
+                let stays = "cell-open.1 holds another writer's entry, which stays";
+                let ended = tenured.ended.as_deref().unwrap_or_default();
+                assert!(ended.contains(stays), "{label}");
+            }
+        }
+        assert_eq!((drivers.get(), rig.stops), (1, 1), "{label}");
+    }
 }
 
 fn rewritten_in_place(path: &std::path::Path) -> bool {
@@ -1810,14 +1857,24 @@ fn an_open_record_rewritten_in_place_behind_its_link_reads_unresolved_and_its_by
             rig.driver_refused = Some(Refused::new("driver-start"));
         }
         let linked = Arc::new(std::sync::Mutex::new(None));
+        if accepted {
+            let (at, seen) = (path.clone(), Arc::clone(&linked));
+            rig.watch = Some(Box::new(move |control| {
+                let due = control.is_none() && seen.lock().unwrap().is_none();
+                if due && rewritten_in_place(&at) {
+                    *seen.lock().unwrap() = Some(identity(&at));
+                }
+            }));
+        }
         let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
             let written = put(dir, name, bytes, form);
-            if name.starts_with("cell-open.") && written.is_ok() {
-                assert!(
-                    rewritten_in_place(&path),
+            if name.starts_with("cell-open.") && accepted {
+                let line = std::fs::read(&path).ok();
+                assert_eq!(
+                    line.as_deref(),
+                    Some(bytes),
                     "the premise: the accepted line stands"
                 );
-                *linked.lock().unwrap() = Some(identity(&path));
             }
             if name.starts_with("cell-gated.") && !accepted {
                 let (at, seen) = (path.clone(), Arc::clone(&linked));
@@ -1838,6 +1895,11 @@ fn an_open_record_rewritten_in_place_behind_its_link_reads_unresolved_and_its_by
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         unscripted();
         let label = format!("accepted {accepted}: {tenured:?}");
+        let open = match accepted {
+            true => Opened::Cold,
+            false => Opened::Refused,
+        };
+        assert_eq!(tenured.open, open, "{label}");
         let planted =
             (linked.lock().unwrap()).expect("the premise: the line was rewritten in place");
         assert_eq!(
@@ -4882,8 +4944,8 @@ fn a_writer_that_panics_outside_its_publisher_ends_the_tenure_refused_with_one_s
                 return put(dir, name, bytes, form);
             }
             let published = put(dir, name, bytes, form);
-            let short = (RecordStep::Unlink, Scripted::Short(0));
-            script(vec![short], Box::new(|_| {}));
+            let taking = || panic!("the removal of the accepted line panics ahead of its take");
+            state::TAKING.set(Some(Box::new(taking)));
             published.and(Err(io::Error::other("behind the rename")))
         };
         let run = Run {
