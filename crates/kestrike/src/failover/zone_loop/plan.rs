@@ -577,6 +577,7 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !recorded_holder(entry)
         && !unheld
         && !entry.held_restart()
+        && !entry.held_unsent()
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
@@ -591,7 +592,7 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 
 /// The owner's hold on `records`' shard, given the owner's entry: `RestartHeld` for a HELD-RESTART-MATCH, then the
 /// hold of that entry ([`entry_hold`]). [`owner_hold`] and `Zone::host_side` both name the hold here, so the
-/// survey's row and the gate's view read one definition of it.
+/// survey row and the gate view use `owner_side`'s result; [`owner_hold`] adds `ShardRecords::unsent` to the gate view only.
 #[inline]
 fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blocker> {
     if records.held {
@@ -600,11 +601,14 @@ fn owner_side(records: &ShardRecords, owner: Option<&VolumeEntry>) -> Option<Blo
     owner.and_then(entry_hold)
 }
 
-/// The owner's hold on `records`' shard as the records alone show it ([`owner_side`] over the owner's entry).
+/// `owner_hold` returns `RestartHeld` for `ShardRecords::unsent`, else [`owner_side`]'s result for the owner's entry.
 /// `Zone::assess` names one blocker a shard and answers or ranks other labels ahead of this one, so a reader that
 /// must see the hold under every label reads it here (OWNER-HOLD in `zone_loop::deploy`).
 #[inline]
 pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
+    if records.unsent {
+        return Some(Blocker::RestartHeld);
+    }
     owner_side(records, Zone::owner_entry(records))
 }
 

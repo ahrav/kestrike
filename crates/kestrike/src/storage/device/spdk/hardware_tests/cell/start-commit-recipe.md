@@ -110,9 +110,19 @@ mutable reference and answers with a `bool`, as the start commit's detach does.
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
-process or on a probe's own thread. In `cell/binding.rs` it forwards to the crate's `seccomp::install`, and in
-`cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the start commit holds no
-`seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call of it.
+process or on a probe's own thread; and one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
+test process, for a targets copy whose `memfd_create` is refused. In `cell/binding.rs` it forwards to the crate's
+`seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
+start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
+of it.
+
+The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
+`cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the
+record step's outcome by directory, `ErrnoOn` with the device and inode of the directory it is given: the sync
+fails where it syncs that directory, and a sync of another directory runs. In `cell/binding_start.rs` it is the
+plain `Errno`, which fails the next directory sync whichever directory it syncs, since the `Scripted` of the start
+commit holds an outcome by its step alone. No command of the cell calls it, so a baseline and a run differ by no
+call of it.
 
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,
