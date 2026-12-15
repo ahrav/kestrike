@@ -1350,18 +1350,29 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }
     let one = Some("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
     let pair = format!("{go_fd},{}", fd(&release));
-    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `go` and `release` hold both open.
+    // SAFETY: `F_GETFL` and `F_GETFD` take only the descriptor and command arguments, and `go` and `release` hold both open.
     let status = || {
-        [go.as_raw_fd(), release.as_raw_fd()].map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) })
+        [go.as_raw_fd(), release.as_raw_fd()].map(|fd| unsafe {
+            [
+                libc::fcntl(fd, libc::F_GETFL),
+                libc::fcntl(fd, libc::F_GETFD),
+            ]
+        })
     };
+    let quiet = super::binding::spawn_quiet();
+    for number in [go.as_raw_fd(), release.as_raw_fd()] {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
+    }
     let before = status();
-    assert!(
-        before
-            .iter()
-            .all(|flags| *flags >= 0 && flags & libc::O_NONBLOCK == 0)
-    );
+    assert!(before.iter().all(|[flags, fd_flags]| {
+        *flags >= 0 && flags & libc::O_NONBLOCK == 0 && *fd_flags == 0
+    }));
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
     assert_eq!(status(), before);
+    // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+    let closing = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(closing, 0);
     assert!(!scratch.path().join("state").exists());
 
     let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
@@ -1370,7 +1381,6 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         "KESTRIKE_CELL_STEP".to_owned(),
         format!("{go_fd},{ready_fd}"),
     );
-    let quiet = super::binding::spawn_quiet();
     for _ in 0..2 {
         for number in numbers {
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
@@ -1465,7 +1475,7 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let below = workload.join("below");
     let absent = scratch.path().join("absent");
     let absent = absent.to_str().unwrap();
-    let state = scratch.path().join("state");
+    let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
     assert!(!super::measure::collides(&state, &below).unwrap());
     let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
     let shape = ("SHAPE", below.to_str().unwrap());
@@ -1476,7 +1486,7 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
 
     let other = Scratch::new();
     let whole = admitted(&other);
-    let state = other.path().join("state");
+    let state = std::fs::canonicalize(other.path()).unwrap().join("state");
     std::fs::create_dir(&state).unwrap();
     let reserved = state.join("cell-tape");
     std::fs::write(&reserved, b"x").unwrap();

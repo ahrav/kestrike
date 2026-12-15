@@ -1497,6 +1497,12 @@ fn a_refused_input_is_named_before_any_effect() {
         inside.extend(walked[at..].iter().map(|name| (*name, kept)));
         assert_eq!(first_of(&inside), named(first));
     }
+    let (last, ahead) = walked.split_last().unwrap();
+    let variable = |name: &str| format!("KESTRIKE_CELL_{name}");
+    let ahead: Vec<String> = ahead.iter().map(|name| variable(name)).collect();
+    let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
     let crowded = WORKLOAD
         .replace(
             r#""population_objects":8"#,
@@ -2712,7 +2718,7 @@ fn thread_cpu() -> std::time::Duration {
     std::time::Duration::new(spent.tv_sec as u64, spent.tv_nsec as u32)
 }
 
-/// `pattern_us` measures the comparison interval, which starts after `Pattern::new` returns.
+/// The case checks the order in the source of `generated`, since `std::hint::black_box` provides only a best-effort optimization barrier.
 #[test]
 fn the_generator_sets_its_pattern_up_ahead_of_the_span_it_times() {
     let measure = include_str!("measure.rs");
@@ -2723,7 +2729,7 @@ fn the_generator_sets_its_pattern_up_ahead_of_the_span_it_times() {
         assert_eq!(body.matches(line).count(), 1, "{line}");
         body.find(line).unwrap()
     };
-    let pattern = at("    let mut pattern = Pattern::new(seed, 0, 1);\n");
+    let pattern = at("    let mut pattern = std::hint::black_box(Pattern::new(seed, 0, 1));\n");
     let first = at("    let Some(first) = clock().filter(|&at| at < limit_us) else {\n");
     let last = at("    let last = clock().filter(|&at| at < limit_us);\n");
     assert!(pattern < first && first < last, "{pattern} {first} {last}");

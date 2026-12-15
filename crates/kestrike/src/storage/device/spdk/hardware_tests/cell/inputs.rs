@@ -71,8 +71,9 @@ Required variables:
                              a regular file, its last name no symbolic link
 The command refuses, by its variable's name, the first of the six input paths, in the order KESTRIKE_CELL_WC_MANIFEST,
 KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_TOOLS, KESTRIKE_CELL_TOP, KESTRIKE_CELL_TARGETS and KESTRIKE_CELL_SHAPE, that
-stands at or below a name this command keeps in the state directory, read by the path's spelling, by each symbolic
-link the path crosses and by its resolved path, or whose check cannot read one of those.
+stands at or below a name this command keeps in the state directory. The check walks the longest leading part of
+the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its
+spelling to that part's resolved path; it refuses a path where that walk or that resolution fails.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,

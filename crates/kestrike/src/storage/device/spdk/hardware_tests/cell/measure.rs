@@ -1807,8 +1807,20 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     })
 }
 
-/// `stepping` checks that `go` is an open read-only pipe end, that `ready` is an open write-only pipe end, that neither is an `O_PATH` descriptor, and that the two are ends of different pipes.
-pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
+/// [`stepping`] validates that `go` reads from one pipe and `ready` writes to a different pipe.
+pub(crate) struct StepEnds {
+    go: PipeReader,
+    ready: PipeWriter,
+}
+
+impl StepEnds {
+    pub(crate) fn ends(self) -> (PipeReader, PipeWriter) {
+        (self.go, self.ready)
+    }
+}
+
+/// `stepping` requires open ends of distinct pipes: read-only `go` and write-only `ready`. It rejects `O_PATH` descriptors and preserves status flags. On failure, it closes both descriptors.
+pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, String> {
     let piped = |fd: i32, mode: libc::c_int| {
         let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `found` is writable for one `stat` record.
@@ -1824,8 +1836,14 @@ pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
             && flags & (libc::O_ACCMODE | libc::O_PATH) == mode;
         end.then_some((found.st_dev, found.st_ino))
     };
-    match (piped(go, libc::O_RDONLY), piped(ready, libc::O_WRONLY)) {
-        (Some(go), Some(ready)) if go != ready => Ok(()),
+    match (
+        piped(go.as_raw_fd(), libc::O_RDONLY),
+        piped(ready.as_raw_fd(), libc::O_WRONLY),
+    ) {
+        (Some(read), Some(written)) if read != written => Ok(StepEnds {
+            go: PipeReader::from(go),
+            ready: PipeWriter::from(ready),
+        }),
         (Some(_), Some(_)) => {
             Err("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned())
         }
@@ -1835,7 +1853,7 @@ pub(crate) fn stepping((go, ready): (i32, i32)) -> Result<(), String> {
 
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
-/// `taken` duplicates `go` and `ready` with close-on-exec set, checks the copies with [`stepping`] and moves them into a [`Step`]. It sets close-on-exec on the numbers `go` and `ready` and leaves both open.
+/// `taken` keeps `go` and `ready` open and passes close-on-exec duplicates to [`stepping`]. After validation, `taken` sets `FD_CLOEXEC` on both originals before passing the duplicates to [`Step::new`].
 fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
@@ -1846,14 +1864,14 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let (Some(held_go), Some(held_ready)) = (copied(go), copied(ready)) else {
         return Err(SIDE.to_owned());
     };
-    stepping((held_go.as_raw_fd(), held_ready.as_raw_fd()))?;
+    let ends = stepping((held_go, held_ready))?;
     for fd in [go, ready] {
         // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err("KESTRIKE_CELL_STEP: close-on-exec".to_owned());
         }
     }
-    Step::new(PipeReader::from(held_go), PipeWriter::from(held_ready))
+    Step::new(ends)
         .map_err(|error| format!("KESTRIKE_CELL_STEP: the gate's start: {:?}", error.kind()))
 }
 
@@ -1957,7 +1975,7 @@ pub(crate) fn generated(
     let Some(bytes) = super::ops::try_content(seed, 0, 1, PATTERN_BYTES) else {
         return null;
     };
-    let mut pattern = Pattern::new(seed, 0, 1);
+    let mut pattern = std::hint::black_box(Pattern::new(seed, 0, 1));
     let Some(first) = clock().filter(|&at| at < limit_us) else {
         return null;
     };

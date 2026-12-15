@@ -2,7 +2,6 @@
 
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::num::NonZeroUsize;
-use std::ops::ControlFlow;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
+use super::measure::StepEnds;
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, clean_stop, idle, open,
@@ -149,6 +149,8 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
 /// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The worker makes each pipe call outside every channel call.
 ///
 /// Drop sets `ended`, queues `End` if the queue has room, and waits up to one [`WATCH`] in total for the worker to close the reply channel.
+///
+/// The worker checks `ended` before each request, so a request that passes the check can continue after drop begins.
 pub(crate) struct Step {
     asks: SyncSender<Ask>,
     looks: Receiver<Option<usize>>,
@@ -225,21 +227,19 @@ impl Peer for Pipes {
 
 impl Step {
     /// `new` enables `O_NONBLOCK` on both pipes and preserves their other status flags; the command's input check, [`stepping`](super::measure::stepping), holds `go` and `ready` to ends of two pipes ahead of it. Each [`PHASES`] line fits within `PIPE_BUF`, so a single write to `ready` sends the whole line or fails.
-    pub(crate) fn new(go: PipeReader, ready: PipeWriter) -> io::Result<Self> {
-        Self::with_readable(go, ready, Box::new(readable))
+    pub(crate) fn new(ends: StepEnds) -> io::Result<Self> {
+        Self::with_readable(ends, Box::new(readable))
     }
 
+    /// When `go`'s buffer is empty, the worker reads from the underlying `PipeReader` only if the supplied `readable` returns `Ok(true)`.
     #[cfg(test)]
-    pub(crate) fn polled(
-        go: PipeReader,
-        ready: PipeWriter,
-        readable: Readable,
-    ) -> io::Result<Self> {
-        Self::with_readable(go, ready, readable)
+    pub(crate) fn polled(ends: StepEnds, readable: Readable) -> io::Result<Self> {
+        Self::with_readable(ends, readable)
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
-    fn with_readable(go: PipeReader, ready: PipeWriter, readable: Readable) -> io::Result<Self> {
+    fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
+        let (go, ready) = ends.ends();
         let packet = packet_bytes(LinuxPlatform.page_size())?;
         for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
@@ -298,12 +298,16 @@ impl Step {
         self.asks.try_send(ask).map_err(|_| Cut::new("step"))
     }
 
-    fn looked(&mut self, heard: usize, most: Duration) -> Result<Option<usize>, Cut> {
-        if self.look == Look::Idle {
-            self.ask(Ask::Look(heard))?;
-            self.look = Look::Owed;
-        }
-        match self.looks.recv_timeout(most) {
+    fn looked(&mut self, heard: usize, cap: Duration) -> Result<Option<usize>, Cut> {
+        let most = match self.look {
+            Look::Idle => {
+                self.ask(Ask::Look(heard))?;
+                self.look = Look::Owed;
+                WATCH
+            }
+            Look::Owed => POLL,
+        };
+        match self.looks.recv_timeout(most.min(cap)) {
             Ok(look) => {
                 self.look = Look::Idle;
                 look.map(Some).ok_or_else(|| Cut::new("step"))
@@ -343,29 +347,18 @@ pub(crate) fn released(
     }
     let mut at = reading(clock, limit_us)?;
     step.ask(Ask::Say(line))?;
-    let (mut heard, mut most) = (0, WATCH);
-    loop {
-        let left = until(Some(at), limit_us);
-        let next = match step.looked(heard, most.min(left.max(FLOOR))) {
-            Ok(Some(got)) if heard + got == whole => ControlFlow::Break(Ok(())),
-            Ok(Some(got)) => {
-                (heard, most) = (heard + got, WATCH);
-                ControlFlow::Continue(())
-            }
-            Ok(None) => {
-                most = POLL;
-                ControlFlow::Continue(())
-            }
-            Err(cut) => ControlFlow::Break(Err(cut)),
-        };
-        if next.is_continue() {
-            turn();
+    let mut heard = 0;
+    let ended = loop {
+        match step.looked(heard, until(Some(at), limit_us).max(FLOOR)) {
+            Ok(Some(got)) if heard + got == whole => break Ok(()),
+            Ok(Some(got)) => heard += got,
+            Ok(None) => {}
+            Err(cut) => break Err(cut),
         }
+        turn();
         at = reading(clock, limit_us)?;
-        if let ControlFlow::Break(ended) = next {
-            return ended;
-        }
-    }
+    };
+    reading(clock, limit_us).and(ended)
 }
 
 struct Gate<'g, C> {
