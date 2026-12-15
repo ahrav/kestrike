@@ -2806,7 +2806,7 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
         assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"), "{label}");
     }
     let merged = merged_root(&root);
-    let (watch, observe) = watched(&root, &["corpus.old"], |_| {});
+    let (watch, observe) = watched(&root, &UNRECORDED, |_| {});
     let script = crate::step::Script {
         nth: Some((Step::Check, 1, Outcome::Errno(libc::EIO))),
         observe: Some(Box::new(observe)),
@@ -2824,9 +2824,9 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
             watch.take()
         ),
         (unread.kind(), unread.to_string(), before, Watch::default()),
-        "a failed read of `corpus` behind the merge at `corpus.new`: its error, no record, \
-         and no step that found a directory at `corpus.old` or none at `corpus` and no \
-         rename of the swap"
+        "a failed read of `corpus` behind the merge at `corpus.new`: its error, the root \
+         behind it, and no step that found a directory at `corpus.old`, a record, a staged \
+         record or none at `corpus`, and no rename of the swap"
     );
 }
 
@@ -4708,6 +4708,10 @@ struct Watch {
     renames: usize,
 }
 
+/// These refusal tests require the backup, record and staged-record
+/// paths to stay vacant at every step.
+const UNRECORDED: [&str; 3] = ["corpus.old", "corpus.swap", ".corpus.swap.tmp"];
+
 fn watched(
     root: &Path,
     vacant: &'static [&'static str],
@@ -5338,7 +5342,7 @@ fn a_swap_whose_refusal_of_the_merge_s_name_fails_a_read_keeps_its_kind_and_writ
     let root = case.root.join("fuzz");
     for (unread, step) in [("corpus", Step::Check), ("corpus.swap", Step::Open)] {
         let merged = merged_root(&root);
-        let (watch, observe) = watched(&root, &["corpus.old"], exchanged_at_check(&root, 1));
+        let (watch, observe) = watched(&root, &UNRECORDED, exchanged_at_check(&root, 1));
         let script = crate::step::Script {
             nth: Some((step, 1, Outcome::Errno(libc::EIO))),
             observe: Some(Box::new(observe)),
@@ -5366,8 +5370,8 @@ fn a_swap_whose_refusal_of_the_merge_s_name_fails_a_read_keeps_its_kind_and_writ
                 Watch::default()
             ),
             "{unread}: the refusal whose read failed, the root's names behind it, and the \
-             steps that found a directory at `corpus.old` or none at `corpus` and the \
-             renames of the swap"
+             steps that found a directory at `corpus.old`, a record, a staged record or \
+             none at `corpus` and the renames of the swap"
         );
         assert_eq!(snapshot(&root.join("corpus")), corpus("merged"), "{unread}");
         assert_eq!(
@@ -5487,7 +5491,7 @@ fn a_swap_whose_refusal_of_the_merge_s_name_reads_the_original_at_corpus_changes
             _ => {}
         }
         let before = standing(&root);
-        let (watch, observe) = watched(&root, &["corpus.old"], |_| {});
+        let (watch, observe) = watched(&root, &UNRECORDED, |_| {});
         let script = crate::step::Script {
             nth: (leg == "unread").then_some((Step::Check, 0, Outcome::Errno(libc::EIO))),
             observe: Some(Box::new(observe)),
@@ -5510,7 +5514,8 @@ fn a_swap_whose_refusal_of_the_merge_s_name_reads_the_original_at_corpus_changes
             ),
             (lookup.kind(), lookup.to_string(), before, Watch::default()),
             "{leg}: the refusal, the root behind the swap, and the steps that found a \
-             directory at `corpus.old` or none at `corpus` and the renames of the swap"
+             directory at `corpus.old`, a record, a staged record or none at `corpus` and \
+             the renames of the swap"
         );
         assert_eq!(snapshot(&root.join("corpus")), corpus("old"), "{leg}");
     }
