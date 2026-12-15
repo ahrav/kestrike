@@ -67,23 +67,20 @@ fn a_receipt_that_exists_lies_in_the_root_or_names_no_file_is_refused() {
         (scratch.path().join("dir/"), "names no file"),
     ];
     for (file, reason) in cases {
-        let detail = target(&root, &file)
-            .err()
-            .map(|verdict| verdict.detail)
-            .unwrap_or_default();
+        let detail = target(&root, &file).err().map(failed).unwrap_or_default();
         assert!(detail.contains(reason), "{}: {detail}", file.display());
     }
     let alias = root.join("verification/..");
     let detail = target(&alias, &root.join("aliased.json"))
         .err()
-        .map(|verdict| verdict.detail)
+        .map(failed)
         .unwrap_or_default();
     assert!(detail.contains("lies in the root"), "alias: {detail}");
     let linked = scratch.path().join("linked-root");
     std::os::unix::fs::symlink(&root, &linked).expect("a link to the root");
     let detail = target(&linked, &root.join("linked.json"))
         .err()
-        .map(|verdict| verdict.detail)
+        .map(failed)
         .unwrap_or_default();
     assert!(detail.contains("lies in the root"), "link: {detail}");
     let detail = target(
@@ -91,13 +88,13 @@ fn a_receipt_that_exists_lies_in_the_root_or_names_no_file_is_refused() {
         &scratch.path().join("r.json"),
     )
     .err()
-    .map(|verdict| verdict.detail)
+    .map(failed)
     .unwrap_or_default();
     assert!(detail.contains("the root"), "absent root: {detail}");
     for name in ["new/.", "new/..", "."] {
         let detail = target(&root, &scratch.path().join(name))
             .err()
-            .map(|verdict| verdict.detail)
+            .map(failed)
             .unwrap_or_default();
         assert!(detail.contains("names no file"), "{name}: {detail}");
     }
@@ -156,7 +153,7 @@ fn a_directory_the_judge_cannot_open_is_refused_before_any_name_stands() {
     fs::create_dir(&shut).expect("a directory");
     let file = shut.join("receipt.json");
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o300)).expect("write and search");
-    let targeted = target(&root, &file).err().map(|verdict| verdict.detail);
+    let targeted = target(&root, &file).err().map(failed);
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).expect("the mode again");
     let detail = targeted.expect("a directory the judge cannot open");
     assert!(detail.contains("the receipt's directory"), "{detail}");
@@ -324,7 +321,7 @@ fn a_relative_root_is_resolved_before_it_holds_a_receipt() {
     ] {
         let detail = target(Path::new(root), Path::new(file))
             .err()
-            .map(|verdict| verdict.detail)
+            .map(failed)
             .unwrap_or_default();
         assert!(
             detail.contains("lies in the root"),
@@ -385,4 +382,14 @@ fn a_target_takes_one_publish_and_a_record_holds_what_a_replay_reads() {
     assert!(!dir.join("record.json").exists());
     record(&dir, &json!({"row": "a"})).expect("a record");
     assert!(crate::ledger::json(&dir.join("record.json")).is_ok());
+}
+
+fn failed(verdict: crate::Verdict) -> String {
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::ToolFailure,
+        "{}",
+        verdict.detail
+    );
+    verdict.detail
 }
