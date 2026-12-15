@@ -1515,10 +1515,17 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
         None,
         "the next shard's last record again under its own id, with its store version"
     );
+    let mut misfiled_first = repeated.clone();
+    assert!(misfiled_first.evidence.histories[beside].1.len() >= 3);
+    misfiled_first.evidence.histories[beside].1[0].shard = faulted;
     let reports = [
         (
             "the next shard's last record again under the faulted shard's id, in the next shard's history row with its store version",
             &misfiled,
+        ),
+        (
+            "the next shard's history row of three records or more with its first record under the faulted shard's id",
+            &misfiled_first,
         ),
         (
             "the next shard's unrecorded clear, appended to its history row",
