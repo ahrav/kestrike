@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::lanes::{Lane, Plan};
-use crate::phase::{self, Clock, Context, Phase, Status};
+use crate::phase::{self, Clock, Context, Phase, Sink, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tree, verdict};
 
@@ -223,6 +223,7 @@ fn live(
             cwd: &copied.tree,
             env: &env,
             seconds,
+            sink: Sink::Pipe,
         };
         phase::run(&step, &context, clock).map(|_| ())
     };

@@ -26,6 +26,7 @@ fn stand_in(
         cwd: scratch.path(),
         env: &[],
         seconds,
+        sink: Sink::Pipe,
     };
     let context = Context {
         dir: scratch.path(),
@@ -147,6 +148,7 @@ fn a_program_that_cannot_start_is_unstarted() {
         cwd: scratch.path(),
         env: &[],
         seconds: 60,
+        sink: Sink::Pipe,
     };
     let stop = AtomicI32::new(0);
     let context = Context {
@@ -171,6 +173,7 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
         cwd: scratch.path(),
         env: &env,
         seconds: 60,
+        sink: Sink::Pipe,
     };
     let stop = AtomicI32::new(0);
     let context = Context {
@@ -208,4 +211,71 @@ fn a_phase_sees_the_passed_variables_and_its_own_alone() {
             .lines()
             .any(|line| line == "KESTRIKE_REQUIRE_BODY=1")
     );
+}
+
+const WRITER: &str = "KESTRIKE_JUDGES_NONBLOCKING_WRITER";
+
+const BLOCK: usize = 1 << 20;
+
+/// The sink case runs this writer in a child process, so its standard output uses the selected
+/// sink.
+#[test]
+fn a_nonblocking_writer_runs_where_a_phase_starts_it() {
+    if std::env::var_os(WRITER).is_none() {
+        return;
+    }
+    let block = vec![b'x'; BLOCK];
+    let line = b"verdict\n";
+    // SAFETY: `block` and `line` each remain readable for the length passed to `write`.
+    unsafe {
+        let flags = libc::fcntl(1, libc::F_GETFL);
+        libc::fcntl(1, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let wrote = libc::write(1, block.as_ptr().cast(), block.len());
+        if usize::try_from(wrote) == Ok(BLOCK) {
+            libc::write(1, line.as_ptr().cast(), line.len());
+        }
+        libc::_exit(0);
+    }
+}
+
+#[test]
+fn a_file_sink_keeps_what_a_nonblocking_writer_prints_after_a_large_write() {
+    let exe = std::env::current_exe().expect("the test binary");
+    let argv: Vec<String> = [
+        exe.display().to_string(),
+        "--exact".to_owned(),
+        "phase::tests::a_nonblocking_writer_runs_where_a_phase_starts_it".to_owned(),
+        "--nocapture".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+    .into();
+    let env = [(WRITER.to_owned(), "1".to_owned())];
+    for (sink, kept) in [(Sink::File, true), (Sink::Pipe, false)] {
+        let scratch = fresh();
+        let phase = Phase {
+            name: "stand-in",
+            argv: &argv,
+            cwd: scratch.path(),
+            env: &env,
+            seconds: 60,
+            sink,
+        };
+        let stop = AtomicI32::new(0);
+        let context = Context {
+            dir: scratch.path(),
+            grace: 10,
+            stop: &stop,
+        };
+        let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
+        assert_eq!(status, Status::Exited(0), "{sink:?}");
+        let out = recorded(&scratch, "out");
+        assert_eq!(
+            out.ends_with("verdict\n"),
+            kept,
+            "{sink:?}: {} bytes",
+            out.len()
+        );
+        assert_eq!(out.len() > BLOCK, kept, "{sink:?}");
+        assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+    }
 }

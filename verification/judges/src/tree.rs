@@ -9,7 +9,7 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 
 use crate::ledger::{self, Mutant};
-use crate::phase::{self, Clock, Context, Phase, Status};
+use crate::phase::{self, Clock, Context, Phase, Sink, Status};
 use crate::{Judged, Outcome, Verdict, refuse};
 
 pub fn sha256(bytes: &[u8]) -> String {
@@ -80,6 +80,7 @@ fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) -> Judged<Vec
         cwd,
         env: &[],
         seconds,
+        sink: Sink::Pipe,
     };
     let status = phase::run(&step, context, &mut Clock::default())?;
     let out = ledger::read(&phase::file(context.dir, &name, "out"))?;
