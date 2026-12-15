@@ -21,14 +21,16 @@
 //!   close takes the undo's proof.
 //! - A failure at any stage runs the release stages of what was acquired, in
 //!   that order, and returns the stage's error with the release's outcome.
-//! - A refused release stage ends the release there. Everything from that
-//!   stage on stays as it is for the life of the process: behind an unproven
-//!   stop the port keeps its lease, every pool stays allocated, so each
-//!   packet kind stays served, the registration keeps its hold and the arena
-//!   stays mapped; a refused pool release, a retained undo and an expired
-//!   watchdog hold the same way. The supervisor is the caller's: the port
-//!   and the watchdog ask it to contain, and what containment does is the
-//!   caller's to decide.
+//! - A refused release stage ends the release there, and no later stage
+//!   runs. What that stage and the later ones release stays held for the life
+//!   of the process: behind an unproven stop the port keeps its lease, every
+//!   pool stays allocated, so each packet kind stays served, the
+//!   registration keeps its hold and the arena stays mapped; a refused pool
+//!   release, a retained undo and an expired watchdog hold the same way. A
+//!   started port that a refusal ahead of its stop leaves running stops as
+//!   its drop stops it. The supervisor is the caller's: the port and the
+//!   watchdog ask it to contain, and what containment does is the caller's
+//!   to decide.
 //! - One start per process: a start in a process whose environment latch is
 //!   set returns [`StartError::Second`] and reaches no stage.
 //!
@@ -52,7 +54,7 @@ use super::env::{EnvConfig, EnvError, Environment, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
 use super::registration::{
-    ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered,
+    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, Retained, Unregistered,
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError};
@@ -193,7 +195,10 @@ impl<E> StartError<E> {
 pub enum Cause<E> {
     /// The caller's stage refused its stop proof or its detach.
     Caller(E),
-    /// The port's stop is unproven: the port keeps its lease and asked its supervisor to contain.
+    /// The port's stop gave no proof. Where the stop stayed unproven, the
+    /// port keeps its lease and asked its supervisor to contain. Where the
+    /// body took the proof of the port it handed back, the port holds no
+    /// lease and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report: its device holds
     /// an object of it, or the proof is another device's.
@@ -207,7 +212,8 @@ pub enum Cause<E> {
     Port(PortError),
     /// The environment refused to finish while this many registrations lived.
     Registered(u32),
-    /// The teardown watchdog had expired at the environment's finish.
+    /// The teardown watchdog had expired ahead of the stage, and asked the
+    /// supervisor to contain.
     Expired,
     /// The arena refused its release: buffers are held, a device pool serves
     /// a kind, or a registration's hold has not ended.
@@ -222,6 +228,8 @@ pub enum Cause<E> {
 
 /// A release that ended at `stage`: what that stage and the later ones
 /// release stays held, mapped and registered for the life of the process.
+/// A start whose arena stage kept its mapping holds at
+/// [`ReleaseStage::ArenaRelease`] with nothing run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held<E> {
     pub stage: ReleaseStage,
@@ -314,7 +322,8 @@ impl<P: Platform> CallerStage<P> for () {
 
 /// What a start lends its caller's body. The body builds its endpoint over
 /// `transport`, a [`Datagrams`](crate::net::Datagrams) implementation, and
-/// `view`, and hands the transport back when it returns.
+/// `view`, and hands back the transport, or the port it took out of it,
+/// when it returns.
 pub struct Dataplane<'b, 'e, P: Platform> {
     pub transport: Burst<'b, EnaPort<'e>>,
     /// The receive view the transport's receive pool serves.
@@ -337,8 +346,10 @@ pub struct Dataplane<'b, 'e, P: Platform> {
 pub enum Returned<'b, 'e> {
     /// The transport; the release takes its port back.
     Transport(Burst<'b, EnaPort<'e>>),
-    /// The port the body took back itself, stopped or not: the release's
-    /// stop finds a stopped port stopped and takes its proof.
+    /// The port the body took back itself, running or stopped through
+    /// [`Port::stop`], with its stop proof still its own: the release's stop
+    /// finds a stopped port stopped and takes the proof. A port whose proof
+    /// the body took holds the release at [`ReleaseStage::PortStop`].
     Port(EnaPort<'e>),
 }
 
@@ -380,19 +391,19 @@ pub(crate) trait Stages<P: Platform> {
         arena: &'a BufferArena<P>,
         reserve: u32,
     ) -> Result<PacketPool<'a>, PacketPoolError>;
-    /// The header pool of `port`'s device; `Device` for a port without its lease.
+    /// The header pool of the device `device` leases.
     fn header_pool<'a>(
         &mut self,
         arena: &'a BufferArena<P>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError>;
     fn payload_pool<'a>(
         &mut self,
         arena: &'a BufferArena<P>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError>;
@@ -400,7 +411,7 @@ pub(crate) trait Stages<P: Platform> {
         &mut self,
         view: &'a PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError>;
     fn start_port(
@@ -537,10 +548,9 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         arena: &'a BufferArena<P>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let device = port.device_lease().ok_or(MempoolError::Device)?;
         PacketMempool::header(arena, registration, device, c"kestrike-hdr", budget)
     }
 
@@ -548,11 +558,10 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         arena: &'a BufferArena<P>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let device = port.device_lease().ok_or(MempoolError::Device)?;
         let name = c"kestrike-pay";
         PacketMempool::payload(arena, registration, device, name, descriptors, budget)
     }
@@ -561,10 +570,9 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         view: &'a PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
-        port: &EnaPort<'_>,
+        device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let device = port.device_lease().ok_or(MempoolError::Device)?;
         PacketMempool::receive(view, registration, device, c"kestrike-rx", budget)
     }
 
@@ -668,19 +676,26 @@ impl<P: Platform> Stages<P> for Native {
 /// `supervisor` is asked to contain by the port, by each recovery of the
 /// transport and by the teardown watchdog. The stages charge `budget`, which
 /// the body then gets. `caller` is the role's own stage, `()` for a client,
-/// and the body gets it too. `_lock` is the lock of the state directory
-/// `mappings` was read from: the call borrows it, so no bind or release of
-/// that directory runs while the dataplane is up. The environment's core is
-/// the calling thread's.
+/// and the body gets it too. The environment's core is the calling thread's.
+///
+/// `_lock` is the caller's to pair with `mappings`: the lock of the state
+/// directory the mappings were read from, as
+/// [`OwnerLock::mappings`] reads them. The call borrows it, so no bind or
+/// release of that directory runs while the dataplane is up. Behind a held
+/// release the port keeps its device, and the caller keeps the lock for the
+/// life of the process.
 ///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A second
 /// start in the process returns [`StartError::Second`] before any stage.
 ///
-/// A body that unwinds runs no release stage: the port stops as its drop
-/// stops it, and the pools, the registration and the arena stay as a held
-/// release leaves them.
+/// A body that unwinds runs no release stage and returns no result. The
+/// port stops as its drop stops it, which asks the supervisor to contain
+/// where that stop stays unproven. The caller's stage gets neither its stop
+/// nor its detach. The pools, the registration and the arena stay as a held
+/// release leaves them, and the environment stays started, so a later start
+/// in the process returns [`StartError::Second`].
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
@@ -752,7 +767,19 @@ where
     };
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
-        Err(error) => return unstarted(StartError::Arena(error)),
+        Err(failure) => {
+            // A rollback whose unmap the kernel refused keeps its mapping, which nothing retries.
+            let release = match failure.retained {
+                None => Ok(ReleaseReport::default()),
+                Some(mapping) => Err(Held {
+                    stage: ReleaseStage::ArenaRelease,
+                    cause: Cause::Mapping(mapping),
+                    ran: Vec::new(),
+                }),
+            };
+            let body = Err(StartError::Arena(failure));
+            return Ended { body, release };
+        }
     };
     let allowed = allowed_devices(mappings);
     let environment = EnvConfig {
@@ -790,6 +817,15 @@ where
 
 /// A release stage that refused, and why.
 type Refused<E> = (ReleaseStage, Cause<E>);
+
+/// Holds the release at `stage` once the teardown deadline passed: the
+/// watchdog asked the supervisor to contain, and the stage does not run.
+fn in_time<E>(watchdog: &Watchdog, stage: ReleaseStage) -> Result<(), Refused<E>> {
+    if watchdog.expired() {
+        return Err((stage, Cause::Expired));
+    }
+    Ok(())
+}
 
 /// One start's fixed inputs and the release stages that completed so far.
 struct Start<'s, P, S> {
@@ -876,11 +912,15 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             stage!('up, Verify, stages.verify(&mut registration));
             stage!('up, CallerCheck, caller.check(&registration, arena));
             let view = &*view.insert(stage!('up, View, stages.view(arena, config.reserve)));
-            let pool = stages.header_pool(arena, &registration, &port, budget);
+            // An attached port holds its lease until its stop proof is taken.
+            let lease = port.device_lease().ok_or(MempoolError::Device);
+            let device = stage!('up, HeaderPool, lease);
+            let pool = stages.header_pool(arena, &registration, device, budget);
             let header = &*header.insert(stage!('up, HeaderPool, pool));
-            let pool = stages.payload_pool(arena, &registration, &port, config.descriptors, budget);
+            let pool =
+                stages.payload_pool(arena, &registration, device, config.descriptors, budget);
             let payload = &*payload.insert(stage!('up, PayloadPool, pool));
-            let pool = stages.receive_pool(view, &registration, &port, budget);
+            let pool = stages.receive_pool(view, &registration, device, budget);
             let receive = &*receive.insert(stage!('up, ReceivePool, pool));
             let start = stages.start_port(&mut port, receive, &registration, mappings);
             let startup = stage!('up, PortStart, start);
@@ -893,54 +933,52 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             let wire = stage!('up, Wire, stages.wire(local, &peers, budget));
             Ok((view, [header, payload, receive], wire, startup))
         };
-        let (view, pools, wire, startup) = match started {
-            Ok(started) => started,
-            Err(error) => {
-                let pools = [receive, header, payload];
-                let release = self.descend(caller, registration, true, Some(port), pools);
-                return (Err(error), release.map(Some));
+        // Every outcome behind the port's attach hands the port to the one release.
+        let (outcome, port) = match started {
+            Err(error) => (Err(error), port),
+            Ok((view, pools, wire, startup)) => {
+                let watch = RecoveryWatch::new(config.recovery, Arc::clone(&self.supervisor));
+                let batch = config.batch;
+                match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
+                    Err(BurstRefusal { error, port, wire }) => {
+                        drop(wire);
+                        (Err(StartError::Burst(error)), port)
+                    }
+                    Ok(burst) => {
+                        let dataplane = Dataplane {
+                            transport: burst,
+                            view,
+                            arena,
+                            registration: &registration,
+                            pools,
+                            startup,
+                            budget,
+                        };
+                        let (returned, value) = body(dataplane, caller);
+                        let port = match returned {
+                            Returned::Transport(burst) => {
+                                let port = self.stages.port_back(burst);
+                                self.ran.push(ReleaseStage::PortBack);
+                                port
+                            }
+                            Returned::Port(port) => port,
+                        };
+                        (Ok(value), port)
+                    }
+                }
             }
-        };
-        let watch = RecoveryWatch::new(config.recovery, Arc::clone(&self.supervisor));
-        let batch = config.batch;
-        let burst = match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
-            Ok(burst) => burst,
-            Err(refusal) => {
-                let BurstRefusal { error, port, wire } = refusal;
-                drop(wire);
-                let pools = [receive, header, payload];
-                let release = self.descend(caller, registration, true, Some(port), pools);
-                return (Err(StartError::Burst(error)), release.map(Some));
-            }
-        };
-        let dataplane = Dataplane {
-            transport: burst,
-            view,
-            arena,
-            registration: &registration,
-            pools,
-            startup,
-            budget,
-        };
-        let (returned, value) = body(dataplane, caller);
-        let port = match returned {
-            Returned::Transport(burst) => {
-                let port = self.stages.port_back(burst);
-                self.ran.push(ReleaseStage::PortBack);
-                port
-            }
-            Returned::Port(port) => port,
         };
         let pools = [receive, header, payload];
         let release = self.descend(caller, registration, true, Some(port), pools);
-        (Ok(value), release.map(Some))
+        (outcome, release.map(Some))
     }
 
     /// The release from the caller's stop proof through the caller's detach,
     /// for `registration` and whatever else exists: the caller's stage where
     /// it `attached`, the port and its pools. Returns the teardown watchdog,
-    /// armed ahead of the undo, whose deadline also covers the environment's
-    /// finish.
+    /// armed ahead of the undo, whose deadline also covers the port's close,
+    /// the caller's detach and the environment's finish: a stage the
+    /// deadline passed ahead of does not run.
     fn descend<C: CallerStage<P>>(
         &mut self,
         caller: &mut C,
@@ -995,12 +1033,14 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             .map_err(|retained| (ReleaseStage::Undo, Cause::Registration(retained.error)))?;
         self.ran.push(ReleaseStage::Undo);
         if let Some(port) = port {
+            in_time(&watchdog, ReleaseStage::PortClose)?;
             self.stages
                 .close_port(port, &undone)
                 .map_err(|refused| (ReleaseStage::PortClose, Cause::Port(refused.1)))?;
             self.ran.push(ReleaseStage::PortClose);
         }
         if attached {
+            in_time(&watchdog, ReleaseStage::CallerDetach)?;
             caller
                 .detach(&undone)
                 .map_err(|error| (ReleaseStage::CallerDetach, Cause::Caller(error)))?;
