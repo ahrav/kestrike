@@ -90,7 +90,7 @@ fn said_bare(level: c_int, text: &CStr) -> bool {
 }
 
 fn hold() {
-    unsafe { spdk_sys_log_hold() };
+    assert!(unsafe { spdk_sys_log_hold() }, "the shim refused the hold");
 }
 
 fn release() {

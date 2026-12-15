@@ -5486,7 +5486,7 @@ fn stalled_child_reaped(
 
 const STALLED_CHILD_MARK: &str = "stalled-child";
 
-fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let root = std::path::PathBuf::from(std::env::var_os(name)?);
     let passed = std::fs::metadata("/proc/self/fd/0").ok()?;
@@ -5505,7 +5505,7 @@ fn stalled<L>(
     stalled_with(case, env, std::process::Stdio::null(), take)
 }
 
-fn stalled_with<L>(
+pub(super) fn stalled_with<L>(
     case: &str,
     env: (&str, &Path),
     printed: std::process::Stdio,
