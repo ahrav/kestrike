@@ -4,7 +4,7 @@
 //! declaration from the text of `scripts/rust-lane.sh`.
 
 mod credit;
-mod lane;
+pub(crate) mod lane;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
