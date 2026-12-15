@@ -914,9 +914,6 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/tests/restart/ran.rs",
-        "crates/kestrike-tools/tests/stand_in",
-        "crates/kestrike-tools/tests/stand_in/mod.rs",
-        "crates/kestrike-tools/tests/stand_in/stage.rs",
         "crates/kestrike/src/restart",
         "crates/kestrike/src/restart/own.rs",
         "crates/kestrike/src/restart/token.rs",
@@ -938,6 +935,35 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
                 Check::LinksSelfTest,
                 Check::Judges,
                 Check::HostStop,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/tests/stand_in",
+        "crates/kestrike-tools/tests/stand_in/mod.rs",
+        "crates/kestrike-tools/tests/stand_in/stage.rs",
+    ] {
+        assert_eq!(
+            selected(&[path], Some(&none), Some(&none)),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday,
+                Check::HostStop,
+                Check::Suite,
+                Check::TlaCheck
+            ],
+            "{path}"
+        );
+        assert_eq!(
+            checks_for(&[path], Some(&none), Some(&none), false, false, unheld),
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::Suite,
                 Check::TlaCheck
             ],
             "{path}"

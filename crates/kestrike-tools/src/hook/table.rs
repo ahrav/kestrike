@@ -468,12 +468,13 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
-/// A change at or under the suite tool's directory, its cases' directory, or the selector library that
-/// judges the suite's run runs the suite's cases at any tip.
-const SUITE_OWN: [&str; 3] = [
+/// A change at or under the suite tool's directory, its cases' directory, the selector library that
+/// judges the suite's run or the stand-in writer the cases use selects the suite's cases at any tip.
+const SUITE_OWN: [&str; 4] = [
     SELECTOR_PREFIX,
     "crates/kestrike-tools/src/tools/suite_with_selection/",
     "crates/kestrike-tools/tests/suite_with_selection/",
+    STAND_IN,
 ];
 
 /// The files of the tree the suite tool's cases read: the inventory, the registry and the catalog.

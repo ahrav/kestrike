@@ -4025,9 +4025,11 @@ require:
   built into `target/tools` as the host stop controller's row above is. A
   change at or under the tool's directory
   `crates/kestrike-tools/src/tools/suite_with_selection/`, the cases'
-  directory `crates/kestrike-tools/tests/suite_with_selection/` or the selector
+  directory `crates/kestrike-tools/tests/suite_with_selection/`, the selector
   library's directory `crates/kestrike-tools/src/selector/`, whose judge the tool
-  runs in its own process, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
+  runs in its own process, or the stand-in writer's directory
+  `crates/kestrike-tools/tests/stand_in/`, through which the cases install their
+  stand-ins, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
   selector library's judge, so a change to a
   file that judge loads (`scripts/test-inventory.json`,
@@ -4086,7 +4088,8 @@ The six rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
 support directories those cases take helpers from (`host_stop_support/`,
 `process_support/` and `fis_support/` of `crates/kestrike-tools/tests/` for
-the host stop row, `process_support/` for the links row), the files those cases read from the tree, and the directories of
+the host stop row, `process_support/` for the links row, `stand_in/` for the
+suite row), the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
@@ -4113,7 +4116,8 @@ names the latter three directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
-selector library's directory `crates/kestrike-tools/src/selector/` and the
+selector library's directory `crates/kestrike-tools/src/selector/`, the
+stand-in writer's directory `crates/kestrike-tools/tests/stand_in/` and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
