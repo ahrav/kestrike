@@ -1,3 +1,4 @@
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 //! Kestrike's AWS client: one SigV4-signed blocking HTTPS request
 //! per `Client::send`, under one deadline, with instance-role credentials
 //! read through IMDSv2. The crate builds on 64-bit Linux, where
@@ -22,19 +23,16 @@
 //! ```
 //!
 //! Both gate types resolve by those paths in a default build, so each block
-//! above fails on the constructor it names and on no unresolved path. The
-//! block below compiles its two lines on 64-bit Linux alone, the one target
-//! on which this package depends on `kestrike`:
+//! above fails on the constructor it names and on no unresolved path:
 //!
 //! ```
-//! # #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-//! # {
 //! let _ = core::mem::size_of::<kestrike::host::HostGate>();
 //! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();
-//! # }
 //! ```
-
-#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+//!
+//! The crate's `cfg` attribute stands ahead of this documentation, so a
+//! target other than 64-bit Linux, on which this package does not depend on
+//! `kestrike`, compiles none of the three blocks.
 
 mod client;
 mod clock;

@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[path = "../../kestrike/src/scratch.rs"]
 mod scratch;
@@ -26,41 +25,52 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard error
-/// and nothing on standard output, and the empty state directory it was started in, and named, stays empty. The
-/// case observes the process's exit, its two streams and that directory; it reads no open the process makes.
-#[test]
-fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty()
- {
-    let state = state_directory();
-    let named = state.to_str().unwrap();
-    let invocations: [&[&str]; 4] = [
-        &["owner", "run", named],
-        &["owner", "init", named],
-        &["run"],
-        &[],
-    ];
-    for arguments in invocations {
-        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
-            .env_clear()
-            .current_dir(&state)
-            .args(arguments)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            REFUSAL,
-            "{arguments:?}"
-        );
-        assert!(
-            output.stdout.is_empty(),
-            "{arguments:?}: {:?}",
-            output.stdout
-        );
-        assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
+/// The refusal's case stands in a module of its own, so the test inventory names it as a case the target must
+/// hold.
+mod refusal {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::{REFUSAL, entries, state_directory};
+
+    /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
+    /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
+    /// empty. The case observes the process's exit, its two streams and that directory; it reads no open the
+    /// process makes.
+    #[test]
+    fn a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty()
+     {
+        let state = state_directory();
+        let named = state.to_str().unwrap();
+        let invocations: [&[&str]; 4] = [
+            &["owner", "run", named],
+            &["owner", "init", named],
+            &["run"],
+            &[],
+        ];
+        for arguments in invocations {
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
+                .env_clear()
+                .current_dir(&state)
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                REFUSAL,
+                "{arguments:?}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{arguments:?}: {:?}",
+                output.stdout
+            );
+            assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
+        }
+        fs::remove_dir(&state).unwrap();
     }
-    fs::remove_dir(&state).unwrap();
 }
 
 /// Two state directories of one process are two directories, and making the second leaves the first and the
