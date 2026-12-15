@@ -75,13 +75,14 @@ impl fmt::Display for Failure {
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
-/// On Linux, for a nonempty bare Quint name of at most `NAME_MAX` bytes, `run_with_limit` returns `InvalidInput` if any nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
-/// The pool skips overlong `PATH` entries during lookup, and `run_with_limit` starts Quint directly from the resolved path.
 /// With `limit` as `None`, `run` waits until the child exits or the wait fails, and a failed wait
 /// returns [`Failure::Wait`].
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
+///
+/// On Linux, for a nonempty bare Quint name of at most `NAME_MAX` bytes, `run_with_limit` returns [`Failure::Start`] with an `InvalidInput` error if any nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
+/// On Linux, the pool skips overlong `PATH` entries during lookup, and `run_with_limit` starts Quint directly from the resolved path.
 #[cfg_attr(
     not(target_os = "linux"),
     doc = "The launch follows the platform contract of `Command::spawn`."

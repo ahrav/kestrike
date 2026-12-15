@@ -1255,11 +1255,10 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
         Style::Record,
         &mut close,
     );
-    assert!(
-        read.as_ref().is_err_and(|error| {
-            error.starts_with("t: the trace is unreadable: ") && !error.ends_with("close failed")
-        }),
-        "a directory opens and fails its read: {read:?}"
+    assert_eq!(
+        read,
+        Err("t: the trace is unreadable: the entry is no regular file".to_owned()),
+        "a directory opens and fails the regular-file check ahead of its read"
     );
     assert_eq!(
         read_trace(
@@ -1307,9 +1306,11 @@ fn a_sequential_rewrite_cannot_change_the_trace_length() {
     );
 }
 
+/// `unblocked` gives `read` 10 s to finish.
 /// After the 10 s timeout, `unblocked` retries opening and closing a FIFO writer to release a reader waiting in `open`. It waits for the reader before failing the case.
+/// If all 1000 release attempts end in a 10 ms receive timeout, `unblocked` panics and detaches the reader thread.
 #[cfg(target_os = "linux")]
-fn unblocked<T: Send>(file: &Path, read: impl FnOnce() -> T + Send) -> T {
+fn unblocked<T: Send + 'static>(file: &Path, read: impl FnOnce() -> T + Send + 'static) -> T {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::mpsc::{self, RecvTimeoutError};
@@ -1325,23 +1326,25 @@ fn unblocked<T: Send>(file: &Path, read: impl FnOnce() -> T + Send) -> T {
             .open(file);
         drop(writer);
     };
-    std::thread::scope(|scope| {
-        let (sent, answer) = mpsc::channel();
-        let _reader = scope.spawn(move || sent.send(read()));
-        match answer.recv_timeout(Duration::from_secs(10)) {
-            Ok(read) => read,
-            Err(RecvTimeoutError::Timeout) => {
-                while matches!(
-                    answer.recv_timeout(Duration::from_millis(10)),
-                    Err(RecvTimeoutError::Timeout)
-                ) {
-                    release();
+    let (sent, answer) = mpsc::channel();
+    let _reader = std::thread::spawn(move || sent.send(read()));
+    match answer.recv_timeout(Duration::from_secs(10)) {
+        Ok(read) => read,
+        Err(RecvTimeoutError::Timeout) => {
+            for _ in 0..1000 {
+                release();
+                match answer.recv_timeout(Duration::from_millis(10)) {
+                    Ok(_) => panic!("the read blocked in its open of the FIFO"),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        panic!("the read ended with no answer after its timeout")
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
-                panic!("the read blocked in its open of the FIFO");
             }
-            Err(RecvTimeoutError::Disconnected) => panic!("the read ended with no answer"),
+            panic!("the read stayed blocked through 1000 releases of the FIFO");
         }
-    })
+        Err(RecvTimeoutError::Disconnected) => panic!("the read ended with no answer"),
+    }
 }
 
 fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
@@ -1358,12 +1361,14 @@ fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
 fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
     let scratch = Scratch::new("read-fifo");
     let file = scratch.0.join("t.itf.json");
-    let read = unblocked(&file, || recorded(&file));
+    let path = file.clone();
+    let read = unblocked(&file, move || recorded(&path));
     let refusal = format!("{}: the entry is no regular file", file.display());
     assert_eq!(read, Err(refusal));
     let model = scratch.0.join("m.qnt");
-    let read = unblocked(&model, || {
-        super::write::read_model(&model, crate::fixtures::close)
+    let path = model.clone();
+    let read = unblocked(&model, move || {
+        super::write::read_model(&path, crate::fixtures::close)
     });
     let refusal = format!("{}: the entry is no regular file", model.display());
     assert_eq!(read, Err(refusal));
@@ -1394,7 +1399,6 @@ fn a_trace_or_model_past_the_bound_is_refused() {
     assert_eq!(read_model(&file, crate::fixtures::close), Err(refusal));
 }
 
-/// A shared byte limit keeps the writer and the Quint judges in agreement on fixture size.
 #[test]
 fn the_writers_bound_is_the_judges_bound() {
     assert_eq!(super::write::LIMIT, crate::quint_check::FIXTURE_LIMIT);
@@ -1443,6 +1447,15 @@ fn a_read_past_or_short_of_the_size_at_the_open_is_refused() {
     assert_eq!(stream, b"efgh", "the read takes one byte past the size");
     let unreserved = sized(&b""[..], u64::MAX).expect_err("no room is reserved");
     assert_eq!(unreserved.kind(), std::io::ErrorKind::OutOfMemory);
+    struct Failing;
+    impl std::io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the device failed"))
+        }
+    }
+    let failed = sized(Failing, 3).expect_err("the read fails");
+    assert_eq!(failed.kind(), std::io::ErrorKind::Other);
+    assert_eq!(failed.to_string(), "the device failed");
 }
 
 /// `/proc/self/stat` yields more bytes than its reported size of 0; `/sys/devices/system/cpu/online` yields fewer bytes than its reported size. These mismatches exercise the growth and shrinkage checks in `sized`.
@@ -1456,11 +1469,27 @@ fn a_kernel_file_whose_read_differs_from_its_size_is_refused() {
     assert_eq!(read_model(stat, crate::fixtures::close), Err(grew.clone()));
     assert_eq!(recorded(stat), Err(grew));
     let online = Path::new("/sys/devices/system/cpu/online");
+    let reported = fs::metadata(online).map(|status| status.len());
+    let held = fs::read(online).map(|bytes| bytes.len() as u64);
+    assert!(
+        matches!((&reported, &held), (Ok(reported), Ok(held)) if reported > held),
+        "this host's sysfs reports {reported:?} bytes for {} and holds {held:?}",
+        online.display()
+    );
     assert_eq!(
         read_model(online, crate::fixtures::close),
         Err(format!(
             "{}: the file shrank while it was read",
             online.display()
+        ))
+    );
+    let mem = Path::new("/proc/self/mem");
+    assert_eq!(
+        read_model(mem, crate::fixtures::close),
+        Err(format!(
+            "{}: {}",
+            mem.display(),
+            std::io::Error::from_raw_os_error(libc::EIO)
         ))
     );
 }

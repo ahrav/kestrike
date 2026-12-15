@@ -831,8 +831,7 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// path, that search path also fails with `ENOENT`.
 ///
 /// [`candidates`] applies `overlong` to the list for both the per-candidate search and the hook
-/// path. The `ENOENT` of a search path whose one entry is overlong is the result under
-/// [`Overlong::Refused`].
+/// path.
 /// Under [`Overlong::Skipped`], if every search path entry is overlong, [`candidates`] returns `ENAMETOOLONG` before either backend calls `set`.
 /// The hook path uses the caller's `overlong` policy; [`exec_last`] uses [`Overlong::Refused`].
 ///

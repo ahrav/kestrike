@@ -682,7 +682,7 @@ pub(crate) fn drained(
 }
 
 /// The largest model or trace the writer reads, in bytes; `quint_check::traces` reads committed traces and models under the same 64 MiB bound.
-/// A writer-local `LIMIT` bounds the chaos tools' dependency reach; `the_writers_bound_is_the_judges_bound` checks that `LIMIT` equals `quint_check::FIXTURE_LIMIT`.
+/// `write.rs` defines `LIMIT` locally to keep its `crate::` dependencies within `CHAOS_FILES`. `the_writers_bound_is_the_judges_bound` checks that `LIMIT` equals `quint_check::FIXTURE_LIMIT`.
 pub(super) const LIMIT: u64 = 64 << 20;
 
 /// `O_NONBLOCK` lets a FIFO open for reading without waiting for a writer.
@@ -721,7 +721,7 @@ fn bounded(opened: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Resu
 }
 
 /// `sized` probes for an extra byte to distinguish an exact match from a `size`-byte prefix of a longer stream.
-/// Like `quint_check::dispatch::read_sized`, `sized` returns `FileTooLarge` for reads longer than `size` and `UnexpectedEof` for shorter reads. `sized` returns `OutOfMemory` if reserving `size + 1` bytes fails.
+/// Like `quint_check::dispatch::read_sized`, `sized` returns `FileTooLarge` for reads longer than `size` and `UnexpectedEof` for shorter reads. `sized` returns `OutOfMemory` if reserving `size.saturating_add(1)` bytes fails, and returns a read error as it is.
 pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
     let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
