@@ -447,6 +447,56 @@ const CONFIGURE: &str = concat!(
     "done\n",
 );
 
+/// `build_stand_ins` writes the stand-ins of `git` and `make` into the lane's `bin/` and returns
+/// the SPDK and DPDK commits the install script pins, which the `git` stand-in prints. Its clone
+/// installs `configure` into the tree.
+fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String) {
+    let script = read(&top().join(INSTALL));
+    let commit = |name: &str| {
+        let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
+        let found = pattern.captures(&script);
+        found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
+    };
+    let (spdk, dpdk) = (commit("SPDK_COMMIT"), commit("DPDK_COMMIT"));
+    let file = lane.path("configure");
+    written(&file, configure);
+    // On `submodule update` with no module named the stand-in writes all three markers, so a build
+    // that names its modules and leaves out `isa-l` or `isa-l-crypto` fails at `configure`.
+    let git = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"$1\" != clone ] || {{ [ -z \"$STUB_CLONE_FAILS\" ] || exit 1; mkdir -p \"${{!#}}\"; ",
+            "install -m 755 {configure} \"${{!#}}/configure\"; exit 0; }}\n",
+            "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
+            "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
+            "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
+            "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
+            "*) echo {spdk} ;; esac; }}\n",
+        ),
+        configure = shell_word(&file),
+        dpdk = dpdk,
+        spdk = spdk,
+    );
+    executable(&lane.bin().join("git"), &git);
+    executable(&lane.bin().join("make"), make);
+    (spdk, dpdk)
+}
+
+/// The tool refuses a PREFIX that holds a byte outside [`LISTED`], as spelled or as resolved.
+fn in_list(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    bytes.iter().all(|byte| LISTED.as_bytes().contains(byte))
+}
+
+/// `plain` is the install script's test of a PREFIX it configures as spelled: no component of
+/// `path` is empty, `.` or `..`.
+fn plain(path: &Path) -> bool {
+    let spelled = format!("{}/", path.display());
+    !["//", "/./", "/../"]
+        .iter()
+        .any(|form| spelled.contains(form))
+}
+
 /// `install.sh build` exits nonzero on a failed clone and 0 on a successful one, and both runs
 /// leave `TMPDIR` empty. The recorded build's `build-inputs.txt` names its prefix and
 /// `--target-arch=stub`, and the record holds the pinned commits and the digest of that file.
@@ -463,38 +513,11 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     // `install.sh build` takes a prefix that is absent or empty; the stand-in `make install` copies
     // the staged files into it.
     fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
-    let script = read(&top().join(INSTALL));
-    let commit = |name: &str| {
-        let pattern = Regex::new(&format!(r"(?m)^{name}=(\w+)$")).expect("the pattern compiles");
-        let found = pattern.captures(&script);
-        found.unwrap_or_else(|| panic!("the install script sets {name}"))[1].to_owned()
-    };
-    let (spdk, dpdk) = (commit("SPDK_COMMIT"), commit("DPDK_COMMIT"));
+    let (spdk, dpdk) = build_stand_ins(&lane, CONFIGURE, MAKE);
     let krate = scratch_crate(&lane);
     let machine = machine();
     let record = stub_record(&krate, &machine);
     written(&record, record_head(&machine, HEADER_DIGEST));
-    let configure = lane.path("configure");
-    written(&configure, CONFIGURE);
-    // On `submodule update` with no module named the stand-in writes all three markers, so a build
-    // that names its modules and leaves out `isa-l` or `isa-l-crypto` fails at `configure`.
-    let git = format!(
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "[ \"$1\" != clone ] || {{ [ -z \"$STUB_CLONE_FAILS\" ] || exit 1; mkdir -p \"${{!#}}\"; ",
-            "install -m 755 {configure} \"${{!#}}/configure\"; exit 0; }}\n",
-            "[ \"$3\" != submodule ] || {{ tree=$2; shift 6; ",
-            "[ $# -gt 0 ] || set -- dpdk isa-l isa-l-crypto; ",
-            "for module; do mkdir -p \"$tree/$module\"; : > \"$tree/$module/autogen.sh\"; done; exit 0; }}\n",
-            "[ \"$3\" != rev-parse ] || {{ case \"$2\" in */dpdk) echo {dpdk} ;; ",
-            "*) echo {spdk} ;; esac; }}\n",
-        ),
-        configure = shell_word(&configure),
-        dpdk = dpdk,
-        spdk = spdk,
-    );
-    executable(&lane.bin().join("git"), &git);
-    executable(&lane.bin().join("make"), MAKE);
     let hook = lane.path("no-trap.sh");
     written(&hook, "trap() { :; }\n");
     let scratch = lane.path("build-tmp");
@@ -502,6 +525,12 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let resolved = fs::canonicalize(lane.dir())
         .unwrap_or_else(|error| panic!("{}: {error}", lane.dir().display()))
         .join("install");
+    // The build configures and records under PREFIX as spelled where its components are plain.
+    let used = if plain(&install) {
+        install.clone()
+    } else {
+        resolved.clone()
+    };
     let build = |env: &[(&str, &OsStr)]| {
         let mut command = lane.command("bash");
         command
@@ -509,7 +538,7 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
             .arg("build")
             .arg(&install)
             .arg("--target-arch=stub")
-            .env("SPDK_PKG_CONFIG_PATH", resolved.join("lib/pkgconfig"))
+            .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
             .env("TMPDIR", &scratch)
             .env("STUB_INSTALL", &staged)
             .env("STUB_PREFIX", &install)
@@ -519,8 +548,7 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
     let fails = ("STUB_CLONE_FAILS", OsStr::new("1"));
     let untrapped = ("BASH_ENV", hook.as_os_str());
     let none: Vec<OsString> = Vec::new();
-    let spelled = resolved.as_os_str().as_bytes();
-    if !spelled.iter().all(|byte| LISTED.as_bytes().contains(byte)) {
+    if !in_list(&install) || !in_list(&resolved) {
         let step = build(&[]);
         assert_eq!(step.code, Some(1), "{}", step.stderr);
         assert!(
@@ -561,10 +589,14 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         "TMPDIR holds the recorded build's tree"
     );
     let inputs = read(&install.join("share/spdk-sys/build-inputs.txt"));
-    let shown = resolved.display();
+    let shown = used.display();
     let options = format!("configure --prefix={shown}\nconfigure --target-arch=stub\n");
     assert!(inputs.contains(&options), "{inputs}");
-    let named = format!("prefix {} resolves to {shown}\n", install.display());
+    let named = format!(
+        "prefix {} resolves to {}\n",
+        install.display(),
+        resolved.display()
+    );
     assert_eq!(
         inputs.ends_with(&named),
         install.as_os_str() != resolved.as_os_str(),
@@ -584,6 +616,84 @@ fn the_controlled_build_records_its_install_and_leaves_no_tree() {
         none,
         "the untrapped recorded build left no tree in TMPDIR"
     );
+}
+
+/// The stand-in `configure` keeps its `--prefix`, as SPDK's keeps it for the install.
+const KEEPING_CONFIGURE: &str = concat!(
+    "#!/bin/sh\n",
+    "for word; do case $word in --prefix=*) echo \"${word#--prefix=}\" > configured ;; esac; done\n",
+);
+
+/// The stand-in `make install` copies `STUB_INSTALL` into `STUB_PREFIX` and writes a header that
+/// holds the configured prefix, as the installed `rte_build_config.h` does.
+const PREFIXED_MAKE: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "[ \"$1\" = install ] || exit 0\n",
+    "mkdir -p \"$STUB_PREFIX\" && cp -a \"$STUB_INSTALL\"/. \"$STUB_PREFIX\"/ ",
+    "&& cp configured \"$STUB_PREFIX/include/prefix.h\"\n",
+);
+
+/// A record's header digest covers a header that holds the prefix `configure` got. A PREFIX that
+/// is a link to an empty directory is configured as spelled, so the build through the link passes
+/// `record` against the digest of an install configured at that spelling, and one configured at
+/// the link's target would be refused there.
+#[test]
+fn the_controlled_build_through_a_linked_prefix_meets_the_record_of_its_spelling() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let install = lane.path("install");
+    let staged = lane.path("staged");
+    fs::rename(&install, &staged).unwrap_or_else(|error| panic!("{}: {error}", staged.display()));
+    made(&install);
+    let link = lane.path("linked");
+    linked(&install, &link);
+    if !plain(&link) || !in_list(&link) || !in_list(&fs::canonicalize(&link).unwrap()) {
+        eprintln!("skipped: the lane's directory is no plain spelling of listed bytes");
+        return;
+    }
+    let (spdk, _) = build_stand_ins(&lane, KEEPING_CONFIGURE, PREFIXED_MAKE);
+    // This stand-in answers under either spelling of the install, so `record` reaches the digest.
+    let answers = lane.bin().join("pkg-config");
+    let guard = "[ \"$PKG_CONFIG_LIBDIR\" = \"$SPDK_PKG_CONFIG_PATH\" ] || exit 1\n";
+    let unguarded = read(&answers);
+    assert!(unguarded.contains(guard), "{unguarded}");
+    written(&answers, unguarded.replace(guard, ""));
+    let krate = scratch_crate(&lane);
+    // The stand-in digest reads the header that holds the configured prefix.
+    let digest = "#!/usr/bin/env bash\nsha256sum < \"$1/prefix.h\" | cut -c1-64\n";
+    executable(&krate.join("native/header-digest.sh"), digest);
+    let machine = machine();
+    let record = stub_record(&krate, &machine);
+    let spelled = format!("{}\n", link.display());
+    written(
+        &record,
+        record_head(&machine, &hexdigest(spelled.as_bytes())),
+    );
+    let scratch = lane.path("build-tmp");
+    made(&scratch);
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/install.sh"))
+        .arg("build")
+        .arg(&link)
+        .env("SPDK_PKG_CONFIG_PATH", link.join("lib/pkgconfig"))
+        .env("TMPDIR", &scratch)
+        .env("STUB_INSTALL", &staged)
+        .env("STUB_PREFIX", &link);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(read(&install.join("include/prefix.h")), spelled);
+    let inputs = read(&install.join("share/spdk-sys/build-inputs.txt"));
+    let option = format!("configure --prefix={}\n", link.display());
+    assert!(inputs.contains(&option), "{inputs}");
+    let recorded = read(&record);
+    assert!(
+        recorded.contains(&format!("Source: SPDK {spdk} ")),
+        "{recorded}"
+    );
+    let digest = format!("Build inputs: {}\n", hexdigest(inputs.as_bytes()));
+    assert!(recorded.contains(&digest), "{recorded}");
 }
 
 /// `install.sh record` exits 1 on an install without `build.txt`, on a `build.txt` whose

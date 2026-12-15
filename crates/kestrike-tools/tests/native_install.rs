@@ -159,6 +159,18 @@ fn arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3() {
     assert_eq!(ran(&words), (Some(1), String::new(), line));
 }
 
+/// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
+/// its own `LISTED`, so the script's list is the tool's.
+#[test]
+fn the_install_script_holds_the_byte_list_of_the_tool() {
+    let script = fs::read_to_string(top().join("crates/spdk-sys/native/install.sh")).unwrap();
+    let lists: Vec<&str> = script
+        .lines()
+        .filter(|line| line.starts_with("LISTED="))
+        .collect();
+    assert_eq!(lists, [format!("LISTED={LISTED}")]);
+}
+
 #[test]
 fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
     let case = Case::new();

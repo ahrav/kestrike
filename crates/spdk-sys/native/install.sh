@@ -16,8 +16,13 @@
 # `build` validates PREFIX before cloning: the tool `native-install` holds the
 # rule, which docs/agents/tools.md states under "The tool native-install".
 # The rule applies to PREFIX alone: every other CONFIGURE_OPTION reaches `configure` as the caller wrote it.
-# `build` configures, installs, measures and records under PREFIX with each
-# link, `.`, `..` and repeated slash resolved.
+# `build` configures, installs, measures and records under PREFIX as spelled
+# where each of its components is a plain name, and under its resolved path
+# where the spelling holds an empty component, `.` or `..`.
+# The installed headers embed the prefix spelling passed to configure, so that spelling affects the recorded
+# header digest.
+# Before recording build inputs, `build` requires `prefix` and the pre-clone path `resolved` to
+# name the same directory.
 # `build` needs rustup and the pinned stable toolchain, with which
 # scripts/tool.sh builds the tool under target/tools as the user who runs
 # `build`.
@@ -74,6 +79,9 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
+# checkout, and Bash prints the directory it takes there.
+unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
@@ -82,6 +90,8 @@ DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
 # Neoverse V3 in the output format of `native-install arm-part`.
 NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
+# LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
+LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
 CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examples --disable-apps
   --without-crypto --without-fuse --without-uring --without-rdma --without-vhost --without-virtio
   --without-vfio-user --without-idxd --without-iscsi-initiator --without-xnvme --without-nvme-cuse
@@ -217,7 +227,7 @@ record() (
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
   # whose Header digest is this install's.
-  headers=$(native/header-digest.sh "$includedir" "${cflags[@]}")
+  headers=$(command env -u BASH_ENV native/header-digest.sh "$includedir" "${cflags[@]}")
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
@@ -236,17 +246,28 @@ record() (
 )
 
 build() (
-  local spelled=$1 prefix part tree spdk dpdk option variable variables=()
+  local spelled=$1 resolved prefix part tree spdk dpdk option variable variables=()
   shift
-  # The build measures and records PREFIX, so the installation goes there and nowhere else.
+  # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
+  # under PREFIX.
   for option; do
     case $option in
       --prefix=*|--libdir=*) die "the configure option $option moves the installation away from PREFIX" ;;
     esac
   done
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
-  prefix=$(bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
-  part=$(bash ../../scripts/tool.sh native-install arm-part "$MIDR_EL1") || exit
+  # Noninteractive Bash sources BASH_ENV before running the script, so stdout from BASH_ENV becomes part of the
+  # captured tool answer.
+  resolved=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
+  part=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install arm-part "$MIDR_EL1") || exit
+  [[ $resolved == /* && $resolved != *[!$LISTED]* ]] \
+    || die "native-install prefix answered \`$resolved\`, which is no absolute path of the bytes $LISTED"
+  [[ -z $part || $part =~ ^0x[0123456789abcdef]{2}\ 0x[0123456789abcdef]{3}$ ]] \
+    || die "native-install arm-part answered \`$part\`, which is neither empty nor a pair as \`$NEOVERSE_V3\`"
+  # The installed headers embed the prefix spelling passed to configure, so that spelling affects the recorded
+  # header digest.
+  prefix=$resolved
+  [[ $spelled/ == *//* || $spelled/ == */./* || $spelled/ == */../* ]] || prefix=$spelled
   for variable in "${MAKE_VARIABLES[@]}"; do
     if [ "$part" = "$NEOVERSE_V3" ] && [[ $variable == DPDKBUILD_FLAGS=* ]]; then
       variable+=" $NEOVERSE_V3_PLATFORM"
@@ -265,14 +286,22 @@ build() (
   for patch in $(cd native && LC_ALL=C; shopt -s nullglob; printf '%s\n' patches/*.patch); do
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
-  (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
+  # Inherited destination variables can redirect SPDK's install, and inherited Make settings can change how Make
+  # evaluates the build.
+  (unset DESTDIR bindir libdir includedir MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKEFILES "${!CONFIG_@}" \
+      || die "a destination or Make variable of the environment does not unset"
+    cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
   mkdir -p "$prefix/share/spdk-sys"
+  # Before recording build inputs, `prefix` must still name the directory that `resolved` identified before
+  # cloning.
+  [ "$prefix" -ef "$resolved" ] \
+    || die "$prefix no longer names $resolved, the directory the build judged before its clone"
   { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
     printf 'make %s\n' "${variables[@]}"
     printf 'cc %s\n' "$(${CC:-cc} --version | head -n 1)"
     printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
-    [ "$prefix" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$prefix"; } \
+    [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
     > "$prefix/share/spdk-sys/build-inputs.txt"
   { echo "Source: SPDK $spdk DPDK $dpdk"
     measure "$prefix/lib" "$prefix/include" "$tree"; } > "$prefix/share/spdk-sys/build.txt"

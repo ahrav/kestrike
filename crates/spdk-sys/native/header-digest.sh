@@ -7,6 +7,9 @@
 # process streams every record and its header in order.
 set -euo pipefail
 export LC_ALL=C
+# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
+# directory, and Bash prints that path before the digest.
+unset CDPATH
 cd "$(dirname "$0")"
 includedir=$1
 shift
