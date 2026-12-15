@@ -2904,7 +2904,8 @@ An object with `workload`, `records` and `rate` is the file of the open-loop hit
 `net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate` of the cache crate: one
 header object and one line `[intended_us, attempted_us, admitted_us, end_us, record, stratum, source]`
 a GET. `read` of `gate.rs` reads it through the hit gate judge's own items (`parse`, `Sample`,
-`latency_us`, `lag_us`, `draw`, `HEADER_KEYS` of `crates/kestrike-tools/src/hit_gate/`) and refuses it
+`latency_us`, `lag_us`, `draw`, `HEADER_KEYS`, `DIGEST` of `crates/kestrike-tools/src/hit_gate/`) and
+refuses it
 unless the header holds its ten members; its `workload` is `request-weighted`; its `records` and
 `weights` are the workload file's body sizes, metadata sizes and weights; its `rate` is
 `requests_per_second`; its `requests` is `rate * steady_s`; its `seed` is one of the workload's; its

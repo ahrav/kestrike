@@ -8,7 +8,8 @@ use crate::measure::workload::Workload;
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, and the last line's line feed. The command prints
-/// no line for it and exits 1 with the point's refusal.
+/// no line for it and exits 1 with the point's refusal. A line past the header's plan is
+/// counted and not read: the file that holds one, whatever its text, is refused by its count.
 #[test]
 fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = gate();
@@ -44,6 +45,9 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     over.push(format!(
         "[13000000,13000000,13000000,13000300,{drawn},\"hit\",0]"
     ));
+    let mut unread = base.clone();
+    unread.push("[".to_owned());
+    let upper = format!("\"previous\":\"{}\"", "0F".repeat(32));
     let drawn = |seed: u64, i: u64| hit_gate::draw(seed, i, &weights);
     let moved = (0..3200).find(|i| drawn(SEED, *i) != drawn(2, *i));
     let moved = moved.expect("the two seeds draw apart");
@@ -67,6 +71,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             headed("\"previous\":\"none\"", "\"previous\":7"),
+            "the header's previous is neither none nor a SHA-256",
+        ),
+        (
+            headed("\"previous\":\"none\"", &upper),
             "the header's previous is neither none nor a SHA-256",
         ),
         (
@@ -107,6 +115,10 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             over,
+            "the file holds 3201 samples where its header plans 3200",
+        ),
+        (
+            unread,
             "the file holds 3201 samples where its header plans 3200",
         ),
         (
