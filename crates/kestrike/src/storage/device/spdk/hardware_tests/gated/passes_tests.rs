@@ -1,7 +1,9 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::channel::{Call, Replied};
@@ -16,12 +18,13 @@ use super::commands_tests::{
 };
 use super::instants::{Checkpoint, Given, Instant, Loaded, Record, Want, Watch, ask_for, watching};
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{Tenured, WINDOW};
+use super::owner::{SERVICING, Tenured, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
-use super::passes::{IDLE, Pass, Removal};
+use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::failover::records::NamedCheckpoint;
-use crate::host::lane::hold::{self, Point, Stage};
+use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
+use crate::host::lane::hold::{self, LaneHook, Point, Stage};
+use crate::storage::device::sim::{SimControl, Stage as Device};
 use crate::storage::owner_fixture::TestPlatform;
 
 const PASSES: [Instant; 5] = [
@@ -52,20 +55,28 @@ fn recorded(dir: &Path, shows: impl Fn(&Record) -> bool, what: &str) -> Result<R
     }
 }
 
-/// `answered` asks the owner of start 1 for `want` and waits for the record that answers the ask.
+/// `answered` asks the owner of start 1 for `want` and waits for a record that states the ask as answered. A
+/// record of a hold that follows the answer states the ask's number too.
 fn answered(dir: &Path, want: Want) -> Result<Record, String> {
     let number = ask_for(dir, &based(dir), 1, want)?;
-    recorded(dir, |record| record.ask == Some(number), "answers the ask")
+    let answers = |record: &Record| record.ask.is_some_and(|answered| answered >= number);
+    recorded(dir, answers, "answers the ask")
 }
 
 /// The pass of a record of a tenure that a pass instant armed.
-fn pass(record: &Record) -> &super::passes::Passing {
+fn pass(record: &Record) -> &Passing {
     record.pass.as_ref().expect("a pass instant's record")
 }
 
 /// Whether `record` shows the pass or the lane held at the stage of `instant`.
 fn held_at(record: &Record, instant: Instant) -> bool {
     (record.pass.as_ref()).is_some_and(|pass| pass.held && pass.stage == instant.word())
+}
+
+/// `held` asks the owner of start 1 for a pass and waits for the record of its hold at `instant`.
+fn held(dir: &Path, instant: Instant) -> Result<Record, String> {
+    ask_for(dir, &based(dir), 1, Want::Pass)?;
+    recorded(dir, |record| held_at(record, instant), "of the hold")
 }
 
 /// The checkpoint the store names.
@@ -96,29 +107,121 @@ fn kept(acts: &Acts) -> Vec<u64> {
     (0..KEYS).filter(once).collect()
 }
 
-/// `armed` runs start 1 under the watch of `instant` while a client fills the pattern and then does as `after`
-/// says. Behind `after` the tenure ends as a kill ends it: no device command executes from then on, and the stop
-/// is raised. A tenure of a lane instant runs a threaded lane and recovers on helper threads. `wait_us` is the
-/// wire's wait for one act in the place of its own. From the turn the wire takes `stalled` until it takes a get,
-/// no write of a journal block executes.
+/// What the owner answered to the read of a key: the key, and the bytes of a hit.
+type Answer = (u64, Option<Vec<u8>>);
+
+/// `hits` reads each key that keeps its first fill and returns what the owner answered.
+fn hits(remote: &mut Clocked, acts: &Acts) -> Result<Vec<Answer>, String> {
+    let mut hits = Vec::new();
+    for key in kept(acts) {
+        hits.push((key, read(remote, acts, key)?));
+    }
+    Ok(hits)
+}
+
+/// What a case arms start 1 with: the instant; the wire's wait for one act in the place of its own; an act from
+/// whose taking until the wire takes a get no write of a journal block executes; and whether a tenure of a lane
+/// instant runs the inline lane all the same.
+#[derive(Clone, Copy, Default)]
+struct Scene {
+    instant: Option<Instant>,
+    wait_us: Option<u64>,
+    stalled: Option<Request>,
+    inline: bool,
+}
+
+impl Scene {
+    fn of(instant: Instant) -> Self {
+        Self {
+            instant: Some(instant),
+            ..Self::default()
+        }
+    }
+}
+
+/// What the client of an armed tenure reads beside the owner's answers: the state directory, and the count of
+/// the checkpoint-unit writes the simulated device was handed, which no record of the harness states.
+struct Seen<'s> {
+    dir: &'s Path,
+    units: &'s AtomicU64,
+}
+
+impl Seen<'_> {
+    fn units(&self) -> u64 {
+        self.units.load(Ordering::Acquire)
+    }
+}
+
+/// What an armed tenure left: the tenure, what its client returned, and the checkpoint the store named when the
+/// open stood, which is the tenure's first Publish.
+struct Ran<T> {
+    tenured: Tenured,
+    done: Result<T, String>,
+    opened: Option<Checkpoint>,
+}
+
+impl<T> Ran<T> {
+    fn done(self) -> T {
+        let tenured = self.tenured;
+        self.done.unwrap_or_else(|why| panic!("{why}: {tenured:?}"))
+    }
+}
+
+/// `counting` counts into `units` each write of a checkpoint slot's unit that the device of `rig` is handed,
+/// ahead of the device hook that [`Held::hook`] installed, which it keeps.
+fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<AtomicU64>) {
+    let slots = FIRST_SLOT_UNIT..delta_region(acts).start;
+    let attached = Rc::new(RefCell::new(None::<SimControl>));
+    let (watched, mut watch) = (
+        Rc::clone(&attached),
+        rig.watch.take().expect("a device hook"),
+    );
+    rig.watch = Some(Box::new(move |control| {
+        *watched.borrow_mut() = control.cloned();
+        watch(control);
+    }));
+    let mut servicing = SERVICING.take().expect("a device hook");
+    let mut counted = HashSet::new();
+    let service = move || {
+        if let Some(control) = attached.borrow().as_ref() {
+            for candidate in control.candidates(Device::Execute) {
+                let bytes = candidate.0;
+                let start = u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]);
+                let ordinal: [u8; 8] = bytes[2..10].try_into().expect("an ordinal of 8 bytes");
+                if bytes[10] == 1 && slots.contains(&start) && counted.insert(ordinal) {
+                    units.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+        servicing();
+    };
+    SERVICING.set(Some(Box::new(service)));
+}
+
+/// `armed` runs start 1 as `scene` says while a client fills the pattern and then does as `after` says. Behind
+/// `after` the tenure ends as a kill ends it: no device command executes from then on, and the stop is raised. A
+/// tenure of a lane instant runs a threaded lane and recovers on helper threads unless the scene says inline.
 fn armed<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
-    (instant, wait_us, stalled): (Option<Instant>, Option<u64>, Option<Request>),
-    after: impl FnOnce(&mut Clocked, &Path) -> Result<T, String> + Send,
-) -> (Tenured, Result<T, String>) {
+    scene: Scene,
+    after: impl FnOnce(&mut Clocked, &Seen<'_>) -> Result<T, String> + Send,
+) -> Ran<T> {
     let acts = acts();
-    let held = Held::default();
-    held.hook(rig, delta_region(&acts));
+    let device = Held::default();
+    device.hook(rig, delta_region(&acts));
+    let units = Arc::new(AtomicU64::new(0));
+    counting(rig, &acts, Arc::clone(&units));
     let stop = Arc::new(AtomicBool::new(false));
     let kill = Arc::new(AtomicBool::new(false));
     let (raised, killed, killing, writes) = (
         Arc::clone(&stop),
         Arc::clone(&kill),
-        Rc::clone(&held.killed),
-        Rc::clone(&held.removals),
+        Rc::clone(&device.killed),
+        Rc::clone(&device.removals),
     );
+    let stalled = scene.stalled;
     let link: Link = Box::new(move |(request, ended), _| {
         match request {
             Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
@@ -133,27 +236,35 @@ fn armed<T: Send>(
     PLANT.with(|planted| {
         *planted.borrow_mut() = Plant {
             link: Some(link),
-            wait_us,
+            wait_us: scene.wait_us,
             ..Plant::default()
         }
     });
     let dir = setup.state.clone();
-    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, Box::new(|| ())).unwrap();
+    let park = Box::new(|| ());
+    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), scene.instant, park).unwrap();
     let watching = watching(watch);
-    let (tenured, answered) = std::thread::scope(|threads| {
+    let at_open = Cell::new(None);
+    let opened = |setup: &Setup| at_open.set(named(setup));
+    let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _killed = Raised(&kill);
             let mut remote = remote(&dir)?;
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)?;
-            after(&mut remote, &dir)
+            let seen = Seen {
+                dir: &dir,
+                units: &units,
+            };
+            after(&mut remote, &seen)
         });
         let run = Run {
             pattern: super::commands::counted(&acts),
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
-            threaded: instant.is_some_and(threaded),
+            opened: &opened,
+            threaded: scene.instant.is_some_and(threaded) && !scene.inline,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -161,7 +272,11 @@ fn armed<T: Send>(
     });
     drop(watching);
     unhooked();
-    (tenured, answered)
+    Ran {
+        tenured,
+        done,
+        opened: at_open.get(),
+    }
 }
 
 /// `Windowed` gives the tenures of the calling thread a serving window of their own until it drops.
@@ -187,27 +302,24 @@ fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let _window = Windowed::set(WINDOW_US);
     let instant = Instant::PublishSubmitted;
     let acts = acts();
-    let (tenured, served) = armed(
+    let window = Windowed::set(WINDOW_US);
+    let ran = armed(
         &setup,
         &mut rig,
         &mut doubled,
-        (Some(instant), None, None),
-        |remote, dir| {
-            ask_for(dir, &based(dir), 1, Want::Pass)?;
-            let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
+        Scene::of(instant),
+        |remote, seen| {
+            let held = held(seen.dir, instant)?;
             std::thread::sleep(Duration::from_micros(WINDOW_US + WINDOW_US / 4));
-            let mut hits = Vec::new();
-            for key in kept(&acts) {
-                hits.push((key, read(remote, &acts, key)?));
-            }
-            Ok((held, hits, answered(dir, Want::Record)?))
+            let hits = hits(remote, &acts)?;
+            Ok((held, hits, answered(seen.dir, Want::Record)?))
         },
     );
-    let (held, hits, after) = served.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
-    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    drop(window);
+    assert_eq!(ran.tenured.open, Opened::Cold, "{:?}", ran.tenured);
+    let (held, hits, after) = ran.done();
     assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
     for (key, bytes) in hits {
         let exact = acts.content(key, acts.issued(key));
@@ -222,53 +334,111 @@ fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact
         pass(&held).before,
         "a Publish held ahead of its store write and ended with the tenure wrote nothing"
     );
+    // The case's window is the tenure's bounds: one that does not pass the Report's period and deadline is
+    // refused there.
+    const SHORT_US: u64 = 1_050_000;
+    let other = owner_setup();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = self::rig(&fresh);
+    let _window = Windowed::set(SHORT_US);
+    let refused = tenured_by(&mut rig, &mut Doubled::new(), &other, Run::of(1));
+    assert_eq!(
+        (refused.open, refused.code.as_str()),
+        (Opened::Refused, "bounds"),
+        "{refused:?}"
+    );
+    let why = refused.reason.unwrap_or_default();
+    assert!(
+        why.contains(&format!("WindowTooShort {{ window: {SHORT_US}")),
+        "{why}"
+    );
 }
 
-/// `again` runs start 2 over the medium `killed` left and returns its tenure with the checkpoint its record
-/// `cell-loaded.2` names.
-fn again(setup: &Setup, killed: &Sim<'_>, doubled: &mut Doubled) -> (Tenured, Option<Checkpoint>) {
+/// `again` runs start 2 over the medium `killed` left, under a watch that is given `instant` as every start of
+/// a cycle is, and returns its tenure with the checkpoint its record `cell-loaded.2` names. A start behind an
+/// earlier one arms nothing, so the watch installs no hook.
+fn again(
+    setup: &Setup,
+    killed: &Sim<'_>,
+    doubled: &mut Doubled,
+    instant: Instant,
+) -> (Tenured, Option<Checkpoint>) {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut next, _) = rig(&arena);
     next.media = Rc::clone(&killed.media);
+    let (dir, base) = (&setup.state, based(&setup.state));
+    let watch = Watch::of(dir, &base, (2, KEYS), Some(instant), Box::new(|| ())).unwrap();
+    let watching = watching(watch);
+    let unhooked =
+        hold::PASS.with_borrow(Option::is_none) && hold::LANE.with_borrow(Option::is_none);
+    assert!(unhooked, "a start behind an earlier one installs no hook");
     let run = Run {
         pattern: super::commands::counted(&acts()),
         ..Run::of(2)
     };
     let tenured = tenured_by(&mut next, doubled, setup, run);
-    let loaded = Loaded::read(&setup.state, &based(&setup.state), 2).unwrap();
+    drop(watching);
+    let loaded = Loaded::read(dir, &base, 2).unwrap();
     (tenured, loaded.expect("cell-loaded.2").checkpoint)
 }
 
 #[test]
 fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_start_loads_the_checkpoint_it_names()
  {
+    let mut whole_stages = Vec::new();
     for instant in PASSES {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let (acts, word) = (acts(), instant.word());
-        let armed_with = (Some(instant), None, None);
-        let (first, served) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
-            let let_go = answered(dir, Want::Pass)?;
-            let held = recorded(dir, |record| record.instant == word, "of the hold")?;
-            let mut hits = Vec::new();
-            for key in kept(&acts) {
-                hits.push((key, read(remote, &acts, key)?));
-            }
-            Ok((let_go, held, hits, answered(dir, Want::Record)?))
-        });
-        let (let_go, held, hits, after) =
-            served.unwrap_or_else(|why| panic!("{word}: {why}: {first:?}"));
-        assert_eq!(held.ask, None, "{word}: the owner records a hold unasked");
-        assert!(held_at(&held, instant), "{word}: {held:?}");
-        assert!(pass(&held).reached && !pass(&let_go).reached, "{word}");
+        let ran = armed(
+            &setup,
+            &mut rig,
+            &mut doubled,
+            Scene::of(instant),
+            |remote, seen| {
+                let idle = (answered(seen.dir, Want::Record)?, seen.units());
+                let held = held(seen.dir, instant)?;
+                let written = seen.units() - idle.1;
+                let hits = hits(remote, &acts)?;
+                let after = answered(seen.dir, Want::Record)?;
+                let later = seen.units() - idle.1;
+                Ok((idle, held, hits, after, written, later))
+            },
+        );
+        let first = ran.opened.expect("the tenure's first Publish");
+        let ((idle, units), held, hits, after, written, later) = ran.done();
+        assert_eq!(
+            (pass(&idle).stage.as_str(), pass(&idle).reached, units),
+            (IDLE, false, u64::from(first.units)),
+            "{word}: ahead of the ask the device took the first Publish's units alone: {idle:?}"
+        );
+        assert_eq!(
+            held.instant, word,
+            "{word}: the owner records the hold itself"
+        );
+        assert!(
+            held_at(&held, instant) && pass(&held).reached,
+            "{word}: {held:?}"
+        );
         let unit = (instant == Instant::UnitWritten).then_some(0);
         assert_eq!(pass(&held).unit, unit, "{word}: {held:?}");
-        let before = pass(&let_go).before;
-        assert!(before.is_some(), "{word}: {let_go:?}");
-        assert_eq!(before.map(|named| named.session), Some(held.session));
-        assert_eq!(pass(&held).before, before, "{word}: {held:?}");
+        assert_eq!(pass(&held).before, Some(first), "{word}: {held:?}");
+        assert_eq!(
+            first.session, held.session,
+            "{word}: a checkpoint of the tenure"
+        );
+        // The device, which no hook writes for, shows the stage: the unit writes it was handed for the pass.
+        match instant {
+            Instant::WalkDone => assert_eq!(written, 0, "{word}: no unit is written"),
+            Instant::UnitWritten => assert_eq!(written, 1, "{word}: unit 0 alone is written"),
+            _ => whole_stages.push((word, written)),
+        }
+        assert_eq!(
+            later, written,
+            "{word}: the pass wrote a unit under its hold"
+        );
         assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
         for (key, bytes) in hits {
             let exact = acts.content(key, acts.issued(key));
@@ -276,35 +446,56 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         }
         assert!(
             held_at(&after, instant) && pass(&after).turns > pass(&held).turns,
-            "{word}: the pass moved over turns that served reads: {held:?} {after:?}"
+            "{word}: the owner turned on under the hold: {held:?} {after:?}"
         );
-        assert_eq!((pass(&after).unit, pass(&after).before), (unit, before));
+        assert_eq!(
+            (pass(&after).unit, pass(&after).before),
+            (unit, Some(first))
+        );
         let committed = pass(&after).committed;
         let stands = match instant {
             Instant::PublishCommitted => {
-                assert!(committed.is_some() && committed != before, "{after:?}");
-                assert_eq!(pass(&held).committed, committed, "{held:?}");
-                committed
+                let new = committed.expect("the checkpoint the returned read named");
+                assert_eq!(pass(&held).committed, Some(new), "{held:?}");
+                assert_eq!(
+                    (new.session, new.capture),
+                    (first.session, first.capture + 1)
+                );
+                assert_eq!(u64::from(new.units), written, "{word}: the stage's units");
+                new
             }
             _ => {
                 assert_eq!(committed, None, "{word}: {after:?}");
-                before
+                first
             }
         };
         assert_eq!(
             named(&setup),
-            stands,
+            Some(stands),
             "{word}: the checkpoint the store names"
         );
         let base = based(&setup.state);
         let cold = Loaded::read(&setup.state, &base, 1).unwrap();
         assert_eq!(cold.map(|loaded| loaded.checkpoint), Some(None), "{word}");
-        let (second, loaded) = again(&setup, &rig, &mut doubled);
+        let (second, loaded) = again(&setup, &rig, &mut doubled, instant);
         assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
         assert_eq!(second.stopped, Stopped::Clean, "{word}: {second:?}");
         assert_eq!(
-            loaded, stands,
+            loaded,
+            Some(stands),
             "{word}: the checkpoint the next start loaded"
+        );
+    }
+    let units = whole_stages.last().map(|(_, units)| *units);
+    assert!(
+        units.is_some_and(|units| units >= 2),
+        "a stage of two units: {whole_stages:?}"
+    );
+    for (word, written) in whole_stages {
+        assert_eq!(
+            Some(written),
+            units,
+            "{word}: every unit of the stage is written"
         );
     }
 }
@@ -317,22 +508,19 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
-        let (tenured, asked) = armed(
-            &setup,
-            &mut rig,
-            &mut doubled,
-            (instant, None, None),
-            |_, dir| {
-                let early = answered(dir, Want::Record)?;
-                std::thread::sleep(WAIT);
-                Ok((early, answered(dir, Want::Record)?))
-            },
-        );
-        let asked = asked.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
-        let named = named(&setup).expect("the tenure's first Publish");
-        (asked, named)
+        let scene = Scene {
+            instant,
+            ..Scene::default()
+        };
+        let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+            let early = answered(seen.dir, Want::Record)?;
+            std::thread::sleep(WAIT);
+            Ok((early, answered(seen.dir, Want::Record)?, seen.units()))
+        });
+        let first = ran.opened.expect("the tenure's first Publish");
+        (ran.done(), first, named(&setup))
     };
-    let ((early, late), first) = run(Some(Instant::WalkDone));
+    let ((early, late, units), first, last) = run(Some(Instant::WalkDone));
     for record in [&early, &late] {
         let pass = pass(record);
         assert_eq!((pass.stage.as_str(), pass.held), (IDLE, true), "{record:?}");
@@ -340,12 +528,22 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         assert!(!pass.reached, "{record:?}");
     }
     assert!(pass(&late).turns > pass(&early).turns, "{early:?} {late:?}");
-    assert_eq!(first.session, late.session);
-    let ((unarmed, _), later) = run(None);
+    assert_eq!(
+        last,
+        Some(first),
+        "the store names the first Publish to the tenure's end"
+    );
+    assert_eq!(
+        units,
+        u64::from(first.units),
+        "the device was handed the units of the first Publish and of no other pass"
+    );
+    let ((unarmed, _, unheld_units), _, unheld_last) = run(None);
     assert_eq!((&unarmed.pass, &unarmed.removal), (&None, &None));
+    let later = unheld_last.is_some_and(|last| last.capture > first.capture);
     assert!(
-        later.capture > first.capture,
-        "with no instant the passes run on, and under one the store names the first: {first:?} {later:?}"
+        later && unheld_units > units,
+        "with no instant the tenure's passes run on behind its first: {first:?} {unheld_last:?}"
     );
 }
 
@@ -373,34 +571,44 @@ fn a_release_lets_the_held_pass_publish_and_the_idle_pass_then_waits_for_the_nex
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let word = instant.word();
-        let armed_with = (Some(instant), None, None);
-        let (tenured, passed) = armed(&setup, &mut rig, &mut doubled, armed_with, |_, dir| {
-            answered(dir, Want::Pass)?;
-            let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
-            answered(dir, Want::Release)?;
-            let published = settled(dir)?;
-            let committed = pass(&published).committed;
-            answered(dir, Want::Pass)?;
-            let next =
-                |record: &Record| held_at(record, instant) && pass(record).before == committed;
-            Ok((held, published, recorded(dir, next, "of the second hold")?))
-        });
-        let (held, published, second) =
-            passed.unwrap_or_else(|why| panic!("{word}: {why}: {tenured:?}"));
-        let (before, committed) = (pass(&held).before, pass(&published).committed);
-        assert_eq!(pass(&published).before, before, "{word}: {published:?}");
-        assert!(
-            pass(&published).reached,
-            "{word}: the released pass was held at its stage: {published:?}"
+        let ran = armed(
+            &setup,
+            &mut rig,
+            &mut doubled,
+            Scene::of(instant),
+            |_, seen| {
+                let held = held(seen.dir, instant)?;
+                let released = answered(seen.dir, Want::Release)?;
+                // An ask that finds the released pass still running stands until the idle pass, and is then owed one.
+                answered(seen.dir, Want::Pass)?;
+                let committed = |record: &Record| pass(record).before != pass(&held).before;
+                let second = recorded(
+                    seen.dir,
+                    |record| held_at(record, instant) && committed(record),
+                    "of the second hold",
+                )?;
+                Ok((held, released, second))
+            },
         );
+        let first = ran.opened.expect("the tenure's first Publish");
+        let (held, released, second) = ran.done();
+        assert_eq!(pass(&held).before, Some(first), "{word}: {held:?}");
         assert!(
-            before.is_some() && committed != before,
-            "{word}: {published:?}"
+            !pass(&released).held && pass(&released).reached,
+            "{word}: a release ends the hold and leaves its mark: {released:?}"
+        );
+        let published = pass(&second)
+            .before
+            .expect("the checkpoint the released pass committed");
+        assert_eq!(
+            (published.session, published.capture),
+            (first.session, first.capture + 1),
+            "{word}: the released pass is the next pass of the tenure"
         );
         assert_eq!(pass(&second).committed, None, "{word}: {second:?}");
         assert_eq!(
             named(&setup),
-            committed,
+            Some(published),
             "{word}: the released pass published, and the second holds short of its store write"
         );
     }
@@ -423,10 +631,14 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
         version: acts.issued(gone),
         class: acts.class(gone),
     };
-    let armed_with = (Some(instant), Some(WAIT_US), Some(invalidate));
-    let (tenured, taken) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
-        answered(dir, Want::Pass)?;
-        let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
+    let scene = Scene {
+        wait_us: Some(WAIT_US),
+        stalled: Some(invalidate),
+        ..Scene::of(instant)
+    };
+    let ran = armed(&setup, &mut rig, &mut doubled, scene, |remote, seen| {
+        let dir = seen.dir;
+        let held = held(dir, instant)?;
         let unanswered = remote.call(invalidate)?.replied;
         let unwritten = answered(dir, Want::Record)?;
         let missed = read(remote, &acts, gone)?;
@@ -450,8 +662,7 @@ fn an_invalidation_taken_under_a_held_lane_stands_in_the_record_until_it_is_sent
             held, replied, unwritten, standing, missed, published, cleared,
         ))
     });
-    let (held, (unanswered, again), unwritten, standing, missed, published, cleared) =
-        taken.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+    let (held, (unanswered, again), unwritten, standing, missed, published, cleared) = ran.done();
     assert_eq!(
         held.removal, None,
         "no invalidation is in flight at the hold: {held:?}"
@@ -514,21 +725,53 @@ fn an_invalidation_under_a_held_pass_whose_lane_runs_is_acknowledged_and_stands_
         version: acts.issued(gone),
         class: acts.class(gone),
     };
-    let armed_with = (Some(instant), None, None);
-    let (tenured, taken) = armed(&setup, &mut rig, &mut doubled, armed_with, |remote, dir| {
-        answered(dir, Want::Pass)?;
-        let held = recorded(dir, |record| held_at(record, instant), "of the hold")?;
-        let replied = remote.call(invalidate)?.replied;
-        Ok((held, replied, answered(dir, Want::Record)?))
-    });
-    let (held, replied, after) = taken.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
-    assert_eq!(replied, Replied::Acked, "{tenured:?}");
+    let ran = armed(
+        &setup,
+        &mut rig,
+        &mut doubled,
+        Scene::of(instant),
+        |remote, seen| {
+            let held = held(seen.dir, instant)?;
+            let replied = remote.call(invalidate)?.replied;
+            Ok((held, replied, answered(seen.dir, Want::Record)?))
+        },
+    );
+    let (held, replied, after) = ran.done();
+    assert_eq!(replied, Replied::Acked);
     assert!(held_at(&after, instant), "{after:?}");
     assert_eq!(
         (after.removal, after.acked),
         (None, held.acked + 1),
         "{after:?}"
     );
+}
+
+#[test]
+fn an_inline_lane_drops_the_lane_s_hook_so_a_lane_instant_holds_nothing_there() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let scene = Scene {
+        inline: true,
+        ..Scene::of(Instant::PublishSubmitted)
+    };
+    let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+        answered(seen.dir, Want::Pass)?;
+        settled(seen.dir)
+    });
+    let first = ran.opened.expect("the tenure's first Publish");
+    let published = ran.done();
+    let pass = pass(&published);
+    assert!(
+        !pass.reached,
+        "the pass let go published with no hold: {published:?}"
+    );
+    let new = pass
+        .committed
+        .expect("the checkpoint the view names behind the Publish");
+    assert_eq!((pass.before, new.capture), (Some(first), first.capture + 1));
+    assert_eq!(named(&setup), Some(new));
 }
 
 #[test]
@@ -575,9 +818,10 @@ impl Drop for Unhooked {
     }
 }
 
-/// Shows the calling thread's pass hook `stage`, as the duties' capture does at the head of a turn.
-fn shown(stage: Stage) -> bool {
-    hold::PASS.with_borrow_mut(|hook| hook.as_mut().expect("the pass's hook")(stage))
+/// Shows the calling thread's pass hook `stage` beside a count of committed Publishes, as the duties' capture
+/// does at the head of a turn.
+fn shown(stage: Stage, published: u64) -> bool {
+    hold::PASS.with_borrow_mut(|hook| hook.as_mut().expect("the pass's hook")(stage, published))
 }
 
 fn checkpoint(capture: u32) -> NamedCheckpoint {
@@ -589,20 +833,10 @@ fn checkpoint(capture: u32) -> NamedCheckpoint {
     }
 }
 
-/// A pass of `instant` whose hooks stand on the calling thread, behind the stages of a first pass that no turn
-/// counted unpublished: the next idle turn finds its Publish committed.
-fn proved(instant: Instant) -> Pass {
-    let mut pass = Pass::of(Some(instant)).unwrap();
-    pass.install();
-    let stages = [
-        Stage::Idle,
-        Stage::WalkDone,
-        Stage::UnitWritten(0),
-        Stage::UnitsVerified,
-    ];
-    assert_eq!(stages.map(shown), [false; 4], "the tenure's first pass");
-    assert!(!pass.turn(0));
-    pass
+/// The stages of a pass that holds at none of them, each shown beside `published`.
+fn passed(published: u64) -> [bool; 3] {
+    let stages = [Stage::WalkDone, Stage::UnitWritten(0), Stage::UnitsVerified];
+    stages.map(|stage| shown(stage, published))
 }
 
 #[test]
@@ -611,105 +845,188 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
     let _unhooked = Unhooked;
     let mut pass = Pass::of(Some(Instant::UnitWritten)).unwrap();
     pass.install();
-    assert!(!shown(Stage::UnitsVerified));
+    assert!(!shown(Stage::Idle, 0));
+    assert_eq!(passed(0), [false; 3], "the tenure's first pass");
     assert!(
-        !pass.turn(1),
-        "the duties count the pass unpublished on the turn that ends it"
-    );
-    assert!(
-        !shown(Stage::Idle),
+        !shown(Stage::Idle, 0),
         "a first pass that ended unpublished frees the next"
     );
-    drop(_unhooked);
-    let _unhooked = Unhooked;
-    let mut pass = proved(Instant::UnitWritten);
-    assert!(shown(Stage::Idle), "the idle pass behind the first Publish");
+    assert_eq!(passed(0), [false; 3]);
+    assert!(
+        shown(Stage::Idle, 1),
+        "the idle pass behind the first Publish"
+    );
     let (first, second) = (checkpoint(1).into(), checkpoint(2).into());
     assert!(
         !pass.wanted(Want::Pass, || None),
         "the view names no checkpoint yet"
     );
-    assert!(shown(Stage::Idle));
+    assert!(shown(Stage::Idle, 1));
     assert!(pass.wanted(Want::Pass, || Some(first)));
     assert_eq!(
-        [shown(Stage::Idle), shown(Stage::Idle)],
+        [shown(Stage::Idle, 1), shown(Stage::Idle, 1)],
         [false; 2],
         "owed a pass"
     );
-    assert!(!shown(Stage::WalkDone), "another instant's stage");
-    assert!(shown(Stage::UnitWritten(0)) && shown(Stage::UnitWritten(0)));
-    assert!(pass.turn(0), "the hold's record is owed");
+    assert!(!shown(Stage::WalkDone, 1), "another instant's stage");
+    assert!(shown(Stage::UnitWritten(0), 1) && shown(Stage::UnitWritten(0), 1));
+    assert!(pass.turn(), "the hold's record is owed");
     pass.recorded();
-    assert!(!pass.turn(0), "the record is published once");
-    let passing = pass.passing(Some(first));
+    assert!(!pass.turn(), "the record is published once");
+    let held = pass.passing(Some(first));
     assert_eq!(
         (
-            passing.stage.as_str(),
-            passing.unit,
-            passing.held,
-            passing.turns
+            held.stage.as_str(),
+            held.unit,
+            held.held,
+            held.turns,
+            held.reached
         ),
-        ("unit-written", Some(0), true, 2)
+        ("unit-written", Some(0), true, 2, true)
     );
-    assert_eq!((passing.before, passing.committed), (Some(first), None));
-    assert!(passing.reached);
-    assert!(pass.wanted(Want::Pass, || unreachable!("a pass let go is running")));
+    assert_eq!((held.before, held.committed), (Some(first), None));
+    assert!(pass.wanted(Want::Pass, || unreachable!("a held pass is the ask's pass")));
     assert!(
-        shown(Stage::UnitWritten(0)),
+        shown(Stage::UnitWritten(0), 1),
         "a second ask let no second pass go"
     );
     assert!(pass.wanted(Want::Release, || unreachable!()));
+    let released = pass.passing(Some(first));
+    assert_eq!(
+        (released.held, released.reached),
+        (false, true),
+        "a release ends the hold at once and leaves its mark"
+    );
+    assert!(
+        !pass.wanted(Want::Pass, || unreachable!("a released pass runs out")),
+        "an ask beside a released pass stands until the idle pass"
+    );
     let rest = [
         Stage::UnitWritten(0),
         Stage::UnitWritten(1),
         Stage::UnitsVerified,
     ];
     assert_eq!(
-        rest.map(shown),
+        rest.map(|stage| shown(stage, 1)),
         [false; 3],
         "a released pass holds at no later stage"
     );
-    assert!(shown(Stage::Idle), "the idle pass behind the released one");
-    let published = pass.passing(Some(second));
+    assert!(
+        shown(Stage::Idle, 2),
+        "the idle pass behind the released one"
+    );
     assert_eq!(
-        (published.committed, published.reached),
-        (Some(second), true),
-        "a release leaves the record of the hold it ended"
+        pass.passing(Some(first)).committed,
+        None,
+        "the view lags the Publish"
     );
     assert!(
         !pass.wanted(Want::Pass, || Some(first)),
-        "the view lags the last Publish"
+        "no pass goes against a view that lags the last Publish"
     );
+    assert_eq!(pass.passing(Some(second)).committed, Some(second));
     assert!(pass.wanted(Want::Pass, || Some(second)));
-    assert!(!pass.passing(Some(second)).reached);
-    assert!(!shown(Stage::Idle) && !shown(Stage::WalkDone));
+    let let_go = pass.passing(Some(second));
+    assert_eq!(
+        (let_go.before, let_go.committed, let_go.reached),
+        (Some(second), None, false)
+    );
+    assert!(!shown(Stage::Idle, 2) && !shown(Stage::WalkDone, 2));
     assert!(
-        shown(Stage::UnitWritten(0)),
+        shown(Stage::UnitWritten(0), 2),
         "the next pass let go holds again"
     );
-    let passing = pass.passing(Some(second));
-    assert_eq!((passing.before, passing.committed), (Some(second), None));
+}
+
+#[test]
+fn a_pass_let_go_that_never_stands_at_its_stage_leaves_no_mark_and_spends_its_ask_behind_its_walk()
+{
+    let _unhooked = Unhooked;
+    let mut pass = Pass::of(Some(Instant::UnitWritten)).unwrap();
+    pass.install();
+    assert!(shown(Stage::Idle, 1));
+    let (first, second) = (checkpoint(1).into(), checkpoint(2).into());
+    assert!(pass.wanted(Want::Pass, || Some(first)));
+    let one_unit = [Stage::Idle, Stage::WalkDone, Stage::UnitsVerified];
+    assert_eq!(
+        one_unit.map(|stage| shown(stage, 1)),
+        [false; 3],
+        "a stage of one unit shows no unit written"
+    );
+    assert!(
+        shown(Stage::Idle, 2),
+        "the ask is spent on the pass that ended its walk"
+    );
+    let published = pass.passing(Some(second));
+    assert_eq!(
+        (
+            published.stage.as_str(),
+            published.reached,
+            published.committed
+        ),
+        (IDLE, false, Some(second)),
+        "a pass that published with no hold was not held at its stage"
+    );
+    assert!(pass.wanted(Want::Pass, || Some(second)));
+    assert_eq!(
+        [shown(Stage::Idle, 2), shown(Stage::Idle, 2)],
+        [false; 2],
+        "a pass abandoned in its walk leaves the ask owed"
+    );
+    assert!(!shown(Stage::WalkDone, 2));
+    assert!(
+        shown(Stage::Idle, 2),
+        "a pass abandoned behind its walk spends the ask"
+    );
+    let abandoned = pass.passing(Some(second));
+    assert_eq!((abandoned.reached, abandoned.committed), (false, None));
+    assert!(
+        pass.wanted(Want::Pass, || Some(second)),
+        "the next ask is owed a pass"
+    );
+    assert!(!shown(Stage::Idle, 2));
+}
+
+/// Shows `lane` the `point` on a thread of its own and returns the hook once its call returned. A hook that
+/// holds at the point fails the case in place of hanging it.
+fn returned(mut lane: LaneHook, point: Point) -> LaneHook {
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        lane(point);
+        let _ = told.send(lane);
+    });
+    let returned = heard.recv_timeout(SPAN);
+    returned.unwrap_or_else(|_| panic!("the lane's hook held at {point:?}"))
+}
+
+/// `unwound` shows `lane` the point ahead of a Publish's store write and returns whether the call unwound.
+fn unwound(lane: &mut LaneHook) -> bool {
+    let shown = std::panic::AssertUnwindSafe(|| lane(Point::Submitted));
+    std::panic::catch_unwind(shown).is_err()
 }
 
 #[test]
 fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_tenure_s_end_finds()
 {
     let _unhooked = Unhooked;
-    let mut pass = proved(Instant::PublishSubmitted);
-    let mut lane = hold::LANE.take().expect("the lane's hook");
+    let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
+    pass.install();
+    let lane = hold::LANE.take().expect("the lane's hook");
     let (first, second) = (checkpoint(1), checkpoint(2));
-    lane(Point::Submitted);
-    lane(Point::Committed(Some(first)));
+    assert!(!shown(Stage::Idle, 0));
+    assert_eq!(passed(0), [false; 3]);
+    let lane = returned(lane, Point::Submitted);
+    let lane = returned(lane, Point::Committed(Some(first)));
     assert_eq!(
         pass.passing(None).committed,
         None,
-        "the tenure's first Publish"
+        "the tenure's first Publish is no pass let go"
     );
-    assert!(shown(Stage::Idle));
+    assert!(shown(Stage::Idle, 1));
     assert!(pass.wanted(Want::Pass, || Some(first.into())));
-    let walked = [Stage::Idle, Stage::WalkDone, Stage::UnitsVerified];
+    assert!(!shown(Stage::Idle, 1));
     assert_eq!(
-        walked.map(shown),
+        passed(1),
         [false; 3],
         "the lane's instant holds no stage of the pass"
     );
@@ -722,37 +1039,134 @@ fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_
     };
     std::thread::scope(|threads| {
         let (told, heard) = std::sync::mpsc::channel();
+        let mut hook = lane;
         let publishing = threads.spawn(move || {
-            lane(Point::Submitted);
+            hook(Point::Submitted);
             told.send(()).unwrap();
-            lane(Point::Committed(Some(second)));
-            lane
+            hook(Point::Committed(Some(second)));
+            hook
         });
         held(&pass);
         std::thread::sleep(Duration::from_millis(20));
         assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
         assert_eq!(pass.passing(None).stage, "publish-submitted");
         assert!(pass.wanted(Want::Release, || unreachable!()));
-        let mut lane = publishing.join().unwrap();
+        let mut hook = publishing.join().unwrap();
         heard.recv().unwrap();
         let passing = pass.passing(None);
         assert_eq!(
             (passing.held, passing.committed),
-            (false, Some(second.into()))
+            (false, Some(second.into())),
+            "the hook reads the checkpoint the released Publish committed"
         );
-        assert!(!pass.turn(0));
-        assert!(shown(Stage::Idle));
+        assert!(shown(Stage::Idle, 2));
         assert!(pass.wanted(Want::Pass, || Some(second.into())));
-        assert_eq!(walked.map(shown), [false; 3]);
-        let ended = threads.spawn(move || {
-            let unwound = std::panic::AssertUnwindSafe(move || lane(Point::Submitted));
-            std::panic::catch_unwind(unwound).is_err()
-        });
+        assert!(!shown(Stage::Idle, 2));
+        assert_eq!(passed(2), [false; 3]);
+        let waiting = threads.spawn(move || (unwound(&mut hook), hook));
         held(&pass);
         pass.ended();
+        let (ended, mut hook) = waiting.join().unwrap();
+        assert!(ended, "the hold returned to its job at the tenure's end");
         assert!(
-            ended.join().unwrap(),
-            "the hold returned to its job at the tenure's end"
+            unwound(&mut hook),
+            "a hook shown its point behind the tenure's end unwinds with no wait"
         );
     });
+}
+
+#[test]
+fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_log() {
+    let gone = Request {
+        op: Op::Invalidate,
+        key: 3,
+        version: 1,
+        class: 0,
+    };
+    let acts = |acked: u64, flight: Option<Request>| super::ops::Acts {
+        taken: acked + u64::from(flight.is_some()),
+        acked,
+        flight,
+    };
+    let unread =
+        || -> Option<(u64, u64)> { unreachable!("the watch reads no journal on this turn") };
+    let place = |pass: &Pass, prefix: u64| pass.removal(prefix).map(|removal| removal.persisted);
+    let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
+    let fill = Request {
+        op: Op::Fill,
+        ..gone
+    };
+    pass.follow(acts(4, Some(fill)), unread);
+    assert_eq!(
+        pass.removal(u64::MAX),
+        None,
+        "a fill in flight is no removal"
+    );
+    pass.follow(acts(4, Some(gone)), || None);
+    assert_eq!(
+        place(&pass, u64::MAX),
+        Some(false),
+        "taken, with no read of the journal yet"
+    );
+    pass.follow(acts(4, Some(gone)), || Some((7, 20)));
+    pass.follow(acts(4, Some(gone)), || Some((7, 21)));
+    assert_eq!(
+        place(&pass, u64::MAX),
+        Some(false),
+        "no record entered the log"
+    );
+    pass.follow(acts(4, Some(gone)), || Some((8, 22)));
+    assert_eq!(
+        [place(&pass, 21), place(&pass, 22), place(&pass, 23)],
+        [Some(false), Some(true), Some(true)],
+        "inside the prefix once the prefix reaches the end sampled on the turn the record entered"
+    );
+    pass.follow(acts(4, Some(gone)), unread);
+    pass.follow(acts(4, None), unread);
+    let stands = Removal {
+        key: 3,
+        version: 1,
+        persisted: true,
+    };
+    assert_eq!(
+        pass.removal(22),
+        Some(stands),
+        "an act the wire gave up stands taken"
+    );
+    pass.follow(acts(5, None), unread);
+    assert_eq!(
+        pass.removal(22),
+        Some(stands),
+        "another act's acknowledgment is not its own"
+    );
+    pass.follow(acts(5, Some(gone)), unread);
+    pass.follow(acts(6, None), unread);
+    assert_eq!(pass.removal(u64::MAX), None, "sent again and acknowledged");
+    let mut pass = Pass::of(Some(Instant::PublishSubmitted)).unwrap();
+    pass.follow(acts(0, Some(gone)), || Some((3, 9)));
+    pass.follow(acts(0, None), unread);
+    pass.follow(acts(0, Some(gone)), || Some((4, 10)));
+    assert_eq!(
+        place(&pass, u64::MAX),
+        Some(false),
+        "a flight that saw no record reads the journal anew when it is sent again"
+    );
+    pass.follow(acts(0, Some(gone)), || Some((5, 11)));
+    assert_eq!(
+        [place(&pass, 10), place(&pass, 11)],
+        [Some(false), Some(true)]
+    );
+    let other = Request { key: 5, ..gone };
+    pass.follow(acts(0, None), unread);
+    pass.follow(acts(0, Some(other)), || Some((5, 11)));
+    let replaced = Removal {
+        key: 5,
+        version: 1,
+        persisted: false,
+    };
+    assert_eq!(
+        pass.removal(u64::MAX),
+        Some(replaced),
+        "the record names the invalidation taken last"
+    );
 }

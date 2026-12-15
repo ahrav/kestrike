@@ -436,8 +436,9 @@ pub(crate) mod hold {
         Committed(Option<NamedCheckpoint>),
     }
 
-    /// A capture pass's hook. A `true` makes no transition of the pass in the turn that shows the stage.
-    pub(crate) type PassHook = Box<dyn FnMut(Stage) -> bool>;
+    /// A capture pass's hook, shown a stage with the count of the tenure's Publishes that committed. A `true` makes
+    /// no transition of the pass in the turn that shows the stage.
+    pub(crate) type PassHook = Box<dyn FnMut(Stage, u64) -> bool>;
 
     /// A lane's hook, which holds the lane thread at a point for as long as a call of it lasts.
     pub(crate) type LaneHook = Box<dyn FnMut(Point) + Send>;
@@ -623,8 +624,6 @@ where
 {
     /// Starts the lane thread in `scope` over `client` and `storage`, placed on `cpus`, the recovery helpers' CPU set.
     /// Under `INLINE_RECOVERY`, a test build returns an inline lane that runs each job on the submitting thread.
-    /// A test build takes the starting thread's [`hold::LANE`] hook: the lane thread it spawns holds the hook, and
-    /// an inline lane drops it.
     ///
     /// # Errors
     ///

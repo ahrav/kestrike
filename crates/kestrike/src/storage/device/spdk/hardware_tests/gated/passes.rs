@@ -5,15 +5,19 @@
 //!
 //! Invariants:
 //!
-//! - FIRST-PUBLISH-FREE: no hook holds until a Publish of the tenure committed, so the tenure's first Publish and
-//!   the open behind it run as they do with no instant.
+//! - FIRST-PUBLISH-FREE: no hook holds until a Publish of the tenure committed, which the seam of the pass shows
+//!   as the duties' own count, so the tenure's first Publish and the open behind it run as they do with no instant.
 //! - IDLE-UNTIL-ASKED: behind that Publish the idle pass is held unless an ask is owed a pass. An ask is owed one
-//!   pass, the first that ends its walk.
+//!   pass, the first that ends its walk, and an ask that finds a released pass still running stands until the
+//!   idle pass.
 //! - ONE-HOLD: a pass let go holds at the instant's stage until an ask releases it, and at no later stage.
 //! - SERVES-THROUGH: a hold parks no thread of the owner's turn. The pass's hook ends the pass's turn and returns,
 //!   and the lane's hook waits on the lane thread.
 //! - LANE-ENDS-UNWOUND: a lane hold that the tenure's end finds standing ends by unwinding its job, which the lane
 //!   contains, so a Publish held ahead of its store write sends no request behind the tenure's end.
+//!
+//! A lane instant holds only a threaded lane: an inline lane drops the lane's hook, so its pass let go publishes
+//! with no hold and the record never shows the instant's stage.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -33,8 +37,9 @@ pub(crate) const IDLE: &str = "idle";
 /// of the unit written and read back at `unit-written`. `held` reads whether the pass or the lane stands held at
 /// `stage`, and `turns` counts the owner's turns that ended under that hold. `reached` reads whether the pass that
 /// was last let go was held at the instant's stage, and stays `true` behind a release. `before` is the checkpoint
-/// the store named when the pass was let go, and `committed` the one the pass's Publish committed: the checkpoint
-/// its returned read names, or the one the owner's view of the shard record names in `before`'s place.
+/// of the tenure that the owner's view of the shard record named when the pass was let go. `committed` is the one
+/// the pass's Publish committed: the checkpoint its returned read names, and where no hook of the lane read one,
+/// the checkpoint the owner's view names in `before`'s place once the duties count the Publish as committed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Passing {
@@ -47,9 +52,10 @@ pub(crate) struct Passing {
     pub(crate) committed: Option<Checkpoint>,
 }
 
-/// An invalidation that the wire took and the owner did not acknowledge. `persisted` reads whether the removal's
-/// journal record lies inside the persisted prefix: the journal's end, sampled on the turn on which the record
-/// entered the log, lies at or below the prefix. It reads `false` while no record of the removal entered the log.
+/// An invalidation that the wire took and the owner did not acknowledge; the record names one, the last taken.
+/// `persisted` reads whether the removal's journal record lies inside the persisted prefix: the journal's end,
+/// sampled on the turn on which the record entered the log, lies at or below the prefix. It reads `false` while
+/// no record of the removal entered the log, and where the watch's reads of the journal missed that turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
@@ -58,19 +64,26 @@ pub(crate) struct Removal {
     pub(crate) persisted: bool,
 }
 
+/// Where the pass that an ask let go stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Going {
+    /// No pass is let go: behind the tenure's first Publish the idle pass waits for an ask.
+    #[default]
+    Nowhere,
+    /// An ask is owed a pass that has not ended its walk.
+    Owed,
+    /// The pass ended its walk and has not come back idle.
+    Walked,
+}
+
 /// What the hooks and the watch of one tenure share.
 #[derive(Debug, Default)]
 struct State {
-    /// The tenure's passes that ended unpublished, as the last turn's end counted them.
-    unpublished: u64,
-    /// `unpublished` on the turn the running pass first stood with every unit verified.
-    proved: Option<u64>,
-    /// A Publish of the tenure committed.
-    published: bool,
-    /// An ask is owed a pass that has not ended its walk.
-    owed: bool,
-    /// A pass let go for an ask has not come back idle.
-    running: bool,
+    /// The tenure's Publishes that committed, as the seam of the pass last showed the duties' count.
+    published: u64,
+    /// `published` when a pass was last let go.
+    let_go: Option<u64>,
+    going: Going,
     /// The stage the hooks last showed, with the unit's index at `unit-written`.
     stage: Option<(&'static str, Option<u32>)>,
     held: bool,
@@ -81,6 +94,7 @@ struct State {
     ended: bool,
     turns: u64,
     before: Option<Checkpoint>,
+    /// The checkpoint that the returned read of the let-go pass's Publish named.
     committed: Option<Checkpoint>,
 }
 
@@ -95,8 +109,13 @@ impl State {
     /// Shows the stage of `instant` and holds there where the tenure is armed with it (ONE-HOLD).
     fn stands(&mut self, armed: Instant, instant: Instant, unit: Option<u32>) {
         self.shown(instant.word(), unit);
-        self.held = self.published && armed == instant && !self.released;
+        self.held = self.published > 0 && armed == instant && !self.released;
         self.reached |= self.held;
+    }
+
+    /// Whether the duties count a Publish as committed since the pass was last let go.
+    fn landed(&self) -> bool {
+        self.let_go.is_some_and(|at| self.published > at)
     }
 }
 
@@ -112,45 +131,41 @@ impl Holds {
     }
 }
 
-/// The pass's hook of a tenure armed with `armed`. A pass that stood with every unit verified and came back idle
-/// with no pass counted unpublished meanwhile committed its Publish: the duties count every pass that ends
-/// unpublished on the turn that ends it, ahead of the turn that shows the idle pass.
+/// The pass's hook of a tenure armed with `armed`. Each call takes the duties' count of committed Publishes.
 fn pass_hook(holds: Arc<Holds>, armed: Instant) -> hold::PassHook {
-    Box::new(move |stage| {
+    Box::new(move |stage, published| {
         let mut state = holds.state();
+        state.published = published;
         match stage {
             Stage::Idle => {
-                if let Some(proved) = state.proved.take() {
-                    state.published |= proved == state.unpublished;
-                }
                 state.shown(IDLE, None);
-                state.running &= state.owed;
-                state.held = state.published && !state.owed;
+                if state.going == Going::Walked {
+                    state.going = Going::Nowhere;
+                }
+                state.held = published > 0 && state.going != Going::Owed;
             }
             Stage::WalkDone => {
-                state.owed = false;
+                if state.going == Going::Owed {
+                    state.going = Going::Walked;
+                }
                 state.stands(armed, Instant::WalkDone, None);
             }
             Stage::UnitWritten(unit) => state.stands(armed, Instant::UnitWritten, Some(unit)),
-            Stage::UnitsVerified => {
-                let unpublished = state.unpublished;
-                state.proved.get_or_insert(unpublished);
-                state.stands(armed, Instant::UnitsVerified, None);
-            }
+            Stage::UnitsVerified => state.stands(armed, Instant::UnitsVerified, None),
         }
         state.held
     })
 }
 
-/// The lane's hook of a tenure armed with `armed`. It notes the checkpoint a Publish committed behind the tenure's
-/// first, and waits at the instant's point until an ask releases the hold or the tenure ends.
+/// The lane's hook of a tenure armed with `armed`. It notes the checkpoint that the Publish of a pass let go
+/// committed, and waits at the instant's point until an ask releases the hold or the tenure ends.
 fn lane_hook(holds: Arc<Holds>, armed: Instant) -> hold::LaneHook {
     Box::new(move |point| {
         let mut state = holds.state();
         let instant = match point {
             Point::Submitted => Instant::PublishSubmitted,
             Point::Committed(named) => {
-                if state.published {
+                if state.going == Going::Walked {
                     state.committed = named.map(Checkpoint::from);
                 }
                 Instant::PublishCommitted
@@ -220,11 +235,10 @@ impl Pass {
         hold::LANE.set(Some(lane_hook(Arc::clone(&self.holds), self.armed)));
     }
 
-    /// Ends one turn: takes the count of the passes that ended unpublished and counts the turn of a standing
-    /// hold. It returns whether a hold at the instant's stage stands whose record is yet to be published.
-    pub(super) fn turn(&mut self, unpublished: u64) -> bool {
+    /// Ends one turn: counts the turn of a standing hold, and returns whether a hold at the instant's stage
+    /// stands whose record is yet to be published.
+    pub(super) fn turn(&mut self) -> bool {
         let mut state = self.holds.state();
-        state.unpublished = unpublished;
         if state.held {
             state.turns += 1;
         }
@@ -236,9 +250,13 @@ impl Pass {
         self.recorded = true;
     }
 
-    /// Does what an ask wants and returns whether it is done. `Pass` lets one pass go once a Publish of the tenure
-    /// committed and `named`, the checkpoint of the tenure that the owner's view names, is the last one committed;
-    /// while a pass let go has not come back idle it changes nothing. `Release` ends the hold of the pass let go.
+    /// Does what an ask wants and returns whether it is done; an ask that is not done stands for a later look.
+    ///
+    /// `Pass` lets one pass go once a Publish of the tenure committed and `named`, the checkpoint of the tenure
+    /// that the owner's view names, is the one the store names: where the pass last let go committed, the view
+    /// must have moved off that pass's `before`, to the checkpoint its returned read named where a hook read one.
+    /// Beside a pass that is owed or held the ask changes nothing and is done, and beside a released pass that
+    /// has not come back idle it stands. `Release` ends the hold of the pass let go.
     pub(super) fn wanted(
         &mut self,
         want: Want,
@@ -247,21 +265,26 @@ impl Pass {
         let mut state = self.holds.state();
         match want {
             Want::Record => {}
-            Want::Pass if state.running => {}
+            Want::Pass if state.going != Going::Nowhere => return !state.released,
             Want::Pass => {
-                let named = named();
-                let latest =
-                    named.is_some() && state.committed.is_none_or(|last| named == Some(last));
-                if !state.published || !latest {
+                let Some(named) = named().filter(|_| state.published > 0) else {
+                    return false;
+                };
+                let lags = state.landed()
+                    && (Some(named) == state.before
+                        || state.committed.is_some_and(|last| last != named));
+                if lags {
                     return false;
                 }
-                (state.before, state.committed) = (named, None);
-                (state.owed, state.running, state.released) = (true, true, false);
-                state.reached = false;
+                (state.before, state.committed) = (Some(named), None);
+                (state.going, state.let_go) = (Going::Owed, Some(state.published));
+                (state.released, state.reached) = (false, false);
                 self.recorded = false;
             }
             Want::Release => {
                 state.released = true;
+                // The hooks answer for the idle pass; the hold of a pass let go ends here.
+                state.held &= state.going == Going::Nowhere;
                 self.holds.wake.notify_all();
             }
         }
@@ -269,12 +292,11 @@ impl Pass {
     }
 
     /// The pass as a record states it. `named` is the checkpoint of the tenure that the owner's view names, which
-    /// the record takes as committed once it differs from `before` and no returned read named one.
+    /// the record states as committed where no returned read named one, the duties count a Publish as committed
+    /// since the pass was let go and the view moved off `before`.
     pub(super) fn passing(&self, named: Option<Checkpoint>) -> Passing {
-        let mut state = self.holds.state();
-        if state.committed.is_none() && state.before.is_some() && named != state.before {
-            state.committed = named;
-        }
+        let state = self.holds.state();
+        let viewed = named.filter(|named| state.landed() && Some(*named) != state.before);
         let (stage, unit) = state.stage.unwrap_or((IDLE, None));
         Passing {
             stage: stage.to_owned(),
@@ -283,7 +305,7 @@ impl Pass {
             turns: state.turns,
             reached: state.reached,
             before: state.before,
-            committed: state.committed,
+            committed: state.committed.or(viewed),
         }
     }
 
@@ -318,9 +340,11 @@ impl Pass {
         }
         if let Some(request) = flight {
             match self.taken.as_mut().filter(|taken| flying(taken)) {
-                // The standing invalidation is sent again.
+                // The standing invalidation is sent again. A flight that saw no record enter the log left no
+                // sample to keep, so this flight reads the journal anew.
                 Some(taken) if !taken.in_flight => {
-                    (taken.in_flight, taken.acked) = (true, acts.acked)
+                    (taken.in_flight, taken.acked) = (true, acts.acked);
+                    taken.seq = taken.seq.filter(|_| taken.end.is_some());
                 }
                 Some(_) => {}
                 None => {
