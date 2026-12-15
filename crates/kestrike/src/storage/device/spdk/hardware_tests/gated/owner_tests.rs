@@ -2572,9 +2572,8 @@ impl Drop for StandIn<'_> {
     }
 }
 
-/// `WITNESSED` sets the minimum number of placements in which the watcher completes a whole lookup between the two
-/// `reads` loads. Those loads bracket the sibling's reservation, both exchanges, the identity read and the stand-in's
-/// removal.
+/// `WITNESSED` sets the minimum number of placements in which a whole watcher lookup falls between the two `reads`
+/// snapshots.
 const WITNESSED: u64 = 64;
 
 const PLACED: u64 = 256;
@@ -2603,10 +2602,12 @@ fn a_stand_in_leaves_no_moment_with_no_entry_at_the_state_path_and_a_refused_exc
             // runs one lookup at a time.
             while held && (placed < PLACED || witnessed < WITNESSED) && started.elapsed() < WATCHDOG
             {
-                let before = reads.load(Ordering::Acquire);
+                // A snapshot is a read-modify-write of `reads`, so it takes one place in the order of the watcher's
+                // increments: the increments it counts come before it and the rest after it.
+                let before = reads.fetch_add(0, Ordering::AcqRel);
                 held = StandIn::new(path).holds(&setup.lock);
                 placed += 1;
-                let ended = reads.load(Ordering::Acquire).saturating_sub(before);
+                let ended = reads.fetch_add(0, Ordering::AcqRel).saturating_sub(before);
                 witnessed += u64::from(ended >= 2);
             }
             // The watcher runs until `done` or a clock reading at or past `WATCHDOG`, so a reading below `WATCHDOG`
