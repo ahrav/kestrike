@@ -869,6 +869,7 @@ pub(crate) fn standing(
 /// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
 /// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
 /// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
+/// A held restart reports `Status` for `Refusal::Unsent` when both `recovery.unsent()` and `entry.held_unsent()` are true.
 ///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
@@ -891,7 +892,8 @@ pub fn held_status(
         recovery: recovery.recovery(now_us),
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
-    entry.held_restart().then(|| Status {
+    let unsent = recovery.unsent() && entry.held_unsent();
+    (entry.held_restart() || unsent).then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),

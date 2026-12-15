@@ -3349,7 +3349,7 @@ struct UnitWritten {
     abandoned: u64,
     free: bool,
     quarantined: Vec<u32>,
-    /// `writes` records device ranges for accepted writes from the unit call through the stop round.
+    /// `writes` records device ranges for accepted writes from the unit call through the last serving poll.
     writes: Vec<crate::storage::device::DeviceRange>,
 }
 
@@ -3402,42 +3402,33 @@ fn unit_write_of(
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
         duties.step_at = u64::MAX;
-        let writes = Cell::new(0);
-        let cleared = Cell::new(None::<usize>);
-        let ended = Cell::new(None::<(usize, u32)>);
+        let control = stage.rounds.control.clone();
+        let window = Cell::new(None::<(usize, u32)>);
         let mut ranges = Vec::new();
+        let mut accepted = None;
         let mut written = None;
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
-                writes.set(rounds.control.accepted(Operation::Write));
-                if cleared.get().is_none() {
-                    rounds.control.clear_capture();
-                    cleared.set(Some(writes.get()));
-                }
-                if let Some((before, rounds_left)) = ended.get() {
-                    ended.set(Some((before, rounds_left.saturating_sub(1))));
-                    if rounds_left == 0 {
-                        let capture = rounds.control.capture();
-                        assert!(!capture.overflow, "premise: the capture holds every write");
-                        let skipped = before - cleared.get().unwrap();
-                        ranges = (capture.events.iter())
-                            .filter_map(|event| match *event {
-                                Captured::Submitted {
-                                    operation: Operation::Write,
-                                    device,
-                                    ..
-                                } => Some(device),
-                                _ => None,
-                            })
-                            .skip(skipped)
-                            .collect();
-                        stop.store(true, Ordering::Release);
-                    }
-                }
-            },
+            |_, _, _| {},
             |owner, now| {
-                if ended.get().is_some() {
-                    return None;
+                if let Some((before, rounds_left)) = window.get() {
+                    if rounds_left > 0 {
+                        window.set(Some((before, rounds_left - 1)));
+                        return None;
+                    }
+                    let capture = control.capture();
+                    assert!(!capture.overflow, "premise: the capture holds every write");
+                    ranges = (capture.events.iter())
+                        .filter_map(|event| match *event {
+                            Captured::Submitted {
+                                operation: Operation::Write,
+                                device,
+                                ..
+                            } => Some(device),
+                            _ => None,
+                        })
+                        .collect();
+                    accepted = Some(control.accepted(Operation::Write) - before);
+                    return Some(Exit::Stopped);
                 }
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_mut().unwrap();
@@ -3464,28 +3455,30 @@ fn unit_write_of(
                     duties.here().admits(&staged),
                     "premise: the set reserved it"
                 );
-                let before = (writes.get(), duties.capture.as_ref().unwrap().abandoned);
+                let abandoned = duties.capture.as_ref().unwrap().abandoned;
+                control.clear_capture();
+                let before = control.accepted(Operation::Write);
                 let pass = duties.unit(owner, (counter, staged), (Unit::Write(0), 0), now);
                 let capture = duties.capture.as_ref().unwrap();
                 written = Some(UnitWritten {
                     step: step_of(&pass),
                     finishing: matches!(pass, Pass::Finishing { counter: at, .. } if at == counter),
-                    abandoned: capture.abandoned - before.1,
+                    abandoned: capture.abandoned - abandoned,
                     free: duties.here().free_slot() == Some(named.slot),
                     quarantined: duties.here().quarantined().to_vec(),
                     writes: Vec::new(),
                 });
                 duties.capture.as_mut().unwrap().pass = pass;
-                ended.set(Some((before.0, 8)));
+                window.set(Some((before, 8)));
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
         let written = written.expect("a pass reached its first unit write");
         assert_eq!(
-            ranges.len(),
-            writes.get() - ended.get().unwrap().0,
-            "premise: the capture names every accepted write"
+            Some(ranges.len()),
+            accepted,
+            "premise: the capture names every write accepted from the unit call through the last serving poll"
         );
         UnitWritten {
             writes: ranges,
@@ -3495,9 +3488,13 @@ fn unit_write_of(
 }
 
 fn unit_zero_of(slot: u32) -> crate::storage::device::DeviceRange {
-    let prefix = layout()
-        .prefix_unit(slot, 0)
-        .expect("slot inside the layout");
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    let layout = layout();
+    assert!(
+        slot < layout.slots,
+        "premise: slot {slot} lies inside the layout"
+    );
+    let prefix = FIRST_SLOT_UNIT + u64::from(slot) * u64::from(layout.slot_units);
     let start = prefix * UNIT_LEN as u64;
     crate::storage::device::DeviceRange::new(start, UNIT_LEN as u32).unwrap()
 }

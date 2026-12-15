@@ -32,11 +32,7 @@ impl Setup {
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
-            .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-            .join(".tmp/kestrike-authority-tests");
-        super::prepare_state_dir(&states, owner).unwrap();
-        let state = crate::scratch::own_dir(&states, "state", 0o700);
+        let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let mut lock = OwnerLock::acquire(&state).unwrap();
@@ -78,6 +74,14 @@ impl Drop for Setup {
             removed.unwrap();
         }
     }
+}
+/// `states` prepares the parent of the test cases' scratch directories for `owner`.
+fn states(owner: u32) -> PathBuf {
+    let states = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-authority-tests");
+    super::prepare_state_dir(&states, owner).unwrap();
+    states
 }
 fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
@@ -4485,6 +4489,37 @@ fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_ano
     );
 }
 
+/// `directoryWalk` sees `target` at the `parent` path; `directoryIdentity` sees the original directory at that
+/// path.
+struct Detour {
+    _walk: super::replay_control::Ahead,
+    _back: std::rc::Rc<std::cell::RefCell<Option<super::replay_control::Ahead>>>,
+    swaps: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+fn detour(parent: &Path, aside: &Path, target: &Path) -> Detour {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let (from, held, target) = (parent.to_owned(), aside.to_owned(), target.to_owned());
+    let (back, swaps) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(0)));
+    let (slot, swapped) = (Rc::clone(&back), Rc::clone(&swaps));
+    let walk = super::replay_control::ahead_of("directoryWalk", move || {
+        fs::rename(&from, &held).unwrap();
+        std::os::unix::fs::symlink(&target, &from).unwrap();
+        swapped.set(swapped.get() + 1);
+        let restore = super::replay_control::ahead_of("directoryIdentity", move || {
+            fs::remove_file(&from).unwrap();
+            fs::rename(&held, &from).unwrap();
+        });
+        *slot.borrow_mut() = Some(restore);
+    });
+    Detour {
+        _walk: walk,
+        _back: back,
+        swaps,
+    }
+}
+
 #[test]
 fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names_another_place_during_the_walk()
  {
@@ -4509,23 +4544,10 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
         .create(&state)
         .unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    let (from, held, target) = (
-        parent.clone(),
-        aside.clone(),
-        elsewhere.state.parent().unwrap().to_owned(),
-    );
-    let walk = super::replay_control::ahead_of("directoryWalk", move || {
-        fs::rename(&from, &held).unwrap();
-        std::os::unix::fs::symlink(&target, &from).unwrap();
-        let back = super::replay_control::ahead_of("directoryIdentity", move || {
-            fs::remove_file(&from).unwrap();
-            fs::rename(&held, &from).unwrap();
-        });
-        std::mem::forget(back);
-    });
+    let detour = detour(&parent, &aside, elsewhere.state.parent().unwrap());
     let outside = !elsewhere.state.starts_with("/run");
     let checked = lock.check_authority_directory();
-    drop(walk);
+    drop(detour);
     let swapped = parent.is_symlink() || aside.exists();
     let walked = fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir());
     drop(lock);
@@ -4538,6 +4560,574 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
         (checked, swapped, walked),
         (Err(AdmissionError::StateDirectory), false, true),
         "(the check, the ancestor still swapped, the ancestor a directory)"
+    );
+}
+
+/// `volatile` and `run` name the same stand-in volatile root.
+struct VolatileRoot {
+    base: PathBuf,
+}
+
+impl VolatileRoot {
+    fn new() -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let owner = fs::metadata("/proc/self").unwrap().uid();
+        let base = crate::scratch::own_dir(&states(owner), "volatile", 0o700);
+        let scratch = Self {
+            base: fs::canonicalize(base).unwrap(),
+        };
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.base.join("volatile"))
+            .unwrap();
+        std::os::unix::fs::symlink("volatile", scratch.base.join("run")).unwrap();
+        scratch
+    }
+
+    /// `parent` must be relative to the scratch directory.
+    fn state(&self, parent: &str) -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let state = self.base.join(parent).join("state");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&state)
+            .unwrap();
+        state
+    }
+
+    /// `named` registers `run` and `var/run` as volatile roots for the calling thread.
+    fn named(&self) -> Roots {
+        Roots::named(vec![self.base.join("run"), self.base.join("var/run")])
+    }
+}
+
+impl Drop for VolatileRoot {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.base);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+/// Dropping `Roots` clears the calling thread's stand-in volatile roots.
+#[must_use]
+struct Roots(std::marker::PhantomData<*const ()>);
+
+impl Roots {
+    fn named(roots: Vec<PathBuf>) -> Self {
+        assert!(
+            super::authority::STAND_IN_ROOTS.with_borrow(Option::is_none),
+            "a thread names one list of stand-in roots at a time"
+        );
+        super::authority::STAND_IN_ROOTS.set(Some(roots));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for Roots {
+    fn drop(&mut self) {
+        let cleared = super::authority::STAND_IN_ROOTS.try_with(|roots| roots.replace(None));
+        drop(cleared);
+    }
+}
+
+#[test]
+#[should_panic(expected = "a thread names one list of stand-in roots at a time")]
+fn a_second_list_of_stand_in_roots_on_one_thread_is_refused() {
+    let _first = Roots::named(Vec::new());
+    let _second = Roots::named(Vec::new());
+}
+
+/// The registered name `run` links to `volatile`, so the canonical path of a state directory under `volatile`
+/// retains the target spelling `volatile`.
+#[test]
+fn the_authority_rule_refuses_a_directory_under_another_spelling_of_a_volatile_root() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let (aliased, outside) = (scratch.state("volatile"), scratch.state("durable"));
+    let inner = scratch.state("volatile/inner");
+    std::os::unix::fs::symlink(
+        scratch.base.join("volatile/inner"),
+        scratch.base.join("linked"),
+    )
+    .unwrap();
+    let linked = scratch.base.join("linked/state");
+    let itself = scratch.base.join("volatile");
+    let judged =
+        || [&aliased, &linked, &itself, &outside].map(|path| super::authority_directory(path));
+    let unregistered = judged();
+    let roots = scratch.named();
+    let registered = judged();
+    drop(roots);
+    assert_eq!(
+        (
+            fs::canonicalize(&aliased).unwrap(),
+            aliased.starts_with(scratch.base.join("run")),
+            fs::canonicalize(&linked).unwrap(),
+        ),
+        (aliased.clone(), false, inner),
+        "the premise: (the canonical path of the directory under `volatile`, it starts with the root's name, \
+         the canonical path of the directory behind the link)"
+    );
+    assert_eq!(
+        unregistered,
+        [Ok(owner); 4],
+        "the control with no stand-in root: (the directory under `volatile`, the directory behind a link that \
+         stands outside `volatile`, `volatile` itself, the directory outside it)"
+    );
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        registered,
+        [refused, refused, refused, Ok(owner)],
+        "(the directory under `volatile`, the directory behind a link that stands outside `volatile`, \
+         `volatile` itself, the directory outside it)"
+    );
+}
+
+/// The walk resolves the saved path to a directory outside `volatile`, and the identity read resolves it to the
+/// locked directory.
+#[test]
+fn the_directory_check_refuses_another_spelling_of_a_volatile_root_ahead_of_a_walk_that_reads_another_place()
+ {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let (state, elsewhere) = (scratch.state("volatile/parent"), scratch.state("durable"));
+    let (parent, aside) = (
+        scratch.base.join("volatile/parent"),
+        scratch.base.join("volatile/parent-aside"),
+    );
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let checked = || {
+        let detour = detour(&parent, &aside, elsewhere.parent().unwrap());
+        let checked = lock.check_authority_directory();
+        let swaps = detour.swaps.get();
+        drop(detour);
+        (checked, swaps, parent.is_symlink() || aside.exists())
+    };
+    let unregistered = checked();
+    assert_eq!(
+        (lock.state_dir(), unregistered),
+        (state.as_path(), (Ok(owner), 1, false)),
+        "the control with no stand-in root: (the lock's saved path, (the check, the parent's swaps, the \
+         parent still swapped))"
+    );
+    let roots = scratch.named();
+    let registered = checked();
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        registered,
+        (Err(AdmissionError::StateDirectory), 0, false),
+        "(the check, the parent's swaps, the parent still swapped)"
+    );
+}
+
+/// The saved path resolves into the stand-in tree. The unregistered control restores the locked directory before
+/// `directoryIdentity`; the registered check rejects the locked directory before that hook runs.
+#[test]
+fn the_directory_check_refuses_a_held_directory_below_a_volatile_root_while_a_stand_in_holds_its_path()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    fn put_back(named: &Path, aside: &Path, stand_in: &Path) {
+        fs::rename(named, stand_in).unwrap();
+        fs::rename(aside, named).unwrap();
+    }
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("volatile/parent");
+    let named = scratch.base.join("volatile");
+    let (aside, stand_in) = (scratch.base.join("aside"), scratch.base.join("stand-in"));
+    let root = super::HeldDirectory::open(&named).unwrap();
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let checked = || {
+        fs::rename(&named, &aside).unwrap();
+        scratch.state("volatile/parent");
+        let restored = Rc::new(Cell::new(false));
+        let (ran, to, from, by) = (
+            Rc::clone(&restored),
+            named.clone(),
+            aside.clone(),
+            stand_in.clone(),
+        );
+        let by_names = super::authority::volatile(lock.state_dir()).map_err(|error| error.kind());
+        let back = super::replay_control::ahead_of("directoryIdentity", move || {
+            put_back(&to, &from, &by);
+            ran.set(true);
+        });
+        let checked = lock.check_authority_directory();
+        drop(back);
+        if !restored.get() {
+            put_back(&named, &aside, &stand_in);
+        }
+        fs::remove_dir_all(&stand_in).unwrap();
+        (by_names, checked, restored.get())
+    };
+    let unregistered = checked();
+    assert_eq!(
+        (lock.state_dir(), unregistered),
+        (state.as_path(), (Ok(false), Ok(owner), true)),
+        "the control with no stand-in root: (the lock's saved path, (the saved path's place by its names, the \
+         check, the locked directory put back before the identity read))"
+    );
+    let roots = Roots::named(vec![root.anchored()]);
+    let registered = checked();
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        registered,
+        (Ok(false), Err(AdmissionError::StateDirectory), false),
+        "(the saved path's place by its names, the check, the locked directory put back before the identity \
+         read)"
+    );
+}
+
+#[test]
+fn the_directory_check_refuses_a_saved_path_that_crosses_a_volatile_root_to_a_held_directory_outside_it()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("volatile/parent");
+    let (parent, moved) = (
+        scratch.base.join("volatile/parent"),
+        scratch.base.join("moved"),
+    );
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    fs::rename(&parent, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &parent).unwrap();
+    let checked = || {
+        let walks = Rc::new(Cell::new(0_usize));
+        let walked = Rc::clone(&walks);
+        let held = super::authority::held_volatile(lock.directory()).map_err(|error| error.kind());
+        let walk = super::replay_control::ahead_of("directoryWalk", move || {
+            walked.set(walked.get() + 1);
+        });
+        let checked = lock.check_authority_directory();
+        drop(walk);
+        (held, checked, walks.get())
+    };
+    let unregistered = checked();
+    let roots = scratch.named();
+    let registered = checked();
+    drop(roots);
+    let saved = lock.state_dir().to_owned();
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        (saved, unregistered),
+        (state, (Ok(false), Ok(owner), 1)),
+        "the control with no stand-in root: (the lock's saved path, (the held directory's place, the check, \
+         the walks the check reached))"
+    );
+    assert_eq!(
+        registered,
+        (Ok(false), Err(AdmissionError::StateDirectory), 0),
+        "(the held directory's place, the check, the walks the check reached)"
+    );
+}
+
+#[test]
+fn the_directory_check_refuses_a_walk_that_reads_a_place_below_a_volatile_root() {
+    use super::authority::{held_volatile, volatile};
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let (state, below) = (
+        scratch.state("durable/parent"),
+        scratch.state("volatile/parent"),
+    );
+    let (parent, aside) = (
+        scratch.base.join("durable/parent"),
+        scratch.base.join("durable/parent-aside"),
+    );
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let checked = || {
+        let early = (
+            volatile(lock.state_dir()).map_err(|error| error.kind()),
+            held_volatile(lock.directory()).map_err(|error| error.kind()),
+        );
+        let detour = detour(&parent, &aside, below.parent().unwrap());
+        let checked = lock.check_authority_directory();
+        let swaps = detour.swaps.get();
+        drop(detour);
+        let swapped = parent.is_symlink();
+        if swapped {
+            fs::remove_file(&parent).unwrap();
+            fs::rename(&aside, &parent).unwrap();
+        }
+        (early, checked, swaps, swapped)
+    };
+    let unregistered = checked();
+    assert_eq!(
+        (lock.state_dir(), unregistered),
+        (
+            state.as_path(),
+            ((Ok(false), Ok(false)), Ok(owner), 1, false)
+        ),
+        "the control with no stand-in root: (the lock's saved path, ((the saved path's place, the held \
+         directory's place), the check, the parent's swaps, the parent still swapped behind the check))"
+    );
+    let roots = scratch.named();
+    let registered = checked();
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_eq!(
+        registered,
+        (
+            (Ok(false), Ok(false)),
+            Err(AdmissionError::StateDirectory),
+            1,
+            true
+        ),
+        "((the saved path's place, the held directory's place), the check, the parent's swaps, the parent \
+         still swapped behind the check)"
+    );
+}
+
+#[test]
+fn the_authority_rule_skips_an_absent_root_and_refuses_on_any_other_failed_lookup() {
+    use super::authority::volatile;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let (state, below) = (scratch.state("durable"), scratch.state("volatile"));
+    private(&scratch.base.join("file"), b"");
+    let judged = |roots: &[&str], path: &Path| {
+        let roots = Roots::named(roots.iter().map(|root| scratch.base.join(root)).collect());
+        let judged = (
+            volatile(path).map_err(|error| error.kind()),
+            super::authority_directory(path),
+        );
+        drop(roots);
+        judged
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        judged(&["absent", "absent/run"], &state),
+        (Ok(false), Ok(owner)),
+        "roots that lead to no entry: (the path's place, the rule)"
+    );
+    assert_eq!(
+        [
+            judged(&["absent", "run"], &below),
+            judged(&["durable", "run"], &below)
+        ],
+        [(Ok(true), refused); 2],
+        "a second root that leads to a directory above the path, behind a first root that leads to no entry \
+         and behind one that leads to another directory: (the path's place, the rule)"
+    );
+    assert_eq!(
+        [
+            judged(&["file/run"], &state),
+            judged(&["absent", "file/run"], &state),
+            judged(&["volatile", "file/run"], &state),
+        ],
+        [(Err(io::ErrorKind::NotADirectory), refused); 3],
+        "a root below a regular file, alone, behind a root that leads to no entry and behind one that leads \
+         to another directory: (the path's place, the rule)"
+    );
+    assert_eq!(
+        judged(&["run"], &scratch.base.join("durable/absent/state")).0,
+        Err(io::ErrorKind::NotFound),
+        "the place of a path below an absent directory"
+    );
+}
+
+#[test]
+fn the_authority_rule_names_run_and_var_run() {
+    use super::authority::{named_volatile, volatile};
+    let under = [
+        "/run",
+        "/run/kestrike",
+        "/var/run",
+        "/var/run/kestrike/state",
+    ];
+    let outside = [
+        "/",
+        "/var",
+        "/var/lib/kestrike",
+        "/runx",
+        "/runx/kestrike",
+        "/var/runx",
+        "/var/runx/kestrike",
+    ];
+    let named = (
+        under.map(|path| named_volatile(Path::new(path))),
+        outside.map(|path| named_volatile(Path::new(path))),
+    );
+    assert_eq!(
+        named,
+        ([true; 4], [false; 7]),
+        "with no stand-in root, the prefix check of (each root and a path under it, the directories above \
+         the roots, a path under `/var` outside `/var/run`, and names that start with a root's text)"
+    );
+    let placed = under.map(|path| volatile(Path::new(path)).map_err(|error| error.kind()));
+    assert_eq!(
+        placed,
+        [Ok(true); 4],
+        "with no stand-in root, the place of each root and of a path under it"
+    );
+}
+
+#[test]
+fn the_authority_rule_admits_a_directory_whose_name_starts_with_the_text_of_a_root_s_name() {
+    use super::authority::volatile;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let below = scratch.state("volatile");
+    let named = scratch.base.join("run/state");
+    let beside = scratch.state("runx");
+    let roots = scratch.named();
+    let judged = [&named, &below, &beside].map(|path| {
+        (
+            volatile(path).map_err(|error| error.kind()),
+            super::authority_directory(path),
+        )
+    });
+    drop(roots);
+    let refused = (Ok(true), Err(AdmissionError::StateDirectory));
+    assert_eq!(
+        judged,
+        [refused, refused, (Ok(false), Ok(owner))],
+        "with `run` registered, (the place, the rule) of (a path spelled through `run`, the same directory \
+         spelled through `volatile`, a directory under `runx` beside `run`)"
+    );
+}
+
+#[test]
+fn the_held_reading_matches_a_root_s_directory_and_the_directories_below_it() {
+    use super::authority::held_volatile;
+    let scratch = VolatileRoot::new();
+    let (below, outside) = (scratch.state("volatile"), scratch.state("durable"));
+    let read = || {
+        [&scratch.base.join("volatile"), &below, &outside].map(|path| {
+            let held = super::HeldDirectory::open(path).unwrap();
+            held_volatile(&held).map_err(|error| error.kind())
+        })
+    };
+    let unregistered = read();
+    let roots = scratch.named();
+    let registered = read();
+    drop(roots);
+    scratch.state("elsewhere");
+    let roots = Roots::named(vec![
+        scratch.base.join("elsewhere"),
+        scratch.base.join("run"),
+    ]);
+    let second = read();
+    drop(roots);
+    assert_eq!(
+        (unregistered, registered, second),
+        (
+            [Ok(false); 3],
+            [Ok(true), Ok(true), Ok(false)],
+            [Ok(true), Ok(true), Ok(false)]
+        ),
+        "(with no stand-in root, with `run` registered, with `run` registered behind a root that leads to \
+         another directory) the places of (`volatile` itself, a directory below it, a directory outside it)"
+    );
+}
+
+#[test]
+fn the_held_reading_stops_at_its_bound_and_returns_a_failed_lookup() {
+    use super::authority::{held_volatile, held_within};
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("durable");
+    let held = super::HeldDirectory::open(&state).unwrap();
+    let roots = Roots::named(vec![scratch.base.join("absent")]);
+    let bounded = held_within(&held, 2).map_err(|error| error.raw_os_error());
+    let whole = held_volatile(&held).map_err(|error| error.kind());
+    let sealed = [state.as_path(), state.parent().unwrap()].map(|directory| {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o000)).unwrap();
+        let searched = fs::symlink_metadata(directory.join("absent"))
+            .map(drop)
+            .map_err(|error| error.kind());
+        let read = held_volatile(&held).map_err(|error| error.kind());
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        (searched, read)
+    });
+    drop(roots);
+    assert_eq!(
+        (bounded, whole),
+        (Err(Some(libc::ENAMETOOLONG)), Ok(false)),
+        "a directory three or more directories below the root: (its place read over two directories, its \
+         place read to the root)"
+    );
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    let denied = (
+        Err(io::ErrorKind::PermissionDenied),
+        Err(io::ErrorKind::PermissionDenied),
+    );
+    let mut skipped = false;
+    for (row, read) in ["the held directory", "the directory above it"]
+        .into_iter()
+        .zip(sealed)
+    {
+        if root && read.0 == Err(io::ErrorKind::NotFound) {
+            skipped = true;
+            continue;
+        }
+        assert_eq!(
+            read, denied,
+            "with {row} at mode 000: (the premise, this process's lookup of a name in that directory, the \
+             held directory's place)"
+        );
+    }
+    if skipped {
+        super::fixture::not_run(
+            "root searches a directory of mode 0o000, so no lookup from the held directory fails",
+        );
+    }
+}
+
+#[test]
+fn the_held_reading_opens_one_parent_for_each_level_and_returns_a_refused_open() {
+    use super::authority::held_by;
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("durable");
+    let held = super::HeldDirectory::open(&state).unwrap();
+    let roots = Roots::named(vec![scratch.base.join("absent")]);
+    let bounded = [0, 1, 2].map(|levels| {
+        let mut opens = 0;
+        let read = held_by(&held, levels, |directory| {
+            opens += 1;
+            directory.parent()
+        });
+        (read.map_err(|error| error.raw_os_error()), opens)
+    });
+    let refused = [1, 2].map(|at| {
+        let mut opens = 0;
+        let read = held_by(&held, usize::MAX, |directory| {
+            opens += 1;
+            if opens == at {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            directory.parent()
+        });
+        read.map_err(|error| error.kind())
+    });
+    drop(roots);
+    let full = Err(Some(libc::ENAMETOOLONG));
+    assert_eq!(
+        bounded,
+        [(full, 0), (full, 1), (full, 2)],
+        "a directory three or more directories below the root, read over (no level, one, two): (its place, \
+         the opens of `..`)"
+    );
+    assert_eq!(
+        refused,
+        [Err(io::ErrorKind::PermissionDenied); 2],
+        "the place where the (first, second) open of `..` is refused"
     );
 }
 
