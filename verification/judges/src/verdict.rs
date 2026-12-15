@@ -48,6 +48,16 @@ const TAIL: [&str; 4] = ["successes:", "", "successes:", ""];
 
 const QUOTED: usize = 16;
 
+const WIDTH: usize = 256;
+
+fn cut(line: &str) -> &str {
+    let mut end = line.len().min(WIDTH);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Totals {
     ok: bool,
@@ -211,7 +221,7 @@ fn marker(line: &str) -> Option<&str> {
     let line = line.trim();
     let skip =
         line.starts_with("not run:") || line.starts_with("skipped:") || line.contains(REQUIRED);
-    skip.then_some(line)
+    skip.then_some(cut(line))
 }
 
 #[derive(Default)]
@@ -334,7 +344,7 @@ impl<'a> Payload<'a> {
         } else if let Some((_, panic)) = &mut self.open
             && panic.message.len() < QUOTED
         {
-            panic.message.push(line.trim());
+            panic.message.push(cut(line.trim()));
         }
     }
 
