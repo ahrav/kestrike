@@ -1898,6 +1898,46 @@ fn a_cfg_gated_block_import_beside_a_callable_reports_its_uses() {
     );
 }
 
+/// An alias of a name's own spelling at module scope, or over a binding of
+/// that name, records the import's target as a use of the name.
+#[test]
+fn an_alias_of_its_own_spelling_records_the_import_target() {
+    let helper = "fn send(rule: &str) { Violation { rule }; }";
+    for (path, source, ending) in [
+        (
+            "fixture.rs",
+            format!(
+                "{helper}\nmod child {{ use super::send as send; pub fn run() {{ self::send(\"new rule\"); }} }}"
+            ),
+            "send used other than as a call",
+        ),
+        (
+            "lib.rs",
+            format!(
+                "{helper}\nfn run() {{ fn send(_: u32) {{}} {{ use crate::send as send; send(\"actual\"); }} }}"
+            ),
+            "send used other than as a call",
+        ),
+        (
+            "fixture.rs",
+            "use model::Failure as Failure;\nfn run() { <Failure>::Violation(0, \"new rule\"); }"
+                .to_owned(),
+            "renames Failure or imports its variants",
+        ),
+        (
+            "fixture.rs",
+            "fn run() { use model::Failure as Failure; <Failure>::Violation(0, \"new rule\"); }"
+                .to_owned(),
+            "renames Failure or imports its variants",
+        ),
+    ] {
+        let report = ast_fixture(&[(path, &source)], false).scan();
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+    }
+}
+
 #[test]
 fn a_borrow_of_an_aggregate_value_leaves_its_operands_unchanged() {
     for write in [

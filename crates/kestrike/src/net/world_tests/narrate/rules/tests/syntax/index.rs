@@ -1037,9 +1037,6 @@ impl Index {
                 }
                 return;
             }
-            // An alias of a name's own spelling binds what the name alone
-            // binds, so the scan reads the alias as the unrenamed import.
-            UseTree::Rename(alias) if name(&alias.ident) == name(&alias.rename) => false,
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
                 let local = match self.lookup(&original) {
@@ -1048,7 +1045,12 @@ impl Index {
                 };
                 let mut path = prefix.clone();
                 path.push(original.clone());
-                self.push(alias.span(), Event::Reference(path, local));
+                let uses_recorded = original == name(&alias.rename)
+                    && !self.scopes.is_empty()
+                    && self.lookup(&original).is_none();
+                if !uses_recorded {
+                    self.push(alias.span(), Event::Reference(path, local));
+                }
                 if !self.history_ending {
                     self.push(alias.span(), Event::HistoryName(original));
                 }
