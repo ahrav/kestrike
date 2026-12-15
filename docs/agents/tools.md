@@ -2889,7 +2889,10 @@ The lane's shell keeps two waits, since only a shell reaps its own child. `deadl
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
 where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
 a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
-record that a receipt reads as an interrupted run. Each of the two waits ends when the tool does: inside
+record that a receipt reads as an interrupted run, unless the handler could not write it: where its
+write fails, or under `noclobber` its unlink of the entry at `exit.txt`, the handler leaves the name as
+it stood, prints the cause on its standard error and still stops the tool and exits with that code.
+The handler writes the record ahead of its stop of the tool. Each of the two waits ends when the tool does: inside
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second

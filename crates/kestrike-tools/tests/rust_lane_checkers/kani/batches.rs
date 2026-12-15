@@ -18,7 +18,7 @@ use super::super::{
 use super::KANI;
 use super::fixture::{BatchLane, HANG, ignoring};
 use super::left::{
-    EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
+    EARLIER_LINE, Left, SUMMARY, Unwritable, assert_failed_provision_spared, assert_own_file,
     assert_own_summary_replaced, assert_stop_keeps_an_entry_it_cannot_unlink,
     assert_stopped_in_the_lock_digest,
 };
@@ -1271,18 +1271,18 @@ fn a_kani_run_with_nocaseglob_inherited_keeps_the_files_whose_names_differ_in_ca
     );
 }
 
-fn unlinks_despite_the_mode() -> bool {
+fn root_ignores_the_mode() -> bool {
     // SAFETY: `geteuid` takes no argument and cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
     if root {
-        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+        eprintln!("skipped: uid 0 changes the entries of a directory of mode 0500");
     }
     root
 }
 
 #[test]
 fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
-    if unlinks_despite_the_mode() {
+    if root_ignores_the_mode() {
         return;
     }
     for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
@@ -1300,7 +1300,7 @@ fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
 /// With `noclobber`, Bash waits for a reader when opening a FIFO for writing.
 #[test]
 fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_write() {
-    if unlinks_despite_the_mode() {
+    if root_ignores_the_mode() {
         return;
     }
     let fixture = BatchLane::new();
@@ -1311,6 +1311,44 @@ fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_writ
         command,
         Left::Fifo,
     );
+}
+
+#[test]
+fn a_stop_that_cannot_create_exit_txt_stops_the_lane_s_command_and_exits_143() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[("STUB_HANG", &fixture.pr[0][0])]);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fixture.lane.start(command);
+    wait_for_batch(&fixture, &child);
+    let exit = fixture.evidence.join("exit.txt");
+    assert!(!exists(&exit), "an exit record stands ahead of the stop");
+    {
+        let _held = Unwritable::new(&fixture.evidence);
+        signal(child.pid(), libc::SIGTERM);
+        let begun = Instant::now();
+        while !child.ended() {
+            assert!(
+                begun.elapsed() < HANG,
+                "the lane did not stop within {HANG:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    no_survivors(&fixture);
+    let (status, stdout, stderr) = child.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    let log = read_file(&fixture.evidence.join("kani-1.txt"));
+    assert!(
+        log.contains(
+            "rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 \
+             there: "
+        ),
+        "the batch's log, which is the handler's standard error: {log}"
+    );
+    assert!(!exists(&exit), "an entry stands at exit.txt");
 }
 
 /// With the supplied shell options, the second run must leave only its own batch files and

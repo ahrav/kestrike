@@ -202,10 +202,10 @@ pub(super) fn assert_stopped_in_the_lock_digest(
 
 /// A directory of mode 0500 refuses the unlink of its entries. The drop restores mode 0700, so
 /// a case that panics leaves a directory its `Lane` can remove.
-struct Unwritable<'a>(&'a Path);
+pub(super) struct Unwritable<'a>(&'a Path);
 
 impl<'a> Unwritable<'a> {
-    fn new(directory: &'a Path) -> Self {
+    pub(super) fn new(directory: &'a Path) -> Self {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o500))
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         Self(directory)
