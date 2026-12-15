@@ -15,12 +15,19 @@ use super::super::super::portable::scripted::ScriptedClock;
 use super::super::super::publish_tests::key;
 use super::super::super::readiness::State;
 use super::super::super::record::{
-    Crc32c, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity, encode_header,
+    Crc32c, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity, claim_header,
+    encode_header,
 };
 use super::super::super::recovery::capture_tests::drain;
-use super::super::super::recovery::checkpoint::{Checkpoint, UnitDamage};
-use super::super::super::recovery::delta::{Block, Cause, Identity, Record, UNIT_LEN, identity_of};
-use super::super::super::recovery::delta_tests::{packed_as, packed_at, packed_sectored_at};
+use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN, SlotLoad, UnitDamage};
+use super::super::super::recovery::delta::{
+    Block, BlockHole, Cause, Identity, Record, UNIT_LEN, identity_of,
+};
+use super::super::super::recovery::delta_replay::Hole;
+use super::super::super::recovery::delta_tests::{
+    packed_as, packed_at, packed_sectored_at, remove,
+};
+use super::super::super::recovery::suffix_tests::effects;
 use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal};
 use super::super::super::store_tests::{record, shard};
 use super::super::super::test_platform::TestPlatform;
@@ -60,19 +67,21 @@ fn layout(slot_units: u32) -> Layout {
     }
 }
 
-/// A tenure's media: `count` published objects, their entries captured and written as checkpoint 9 into the slot the
-/// tenure's possibly-named set reserved, through the tenure's own unit commands; the writer's session and its free and
-/// placeable units.
-fn checkpointed(
-    count: u8,
-) -> (
+/// What [`checkpointed`] returns: the media, the captured entries, the checkpoint the tenure's set names, the
+/// layout, the writer's session, and its free and placeable units.
+type Checkpointed = (
     Media,
     Vec<CaptureEntry>,
     NamedCheckpoint,
     Layout,
     u64,
     (u64, u64),
-) {
+);
+
+/// A tenure's media: `count` published objects, their entries captured and written as checkpoint 9 into the slot the
+/// tenure's possibly-named set reserved, through the tenure's own unit commands; the writer's session and its free and
+/// placeable units.
+fn checkpointed(count: u8) -> Checkpointed {
     let storage = storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, super::super::super::volume_fixture::maintenance_len());
     checkpointed_on((storage, buffers), count, layout(2))
@@ -86,14 +95,7 @@ fn checkpointed_on(
     ),
     count: u8,
     layout: Layout,
-) -> (
-    Media,
-    Vec<CaptureEntry>,
-    NamedCheckpoint,
-    Layout,
-    u64,
-    (u64, u64),
-) {
+) -> Checkpointed {
     let store = media(super::super::super::volume_fixture::MEDIA);
     let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
     for n in 1..=count {
@@ -854,13 +856,41 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
     assert!(*store.borrow() == before, "the media is unchanged");
 }
 
+/// The device byte at which the suffix block `lsn` of `layout`'s delta region starts.
+fn block_start(layout: &Layout, lsn: u64) -> usize {
+    let region = super::super::super::recovery::delta::blocks(layout);
+    (layout.units - region + lsn % region) as usize * IO_UNIT
+}
+
 /// Writes `units` as the suffix blocks from LSN `first` of `layout`'s delta region into `store`.
 fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UNIT_LEN]>]) {
-    let region = super::super::super::recovery::delta::blocks(layout);
-    let base = layout.units - region;
-    for (at, unit) in units.iter().enumerate() {
-        let prefix = (base + (first + at as u64) % region) as usize * IO_UNIT;
+    for (lsn, unit) in (first..).zip(units) {
+        let prefix = block_start(layout, lsn);
         store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&unit[..]);
+    }
+}
+
+/// A maker of suffix inserts over a checkpoint of `entries`: its insert `n` takes `key(n)`, the next slot no entry
+/// holds, at incarnation 1, and the one payload unit `n - first` units past the end of every entry's extents, so no
+/// entry and no other insert of the maker shares its key, slot or unit.
+fn inserting(entries: &[CaptureEntry], first: u8) -> impl FnMut(u8) -> Record + '_ {
+    let taken = |bits: &u64| {
+        let extent = super::ExtentLocator::from_bits(*bits);
+        extent.start_unit() + u64::from(extent.len_units())
+    };
+    let end = entries.iter().flat_map(|entry| &entry.extents).map(taken);
+    let end = end.max().expect("the entries hold extents");
+    let held: Vec<usize> = entries.iter().map(CaptureEntry::slot).collect();
+    let mut free = (0u64..).filter(move |&slot| !held.contains(&(slot as usize)));
+    move |n| {
+        let slot = free.next().expect("a slot the writer left free");
+        let extent = super::ExtentLocator::new(end + u64::from(n - first), 1).unwrap();
+        Record::Insert(CaptureEntry {
+            key: key(n),
+            allocation: slot << 32 | 1,
+            extents: vec![extent.bits()],
+            ..entries[0].clone()
+        })
     }
 }
 
@@ -1011,27 +1041,7 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
     use super::super::super::recovery::delta::Block;
     use super::super::super::recovery::delta_tests::packed_at;
     let (store, entries, named, layout, session, _) = checkpointed(3);
-    let taken = |bits: &u64| {
-        let extent = super::ExtentLocator::from_bits(*bits);
-        extent.start_unit() + u64::from(extent.len_units())
-    };
-    let end = entries.iter().flat_map(|entry| &entry.extents).map(taken);
-    let end = end.max().expect("the writer's entries hold extents");
-    let held: Vec<usize> = entries.iter().map(CaptureEntry::slot).collect();
-    let mut free = (0u64..).filter(|&slot| !held.contains(&(slot as usize)));
-    let mut inserted = |n: u8| {
-        let slot = free.next().expect("a slot the writer left free");
-        Record::Insert(CaptureEntry {
-            key: key(n),
-            allocation: slot << 32 | 1,
-            extents: vec![
-                super::ExtentLocator::new(end + u64::from(n - 10), 1)
-                    .unwrap()
-                    .bits(),
-            ],
-            ..entries[0].clone()
-        })
-    };
+    let mut inserted = inserting(&entries, 10);
     let (a, b, c) = (inserted(10), inserted(11), inserted(12));
     let block = |lsn| Block {
         shard: shard(),
@@ -5538,7 +5548,8 @@ const CORRUPTION_TABLE: &str = include_str!("../recovery/mod.rs");
 /// word of each row whose label starts neither `root-` nor `activation-`.
 fn warm_attach_rows() -> Vec<&'static str> {
     let rows = CORRUPTION_TABLE.lines().filter_map(|line| {
-        let (label, _) = line.strip_prefix("//! | `")?.split_once('`')?;
+        let cell = line.strip_prefix("//! |")?.trim_start();
+        let (label, _) = cell.strip_prefix('`')?.split_once('`')?;
         Some(label)
     });
     rows.filter(|label| !label.starts_with("root-") && !label.starts_with("activation-"))
@@ -5546,7 +5557,8 @@ fn warm_attach_rows() -> Vec<&'static str> {
 }
 
 /// How a case of the attach table stands to its row: how it makes the row's damage, or why the table leaves the row
-/// out.
+/// out. A walked case may also change the certified end, the entry cap or the checkpoint's session that the attach
+/// is handed.
 enum Mark {
     /// The case changes bytes of a written unit or block, or fails or shortens a read.
     Damage(Walk),
@@ -5564,17 +5576,23 @@ struct Case {
 
 /// What a walked case does and what the attach over it shows.
 struct Walk {
-    /// The units of the named slot and the suffix blocks, by LSN, that the case changes, plants or leaves unread.
-    /// The entries with a row on those units and the entries those blocks' records name are the case's damage set.
-    touched: (&'static [u32], &'static [u64]),
+    touched: Touched,
     /// Applies the case to the medium and to what the attach is handed.
     apply: fn(&Written, &mut Given),
     /// The attach's outcome; its counts, which are the entries installed, the damage set, the untouched set, and
     /// the untouched entries the attach did not install; and the form of that cost. Under a drop those entries are
     /// given up, and under a hold they are not lost.
     shows: (MetadataOutcome, [usize; 4], Form),
-    /// Whether the recovery report shows the row's class.
-    class: fn(&WarmReport) -> bool,
+    /// Whether the attach shows the row's class.
+    class: fn(&Shown) -> bool,
+}
+
+/// What a walked case changes, plants or leaves unread, which gives its damage set.
+enum Touched {
+    /// Units of the named slot: the damage set is the entries with a row on them. Unit 0 holds counts and no row.
+    Units(&'static [u32]),
+    /// A suffix block, by its LSN: the damage set is the entries its record inserts or removes.
+    Block(u64),
 }
 
 /// The form of what a row costs, by the volume's own rule over the recovery report (`warm_droppable`).
@@ -5610,6 +5628,7 @@ struct Written {
 
 /// What a case hands the attach beside the medium: the checkpoint and the suffix its shard record names, the layout
 /// with its entry cap, and the read to fault, by its device start.
+#[derive(Clone, Copy)]
 struct Given {
     named: NamedCheckpoint,
     layout: Layout,
@@ -5628,11 +5647,17 @@ struct Shown {
     /// The volume's own drop rule over the recovery report.
     droppable: bool,
     warm: WarmReport,
+    /// The suffix's first hole, as a slot reader of the test decodes the medium the attach read.
+    hole: Option<Hole>,
 }
 
 impl Shown {
-    /// What `volume` shows once its attach left its initializing states.
-    fn of(storage: &Storage<TestPlatform>, volume: &TestVolume<'_, '_>) -> Self {
+    /// What `volume` shows once its attach left its initializing states, beside the suffix's first `hole`.
+    fn of(
+        storage: &Storage<TestPlatform>,
+        volume: &TestVolume<'_, '_>,
+        hole: Option<Hole>,
+    ) -> Self {
         let outcome = volume.metadata_outcome();
         let installed = if outcome == MetadataOutcome::Open {
             storage.start_capture(1024, true, 1024).unwrap();
@@ -5646,6 +5671,7 @@ impl Shown {
             installed,
             droppable: volume.recovery.warm_droppable(),
             warm: volume.recovery_record().warm,
+            hole,
         }
     }
 }
@@ -5657,30 +5683,10 @@ impl Written {
         let (store, rows, named, layout, session, _) =
             checkpointed_on(wide, 50, super::sim_tests::layout());
         assert_eq!(named.units, 3, "unit 0 and two data units");
-        let taken = |bits: &u64| {
-            let extent = super::ExtentLocator::from_bits(*bits);
-            extent.start_unit() + u64::from(extent.len_units())
-        };
-        let end = rows.iter().flat_map(|entry| &entry.extents).map(taken);
-        let end = end.max().expect("the rows hold extents");
-        let held: Vec<usize> = rows.iter().map(CaptureEntry::slot).collect();
-        let mut free = (0u64..).filter(|&slot| !held.contains(&(slot as usize)));
-        // An insert of a key, a slot and a payload unit that no row and no other insert holds.
-        let mut inserted = |n: u8| {
-            let slot = free.next().expect("a slot the writer left free");
-            let extent = super::ExtentLocator::new(end + u64::from(n - 60), 1).unwrap();
-            Record::Insert(CaptureEntry {
-                key: key(n),
-                allocation: slot << 32 | 1,
-                extents: vec![extent.bits()],
-                ..rows[0].clone()
-            })
-        };
-        let evicted = Record::Remove {
-            identity: identity_of(&rows[5]),
-            cause: Cause::Evict,
-        };
+        let mut inserted = inserting(&rows, 60);
+        let evicted = remove(&rows[5], Cause::Evict);
         let records = vec![inserted(60), evicted, inserted(61), inserted(62)];
+        drop(inserted);
         let written = Self {
             store,
             rows,
@@ -5709,15 +5715,13 @@ impl Written {
 
     /// The device byte at which unit `unit` of the named slot starts.
     fn unit(&self, unit: u32) -> usize {
-        let first = crate::failover::records::FIRST_SLOT_UNIT
-            + u64::from(self.named.slot) * u64::from(self.layout.slot_units);
-        (first + u64::from(unit)) as usize * IO_UNIT
+        let unit = self.layout.prefix_unit(self.named.slot, unit);
+        unit.expect("a unit of the named slot") as usize * IO_UNIT
     }
 
     /// The device byte at which the suffix block `lsn` starts.
     fn block(&self, lsn: u64) -> usize {
-        let region = super::super::super::recovery::delta::blocks(&self.layout);
-        (self.layout.units - region + lsn % region) as usize * IO_UNIT
+        block_start(&self.layout, lsn)
     }
 
     /// Inverts the medium's byte at `at`.
@@ -5736,18 +5740,12 @@ impl Written {
             chunk_len: UNIT_LEN as u32,
         };
         let config = config.validate().expect("a unit is a valid chunk length");
-        let payload = config.payload_of(UNIT_LEN as u64);
-        let layout = config.layout(0, payload.expect("a unit holds a payload") as u32);
-        let capture = u64::from(self.named.capture);
-        let mut identity = RecordIdentity {
-            key: super::super::super::recovery::checkpoint::key(shard()),
-            allocation: capture << 32 | u64::from(unit),
-            session: self.named.session,
-            version: capture,
-        };
-        let mut position = ExtentPosition::FIRST;
         let mut store = self.store.borrow_mut();
         let bytes = &mut store[self.unit(unit)..][..UNIT_LEN];
+        let written = claim_header(Crc32c::detect(), &config, bytes);
+        let written = written.expect("the written unit's header verifies");
+        let (layout, mut identity) = (written.layout, written.identity);
+        let mut position = ExtentPosition::FIRST;
         edit(
             &mut bytes[layout.header_bytes()..],
             &mut identity,
@@ -5776,37 +5774,40 @@ impl Written {
     /// The entries an attach over the undamaged history installs, from the rows and the records: each row no record
     /// removes, then each insert.
     fn clean(&self) -> Vec<Identity> {
-        let removed = |row: &Identity| {
-            let removes = |record: &Record| matches!(record, Record::Remove { identity, .. } if identity == row);
-            self.records.iter().any(removes)
-        };
-        let inserted = self.records.iter().filter_map(|record| match record {
-            Record::Insert(entry) => Some(identity_of(entry)),
-            _ => None,
-        });
+        let effects = self.records.iter().map(effects);
+        let removed: Vec<Identity> = effects.clone().filter_map(|(gone, _)| gone).collect();
+        let inserted = effects.filter_map(|(_, entry)| entry.map(identity_of));
         let rows = self.rows.iter().map(identity_of);
-        rows.filter(|row| !removed(row)).chain(inserted).collect()
+        rows.filter(|row| !removed.contains(row))
+            .chain(inserted)
+            .collect()
     }
 
-    /// The damage set of `walk`: the entries with a row on a unit the case names and the entries the records of the
-    /// blocks it names insert or remove. Unit 0 holds counts and no row.
+    /// The damage set of `walk`, from the rows and the records.
     fn damaged(&self, walk: &Walk) -> Vec<Identity> {
-        let rows = walk.touched.0.iter().flat_map(|&unit| {
-            let data = (unit as usize).checked_sub(1);
-            let on = data.and_then(|data| self.rows.chunks(UNIT_ROWS).nth(data));
-            on.into_iter().flatten().map(identity_of)
-        });
-        let named = (walk.touched.1.iter()).map(|&lsn| match &self.records[lsn as usize] {
-            Record::Insert(entry) => identity_of(entry),
-            Record::Remove { identity, .. } => *identity,
-            Record::Replace { .. } => unreachable!("the table writes no replacement"),
-        });
-        rows.chain(named).collect()
+        match walk.touched {
+            Touched::Units(units) => {
+                let rows = units.iter().flat_map(|&unit| {
+                    let data = (unit as usize).checked_sub(1);
+                    data.and_then(|data| self.rows.chunks(UNIT_ROWS).nth(data))
+                });
+                rows.flatten().map(identity_of).collect()
+            }
+            Touched::Block(lsn) => {
+                let (removed, inserted) = effects(&self.records[lsn as usize]);
+                removed
+                    .into_iter()
+                    .chain(inserted.map(identity_of))
+                    .collect()
+            }
+        }
     }
 
     /// Runs the reading attach over the medium as `given` names it, faulting the read `given.fault` names, and
-    /// returns what it showed. The attach changes nothing: it issues no device write, and the medium's bytes and
-    /// the shard record value are the same before and after it.
+    /// returns what it showed. The attach changes nothing: it issues no device write, leaves the medium's bytes as
+    /// they were, and raises no certified end, the one change of the shard record a warm load asks of its owner. The
+    /// shard record is a value the attach reads through its warm source, with no store behind it, so its equality
+    /// before and after holds by construction.
     fn attach(&self, given: &Given) -> Shown {
         let before = self.store.borrow().clone();
         let record = manifest(given.named, 0, &[given.suffix], 1);
@@ -5834,7 +5835,15 @@ impl Written {
                 }
                 assert_eq!(fault, None, "the read to fault was submitted");
                 assert_eq!(writes(control), 0, "the attach issues no device write");
-                Shown::of(storage, volume)
+                assert_eq!(
+                    volume.certified(),
+                    None,
+                    "the attach raises no certified end"
+                );
+                let reader = volume.authority.session().get();
+                let suffix = given.decoded(storage, reader, &before).suffix;
+                let hole = suffix.damage.first().or(suffix.tails.first());
+                Shown::of(storage, volume, hole.copied())
             });
         assert!(
             *self.store.borrow() == before,
@@ -5842,6 +5851,16 @@ impl Written {
         );
         assert_eq!(record, kept, "the shard record value is unchanged");
         shown
+    }
+}
+
+impl Given {
+    /// The load a slot reader of the test decodes for the reader session `reader` from `prefix`, the medium's
+    /// bytes, of what `self` names: one unit a read, as the attach reads, with the read `self.fault` names failed.
+    fn decoded(&self, storage: &Storage<TestPlatform>, reader: u64, prefix: &[u8]) -> SlotLoad {
+        let named = (&self.layout, self.named, &[self.suffix][..]);
+        let unread = self.fault.map(|(at, _)| at);
+        decoded_from(storage, named, reader, (prefix, IO_UNIT as u64, unread))
     }
 }
 
@@ -5853,7 +5872,7 @@ impl Written {
 ///
 /// The first reading that differs, in this order: a row that refuses leaves no resident entry; the outcome is the
 /// case's; an open attach installs exactly the untouched set, so no entry of the damage set; the four counts and
-/// the form are the case's; the recovery report shows the row's class.
+/// the form are the case's; the attach shows the row's class.
 fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], String> {
     let damage = written.damaged(walk);
     let clean = written.clean().into_iter();
@@ -5870,14 +5889,16 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
         return Err(format!("the attach ends {:?}", shown.outcome));
     }
     let installed = |entry: &Identity| shown.installed.contains(entry);
-    if !refuses && !(shown.installed.len() == untouched.len() && untouched.iter().all(installed)) {
+    let left = untouched.iter().filter(|entry| !installed(entry)).count();
+    let outside = shown.installed.iter();
+    let outside = outside.filter(|entry| !untouched.contains(entry)).count();
+    if !refuses && (outside, left) != (0, 0) {
         return Err(format!(
-            "an open attach installs the untouched set alone: {} installed, {} untouched",
-            shown.installed.len(),
+            "an open attach installs the untouched set alone: {outside} entries installed outside it, {left} of \
+             its {} not installed",
             untouched.len()
         ));
     }
-    let left = untouched.iter().filter(|entry| !installed(entry)).count();
     let counts = [shown.resident, damage.len(), untouched.len(), left];
     let form = match (refuses, shown.droppable) {
         (false, _) => Form::Installs,
@@ -5887,10 +5908,10 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     if (counts, form) != (stated, cost) {
         return Err(format!("the counts and the form are {counts:?} {form:?}"));
     }
-    if !(walk.class)(&shown.warm) {
+    if !(walk.class)(shown) {
         return Err(format!(
-            "the report does not show the row's class: {:?}",
-            shown.warm
+            "the attach does not show the row's class: {:?} {:?}",
+            shown.warm, shown.hole
         ));
     }
     Ok(counts)
@@ -5898,14 +5919,13 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
 
 /// Offsets from the documentation of the record header, of the checkpoint payload and of the delta block. In a unit:
 /// the header's version, key and `body_len`, and the payload behind a 116-byte header. In a data unit's payload: the
-/// rows behind its eight count bytes, a row's length and its session field. In a block: the first record's body,
-/// behind the payload's ten bytes of sequence and part count and the part's 16-byte header.
+/// rows behind its four count bytes and four zero bytes, and a row's session field. In a block: the first record's
+/// body, behind the payload's ten bytes of sequence and part count and the part's 16-byte header.
 const VERSION_AT: usize = 8;
 const KEY_AT: usize = 16;
 const BODY_LEN_AT: usize = 76;
 const PAYLOAD_AT: usize = 116;
 const ROWS_AT: usize = 8;
-const ROW_LEN: usize = 96;
 const ROW_SESSION_AT: usize = 40;
 const RECORD_AT: usize = PAYLOAD_AT + 10 + 16;
 
@@ -5917,8 +5937,8 @@ const UNREADABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::Unr
 const OPEN: MetadataOutcome = MetadataOutcome::Open;
 
 /// The header mismatch of `unit`, where it is the slot's first damage.
-fn header_of(warm: &WarmReport, unit: u32) -> Option<HeaderMismatch> {
-    match warm.first_damage {
+fn header_of(shown: &Shown, unit: u32) -> Option<HeaderMismatch> {
+    match shown.warm.first_damage {
         Some(UnitDamage::Header { unit: at, mismatch }) if at == unit => Some(mismatch),
         _ => None,
     }
@@ -5926,7 +5946,8 @@ fn header_of(warm: &WarmReport, unit: u32) -> Option<HeaderMismatch> {
 
 /// The suffix counts of the recovery report: the holes that are damage, the holes that are tails, the inserts
 /// dropped behind a first hole, and the unread markers.
-fn holes(warm: &WarmReport) -> (u32, u32, u64, u64) {
+fn holes(shown: &Shown) -> (u32, u32, u64, u64) {
+    let warm = &shown.warm;
     let unread = warm.suffix_unread;
     (
         warm.suffix_damage,
@@ -5934,6 +5955,11 @@ fn holes(warm: &WarmReport) -> (u32, u32, u64, u64) {
         warm.suffix_dropped,
         unread,
     )
+}
+
+/// Whether the suffix's first hole is block `lsn`, a hole for `cause`.
+fn hole_is(shown: &Shown, lsn: u64, cause: BlockHole) -> bool {
+    shown.hole == Some(Hole { lsn, cause })
 }
 
 /// The attach table: one case for each warm-attach row of the corruption table, in the table's order. A header row
@@ -5944,29 +5970,29 @@ const CASES: [Case; 26] = [
     Case {
         row: "header-framing",
         mark: Mark::Damage(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| written.flip(written.unit(2) + VERSION_AT),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 2), Some(HeaderMismatch::Version { .. })),
+            class: |shown| matches!(header_of(shown, 2), Some(HeaderMismatch::Version { .. })),
         }),
     },
     Case {
         row: "header-lengths",
         mark: Mark::Damage(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| written.flip(written.unit(2) + BODY_LEN_AT),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 2), Some(HeaderMismatch::Lengths { .. })),
+            class: |shown| matches!(header_of(shown, 2), Some(HeaderMismatch::Lengths { .. })),
         }),
     },
     // A key byte changed with no reseal fails the header crc ahead of the identity, here on the unit of 41 rows.
     Case {
         row: "header-checksum",
         mark: Mark::Damage(Walk {
-            touched: (&[1], &[]),
+            touched: Touched::Units(&[1]),
             apply: |written, _| written.flip(written.unit(1) + KEY_AT),
             shows: (OPEN, [12, 41, 12, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 1), Some(HeaderMismatch::HeaderCrc { .. })),
+            class: |shown| matches!(header_of(shown, 1), Some(HeaderMismatch::HeaderCrc { .. })),
         }),
     },
     // Data unit 2 as the capture before the named one wrote it: no bit damage gives a header whose crc checks and
@@ -5974,7 +6000,7 @@ const CASES: [Case; 26] = [
     Case {
         row: "header-identity",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| {
                 written.plant(2, |_, identity, _| {
                     identity.allocation -= 1 << 32;
@@ -5982,7 +6008,7 @@ const CASES: [Case; 26] = [
                 })
             },
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 2), Some(HeaderMismatch::Allocation { .. })),
+            class: |shown| matches!(header_of(shown, 2), Some(HeaderMismatch::Allocation { .. })),
         }),
     },
     // The record names a checkpoint of a session of the next generation and each unit of the slot is that
@@ -5991,7 +6017,7 @@ const CASES: [Case; 26] = [
     Case {
         row: "header-session",
         mark: Mark::Planted(Walk {
-            touched: (&[0, 1, 2], &[]),
+            touched: Touched::Units(&[0, 1, 2]),
             apply: |written, given| {
                 given.named.session += 1 << 32;
                 for unit in 0..3 {
@@ -5999,29 +6025,29 @@ const CASES: [Case; 26] = [
                 }
             },
             shows: (STALE, [0, 50, 3, 3], Form::Drop),
-            class: |warm| {
-                let first = header_of(warm, 0);
-                warm.failed_units == 3
-                    && matches!(first, Some(HeaderMismatch::ForeignSession { .. }))
+            class: |shown| {
+                let first = header_of(shown, 0);
+                let foreign = matches!(first, Some(HeaderMismatch::ForeignSession { .. }));
+                foreign && shown.warm.failed_units == 3
             },
         }),
     },
     Case {
         row: "header-position",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| written.plant(2, |_, _, position| position.offset = 4096),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 2), Some(HeaderMismatch::Offset { .. })),
+            class: |shown| matches!(header_of(shown, 2), Some(HeaderMismatch::Offset { .. })),
         }),
     },
     Case {
         row: "unit-header",
         mark: Mark::Damage(Walk {
-            touched: (&[1], &[]),
+            touched: Touched::Units(&[1]),
             apply: |written, _| written.flip(written.unit(1)),
             shows: (OPEN, [12, 41, 12, 0], Form::Installs),
-            class: |warm| matches!(header_of(warm, 1), Some(HeaderMismatch::Magic { .. })),
+            class: |shown| matches!(header_of(shown, 1), Some(HeaderMismatch::Magic { .. })),
         }),
     },
     // The first key byte of the unit's first row changes behind a header that verifies, so a unit decode that left
@@ -6029,20 +6055,20 @@ const CASES: [Case; 26] = [
     Case {
         row: "unit-chunk",
         mark: Mark::Damage(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| written.flip(written.unit(2) + PAYLOAD_AT + ROWS_AT),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| warm.first_damage == Some(UnitDamage::Chunk { unit: 2 }),
+            class: |shown| shown.warm.first_damage == Some(UnitDamage::Chunk { unit: 2 }),
         }),
     },
     // A reserved byte of the data unit's payload is nonzero under a chunk crc that checks.
     Case {
         row: "unit-data-content",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| written.plant(2, |payload, _, _| payload[4] = 1),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
-            class: |warm| warm.first_damage == Some(UnitDamage::Content { unit: 2 }),
+            class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 2 }),
         }),
     },
     // Unit 0 records four units where the record names three. Unit 0 holds no row, so the damage set is empty and
@@ -6050,12 +6076,12 @@ const CASES: [Case; 26] = [
     Case {
         row: "unit-count",
         mark: Mark::Planted(Walk {
-            touched: (&[0], &[]),
+            touched: Touched::Units(&[0]),
             apply: |written, _| written.plant(0, |payload, _, _| payload[16] += 1),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
-            class: |warm| {
+            class: |shown| {
                 let (recorded, named) = (4, 3);
-                warm.first_damage == Some(UnitDamage::Units { recorded, named })
+                shown.warm.first_damage == Some(UnitDamage::Units { recorded, named })
             },
         }),
     },
@@ -6063,19 +6089,22 @@ const CASES: [Case; 26] = [
     Case {
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
-            touched: (&[0], &[]),
+            touched: Touched::Units(&[0]),
             apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 1),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
-            class: |warm| warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
+            class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),
     },
     Case {
         row: "unit-unread",
         mark: Mark::Damage(Walk {
-            touched: (&[1], &[]),
+            touched: Touched::Units(&[1]),
             apply: |written, given| given.fault = Some((written.unit(1) as u64, FAILED)),
             shows: (UNREADABLE, [0, 41, 12, 12], Form::Hold),
-            class: |warm| warm.first_damage == Some(UnitDamage::Unread { unit: 1 }),
+            class: |shown| {
+                let unread = UnitDamage::Unread { unit: 1 };
+                shown.warm.first_damage == Some(unread) && shown.warm.unread_units == 1
+            },
         }),
     },
     // Data unit 2 holds eight of its nine rows under checksums that check, so three intact units hold one row fewer
@@ -6083,7 +6112,7 @@ const CASES: [Case; 26] = [
     Case {
         row: "slot-contradiction",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| {
                 written.plant(2, |payload, _, _| {
                     payload[0] -= 1;
@@ -6092,9 +6121,9 @@ const CASES: [Case; 26] = [
                 })
             },
             shows: (STALE, [0, 9, 43, 43], Form::Drop),
-            class: |warm| {
+            class: |shown| {
                 let content = UnitDamage::Content { unit: 2 };
-                warm.first_damage == Some(content) && warm.failed_units == 0
+                shown.warm.first_damage == Some(content) && shown.warm.failed_units == 0
             },
         }),
     },
@@ -6109,53 +6138,63 @@ const CASES: [Case; 26] = [
     Case {
         row: "block-header",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[1]),
+            touched: Touched::Block(1),
             apply: |written, _| written.flip(written.block(1)),
             shows: (STALE, [0, 1, 52, 52], Form::Drop),
-            class: |warm| holes(warm) == (1, 0, 2, 0),
+            class: |shown| {
+                let Some(Hole { lsn: 1, cause }) = shown.hole else {
+                    return false;
+                };
+                let magic = matches!(cause, BlockHole::Header(HeaderMismatch::Magic { .. }));
+                holes(shown) == (1, 0, 2, 0) && magic
+            },
         }),
     },
     Case {
         row: "block-chunk",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[3]),
+            touched: Touched::Block(3),
             apply: |written, _| written.flip(written.block(3) + RECORD_AT),
             shows: (STALE, [0, 1, 51, 51], Form::Drop),
-            class: |warm| holes(warm) == (1, 0, 0, 0),
+            class: |shown| holes(shown) == (1, 0, 0, 0) && hole_is(shown, 3, BlockHole::Chunk),
         }),
     },
-    // Block 2 holds its insert whole under a sequence number that does not continue block 1's, so the block passes
-    // its identity and crc checks and its parts do not chain.
+    // The suffix's last block, at the certified end, holds its insert whole under a sequence number that does not
+    // continue block 2's. The block passes its identity and crc checks and its parts do not chain, so the hole is
+    // damage where a block that fails its chunk crc is the tail, as `suffix-tail` walks.
     Case {
         row: "block-content",
         mark: Mark::Planted(Walk {
-            touched: (&[], &[2]),
-            apply: |written, _| written.put_block(2, 9, &written.records[2]),
+            touched: Touched::Block(3),
+            apply: |written, given| {
+                given.suffix.certified = 3;
+                written.put_block(3, 9, &written.records[3]);
+            },
             shows: (STALE, [0, 1, 51, 51], Form::Drop),
-            class: |warm| holes(warm) == (1, 0, 1, 0) && warm.cause == Some(LoadCause::Saved),
+            class: |shown| holes(shown) == (1, 0, 0, 0) && hole_is(shown, 3, BlockHole::Content),
         }),
     },
     // The read of block 0 returns no unit.
     Case {
         row: "block-unread",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[0]),
+            touched: Touched::Block(0),
             apply: |written, given| given.fault = Some((written.block(0) as u64, SHORT)),
             shows: (UNREADABLE, [0, 1, 51, 51], Form::Hold),
-            class: |warm| holes(warm) == (1, 0, 2, 1) && warm.suffix_missed == 1,
+            class: |shown| holes(shown) == (1, 0, 2, 1) && hole_is(shown, 0, BlockHole::Unread),
         }),
     },
     // The hole lies at the certified end, ahead of a block that passes its checks.
     Case {
         row: "suffix-damage",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[2]),
+            touched: Touched::Block(2),
             apply: |written, given| {
                 given.suffix.certified = 2;
                 written.flip(written.block(2) + RECORD_AT);
             },
             shows: (STALE, [0, 1, 51, 51], Form::Drop),
-            class: |warm| holes(warm) == (1, 0, 1, 0),
+            class: |shown| holes(shown) == (1, 0, 1, 0) && hole_is(shown, 2, BlockHole::Chunk),
         }),
     },
     // The hole lies at the certified end and is the suffix's last block: the unflushed tail. The insert it held is
@@ -6163,23 +6202,23 @@ const CASES: [Case; 26] = [
     Case {
         row: "suffix-tail",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[3]),
+            touched: Touched::Block(3),
             apply: |written, given| {
                 given.suffix.certified = 3;
                 written.flip(written.block(3) + RECORD_AT);
             },
             shows: (OPEN, [51, 1, 51, 0], Form::Installs),
-            class: |warm| holes(warm) == (0, 1, 0, 0),
+            class: |shown| holes(shown) == (0, 1, 0, 0) && hole_is(shown, 3, BlockHole::Chunk),
         }),
     },
     // The suffix's first block is the hole, and the two inserts behind it are dropped and named.
     Case {
         row: "suffix-dropped",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[0]),
+            touched: Touched::Block(0),
             apply: |written, _| written.flip(written.block(0) + RECORD_AT),
             shows: (STALE, [0, 1, 51, 51], Form::Drop),
-            class: |warm| holes(warm) == (1, 0, 2, 0),
+            class: |shown| holes(shown) == (1, 0, 2, 0) && hole_is(shown, 0, BlockHole::Chunk),
         }),
     },
     // The first row of data unit 2 carries the key of the first row of data unit 1 under checksums that check, so
@@ -6187,7 +6226,7 @@ const CASES: [Case; 26] = [
     Case {
         row: "guard-refusal",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| {
                 let shared = written.rows[0].key;
                 written.plant(2, |payload, _, _| {
@@ -6199,46 +6238,58 @@ const CASES: [Case; 26] = [
                 [0, 9, 43, 43],
                 Form::Drop,
             ),
-            class: |warm| warm.first_damage.is_none() && warm.cause == Some(LoadCause::Saved),
+            class: |shown| {
+                shown.warm.first_damage.is_none() && shown.warm.cause == Some(LoadCause::Saved)
+            },
         }),
     },
-    // The row's second clause: the layout caps the final set one entry below the 52 of the undamaged history, and
-    // the read of the last suffix block fails, so the `Entries` verdict yields to `Unreadable`. With every read whole
-    // the same load ends `Entries` with the cause `Limit`, which
-    // `a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable` holds.
+    // The row's second clause. The layout caps the entries at the slot's own 50, so the slot passes the cap, and
+    // with the last suffix block outside the suffix and every read whole the final set of 51 refuses `Entries`:
+    // the case's premise. With that block inside the suffix and its read failed the final set is the same 51, and
+    // the `Entries` verdict yields to `Unreadable`.
     Case {
         row: "attach-unreadable",
         mark: Mark::Damage(Walk {
-            touched: (&[], &[3]),
+            touched: Touched::Block(3),
             apply: |written, given| {
-                given.layout.entries = 51;
+                given.layout.entries = 50;
+                let mut short = *given;
+                (short.suffix.certified, short.suffix.end) = (3, 3);
+                let entries = MetadataOutcome::Unloadable(LoadRefusal::Entries);
+                assert_eq!(written.attach(&short).outcome, entries, "the cap binds");
                 given.fault = Some((written.block(3) as u64, FAILED));
             },
             shows: (UNREADABLE, [0, 1, 51, 51], Form::Hold),
-            class: |warm| holes(warm) == (1, 0, 0, 1) && warm.cause.is_none(),
+            class: |shown| {
+                let unread = hole_is(shown, 3, BlockHole::Unread);
+                holes(shown) == (1, 0, 0, 1) && unread && shown.warm.cause.is_none()
+            },
         }),
     },
     // The row's third clause: both data units fail their chunk crc, so the slot keeps no whole entry.
     Case {
         row: "attach-stale-write",
         mark: Mark::Damage(Walk {
-            touched: (&[1, 2], &[]),
+            touched: Touched::Units(&[1, 2]),
             apply: |written, _| {
                 written.flip(written.unit(1) + PAYLOAD_AT + ROWS_AT);
                 written.flip(written.unit(2) + PAYLOAD_AT + ROWS_AT);
             },
             shows: (STALE, [0, 50, 3, 3], Form::Drop),
-            class: |warm| warm.failed_units == 2 && warm.cause == Some(LoadCause::Saved),
+            class: |shown| {
+                shown.warm.failed_units == 2 && shown.warm.cause == Some(LoadCause::Saved)
+            },
         }),
     },
     // The suffix's last block, at the certified end, is the sealed encoding's block of the same shard, session and
-    // LSN. The case words the drop through the clear: the recorded cause is `Limit` with nothing unread, which the
-    // fallback's decision reads as a drop. The hold of a host restart with the same checkpoint named, which the
-    // corruption table's row states, is a restart that runs no fallback, and the table does not walk it.
+    // LSN. Of the row's two standing behaviors the case states the drop: the recorded cause is `Limit` with nothing
+    // unread, which the fallback reads as a drop and clears the named checkpoint. The other, the hold of a host
+    // restart that runs no fallback, with the same checkpoint named, is what the corruption table's row states,
+    // and the table does not walk it.
     Case {
         row: "attach-other-encoding",
         mark: Mark::Planted(Walk {
-            touched: (&[], &[3]),
+            touched: Touched::Block(3),
             apply: |written, given| {
                 given.suffix.certified = 3;
                 let block = Block {
@@ -6254,7 +6305,10 @@ const CASES: [Case; 26] = [
                 [0, 1, 51, 51],
                 Form::Drop,
             ),
-            class: |warm| holes(warm) == (0, 1, 0, 0) && warm.cause == Some(LoadCause::Limit),
+            class: |shown| {
+                let key = hole_is(shown, 3, BlockHole::Header(HeaderMismatch::Key));
+                holes(shown) == (0, 1, 0, 0) && key && shown.warm.cause == Some(LoadCause::Limit)
+            },
         }),
     },
     // The first row of data unit 2 is an entry of a session of the next generation, which the reader does not
@@ -6262,7 +6316,7 @@ const CASES: [Case; 26] = [
     Case {
         row: "withheld-entry",
         mark: Mark::Planted(Walk {
-            touched: (&[2], &[]),
+            touched: Touched::Units(&[2]),
             apply: |written, _| {
                 let foreign = (written.session + (1 << 32)).to_le_bytes();
                 let session = ROWS_AT + ROW_SESSION_AT;
@@ -6275,7 +6329,9 @@ const CASES: [Case; 26] = [
                 [0, 9, 43, 43],
                 Form::Drop,
             ),
-            class: |warm| warm.slot_withheld == 1 && warm.cause == Some(LoadCause::Saved),
+            class: |shown| {
+                shown.warm.slot_withheld == 1 && shown.warm.cause == Some(LoadCause::Saved)
+            },
         }),
     },
 ];
@@ -6286,8 +6342,8 @@ const CASES: [Case; 26] = [
 /// history installs the 52 entries the rows and records give. Each walked case writes the history anew, applies its
 /// damage, runs the reading attach and holds what it shows to the case through [`judged`]: the outcome, the entries
 /// installed, the damage set, the untouched set, the untouched entries left out, and the form by the volume's own
-/// drop rule. Every attach leaves the medium's bytes and the shard record value as they were and issues no device
-/// write. The test prints one line a row.
+/// drop rule. Every attach issues no device write, leaves the medium's bytes as they were and raises no certified
+/// end. The test prints one line a row.
 #[test]
 fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its_case_counts() {
     let rows: Vec<&str> = CASES.iter().map(|case| case.row).collect();
@@ -6297,21 +6353,17 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
         "one case for each warm-attach row of the corruption table, in the table's order"
     );
     let undamaged = Walk {
-        touched: (&[], &[]),
+        touched: Touched::Units(&[]),
         apply: |_, _| {},
         shows: (OPEN, [52, 0, 52, 0], Form::Installs),
-        class: |warm| warm.first_damage.is_none() && holes(warm) == (0, 0, 0, 0),
+        class: |shown| shown.warm.first_damage.is_none() && shown.hole.is_none(),
     };
     let walked = |row: &str, walk: &Walk| {
         let written = Written::new();
         let mut given = written.given();
         (walk.apply)(&written, &mut given);
         let shown = written.attach(&given);
-        let counts = judged(walk, &written, &shown);
-        (
-            counts.unwrap_or_else(|differs| panic!("{row}: {differs}")),
-            shown.outcome,
-        )
+        judged(walk, &written, &shown).unwrap_or_else(|differs| panic!("{row}: {differs}"))
     };
     walked("the undamaged history", &undamaged);
     for case in &CASES {
@@ -6323,8 +6375,9 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
                 continue;
             }
         };
-        let ([installed, damage, untouched, left], outcome) = walked(case.row, walk);
-        let cost = match walk.shows.2 {
+        let [installed, damage, untouched, left] = walked(case.row, walk);
+        let (outcome, _, form) = walk.shows;
+        let cost = match form {
             Form::Installs => "left out",
             Form::Drop => "given up: a drop, cleared and reopened cold by the fallback",
             Form::Hold => "held back: a hold, nothing lost, no warm service until a read succeeds",
@@ -6337,15 +6390,12 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
     }
 }
 
-/// The attach of what `given` names over `written`'s medium, with the sibling module's planted `edit`: the volume
-/// is handed the load a slot reader decodes from the medium, the read `given.fault` names failed, once `edit`
-/// changed it.
-fn handed(written: &Written, given: &Given, edit: Edit) -> Shown {
+/// The attach of what `given` names over `written`'s medium as the sibling module stages a decoded load: the volume
+/// assumes the load [`Given::decoded`] reads from the medium, once the planted `edit` changed it.
+fn assumed(written: &Written, given: &Given, edit: Edit) -> Shown {
     let prefix = written.store.borrow().clone();
-    let unread = given.fault.map(|(at, _)| at);
     let load = |storage: &Storage<TestPlatform>, reader| {
-        let named = (&given.layout, given.named, &[given.suffix][..]);
-        let mut load = decoded_from(storage, named, reader, (&prefix, unread));
+        let mut load = given.decoded(storage, reader, &prefix);
         edit(&mut load);
         load
     };
@@ -6357,16 +6407,16 @@ fn handed(written: &Written, given: &Given, edit: Edit) -> Shown {
         load,
         |storage, volume, control| {
             settle(volume, control);
-            Shown::of(storage, volume)
+            Shown::of(storage, volume, None)
         },
     )
 }
 
-/// Control of the attach table. A volume is handed the load its own slot reader decodes under the damage of the
-/// rows `suffix-damage` and `block-unread`, each behind one planted edit of the load: the damage hole is recorded as
-/// the suffix's tail, which marks the load installable, and the unread block leaves the load with its hole. The
-/// unedited loads refuse as their cases state. Each edited load installs its entries, and the table's judge fails
-/// by its first reading, that a row that refuses installs nothing.
+/// Control of the attach table. A volume assumes the load a slot reader decodes under the damage of the rows
+/// `suffix-damage` and `block-unread`, each behind one planted edit of the load: the damage hole is recorded as the
+/// suffix's tail, which marks the load installable, and the unread block is cleared from the load with its hole.
+/// The unedited loads refuse as their cases state. Each edited load installs its entries, and the table's judge
+/// fails by its first reading, that a row that refuses installs nothing.
 #[test]
 fn control_a_load_planted_installable_under_a_damage_hole_or_an_unread_block_fails_the_attach_table()
  {
@@ -6388,14 +6438,14 @@ fn control_a_load_planted_installable_under_a_damage_hole_or_an_unread_block_fai
         let written = Written::new();
         let mut given = written.given();
         (walk.apply)(&written, &mut given);
-        let unedited = handed(&written, &given, |_| {});
+        let unedited = assumed(&written, &given, |_| {});
         assert_eq!(
             (unedited.outcome, unedited.resident),
             (walk.shows.0, 0),
             "{row}: the unedited load refuses and installs nothing"
         );
-        let shown = handed(&written, &given, edit);
-        assert_eq!(shown.outcome, MetadataOutcome::Open, "{row}");
+        let shown = assumed(&written, &given, edit);
+        assert_eq!(shown.outcome, OPEN, "{row}");
         let refused = judged(walk, &written, &shown).expect_err("the judge fails the planted load");
         assert!(
             refused.starts_with("a row that refuses installs nothing"),

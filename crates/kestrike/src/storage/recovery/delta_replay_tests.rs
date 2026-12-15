@@ -1882,8 +1882,9 @@ enum Form {
     Read,
 }
 
-/// What the tombstone in a hole of the replay table stood for. It is a label of the table's reference alone: the
-/// replay takes a record's effect from its kind and identities.
+/// What the tombstone in a hole of the replay table stood for. It selects the record the arm packs: a REMOVE with
+/// that cause, or a REPLACE. Among the REMOVEs the cause is a label of the table's reference alone: the replay takes
+/// a record's effect from its kind and identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
     Eviction,
@@ -1920,11 +1921,7 @@ impl Reference {
         let mut untouched = base.to_vec();
         let (mut possibly, mut dropped) = (Vec::new(), Vec::new());
         for (lsn, record) in chain.iter().enumerate() {
-            let (removed, inserted) = match record {
-                Record::Insert(entry) => (None, Some(entry)),
-                Record::Remove { identity, .. } => (Some(*identity), None),
-                Record::Replace { old, new, .. } => (Some(*old), Some(new)),
-            };
+            let (removed, inserted) = super::suffix_tests::effects(record);
             let side = hole.map_or(Ordering::Less, |hole| lsn.cmp(&hole));
             if side == Ordering::Equal {
                 possibly.extend(removed);
@@ -1973,9 +1970,9 @@ impl Arm {
     }
 
     /// Replays the arm's chain of one-record blocks, certified to its end, over a checkpoint of three entries: whole
-    /// first, where the tombstone removes its entry, then under the arm's hole. Returns the entries the replay kept
-    /// under the hole, how many of them are possibly removed, each with the arm's `held` as its tombstone's cause,
-    /// and the inserts it dropped.
+    /// first, where the tombstone removes its entry, then under the arm's hole. Returns three counts: the entries the
+    /// replay kept under the hole, the possibly removed entries among them, each with the arm's `held` as its
+    /// tombstone's cause, and the inserts it dropped.
     ///
     /// # Errors
     ///
@@ -1997,28 +1994,30 @@ impl Arm {
             !whole.entries.contains(&base[0]) && whole.installable(),
             "whole, the tombstone removes its entry"
         );
-        let cause = match self.form {
+        let (cause, unread) = match self.form {
             Form::Check => {
                 medium.damage(hole);
-                BlockHole::Chunk
+                (BlockHole::Chunk, vec![])
             }
-            Form::Read => BlockHole::Unread,
+            Form::Read => (BlockHole::Unread, vec![hole]),
         };
-        let readable = |lsn| self.form == Form::Check || lsn != hole;
+        let readable = |lsn| !unread.contains(&lsn);
         let load = medium.replay_in(1 << 20, &base, 0, &ancestry, readable);
         let reference = Reference::of(&base, &chain, Some(self.at));
         if load.entries != reference.untouched {
+            let allocations = |entries: &[CaptureEntry]| -> Vec<u64> {
+                entries.iter().map(|entry| entry.allocation).collect()
+            };
             return Err(format!(
-                "the kept entries differ from the reference: {} kept, {} untouched",
+                "the kept entries differ from the reference: {} kept, {} untouched, by allocation {:x?} and {:x?}",
                 load.entries.len(),
-                reference.untouched.len()
+                reference.untouched.len(),
+                allocations(&load.entries),
+                allocations(&reference.untouched)
             ));
         }
         assert_eq!(load.report.damage, [Hole { lsn: hole, cause }]);
-        assert_eq!(
-            load.report.unread.len(),
-            usize::from(self.form == Form::Read)
-        );
+        assert_eq!(load.report.unread, unread);
         assert_eq!(load.report.dropped, reference.dropped);
         assert_eq!(reference.possibly, [identity_of(&base[0])]);
         let possibly = |entry: &&CaptureEntry| reference.possibly.contains(&identity_of(entry));
@@ -2033,8 +2032,9 @@ impl Arm {
 /// The replay table: under a hole at each position of a chain of one-record blocks, in each form and with each
 /// cause of a tombstone in the hole, the replay keeps exactly the untouched set its packed records give. Every
 /// untouched entry outside the possibly removed set is kept, the entry whose tombstone the hole held is kept and
-/// named with that tombstone's cause, and no insert the hole lost or that lies behind it is kept. The test prints
-/// one line an arm.
+/// named with that tombstone's cause, and no insert the hole lost or that lies behind it is kept. Each arm's counts
+/// are those of its hole's position, in both forms and for each cause: the entries kept, the possibly removed entries
+/// among them, and the inserts dropped behind the hole. The test prints one line an arm.
 #[test]
 fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its_tombstone_named() {
     let held = [
@@ -2043,13 +2043,13 @@ fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its
         Held::Invalidation,
         Held::Replacement,
     ];
-    for at in 0..5 {
+    let counts = [[2, 1, 3], [3, 1, 2], [3, 1, 2], [4, 1, 1], [5, 1, 0]];
+    for (at, counts) in counts.into_iter().enumerate() {
         for form in [Form::Check, Form::Read] {
             for held in held {
                 let arm = Arm { at, form, held };
-                let kept = arm.kept();
-                let [kept, possibly, dropped] =
-                    kept.unwrap_or_else(|differs| panic!("{arm:?}: {differs}"));
+                assert_eq!(arm.kept(), Ok(counts), "{arm:?}");
+                let [kept, possibly, dropped] = counts;
                 println!(
                     "hole at block {at}, {form:?}, holding the {held:?}: kept {kept}, of them possibly removed \
                      {possibly} ({held:?}), inserts dropped behind the hole {dropped}"
@@ -2070,8 +2070,8 @@ fn control_inserts_applied_behind_a_hole_fail_the_replay_table_s_kept_set_compar
     };
     assert_eq!(arm.kept(), Ok([3, 1, 2]), "the arm with no plant");
     let refused = planted(Plant::SkipHoles, || arm.kept()).expect_err("the comparison fails");
-    assert_eq!(
-        refused,
-        "the kept entries differ from the reference: 5 kept, 3 untouched"
+    assert!(
+        refused.starts_with("the kept entries differ from the reference: 5 kept, 3 untouched"),
+        "{refused}"
     );
 }
