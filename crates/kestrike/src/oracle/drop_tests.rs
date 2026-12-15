@@ -1776,6 +1776,15 @@ enum Ended {
     InsideAPublication(Place),
     Overlapping(Option<u64>),
     InSequence,
+    BesideAnInvalidation(Invalidation),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Invalidation {
+    Refused,
+    TimedOut,
+    TimedOutAheadOfTheRetry,
+    AheadOfTheFirstFill,
 }
 
 fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
@@ -1785,12 +1794,19 @@ fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
         s.end_lookup(open, MISSING, None);
     };
     let mut s = Script::new();
+    if ended == Ended::BesideAnInvalidation(Invalidation::AheadOfTheFirstFill) {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
     let first = s.begin_publish(K, A, BODY, Some(1));
     s.close_custody(first, timed_out);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
     s.activate(RECOVERED, Some(T1), Some(CUT));
     s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_SECOND), None);
+    if ended == Ended::BesideAnInvalidation(Invalidation::TimedOutAheadOfTheRetry) {
+        let pending = s.begin_invalidate(K);
+        s.close_custody(pending, timed_out);
+    }
     let second = s.begin_publish(K, A, BODY, Some(3));
     s.close_custody(second, timed_out);
     let open = s.begin_lookup(K, ClockSample::Seconds(1));
@@ -1802,11 +1818,19 @@ fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
         Ended::BehindAnInvalidation => {
             s.invalidate(K, Outcome::Acknowledged);
         }
+        Ended::BesideAnInvalidation(Invalidation::Refused) => {
+            s.invalidate(K, Outcome::NoInformation(NoInformation::Refused));
+        }
+        Ended::BesideAnInvalidation(Invalidation::TimedOut) => {
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, timed_out);
+        }
         Ended::Alone
         | Ended::AheadOfAMiss(_)
         | Ended::InsideAPublication(_)
         | Ended::Overlapping(None)
-        | Ended::InSequence => {}
+        | Ended::InSequence
+        | Ended::BesideAnInvalidation(_) => {}
     }
     let spanning = match ended {
         Ended::InsideAPublication(target) => {
@@ -1914,6 +1938,80 @@ fn of_two_visibility_ends_by_expiry_ahead_of_the_deadline_neither_excuses_the_ot
     let reached = check(&sampled);
     if !matches!(reached, Verdict::Pass(_)) {
         unexpected.push(format!("behind a sample at the deadline: {reached:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn an_invalidation_that_cannot_cover_the_retry_ahead_of_the_expiry_end_excuses_no_end() {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let refused = Outcome::NoInformation(NoInformation::Refused);
+    let beside = |invalidation: Invalidation| {
+        let (served, hit) =
+            retried_ahead_of_an_expiry_end(Ended::BesideAnInvalidation(invalidation));
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let invalidated = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let fills: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Fill)
+            .collect();
+        let [first, refill] = fills[..] else {
+            panic!("the first fill and the retry's: {fills:?}");
+        };
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        assert_eq!((retry.op, retry.deadline), (refill.op, Some(3)));
+        assert_eq!(invalidated.covers, None, "{invalidation:?}");
+        assert!(!invalidated.evidence.is_recovery(), "{invalidation:?}");
+        assert!(invalidated.interval().1 < ended.interval().0);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        let outcome = match invalidation {
+            Invalidation::Refused => {
+                assert!(retry.custody_end < invalidated.invoked);
+                refused
+            }
+            Invalidation::TimedOut => {
+                assert!(retry.custody_end < invalidated.invoked);
+                timed_out
+            }
+            Invalidation::TimedOutAheadOfTheRetry => {
+                assert_eq!(log.tag(invalidated), T1_SECOND);
+                assert!(invalidated.custody_end < refill.invoked);
+                timed_out
+            }
+            Invalidation::AheadOfTheFirstFill => {
+                assert_eq!(log.tag(invalidated), Tenure::INITIAL);
+                assert!(invalidated.responded < first.invoked);
+                Outcome::Acknowledged
+            }
+        };
+        assert_eq!(invalidated.outcome, Some(outcome), "{invalidation:?}");
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for invalidation in [
+        Invalidation::Refused,
+        Invalidation::TimedOutAheadOfTheRetry,
+        Invalidation::AheadOfTheFirstFill,
+    ] {
+        let (served, hit) = beside(invalidation);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{invalidation:?}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(Invalidation::TimedOut).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!("an invalidation that may land: {landing:?}"));
+    }
+    let acknowledged = check(&retried_ahead_of_an_expiry_end(Ended::BehindAnInvalidation).0);
+    if !matches!(acknowledged, Verdict::Pass(_)) {
+        unexpected.push(format!("an acknowledged invalidation: {acknowledged:?}"));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }

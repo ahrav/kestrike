@@ -644,6 +644,16 @@ impl Member<'_> {
             && self.log.tag(row) == tenure
     }
 
+    /// The segments `invalidation` may take effect in: its own when it is
+    /// acknowledged, and its open landings otherwise.
+    fn effects(&self, invalidation: &Row) -> Vec<Tenure> {
+        if invalidation.outcome == Some(Outcome::Acknowledged) {
+            vec![self.log.domain(invalidation)]
+        } else {
+            open_landings(self.live, invalidation, self.log, None)
+        }
+    }
+
     /// Whether an acknowledged invalidation of the member's key covers
     /// `publication` at the hit in every legal order in which the
     /// publication lands in `landing` before the hit. A cover that names
@@ -738,8 +748,11 @@ impl Member<'_> {
     /// expiry of the member recorded in `tenure`; a visibility end of the
     /// member recorded in `tenure` and
     /// caused by eviction, collision collateral or grace end; or an
-    /// invalidation whose cover
-    /// holds the publication's version. The key model accepts a visibility
+    /// invalidation that can cover the publication. An invalidation that
+    /// names the publication's version covers it when it may take effect in
+    /// `tenure` or below. An unversioned invalidation covers it when it may
+    /// take effect in `tenure` and some legal order places the publication
+    /// before it. The key model accepts a visibility
     /// end of a label that such a removal or cover already took out,
     /// whatever the label's deadline.
     fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
@@ -755,10 +768,16 @@ impl Member<'_> {
                     && row.cause == Some(VisibilityCause::Expiry));
             let covering = row.kind == ActionKind::Invalidate
                 && row.key() == publication.key()
-                && row
-                    .covers
-                    .unwrap_or(Cover::All)
-                    .contains(publication.version);
+                && match row.covers {
+                    Some(cover) => {
+                        cover.contains(publication.version)
+                            && self.effects(row).iter().any(|&landed| landed <= tenure)
+                    }
+                    None => {
+                        self.effects(row).contains(&tenure)
+                            && !precedes(self.live, row, publication, tenure, self.log)
+                    }
+                };
             (sampled || removed || covering)
                 && !std::ptr::eq(*row, ended)
                 && !precedes(self.live, ended, row, tenure, self.log)
