@@ -14,7 +14,9 @@ Each launcher is one `#!` line that `env -S` splits into a `cargo run` of the
 lane's binary with its build output under `~/.cache/kestrike-judges`; the
 binary reads the launcher path, the word after `--`, as its name. A launcher
 whose `cargo run` fails exits 101, cargo's own code, which the contract reads
-as a tool failure.
+as a tool failure. Before the judge starts, rustup exits 1 where it cannot
+supply the 1.99.0 toolchain, and `env` exits 125 to 127; an exit with no
+receipt at `FILE` is no verdict of the judge.
 
 ```text
 <launcher> <row-id> <selectors> --receipt FILE [--mutant | --evidence DIR]
@@ -233,7 +235,10 @@ word of `cargo +1.99.0 --version` must equal the `cargo` pin, that of
 `rustc +1.99.0 --version` the `rustc` pin, and, for `loom`, the version of
 `cargo tree`'s first line less its `v` the `loom` pin. The receipt records
 each probe's line and the sha256 of the `cargo` and `rustc` that `PATH`
-names, the programs the judge starts.
+names, the programs the judge starts: the first executable regular file
+of that name in an absolute `PATH` entry; a relative or empty entry exits 2.
+Under rustup that file is rustup's proxy, so the digest names the proxy,
+and the toolchain stands named by the version pins and the `+1.99.0` word.
 
 ## Deadlines and bounds
 
@@ -259,6 +264,11 @@ group. The phase's own child has a parent-death SIGKILL; its descendants do
 not. Where the judge itself is killed, they are the grader's to stop: those
 in the group by the group id in `FILE.evidence/<phase>.pgid`, and any that
 left the group by their own ids.
+A judge killed by a signal it does not catch also leaves its scratch
+directory, `kestrike-judge.<pid>.<nanoseconds>.<attempt>` under `TMPDIR`
+(`/tmp` where it is unset), with the copy and its build output, for the
+grader to remove; `TMPDIR` names a disk-backed directory with room for the
+tracked tree and a full build of the lane.
 
 ## The receipt
 
@@ -281,9 +291,9 @@ left the group by their own ids.
 Two runs agree when their `key` objects are equal. `judge` is the sha256 of
 the lines `<sha256>  <path>` for each source file the binary compiles, its
 manifest and its lock included. `run.started` is the realtime clock at the
-first spawn, in whole seconds since the epoch, which can step, so the key
+first version probe's spawn, in whole seconds since the epoch, which can step, so the key
 leaves it out;
-`run.seconds` is monotonic, from the first spawn to the last phase's end.
+`run.seconds` is monotonic, from that spawn to the last phase's end.
 `FILE` must not exist and must lie outside the root, and so must
 `FILE.evidence/` for a live or mutant run. The judge writes the receipt
 beside `FILE`, then links it to `FILE`, which fails where `FILE` exists.

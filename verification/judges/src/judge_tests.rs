@@ -280,6 +280,26 @@ fn lane_cases(lane: &Lane, words: &[String], path: &str, ran: &str, stem: &str) 
             .as_str()
             .is_some_and(|detail| detail.starts_with("drift: cargo"))
     );
+    let mut other = probes(lane);
+    other[1] = (
+        "rustc-version",
+        "rustdoc 1.99.0 (b940084d7 2026-09-28)\n",
+        "",
+        "exit 0\n",
+    );
+    let (got, key) = replayed(lane, words, &other);
+    assert_eq!(
+        got, 2,
+        "{} another tool's line: {}",
+        lane.name, key["detail"]
+    );
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("unparsed rustc-version probe output")),
+        "{}",
+        key["detail"]
+    );
     if lane.name == "loom" {
         let mut drift = probes(lane);
         drift[2] = (
@@ -926,11 +946,11 @@ fn a_tool_is_found_on_absolute_path_entries_alone() {
 #[test]
 fn a_mutant_scan_stops_at_its_second_occurrence() {
     let scratch = fresh();
-    let text = format!("{}b\n", "a".repeat(4 << 20));
+    let text = format!("{}b\n", "a".repeat(16 << 20));
     fs::write(scratch.path().join("lib.rs"), &text).expect("a source");
     let mutant = ledger::Mutant {
         path: "lib.rs".to_owned(),
-        old: format!("{}b", "a".repeat(4096)),
+        old: format!("{}b", "a".repeat(16 << 10)),
         new: "c".to_owned(),
     };
     let began = std::time::Instant::now();

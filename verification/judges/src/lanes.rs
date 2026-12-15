@@ -138,9 +138,19 @@ fn words(text: &[&str]) -> Vec<String> {
     text.iter().map(|word| word.to_string()).collect()
 }
 
-fn second_word(out: &str) -> Option<(&str, &str)> {
+fn second_word<'a>(out: &'a str, tool: &str) -> Option<(&'a str, &'a str)> {
     let line = out.strip_suffix('\n').filter(|line| !line.contains('\n'))?;
-    Some((line, line.split(' ').nth(1)?))
+    let mut words = line.split(' ');
+    (words.next() == Some(tool)).then_some(())?;
+    Some((line, words.next()?))
+}
+
+fn cargo_version(out: &str) -> Option<(&str, &str)> {
+    second_word(out, "cargo")
+}
+
+fn rustc_version(out: &str) -> Option<(&str, &str)> {
+    second_word(out, "rustc")
 }
 
 fn loom_version(out: &str) -> Option<(&str, &str)> {
@@ -161,13 +171,13 @@ fn versions() -> Vec<Probe> {
             name: "cargo-version",
             tool: "cargo",
             argv: words(&["cargo", TOOLCHAIN, "--version"]),
-            version: second_word,
+            version: cargo_version,
         },
         Probe {
             name: "rustc-version",
             tool: "rustc",
             argv: words(&["rustc", TOOLCHAIN, "--version"]),
-            version: second_word,
+            version: rustc_version,
         },
     ]
 }
