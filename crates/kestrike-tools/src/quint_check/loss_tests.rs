@@ -118,7 +118,8 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     }
     let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
-        error.starts_with("loss-replay: the dispatch refuses the bound replay: "),
+        error.starts_with("loss-replay: the dispatch refuses the bound replay: ")
+            && error.ends_with(": fixture names differ from the declaration"),
         "{error}"
     );
 }

@@ -419,6 +419,10 @@ fn a_source_spelled_with_dot_components_past_the_path_limit_gives_the_same_texts
     for family in ["detect", "route"] {
         assert_eq!(read.model(family), loaded.model(family), "{family}");
     }
+    let mut stepped = spelled.as_os_str().to_owned();
+    stepped.push("/../quint");
+    let stepped = Path::new(&stepped);
+    assert_eq!(DISPATCH.inputs(&witnessed, stepped).unwrap(), short);
 }
 
 #[test]
@@ -470,6 +474,9 @@ fn the_witness_replay_refuses_inputs_where_a_witness_trace_is_missing() {
         "{} is missing",
         dropped[0].name()
     );
+    let file = format!("{}.itf.json", dropped[0].name());
+    put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
+    assert!(DISPATCH.inputs(&witnessed, &quint).is_ok());
 }
 
 #[test]

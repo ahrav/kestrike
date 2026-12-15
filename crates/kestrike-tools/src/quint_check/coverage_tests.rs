@@ -504,6 +504,10 @@ fn the_inputs_refuse_a_missing_or_undecodable_model_and_a_failed_close_and_mutat
         .unwrap_err()
         .to_string();
     assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
+    let read = |name: &str| super::read(&root.0, name).unwrap_err().to_string();
+    assert!(read("coverage.qnt").contains("valid UTF-8"));
+    let absent = root.0.join("absent.qnt");
+    assert!(read("absent.qnt").starts_with(&format!("{}: ", absent.display())));
     std::fs::write(&model, "module coverage {}\n").unwrap();
     let closed = forms::framed_with(
         &stray(f.clone()),

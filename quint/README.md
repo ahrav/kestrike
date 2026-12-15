@@ -278,7 +278,7 @@ The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
 shards judged with no run identity or with another run's. A single run or a
 shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
-writes that refusal into `failure.txt` there. A passing shard's
+writes its refusal into `failure.txt` there. A passing shard's
 artifact is kept 14 days and a failed one's 90, and a refused join's shards
 are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
 re-derivable while those artifacts or a saved copy of them exist.

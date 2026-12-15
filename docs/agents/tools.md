@@ -482,9 +482,11 @@ checks the frozen writer blob ID and the row counts.
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
 `loss_recorded.json` among them, and plants a change of each kind of row in a copy that the comparison
-must refuse. An input row with no texts stands for a replay: where the replay's family binds traces, the
-comparison requires the dispatch to bind the committed traces and give the family's own input texts, and
-elsewhere it requires the refusal `<case>: the <family> replay requires committed traces`. The
+must refuse. An input row with no texts stands for a replay. For loss, whose recorder rendered no texts
+for its replay (`UNRENDERED_REPLAYS`), the comparison requires the dispatch to bind the committed traces;
+for a family that binds traces and whose recorder gave the replay's texts, a row with no texts is refused
+as `<case>: the dispatch gives inputs the recording has none of`; elsewhere the comparison requires the
+refusal `<case>: the <family> replay requires committed traces`. The
 recordings of join, prefix and preserve keep their pinned models and are read by
 `recorded` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs`.
 

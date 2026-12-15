@@ -15,9 +15,7 @@ pub(super) mod tests;
 /// On open, read, UTF-8 decoding or close failure, `read` returns a `Refusal` containing the path
 /// and the I/O error message; a failed close stands ahead of a failed read.
 pub(super) fn read(source: &Path, name: &str) -> Result<String, Refusal> {
-    let path = source.join(name);
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    super::dispatch::read_model_closing(&path, crate::fixtures::close).map_err(failed)
+    super::dispatch::read_model(&forms::pure_joined(source, name))
 }
 
 pub(super) fn verify(
