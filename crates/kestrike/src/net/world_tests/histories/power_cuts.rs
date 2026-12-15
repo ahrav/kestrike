@@ -2090,29 +2090,31 @@ mod tests {
         }
     }
 
-    const BROKEN: Failure = Failure::Violation(
-        Obligation::Restart,
-        "a torn sealed root slot read other than root-invalid",
-    );
+    fn broken(rule: &'static str) -> Failure {
+        Failure::Violation(Obligation::Restart, rule)
+    }
 
     /// The history's own decode of the torn block and the preload copy both read `root-invalid`; the successor, under
     /// `InvalidAsUnread` for its attach alone, takes the slot's returned read as unread.
     #[test]
     fn a_torn_root_slot_the_successor_forwards_as_unread_fails_through_the_torn_root_rule() {
-        torn_root_ends(&FORWARDED_UNREAD, TornRoot::Broken, &BROKEN);
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&FORWARDED_UNREAD, TornRoot::Broken, &broken(rule));
     }
 
     /// As the unread control, with the successor under `InvalidAsOtherLayout`.
     #[test]
     fn a_torn_root_slot_the_successor_forwards_under_another_refusal_fails_through_the_torn_root_rule()
      {
-        torn_root_ends(&FORWARDED_OTHER_LAYOUT, TornRoot::Broken, &BROKEN);
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&FORWARDED_OTHER_LAYOUT, TornRoot::Broken, &broken(rule));
     }
 
     /// The judge sees a root as the successor's one verdict for the torn slot, behind the slot's returned read.
     #[test]
     fn a_torn_root_slot_the_successor_reads_as_a_root_fails_through_the_torn_root_rule() {
-        torn_root_ends(&READ_AS_ROOT, TornRoot::Broken, &BROKEN);
+        let rule = "a torn sealed root slot read other than root-invalid";
+        torn_root_ends(&READ_AS_ROOT, TornRoot::Broken, &broken(rule));
     }
 
     /// The judge ends a relaunch unsuccessful under its premise where it sees no single verdict for the torn slot,
