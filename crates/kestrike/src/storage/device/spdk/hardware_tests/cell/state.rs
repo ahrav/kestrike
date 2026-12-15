@@ -1,5 +1,5 @@
 //! Files of the state directory: published by an exclusive create and a rename or installed by a link of a file with no name, read through one descriptor, and removed by a rename aside where the removal names a file.
-//! [`unlinked`] and [`unlinked_unsynced`] unlink the aside name only if its device and inode match `file`. On a mismatch at the aside name, they try to restore the entry to `dir/name`. If the rename fails, the entry stays at the aside name.
+//! [`unlinked`] and [`unlinked_unsynced`] compare the device and inode at the process-specific aside name with those of `file`. After a match, they unlink whichever entry occupies the aside name at the second lookup. On a mismatch, they try to rename the entry back to `dir/name`. If the rename fails, the entry stays at the aside name.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -128,6 +128,10 @@ thread_local! {
     pub(crate) static REFUSED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `TAKING` runs once between a removal's check of the entry at the name and its rename of that entry.
     pub(crate) static TAKING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// After `installed` succeeds at the aside name, `unlinked_by` takes the callback stored in `DISCARDING` and
+    /// runs it before `discard`.
+    pub(crate) static DISCARDING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -277,6 +281,9 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
 /// `file`. An entry that arrived at `dir/name` between the check and the rename is renamed back by `aside`, so it
 /// is absent from `dir/name` between the two renames. Where an entry stands at the process's name, or at
 /// `dir/name` when the entry returns, the call fails with the rename's error and the entries stay where they are.
+///
+/// After the comparison at the process's name matches, the removal looks up that name again to unlink it. It
+/// unlinks whichever entry occupies the name at that second lookup and returns `true`.
 pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
     unlinked_by(dir, name, file, Files::discard)
 }
@@ -310,7 +317,13 @@ fn unlinked_by(
         Err(error) => return Err(error),
     }
     match installed(&taken, file) {
-        Ok(()) => discard(&taken).map(|()| true),
+        Ok(()) => {
+            #[cfg(test)]
+            if let Some(between) = DISCARDING.take() {
+                between();
+            }
+            discard(&taken).map(|()| true)
+        }
         Err(unread) => {
             aside(&taken, &target).map_err(|error| {
                 let (taken, target) = (taken.display(), target.display());

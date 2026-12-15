@@ -696,6 +696,52 @@ fn a_file_that_arrives_between_a_removal_s_check_and_its_take_stays_at_the_name(
     assert_eq!(names(dir), [""; 0]);
 }
 
+/// After `unlinked` or `unlinked_unsynced` matches the aside entry's device and inode to `file`, a second lookup selects the entry to unlink. If a writer moves the matched file to `kept` and replaces the aside entry between lookups, the removal unlinks the replacement and returns `true`. Only `kept` remains, with the matched file's inode and bytes.
+#[test]
+fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unlink_is_unlinked() {
+    use super::state::{DISCARDING, unlinked, unlinked_unsynced};
+    for synced in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let record = dir.join("record");
+        std::fs::write(&record, b"one\n").unwrap();
+        let file = std::fs::File::open(&record).unwrap();
+        let compared = inode(&record);
+        let taken = dir.join(format!("record.{}.aside", std::process::id()));
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(None));
+        let swap = {
+            let (kept, side, swapped) = (dir.join("kept"), dir.join("side"), swapped.clone());
+            move || {
+                assert_eq!(
+                    inode(&taken),
+                    compared,
+                    "premise: the compared file is aside"
+                );
+                std::fs::rename(&taken, &kept).unwrap();
+                std::fs::write(&side, b"two\n").unwrap();
+                swapped.set(Some(inode(&side)));
+                std::fs::rename(&side, &taken).unwrap();
+            }
+        };
+        DISCARDING.set(Some(Box::new(swap)));
+        let removed = match synced {
+            true => unlinked(dir, "record", &file),
+            false => unlinked_unsynced(dir, "record", &file),
+        };
+        assert!(DISCARDING.take().is_none(), "premise: the swap ran");
+        assert_ne!(swapped.get(), Some(compared), "{synced}: another file");
+        assert!(removed.unwrap(), "{synced}: the removal reports an unlink");
+        assert_eq!(
+            names(dir),
+            ["kept"],
+            "{synced}: the writer's file is unlinked"
+        );
+        assert_eq!(inode(&dir.join("kept")), compared, "{synced}: by its inode");
+        let held = read(dir, "kept").unwrap();
+        assert_eq!(held.as_deref(), Some("one\n"), "{synced}: by its bytes");
+    }
+}
+
 fn names_a_record_writer(text: &str) -> bool {
     let tokens = crate::oracle::guard_tests::tokens(text);
     (tokens.iter()).any(|token| matches!(*token, "write_kept" | "write_bytes"))
