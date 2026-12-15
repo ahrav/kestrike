@@ -92,8 +92,6 @@ pub(crate) fn measure_assignments(text: &str) -> Result<Vec<Assignment>, Refusal
     }
 }
 
-/// The Cargo arguments of the measure build line behind `cargo test` and an optional `-v`, up to the
-/// first token starting with `2>` or `|` or containing `)`.
 const ARGUMENTS: [&str; 6] = [
     "--locked",
     "-p",
@@ -107,27 +105,42 @@ const ARGUMENTS: [&str; 6] = [
 /// arguments are [`ARGUMENTS`] exactly.
 fn measure_line(logical: &str) -> Option<(Vec<&str>, bool)> {
     let command = logical.trim_start();
-    let command = capture(command).unwrap_or(command);
+    let (command, captured) = match capture(command) {
+        Some(rest) => (rest, true),
+        None => (command, false),
+    };
     let tokens: Vec<&str> = command.split_ascii_whitespace().collect();
     let count = tokens.iter().take_while(|token| named(token)).count();
     let (assignments, rest) = tokens.split_at(count);
+    let bare = |token: &str| token.trim_end_matches(['"', ')']).to_owned();
+    let rest_bare: Vec<String> = rest.iter().map(|token| bare(token)).collect();
     let measured = !assignments.is_empty()
-        && rest.starts_with(&["cargo", "test"])
-        && rest.windows(2).any(|pair| pair == ["-p", "kestrike"])
+        && rest_bare.starts_with(&["cargo".to_owned(), "test".to_owned()])
+        && rest_bare.windows(2).any(|pair| pair == ["-p", "kestrike"])
         && ["--lib", "--release", "--no-run"]
             .iter()
-            .all(|argument| rest.contains(argument));
-    let arguments: Vec<&str> = rest
-        .get(2..)
-        .unwrap_or_default()
-        .iter()
-        .copied()
-        .take_while(|token| {
-            !token.starts_with("2>") && !token.starts_with('|') && !token.contains(')')
-        })
-        .collect();
-    let arguments = arguments.strip_prefix(&["-v"]).unwrap_or(&arguments);
-    measured.then(|| (assignments.to_vec(), arguments == ARGUMENTS))
+            .all(|argument| rest_bare.iter().any(|token| token == argument));
+    measured.then(|| (assignments.to_vec(), exact(&rest[2..], captured)))
+}
+
+fn exact(arguments: &[&str], captured: bool) -> bool {
+    let mut arguments = arguments.to_vec();
+    if captured {
+        let Some(last) = arguments.pop().and_then(|last| last.strip_suffix(")\"")) else {
+            return false;
+        };
+        if !last.is_empty() {
+            arguments.push(last);
+        }
+    }
+    if let [.., redirect, pipe, name] = arguments.as_slice()
+        && *redirect == "2>&1"
+        && *pipe == "|"
+        && identifier(name)
+    {
+        arguments.truncate(arguments.len() - 3);
+    }
+    arguments.strip_prefix(&["-v"]).unwrap_or(&arguments) == ARGUMENTS
 }
 
 /// Strips a leading capture `name="$(`, the form the recipe gives a command whose output it keeps.

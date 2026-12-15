@@ -12,6 +12,36 @@ fn tick(value: &str) -> Assignment {
 }
 
 #[test]
+fn a_captured_line_that_closes_on_its_last_argument_counts_as_a_measure_line() {
+    let plain = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+    let captured =
+        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run)\"";
+    assert_eq!(
+        measure_assignments(&recipe(captured)),
+        Ok(vec![tick("shipped")])
+    );
+    let both = recipe(&format!("{plain}\n{captured}"));
+    assert_eq!(measure_assignments(&both), Err(Refusal::Lines(2)));
+}
+
+#[test]
+fn an_argument_beside_the_redirection_or_inside_the_capture_is_refused() {
+    for line in [
+        "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 --features x | units",
+        "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 | units --features x",
+        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run '--cfg=a)' 2>&1 | units)\"",
+    ] {
+        let text = recipe(line);
+        let at = text.lines().position(|found| found == line).unwrap() + 1;
+        assert_eq!(
+            measure_assignments(&text),
+            Err(Refusal::Arguments(at)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn the_one_measure_line_gives_its_assignments_through_a_capture_and_a_continuation() {
     let text = recipe(
         "lane=\"$(cargo test --locked -p kestrike --lib --no-run 2>&1 | built)\"\n\

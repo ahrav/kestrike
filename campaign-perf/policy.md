@@ -41,13 +41,14 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   rows that read `hit`. It may fall by at most 1 percent (**working**).
 - Worst block (`max_block_regression`): no block of a session may be more than
   5 percent worse than its baseline (**working**).
-- Correctness command: `check verify`, one measure run that fails by an assertion where
-  the measure exits non-zero, where a get row of the saturation phase reads `error`,
-  or where that phase holds no hit; it exits 2, an unknown outcome, where the run's
-  samples file cannot be read whole. The measure compares each hit chunk with its
-  key's pattern and writes a mismatch as `error`; a device error writes `error` too, so
-  a candidate can be refused for a device fault and is never kept on a wrong byte of a
-  saturation get.
+- Correctness command: `check verify`, one measure run that fails by an assertion (status
+  101) where the measure exits non-zero, where a get row of the saturation phase reads
+  `error`, or where that phase holds no hit; it exits 128, an unknown outcome that the
+  campaign's judge reads as no assertion, where it starts no measure or where the run's
+  samples file cannot be read whole in the writer's five phases. The measure compares
+  each hit chunk with its key's pattern and writes a mismatch as `error`; a device error
+  writes `error` too, so a candidate can be refused for a device fault and is never kept
+  on a wrong byte of a saturation get.
 - Oracle mutants, two, on two lines of the surface: one flips a byte of what
   `ValidatedChunk::bytes` (`crates/kestrike/src/storage/volume/read.rs`) hands its
   caller, and one flips a byte of the buffer the checksum loop of
@@ -86,10 +87,29 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   so two copies of one tree give the same bytes.
 - Each measure run runs as root in the host's PID namespace, as the cell's recipe
   starts it, and judged commands keep their cleared environment; the cell's device,
-  manifest, state root and build link pass by name through `env_pass`, and so does
-  `KESTRIKE_ALLOW_NO_IOMMU`, which `check verify` hands the measure with the caller's
-  value where the caller sets it, as every gate of the cell does under VFIO's no-IOMMU
-  mode.
+  volume serial, manifest, state root and build link pass by name through `env_pass`,
+  and so does `KESTRIKE_ALLOW_NO_IOMMU`, which `check verify` hands the measure with the
+  caller's value where the caller sets it, as every gate of the cell does under VFIO's
+  no-IOMMU mode.
+- A run overwrites the metadata units of the volume `CAMPAIGN_PERF_DEVICE` names and
+  writes the workload's objects inside the run's bytes: the variable names a disposable
+  volume of this cell alone, and `check verify` starts no measure unless that device's
+  serial, as `/sys/block/<name>/device/serial` states it, equals `CAMPAIGN_PERF_VOLUME`.
+- Every measure run on the cell's volume holds the lock `device.lock` under
+  `CAMPAIGN_PERF_STATE_ROOT` from before its state directory is made until the measure
+  exits; `check verify` takes it, the driver takes the same lock, and a run that cannot
+  take it within its limit exits 128. `CAMPAIGN_PERF_STATE_ROOT` and the link's directory
+  are directories that root alone may change.
+- A run whose stop stays unproven leaves `cell-unstopped` in its state directory, and
+  the host reboots before the next bind: `check verify` and the driver start no measure
+  while a run directory under `CAMPAIGN_PERF_STATE_ROOT` holds such a mark of the current
+  boot. The run directories stay under the state root until the host has rebooted after
+  the last of them; the operator archives and removes older ones between sessions so the
+  state root's file system keeps room for a run.
+- `check build --survey` builds and publishes the measure executable and `kestrike-tools`
+  alone, under the same recipe line, link, lock, probe and listing as `check build`, for
+  the survey's runs before the driver exists; `commands.build` publishes all three or
+  none.
 - A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
   cell, or another session holds it; the host lock orders the contract's own.
 

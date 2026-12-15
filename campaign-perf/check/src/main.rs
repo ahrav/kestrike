@@ -1,6 +1,7 @@
 //! `check build` and `check verify` expect the checkout root as their working directory.
 
 mod building;
+mod custody;
 mod measuring;
 mod recipe;
 mod samples;
@@ -8,42 +9,85 @@ mod samples;
 #[cfg(test)]
 mod building_tests;
 #[cfg(test)]
+mod custody_tests;
+#[cfg(test)]
+mod main_tests;
+#[cfg(test)]
 mod measuring_tests;
 #[cfg(test)]
 mod recipe_tests;
 #[cfg(test)]
 mod samples_tests;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: check build <recipe>
+usage: check build [--survey] <recipe>
        check verify --bytes <n> --seed <n> --limit-s <n>
-Run from the root of the checkout. `build` reads the measure build line of the recipe's section
-\"A later build of the kind\"; `verify` reads CAMPAIGN_PERF_DEVICE, CAMPAIGN_PERF_WC_MANIFEST and
-CAMPAIGN_PERF_STATE_ROOT from its environment.";
+Run from the root of the checkout as root on the cell.
+`build` reads the measure build line of the recipe's section \"A later build of the kind\" and builds
+through the link CAMPAIGN_PERF_BUILD_LINK names, an absolute path in normal form in a directory that
+its owner alone writes; it keeps <link>.lock and <link>.staged beside the link. It publishes the
+measure executable, kestrike-tools and the driver under target/campaign-perf/, and with --survey the
+first two alone. It exits 1 for a refused build.
+`verify` makes one measure run on the volume CAMPAIGN_PERF_DEVICE names and overwrites that volume's
+metadata units and the workload's objects inside --bytes: name a disposable volume of this cell alone,
+with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
+CAMPAIGN_PERF_WC_MANIFEST and CAMPAIGN_PERF_STATE_ROOT too, and takes <state root>/device.lock for
+the run. It refuses to start while a run directory under the state root holds a cell-unstopped mark
+of this boot: the host reboots before the next bind. It exits 0 for a verified run, 101 by an
+assertion for a refused result, and 128 where it compared no byte.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Parsed {
+    Build { recipe: PathBuf, survey: bool },
+    Verify(measuring::Options),
+}
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
     let top = match std::env::current_dir() {
         Ok(top) => top,
         Err(error) => return usage(&format!("the working directory cannot be read: {error}")),
     };
-    match arguments.split_first() {
-        Some((command, rest)) if command == "build" => match rest {
-            [recipe] => building::build(&top, &PathBuf::from(recipe)),
-            _ => usage("build takes one recipe"),
+    match parsed(std::env::args_os().skip(1).collect()) {
+        Ok(Parsed::Build { recipe, survey }) => building::build(&top, &recipe, survey),
+        Ok(Parsed::Verify(options)) => measuring::verify(&top, &options),
+        Err(reason) => usage(&reason),
+    }
+}
+
+/// `build` accepts the recipe path in the platform's native encoding. Every other token must be UTF-8.
+pub(crate) fn parsed(arguments: Vec<OsString>) -> Result<Parsed, String> {
+    let mut rest = arguments.into_iter();
+    let command = rest.next().map(OsString::into_string);
+    match command {
+        Some(Ok(command)) if command == "build" => match rest.as_slice() {
+            [recipe] => Ok(Parsed::Build {
+                recipe: PathBuf::from(recipe),
+                survey: false,
+            }),
+            [flag, recipe] if flag == "--survey" => Ok(Parsed::Build {
+                recipe: PathBuf::from(recipe),
+                survey: true,
+            }),
+            _ => Err("build takes one recipe, behind --survey or alone".to_owned()),
         },
-        Some((command, rest)) if command == "verify" => match measuring::Options::parse(rest) {
-            Ok(options) => measuring::verify(&top, &options),
-            Err(reason) => usage(&reason),
-        },
-        _ => usage("a command of build or verify"),
+        Some(Ok(command)) if command == "verify" => {
+            let words: Vec<String> = rest
+                .map(|word| {
+                    word.into_string()
+                        .map_err(|word| format!("verify takes UTF-8 arguments, not {word:?}"))
+                })
+                .collect::<Result<_, _>>()?;
+            measuring::Options::parse(&words).map(Parsed::Verify)
+        }
+        _ => Err("a command of build or verify".to_owned()),
     }
 }
 
 fn usage(reason: &str) -> ExitCode {
     eprintln!("check: {reason}\n{USAGE}");
-    ExitCode::from(2)
+    ExitCode::from(measuring::UNKNOWN)
 }

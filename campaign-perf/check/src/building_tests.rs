@@ -6,7 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
 use crate::building::{
-    Link, Staged, assignments, bounded, executable, listed, probed, refused, unpublish,
+    Link, Staged, artifact, assignments, bounded, built, executable, listed, probed, refused,
+    unpublish,
 };
 
 /// Each case gets a fresh directory by exclusive create under the system's temporary directory.
@@ -157,8 +158,13 @@ fn the_listing_holds_the_measure_case_and_no_armed_case() {
     let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
     assert_eq!(listed(&format!("a: test\n{measure}\n")), Ok(()));
     assert!(listed("a: test\n").is_err());
-    let armed = "storage::x::an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it: test";
-    assert!(listed(&format!("{measure}\n{armed}\n")).is_err());
+    let armed = [
+        "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
+        "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
+    ];
+    for name in armed {
+        assert!(listed(&format!("{measure}\nstorage::x::{name}: test\n")).is_err());
+    }
 }
 
 fn link_in(scratch: &Scratch) -> String {
@@ -183,7 +189,7 @@ fn the_link_points_at_the_resolved_checkout_and_holds_its_lock() {
         Err(fs::TryLockError::WouldBlock)
     ));
     let waited = Link::point(&path, &top, Duration::from_millis(300));
-    assert!(waited.is_err_and(|refusal| refusal.contains("another build held")));
+    assert!(waited.is_err_and(|refusal| refusal.contains("another holder held")));
     drop(held);
     let again =
         Link::point(&path, &top, Duration::from_secs(1)).expect("the link is pointed again");
@@ -223,7 +229,57 @@ fn a_link_path_of_another_form_or_kind_is_refused_and_left_as_it_stands() {
     let refusal = Link::point(linked, &top, Duration::from_secs(1))
         .err()
         .expect("refused");
-    assert!(refusal.contains("is no regular file"), "{refusal}");
+    assert!(refusal.contains("no regular file"), "{refusal}");
+}
+
+#[test]
+fn a_held_link_keeps_its_checkout_and_a_later_build_repoints_it() {
+    let scratch = Scratch::new("repoint");
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    fs::create_dir(&first).expect("made");
+    fs::create_dir(&second).expect("made");
+    let path = link_in(&scratch);
+    let held = Link::point(&path, &first, Duration::ZERO).expect("pointed");
+    let resolved = |top: &Path| fs::canonicalize(top).expect("resolves");
+    let waited = Link::point(&path, &second, Duration::ZERO);
+    assert!(waited.is_err_and(|refusal| refusal.contains("another holder held")));
+    assert_eq!(fs::read_link(&path).expect("reads"), resolved(&first));
+    assert_eq!(held.unmoved(), Ok(()));
+    drop(held);
+    let staged = format!("{path}.staged");
+    fs::write(&staged, b"stale").expect("a stale staged name stands");
+    let again = Link::point(&path, &second, Duration::from_secs(5)).expect("pointed again");
+    assert_eq!(fs::read_link(&path).expect("reads"), resolved(&second));
+    assert!(fs::symlink_metadata(&staged).is_err());
+    fs::remove_file(&path).expect("removed");
+    std::os::unix::fs::symlink(resolved(&first), &path).expect("repointed by another");
+    assert!(again.unmoved().is_err());
+}
+
+#[test]
+fn a_link_in_a_directory_others_may_write_is_refused_before_its_lock_is_made() {
+    let scratch = Scratch::new("shared-link");
+    let shared = scratch.0.join("shared");
+    fs::create_dir(&shared).expect("made");
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("its mode is set");
+    let path = shared.join("link");
+    let path = path.to_str().expect("UTF-8");
+    assert!(Link::point(path, &scratch.0, Duration::ZERO).is_err());
+    assert!(!shared.join("link.lock").exists());
+}
+
+#[test]
+fn a_refused_build_leaves_no_published_executable() {
+    let scratch = Scratch::new("withdrawn");
+    let out = scratch.0.join("target/campaign-perf");
+    fs::create_dir_all(&out).expect("made");
+    for name in crate::building::NAMES {
+        fs::write(out.join(name), b"earlier").expect("an earlier executable stands");
+    }
+    assert!(built(&scratch.0, Path::new("absent.md"), false).is_err());
+    for name in crate::building::NAMES {
+        assert!(!out.join(name).exists(), "{name}");
+    }
 }
 
 #[test]
@@ -272,8 +328,13 @@ fn unpublishing_removes_the_three_names_and_refuses_a_directory() {
 fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
     let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
     let script = format!("seq 1 200000; echo '{measure}'");
-    let (status, said) =
-        bounded(Path::new("/bin/sh"), &["-c", &script], 16 << 20).expect("the listing is read");
+    let (status, said) = bounded(
+        Path::new("/bin/sh"),
+        &["-c", &script],
+        16 << 20,
+        crate::building::RUN_LIMIT,
+    )
+    .expect("the listing is read");
     assert!(status.success(), "{status}");
     assert!(said.len() > 65536, "{}", said.len());
     assert_eq!(listed(&said), Ok(()));
@@ -281,7 +342,48 @@ fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
 
 #[test]
 fn output_above_its_limit_is_drained_and_refused() {
-    let refusal = bounded(Path::new("/bin/sh"), &["-c", "seq 1 200000"], 65536)
+    let limit = crate::building::RUN_LIMIT;
+    let refusal = bounded(Path::new("/bin/sh"), &["-c", "seq 1 200000"], 65536, limit)
         .expect_err("the output passes its limit");
-    assert!(refusal.contains("above 65536 bytes"), "{refusal}");
+    assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
+    let exact = "head -c 65536 /dev/zero | tr '\\0' a";
+    let refusal = bounded(Path::new("/bin/sh"), &["-c", exact], 65536, limit)
+        .expect_err("output of the limit's length is refused");
+    assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
+    let under = "head -c 65535 /dev/zero | tr '\\0' a";
+    let (status, said) = bounded(Path::new("/bin/sh"), &["-c", under], 65536, limit).expect("read");
+    assert!(status.success() && said.len() == 65535);
+}
+
+#[test]
+fn a_descendant_that_holds_the_output_open_ends_at_the_deadline() {
+    let started = std::time::Instant::now();
+    let refusal = bounded(
+        Path::new("/bin/sh"),
+        &["-c", "sleep 60 & exit 0"],
+        65536,
+        Duration::from_secs(1),
+    )
+    .expect_err("the open output is refused");
+    assert!(refusal.contains("stayed open"), "{refusal}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_one_executable_cargo_names_is_the_artifact() {
+    let tools = "{\"reason\":\"compiler-artifact\",\"package_id\":\"t\",\"target\":{\"name\":\"kestrike-tools\"},\"executable\":\"/t/x86_64-unknown-linux-gnu/release/kestrike-tools\",\"fresh\":true}";
+    let library = "{\"reason\":\"compiler-artifact\",\"package_id\":\"l\",\"executable\":null,\"fresh\":true}";
+    let lines = [library.to_owned(), tools.to_owned()];
+    assert_eq!(
+        artifact(&lines),
+        Ok(PathBuf::from(
+            "/t/x86_64-unknown-linux-gnu/release/kestrike-tools"
+        ))
+    );
+    assert!(artifact(&[library.to_owned()]).is_err());
+    assert!(artifact(&[tools.to_owned(), tools.to_owned()]).is_err());
+    let escaped = tools.replace("/t/", "/t\\\\/");
+    assert!(artifact(&[escaped]).is_err());
+    let relative = tools.replace("\"/t/", "\"t/");
+    assert!(artifact(&[relative]).is_err());
 }

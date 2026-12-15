@@ -1,23 +1,35 @@
 //! `check verify` checks the saturation of `cell-samples` after one successful measure run.
 
+use std::ffi::OsString;
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, Read as _};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::time::Duration;
 
-use crate::building::{NAMES, OUT};
+use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
+use crate::custody::{self, Lock};
 use crate::samples::{self, Saturation};
+
+/// `verify` returns `UNKNOWN` when preparation, command execution, or sample processing returns an
+/// error.
+pub(crate) const UNKNOWN: u8 = 128;
 
 const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
 
-const PASSED: [&str; 3] = [
+const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
+    "CAMPAIGN_PERF_VOLUME",
     "CAMPAIGN_PERF_WC_MANIFEST",
     "CAMPAIGN_PERF_STATE_ROOT",
 ];
 
 pub(crate) const ALLOWANCES: [&str; 1] = ["KESTRIKE_ALLOW_NO_IOMMU"];
+
+pub(crate) const GATE: &str = "device.lock";
+
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
@@ -59,46 +71,48 @@ pub(crate) fn verify(top: &Path, options: &Options) -> ExitCode {
         Ok(run) => run,
         Err(reason) => {
             eprintln!("check verify: {reason}");
-            return ExitCode::from(2);
+            return ExitCode::from(UNKNOWN);
         }
     };
-    let status = match run.command().status() {
-        Ok(status) => status,
-        Err(error) => {
-            eprintln!(
-                "check verify: {} cannot start: {error}",
-                run.measure.display()
+    let status = run.command().and_then(|mut command| {
+        command
+            .status()
+            .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))
+    });
+    let judged = status.and_then(|status| judged(&run.name, &run.state, status));
+    match judged {
+        Ok(counted) => {
+            println!(
+                "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
+                run.name, counted.gets, counted.hits
             );
-            return ExitCode::from(2);
+            ExitCode::SUCCESS
         }
-    };
+        Err(reason) => {
+            eprintln!("check verify: {reason}");
+            ExitCode::from(UNKNOWN)
+        }
+    }
+}
+
+pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Saturation, String> {
     assert!(
         status.success(),
-        "the measure run {} exited {status}; its records stand in {}",
-        run.name,
-        run.state.display()
+        "the measure run {name} exited {status}; its records stand in {}",
+        state.display()
     );
-    let samples = run.state.join("cell-samples");
+    let samples = state.join("cell-samples");
     let counted = fs::File::open(&samples)
         .map_err(|error| samples::Fault::Read(error.to_string()))
-        .and_then(|file| samples::saturation(BufReader::new(file)));
-    let counted = match counted {
-        Ok(counted) => counted,
-        Err(fault) => {
-            eprintln!(
-                "check verify: the measure run {} exited 0 and its outcome is unknown: {}: {fault}",
-                run.name,
+        .and_then(|file| samples::saturation(BufReader::new(file)))
+        .map_err(|fault| {
+            format!(
+                "the measure run {name} exited 0 and its outcome is unknown: {}: {fault}",
                 samples.display()
-            );
-            return ExitCode::from(2);
-        }
-    };
-    hold(&run.name, &counted);
-    println!(
-        "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
-        run.name, counted.gets, counted.hits
-    );
-    ExitCode::SUCCESS
+            )
+        })?;
+    hold(name, &counted);
+    Ok(counted)
 }
 
 pub(crate) fn hold(run: &str, counted: &Saturation) {
@@ -122,50 +136,58 @@ struct Run {
     measure: PathBuf,
     state: PathBuf,
     cell: Vec<(String, String)>,
-    allowed: Vec<(String, std::ffi::OsString)>,
+    allowed: Vec<(String, OsString)>,
+    gate: Lock,
 }
 
 impl Run {
     fn prepare(top: &Path, options: &Options) -> Result<Self, String> {
-        let [device, manifest, root] = PASSED.map(passed);
-        let (device, manifest, root) = (device?, manifest?, root?);
+        let [device, volume, manifest, root] = PASSED
+            .map(|name| std::env::var(name).map_err(|_| format!("{name} is unset or not UTF-8")));
+        let (device, volume, manifest, root) = (device?, volume?, manifest?, root?);
+        for (name, value) in [
+            (PASSED[0], &device),
+            (PASSED[2], &manifest),
+            (PASSED[3], &root),
+        ] {
+            if !custody::plain(value) {
+                return Err(format!(
+                    "{name} is no absolute path in normal form: {value:?}"
+                ));
+            }
+        }
+        let root = PathBuf::from(root);
+        if root.starts_with("/run") {
+            return Err(format!("{} stands under /run", PASSED[3]));
+        }
+        custody::trusted(&root)?;
+        pinned(Path::new("/sys/block"), &device, &volume)?;
         let regular = |path: PathBuf| match fs::symlink_metadata(&path) {
             Ok(found) if found.is_file() => Ok(path),
             Ok(_) => Err(format!("{} is no regular file", path.display())),
             Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
         };
-        let measure = regular(top.join(OUT).join(NAMES[0]))?;
-        let tools = regular(top.join(OUT).join(NAMES[1]))?;
+        let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
+        let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
         let workload = regular(top.join("campaign-perf/workload.json"))?;
         let shape = regular(top.join("campaign-perf/shape.json"))?;
         let commit = commit(top)?;
+        let gate = Lock::take(&root.join(GATE), Duration::from_secs(options.limit_s))?;
+        quarantined(&root, &boot()?)?;
         let name = name()?;
-        let state = PathBuf::from(&root).join(&name);
-        let text = |path: &Path| {
-            path.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+        let state = root.join(&name);
+        let inputs = Inputs {
+            name: &name,
+            device: &device,
+            manifest: &manifest,
+            commit: &commit,
+            state: &state,
+            workload: &workload,
+            tools: &tools,
+            top,
+            shape: &shape,
         };
-        let cell = vec![
-            ("RUN", name.clone()),
-            ("CYCLE", "1".to_owned()),
-            ("DEVICE", device),
-            ("BYTES", options.bytes.to_string()),
-            ("STATE", text(&state)?),
-            ("LIMIT_S", options.limit_s.to_string()),
-            ("WC_MANIFEST", manifest),
-            ("WORKLOAD", text(&workload)?),
-            ("SEED", options.seed.to_string()),
-            ("COMMIT", commit),
-            ("TOOLS", text(&tools)?),
-            ("TOP", text(top)?),
-            ("CLASS", "characterization".to_owned()),
-            ("SHAPE", text(&shape)?),
-        ];
-        let cell = cell
-            .into_iter()
-            .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
-            .collect();
+        let cell = cell(&inputs, options)?;
         let made = |error: std::io::Error| {
             format!(
                 "the state directory {} cannot be made: {error}",
@@ -190,29 +212,77 @@ impl Run {
             state,
             cell,
             allowed,
+            gate,
         })
     }
 
-    fn command(&self) -> Command {
-        measure_command(
+    fn command(&self) -> Result<Command, String> {
+        let gate = (self.gate.descriptor())
+            .map_err(|error| format!("{} cannot be held: {error}", self.gate.path.display()))?;
+        Ok(measure_command(
             &self.measure,
             &self.cell,
             &self.allowed,
             std::env::vars_os().map(|(name, _)| name),
-        )
+            Stdio::from(gate),
+        ))
     }
+}
+
+pub(crate) struct Inputs<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) device: &'a str,
+    pub(crate) manifest: &'a str,
+    pub(crate) commit: &'a str,
+    pub(crate) state: &'a Path,
+    pub(crate) workload: &'a Path,
+    pub(crate) tools: &'a Path,
+    pub(crate) top: &'a Path,
+    pub(crate) shape: &'a Path,
+}
+
+pub(crate) fn cell(
+    inputs: &Inputs<'_>,
+    options: &Options,
+) -> Result<Vec<(String, String)>, String> {
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+    let cell = [
+        ("RUN", inputs.name.to_owned()),
+        ("CYCLE", "1".to_owned()),
+        ("DEVICE", inputs.device.to_owned()),
+        ("BYTES", options.bytes.to_string()),
+        ("STATE", text(inputs.state)?),
+        ("LIMIT_S", options.limit_s.to_string()),
+        ("WC_MANIFEST", inputs.manifest.to_owned()),
+        ("WORKLOAD", text(inputs.workload)?),
+        ("SEED", options.seed.to_string()),
+        ("COMMIT", inputs.commit.to_owned()),
+        ("TOOLS", text(inputs.tools)?),
+        ("TOP", text(inputs.top)?),
+        ("CLASS", "characterization".to_owned()),
+        ("SHAPE", text(inputs.shape)?),
+    ];
+    Ok(cell
+        .into_iter()
+        .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value))
+        .collect())
 }
 
 pub(crate) fn measure_command(
     measure: &Path,
     cell: &[(String, String)],
-    allowed: &[(String, std::ffi::OsString)],
-    inherited: impl Iterator<Item = std::ffi::OsString>,
+    allowed: &[(String, OsString)],
+    inherited: impl Iterator<Item = OsString>,
+    input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
     command
         .args(["--ignored", "--exact", MEASURE, "--nocapture"])
-        .stdin(Stdio::null());
+        .stdin(input);
     for name in inherited {
         if name
             .to_str()
@@ -226,36 +296,114 @@ pub(crate) fn measure_command(
     command
 }
 
-fn passed(name: &str) -> Result<String, String> {
-    let value = std::env::var(name).map_err(|_| format!("{name} is unset or not UTF-8"))?;
-    if Path::new(&value).is_absolute() {
-        Ok(value)
+pub(crate) fn pinned(sys: &Path, device: &str, volume: &str) -> Result<(), String> {
+    let name = (device.strip_prefix("/dev/"))
+        .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .ok_or_else(|| format!("{} is no /dev/<letters and digits>: {device:?}", PASSED[0]))?;
+    let path = sys.join(name).join("device/serial");
+    let mut text = String::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(4096).read_to_string(&mut text))
+        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+    let serial = text
+        .strip_suffix('\n')
+        .unwrap_or(&text)
+        .trim_end_matches(' ');
+    if !volume.is_empty() && serial == volume {
+        Ok(())
     } else {
-        Err(format!("{name} is no absolute path: {value:?}"))
+        Err(format!(
+            "{device} holds the volume {serial:?}, which {} names otherwise",
+            PASSED[1]
+        ))
     }
 }
 
+pub(crate) fn quarantined(root: &Path, boot: &str) -> Result<(), String> {
+    let failed =
+        |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
+    for entry in fs::read_dir(root).map_err(|error| failed(root, error))? {
+        let entry = entry.map_err(|error| failed(root, error))?;
+        let path = entry.path();
+        if !entry
+            .file_type()
+            .map_err(|error| failed(&path, error))?
+            .is_dir()
+        {
+            continue;
+        }
+        let mark = path.join(UNSTOPPED);
+        let held = match fs::symlink_metadata(&mark) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(&mark, error)),
+            Ok(found) if found.is_file() => {
+                let mut held = Vec::new();
+                fs::File::open(&mark)
+                    .and_then(|file| file.take(256).read_to_end(&mut held))
+                    .map_err(|error| failed(&mark, error))?;
+                held
+            }
+            Ok(_) => Vec::new(),
+        };
+        let stale = held != boot.as_bytes() && boot_id(&held) && boot_id(boot.as_bytes());
+        if !stale {
+            return Err(format!(
+                "{} holds a stop left unproven in this boot, or no boot's id: reboot the host before the next bind",
+                mark.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn boot_id(boot: &[u8]) -> bool {
+    let hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    let placed = |(at, byte): (usize, &u8)| match at {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => hex(byte),
+    };
+    boot.len() == 36 && boot.iter().enumerate().all(placed)
+}
+
+fn boot() -> Result<String, String> {
+    let path = "/proc/sys/kernel/random/boot_id";
+    fs::read_to_string(path)
+        .map(|text| text.trim().to_owned())
+        .map_err(|error| format!("{path} cannot be read: {error}"))
+}
+
 fn commit(top: &Path) -> Result<String, String> {
+    let parent = top.parent().unwrap_or(top);
     let output = Command::new("git")
-        .args(["-C"])
+        .arg("-C")
         .arg(top)
-        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .args(["rev-parse", "--show-toplevel", "HEAD^{commit}"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_CEILING_DIRECTORIES", parent)
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         .map_err(|error| format!("git cannot start: {error}"))?;
     let said = String::from_utf8_lossy(&output.stdout);
-    let id = said.strip_suffix('\n').unwrap_or_default();
-    let hex = id.len() == 40
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    if output.status.success() && hex {
-        Ok(id.to_owned())
-    } else {
-        Err(format!(
-            "the checkout's HEAD reads no commit: git exited {}",
+    let lines: Vec<&str> = said.lines().collect();
+    let resolved = fs::canonicalize(top).ok();
+    match lines.as_slice() {
+        [toplevel, id]
+            if output.status.success()
+                && resolved.as_deref() == Some(Path::new(toplevel))
+                && id.len() == 40
+                && id
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            Ok((*id).to_owned())
+        }
+        _ => Err(format!(
+            "{} holds no commit of its own: git exited {}",
+            top.display(),
             output.status
-        ))
+        )),
     }
 }
 

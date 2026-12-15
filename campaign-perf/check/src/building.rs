@@ -1,17 +1,25 @@
 use std::fs;
 use std::io::{self, BufRead as _, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::custody::{self, Lock};
 use crate::recipe::{self, Assignment};
 
 pub(crate) const OUT: &str = "target/campaign-perf";
 
 pub(crate) const DRIVER: &str = "campaign-perf/bench/Cargo.toml";
 
-pub(crate) const NAMES: [&str; 3] = ["measure", "kestrike-tools", "driver"];
+pub(crate) const MEASURE_NAME: &str = "measure";
+
+pub(crate) const TOOLS_NAME: &str = "kestrike-tools";
+
+pub(crate) const DRIVER_NAME: &str = "driver";
+
+pub(crate) const NAMES: [&str; 3] = [MEASURE_NAME, TOOLS_NAME, DRIVER_NAME];
 
 pub(crate) const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
 
@@ -25,14 +33,14 @@ const ARMED: [&str; 2] = [
     "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
 ];
 
-const RUN_LIMIT: Duration = Duration::from_secs(300);
-const OUTPUT_LIMIT: usize = 65536;
+pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
+pub(crate) const OUTPUT_LIMIT: usize = 65536;
 const LISTING_LIMIT: usize = 64 << 20;
 
 const LOCK_LIMIT: Duration = Duration::from_secs(1800);
 
-pub(crate) fn build(top: &Path, recipe: &Path) -> ExitCode {
-    match built(top, recipe) {
+pub(crate) fn build(top: &Path, recipe: &Path, survey: bool) -> ExitCode {
+    match built(top, recipe, survey) {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("check build: {reason}");
@@ -41,7 +49,10 @@ pub(crate) fn build(top: &Path, recipe: &Path) -> ExitCode {
     }
 }
 
-fn built(top: &Path, recipe: &Path) -> Result<(), String> {
+pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), String> {
+    let target = directory(&top.join("target"))?;
+    let out = directory(&top.join(OUT))?;
+    unpublish(&out)?;
     let names: Vec<String> = std::env::vars_os()
         .filter_map(|(name, _)| name.into_string().ok())
         .collect();
@@ -60,14 +71,12 @@ fn built(top: &Path, recipe: &Path) -> Result<(), String> {
     }
     let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
     let held = Link::point(&path, top, LOCK_LIMIT)?;
-    let target = directory(&top.join("target"))?;
-    let out = directory(&top.join(OUT))?;
-    unpublish(&out)?;
     let root = format!("{}/Cargo.toml", held.path);
     let tools_arguments = [
         "build",
         "--locked",
         "--release",
+        "--message-format=json-render-diagnostics",
         "--manifest-path",
         &root,
         "-p",
@@ -80,22 +89,33 @@ fn built(top: &Path, recipe: &Path) -> Result<(), String> {
         "build",
         "--locked",
         "--release",
+        "--message-format=json-render-diagnostics",
         "--manifest-path",
         &manifest,
         "--bin",
         "driver",
     ];
-    let driver_target = directory(&target.join("campaign-perf-bench"))?;
     let built = measure(top, &target, &root, &assignments, &held)?;
-    let measure = Staged::copy(&built, &out, NAMES[0])?;
+    let measure = Staged::copy(&built, &out, MEASURE_NAME)?;
     probe(&measure.path)?;
     unarmed(&measure.path)?;
-    cargo(top, &target, &tools_arguments, &[], &held)?;
-    let tools = Staged::copy(&target.join("release/kestrike-tools"), &out, NAMES[1])?;
-    cargo(top, &driver_target, &driver_arguments, &[], &held)?;
-    let driver = Staged::copy(&driver_target.join("release/driver"), &out, NAMES[2])?;
-    for staged in [measure, tools, driver] {
-        staged.publish()?;
+    let said = cargo(top, &target, &tools_arguments, &[], &held)?;
+    let tools = Staged::copy(&artifact(&said.artifacts)?, &out, TOOLS_NAME)?;
+    let mut staged = vec![measure, tools];
+    if !survey {
+        let driver_target = directory(&target.join("campaign-perf-bench"))?;
+        let said = cargo(top, &driver_target, &driver_arguments, &[], &held)?;
+        staged.push(Staged::copy(
+            &artifact(&said.artifacts)?,
+            &out,
+            DRIVER_NAME,
+        )?);
+    }
+    held.unmoved()?;
+    for staged in staged {
+        staged.publish().inspect_err(|_| {
+            let _ = unpublish(&out);
+        })?;
     }
     sync_directory(&out)?;
     drop(held);
@@ -147,7 +167,7 @@ fn measure(
         "--no-run",
     ];
     let said = cargo(top, target, &arguments, assignments, held)?;
-    executable(&said).map(|path| top.join(path))
+    executable(&said.executables).map(|path| top.join(path))
 }
 
 pub(crate) fn executable(said: &str) -> Result<&str, String> {
@@ -168,17 +188,41 @@ pub(crate) fn executable(said: &str) -> Result<&str, String> {
     }
 }
 
+/// `artifact` requires exactly one executable path in Cargo's `compiler-artifact` messages. The path
+/// must be absolute and contain zero backslashes because `artifact` uses the raw JSON string.
+pub(crate) fn artifact(lines: &[String]) -> Result<PathBuf, String> {
+    let found: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("{\"reason\":\"compiler-artifact\""))
+        .filter_map(|line| line.split_once(",\"executable\":\""))
+        .filter_map(|(_, rest)| rest.split_once('"'))
+        .map(|(path, _)| path)
+        .collect();
+    match found.as_slice() {
+        [path] if !path.contains('\\') && Path::new(path).is_absolute() => Ok(PathBuf::from(path)),
+        _ => Err(format!(
+            "Cargo names {} executables of the build, not one at a plain absolute path",
+            found.len()
+        )),
+    }
+}
+
+pub(crate) struct Said {
+    pub(crate) executables: String,
+    pub(crate) artifacts: Vec<String>,
+}
+
 fn cargo(
     top: &Path,
     target: &Path,
     arguments: &[&str],
     assignments: &[Assignment],
     held: &Link,
-) -> Result<String, String> {
+) -> Result<Said, String> {
     let shown = format!("cargo {}", arguments.join(" "));
     let held_input = held
         .lock
-        .try_clone()
+        .descriptor()
         .map_err(|error| format!("{shown}: {error}"))?;
     let mut command = Command::new("cargo");
     command
@@ -190,7 +234,7 @@ fn cargo(
         .env("CARGO_TERM_QUIET", "false")
         .env("CARGO_TERM_VERBOSE", "false")
         .stdin(Stdio::from(held_input))
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for taken in assignments {
         command.env(&taken.name, &taken.value);
@@ -198,30 +242,76 @@ fn cargo(
     let mut child = command
         .spawn()
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
-    let mut said = String::new();
+    let stdout = child.stdout.take();
+    let messages = std::thread::spawn(move || {
+        let mut artifacts = Vec::new();
+        for line in stdout
+            .into_iter()
+            .flat_map(|out| io::BufReader::new(out).lines())
+        {
+            match line {
+                Ok(line) if line.starts_with("{\"reason\":\"compiler-artifact\"") => {
+                    artifacts.push(line);
+                }
+                Ok(line) => println!("{line}"),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(artifacts)
+    });
+    let mut executables = String::new();
+    let mut unread = None;
     if let Some(stderr) = child.stderr.take() {
-        for line in io::BufReader::new(stderr).lines() {
-            let line =
-                line.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
+        let mut reader = io::BufReader::new(stderr);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    unread = Some(error);
+                    let _ = child.kill();
+                    break;
+                }
+            }
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end_matches('\n');
             eprintln!("{line}");
             if line.trim_start().starts_with("Executable ") {
-                said.push_str(&line);
-                said.push('\n');
+                executables.push_str(line);
+                executables.push('\n');
             }
         }
     }
     let status = child
         .wait()
         .map_err(|error| format!("{shown}: cannot be waited on: {error}"))?;
+    let artifacts = messages
+        .join()
+        .map_err(|_| format!("{shown}: the reader of its messages panicked"))?;
+    if let Some(error) = unread {
+        return Err(format!("{shown}: its output cannot be read: {error}"));
+    }
+    let artifacts =
+        artifacts.map_err(|error| format!("{shown}: its messages cannot be read: {error}"))?;
     if status.success() {
-        Ok(said)
+        Ok(Said {
+            executables,
+            artifacts,
+        })
     } else {
         Err(format!("{shown} exited {status}"))
     }
 }
 
 fn probe(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(measure, &["--ignored", "--exact", PROBE], OUTPUT_LIMIT)?;
+    let (status, said) = bounded(
+        measure,
+        &["--ignored", "--exact", PROBE],
+        OUTPUT_LIMIT,
+        RUN_LIMIT,
+    )?;
     if probed(status.success(), &said) {
         Ok(())
     } else {
@@ -241,7 +331,7 @@ pub(crate) fn probed(success: bool, said: &str) -> bool {
 }
 
 fn unarmed(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(measure, &["--list"], LISTING_LIMIT)?;
+    let (status, said) = bounded(measure, &["--list"], LISTING_LIMIT, RUN_LIMIT)?;
     if !status.success() {
         return Err(format!("{} --list exited {status}", measure.display()));
     }
@@ -266,18 +356,22 @@ pub(crate) fn bounded(
     program: &Path,
     arguments: &[&str],
     limit: usize,
+    run_limit: Duration,
 ) -> Result<(ExitStatus, String), String> {
     let shown = format!("{} {}", program.display(), arguments.join(" "));
     let mut child = Command::new(program)
         .args(arguments)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
+    let group = child.id();
     let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let (mut said, mut above) = (Vec::new(), false);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut said, mut total) = (Vec::new(), 0usize);
         let read = stdout.map(|mut stdout| -> io::Result<()> {
             let mut chunk = [0u8; 8192];
             loop {
@@ -285,35 +379,56 @@ pub(crate) fn bounded(
                 if count == 0 {
                     return Ok(());
                 }
+                total = total.saturating_add(count);
                 let room = limit.saturating_sub(said.len()).min(count);
                 said.extend_from_slice(&chunk[..room]);
-                above |= room < count;
             }
         });
-        (read.transpose(), said, above)
+        let _ = sender.send((read.transpose(), said, total));
     });
-    let deadline = Instant::now() + RUN_LIMIT;
+    let deadline = Instant::now() + run_limit;
+    let ended = |child: &mut std::process::Child| {
+        end(group);
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{shown} ran past {} seconds", RUN_LIMIT.as_secs()));
+                ended(&mut child);
+                return Err(format!("{shown} ran past {} seconds", run_limit.as_secs()));
             }
-            Err(error) => return Err(format!("{shown}: cannot be waited on: {error}")),
+            Err(error) => {
+                ended(&mut child);
+                return Err(format!("{shown}: cannot be waited on: {error}"));
+            }
         }
     };
-    let (read, said, above) = reader
-        .join()
-        .map_err(|_| format!("{shown}: the reader of its output panicked"))?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    let Ok((read, said, total)) = receiver.recv_timeout(left) else {
+        end(group);
+        return Err(format!(
+            "{shown}: its output stayed open past {} seconds",
+            run_limit.as_secs()
+        ));
+    };
     read.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
-    if above {
-        return Err(format!("{shown}: its output runs above {limit} bytes"));
+    if total >= limit {
+        return Err(format!("{shown}: its output reaches {limit} bytes"));
     }
     let said = String::from_utf8(said).map_err(|_| format!("{shown}: its output is not UTF-8"))?;
     Ok((status, said))
+}
+
+fn end(group: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{group}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn directory(path: &Path) -> Result<PathBuf, String> {
@@ -321,7 +436,7 @@ fn directory(path: &Path) -> Result<PathBuf, String> {
         Ok(found) if found.is_dir() => Ok(path.to_owned()),
         Ok(_) => Err(format!("{} is no directory", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::create_dir(path) {
-            Ok(()) => Ok(path.to_owned()),
+            Ok(()) => sync_directory(path.parent().unwrap_or(path)).map(|()| path.to_owned()),
             Err(error) => Err(format!("{} cannot be made: {error}", path.display())),
         },
         Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
@@ -336,16 +451,7 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 
 pub(crate) fn unpublish(out: &Path) -> Result<(), String> {
     for name in NAMES {
-        let path = out.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(found) if found.is_dir() => {
-                return Err(format!("{} is a directory", path.display()));
-            }
-            Ok(_) => fs::remove_file(&path)
-                .map_err(|error| format!("{} cannot be removed: {error}", path.display()))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
-        }
+        custody::remove_entry(&out.join(name))?;
     }
     sync_directory(out)
 }
@@ -367,14 +473,7 @@ impl Staged {
         if !source.metadata().map_err(failed)?.is_file() {
             return Err(format!("{} is no regular file", built.display()));
         }
-        match fs::symlink_metadata(&path) {
-            Ok(found) if found.is_dir() => {
-                return Err(format!("{} is a directory", path.display()));
-            }
-            Ok(_) => fs::remove_file(&path).map_err(failed)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed(error)),
-        }
+        custody::remove_entry(&path)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -410,99 +509,56 @@ impl Drop for Staged {
     }
 }
 
+/// `Link` holds the lock of `<path>.lock` while `path` names the checkout it was pointed at.
 pub(crate) struct Link {
     pub(crate) path: String,
-    lock: fs::File,
+    lock: Lock,
+    top: PathBuf,
 }
 
 impl Link {
     pub(crate) fn point(path: &str, top: &Path, limit: Duration) -> Result<Self, String> {
-        let plain = path.starts_with('/')
-            && !path.ends_with('/')
-            && path
-                .split('/')
-                .skip(1)
-                .all(|part| !matches!(part, "" | "." | ".."));
-        if !plain {
+        if !custody::plain(path) {
             return Err(format!(
                 "{LINK} is no absolute path in normal form: {path:?}"
             ));
         }
-        let failed = |what: &str, error: io::Error| format!("{LINK} {path}: {what}: {error}");
-        let lock_path = format!("{path}.lock");
-        let before = match fs::symlink_metadata(&lock_path) {
-            Ok(found) if found.is_file() => Some((found.dev(), found.ino())),
-            Ok(_) => return Err(format!("{LINK} {path}: {lock_path} is no regular file")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(failed("its lock file cannot be read", error)),
-        };
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&lock_path)
-            .map_err(|error| failed("its lock file cannot be opened", error))?;
-        let opened = lock
-            .metadata()
-            .map_err(|error| failed("its lock file cannot be read", error))?;
-        let now = fs::symlink_metadata(&lock_path)
-            .map_err(|error| failed("its lock file cannot be read", error))?;
-        let same = now.is_file() && (opened.dev(), opened.ino()) == (now.dev(), now.ino());
-        if !same || before.is_some_and(|before| before != (opened.dev(), opened.ino())) {
-            return Err(format!(
-                "{LINK} {path}: {lock_path} changed while it was opened"
-            ));
-        }
-        let deadline = Instant::now() + limit;
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                Err(fs::TryLockError::WouldBlock) => {
-                    return Err(format!(
-                        "{LINK} {path}: another build held {lock_path} for {} seconds",
-                        limit.as_secs()
-                    ));
-                }
-                Err(fs::TryLockError::Error(error)) => {
-                    return Err(failed("its lock cannot be taken", error));
-                }
-            }
-        }
+        let named = |reason: String| format!("{LINK} {path}: {reason}");
+        let parent = Path::new(path).parent().unwrap_or(Path::new("/"));
+        custody::trusted(parent).map_err(named)?;
+        let lock = Lock::take(Path::new(&format!("{path}.lock")), limit).map_err(named)?;
         match fs::symlink_metadata(path) {
             Ok(found) if found.file_type().is_symlink() => {}
-            Ok(_) => {
-                return Err(format!(
-                    "{LINK} {path} stands as an entry other than a link"
-                ));
-            }
+            Ok(_) => return Err(named("it stands as an entry other than a link".to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed("cannot be read", error)),
+            Err(error) => return Err(named(format!("it cannot be read: {error}"))),
         }
-        let staged = format!("{path}.staged");
         let top = fs::canonicalize(top)
-            .map_err(|error| failed("the checkout cannot be resolved", error))?;
-        match fs::symlink_metadata(&staged) {
-            Ok(found) if found.is_dir() => {
-                return Err(format!("{LINK} {path}: {staged} is a directory"));
-            }
-            Ok(_) => fs::remove_file(&staged)
-                .map_err(|error| failed("its staged name cannot be removed", error))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed("its staged name cannot be read", error)),
-        }
+            .map_err(|error| named(format!("the checkout cannot be resolved: {error}")))?;
+        let staged = format!("{path}.staged");
+        custody::remove_entry(Path::new(&staged)).map_err(named)?;
         std::os::unix::fs::symlink(&top, &staged)
             .and_then(|()| fs::rename(&staged, path))
             .map_err(|error| {
                 let _ = fs::remove_file(&staged);
-                failed("cannot be pointed at the checkout", error)
+                named(format!("it cannot be pointed at the checkout: {error}"))
             })?;
         Ok(Self {
             path: path.to_owned(),
             lock,
+            top,
         })
+    }
+
+    /// `unmoved` refuses where the lock's name or the link has moved since [`Link::point`] returned.
+    pub(crate) fn unmoved(&self) -> Result<(), String> {
+        self.lock.named()?;
+        match fs::read_link(&self.path) {
+            Ok(target) if target == self.top => Ok(()),
+            _ => Err(format!(
+                "{LINK} {}: it names another entry than the checkout it was pointed at",
+                self.path
+            )),
+        }
     }
 }
