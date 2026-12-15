@@ -1398,7 +1398,7 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version survivors inputs record unlinked
+  local version survivors inputs record unlinked made='' linked=''
   toolchain_pins
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
@@ -1420,10 +1420,14 @@ interpreter() {
   # `command -p` finds `rm` on the system's standard path even when the caller's `PATH` omits `rm`.
   unlinked=$(command -p rm -f -- "$EVIDENCE/miri-env.txt" 2>&1) \
     || fail "the lane could not unlink miri-env.txt in the evidence for the check of the variables that survive clearing: $unlinked"
-  set -o noclobber
-  exec {record}> "$EVIDENCE/miri-env.txt" \
+  # `ln -LT` hard-links the file held by `$record` at `$EVIDENCE/miri-env.txt`. If an entry occupies that path at
+  # link time, `ln` fails and leaves the entry intact.
+  made=$(mktemp "$EVIDENCE/miri-env.txt.XXXXXXXXXX" 2> /dev/null) && { exec {record}<> "$made"; } 2> /dev/null \
+    && [ -f "/proc/self/fd/$record" ] && [ ! -s "/proc/self/fd/$record" ] \
+    && ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/miri-env.txt" 2> /dev/null && linked=1
+  [ -z "$made" ] || rm -f -- "$made"
+  [ -n "$linked" ] \
     || fail "the lane could not create miri-env.txt in the evidence for the check of the variables that survive clearing"
-  set +o noclobber
   # The lane's four exported variables match the filter, so `grep` exits 0 on a complete read.
   env -0 | LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_ALIAS_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' \
     | LC_ALL=C sort -z | tr '\0' '\n' >&"$record" \
