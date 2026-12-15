@@ -279,7 +279,7 @@ fn status_file() -> std::io::Result<File> {
     let number = unsafe {
         libc::open(
             c"/proc/thread-self/status".as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC,
         )
     };
     if number < 0 {
@@ -299,7 +299,8 @@ fn status_file() -> std::io::Result<File> {
     // `statfs` and a valid `stat`.
     let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
     let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
-    if checked != (0, 0) || system.f_type != libc::PROC_SUPER_MAGIC || !regular {
+    let procfs = i128::from(system.f_type) == i128::from(libc::PROC_SUPER_MAGIC);
+    if checked != (0, 0) || !procfs || !regular {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("the status open returned {number}, which names no regular file of procfs"),
@@ -466,14 +467,18 @@ fn a_child_transcript_leaves_an_entry_at_its_old_scratch_name_as_it_stands() {
     let Some(mut held) = held else {
         return;
     };
-    let link = fs::symlink_metadata(&planted).map(|link| link.file_type().is_symlink());
+    let link = fs::read_link(&planted);
     let mut kept = Vec::new();
     let read = held
         .rewind()
-        .and_then(|()| (&held).take(TRANSCRIPT_BYTES).read_to_end(&mut kept));
+        .and_then(|()| (&held).take(9).read_to_end(&mut kept));
     let _ = fs::remove_file(&planted);
     let _ = fs::remove_file(&sentinel);
-    assert_eq!(link.ok(), Some(true), "the planted link stands");
+    assert_eq!(
+        link.ok().as_deref(),
+        Some(sentinel.as_path()),
+        "the planted link stands"
+    );
     assert!(read.is_ok(), "the sentinel reads: {read:?}");
     assert_eq!(kept, b"sentinel");
 }

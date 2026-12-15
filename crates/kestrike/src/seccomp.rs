@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
 use crate::bind::{Host, STATUS_BYTES};
 
@@ -30,8 +30,9 @@ use crate::bind::{Host, STATUS_BYTES};
 /// response.
 ///
 /// The filters in force before the call govern both status opens, the
-/// `fstatfs` and `fstat` calls on each opened number and the first count's
-/// read. `install` owns an opened number only where `fstatfs` reports the
+/// `fstatfs` and `fstat` calls on each opened number, the first count's
+/// read and the first descriptor's `close`. `install` owns an opened number
+/// only where `fstatfs` reports the
 /// process file system and `fstat` a regular file, and it refuses any other
 /// number ahead of the `seccomp` call. An owned number is the open's new
 /// descriptor where the kernel answered the open.
@@ -91,8 +92,17 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     let asked = flags as libc::c_long;
     let address = (&raw const program) as usize as libc::c_long;
     let zero: libc::c_long = 0;
-    let [first, second] = [status(), status()];
-    let before = first.and_then(|first| counted(&first));
+    let [first, second] = match [status(), status()] {
+        [Ok(first), Ok(second)] if first.as_raw_fd() == second.as_raw_fd() => {
+            let number = first.released();
+            second.released();
+            panic!(
+                "premise: this thread reads its filter count ahead of the install: both status opens returned {number}"
+            );
+        }
+        opened => opened,
+    };
+    let before = first.and_then(|first| counted(&*first));
     let (before, second) = match (before, second) {
         (Ok(before), Ok(second)) => (before, second),
         (before, second) => panic!(
@@ -112,8 +122,8 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             "premise: this thread installs a seccomp filter: {}",
             io::Error::last_os_error()
         );
-        let after = counted(&second);
-        closed(second);
+        let after = counted(&*second);
+        drop(second);
         assert!(
             added(before, &after),
             "premise: this seccomp call adds one filter: filters Ok({before}) then {after:?}"
@@ -131,8 +141,8 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // can name a listener the process already holds. A call that installs
     // `filter` raises the thread's count of filters by one, and the link of
     // a listener's descriptor is `anon_inode:seccomp notify`.
-    let after = counted(&second);
-    closed(second);
+    let after = counted(&*second);
+    drop(second);
     let named = std::fs::read_link(format!("/proc/thread-self/fd/{listener}"));
     let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
     if !added(before, &after) || !notifies {
@@ -160,9 +170,10 @@ fn added(before: u64, after: &io::Result<u64>) -> bool {
 /// once `fstatfs` reports the process file system for it and `fstat` a
 /// regular file. If either check fails, `status` returns an error and
 /// leaves the number unclosed.
-fn status() -> io::Result<File> {
+fn status() -> io::Result<Status> {
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `open` reads the NUL-terminated `STATUS`, which is static.
-    let number = unsafe { libc::open(STATUS.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let number = unsafe { libc::open(STATUS.as_ptr(), flags) };
     if number < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -180,7 +191,8 @@ fn status() -> io::Result<File> {
     // `statfs` and a valid `stat`.
     let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
     let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
-    if checked != (0, 0) || system.f_type != libc::PROC_SUPER_MAGIC || !regular {
+    let procfs = i128::from(system.f_type) == i128::from(libc::PROC_SUPER_MAGIC);
+    if checked != (0, 0) || !procfs || !regular {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the status open returned {number}, which names no regular file of procfs"),
@@ -190,7 +202,33 @@ fn status() -> io::Result<File> {
     // its caller alone owns. A filter that answers `open` in the kernel's
     // place can return an existing regular procfs descriptor that passes
     // both checks.
-    Ok(unsafe { File::from_raw_fd(number) })
+    Ok(Status(Some(unsafe { File::from_raw_fd(number) })))
+}
+
+struct Status(Option<File>);
+
+impl Status {
+    fn released(mut self) -> RawFd {
+        self.0.take().map_or(-1, IntoRawFd::into_raw_fd)
+    }
+}
+
+impl std::ops::Deref for Status {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        self.0
+            .as_ref()
+            .expect("a status holds its file until it drops")
+    }
+}
+
+impl Drop for Status {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            closed(file);
+        }
+    }
 }
 
 fn closed(status: File) {

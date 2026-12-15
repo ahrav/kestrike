@@ -214,21 +214,7 @@ fn a_plain_install_returns_behind_its_own_filter_that_answers_fcntl_with_ebadf()
         "seccomp_tests::a_plain_install_returns_behind_its_own_filter_that_answers_fcntl_with_ebadf",
         CHILD_DEADLINE,
         || {
-            let refused = libc::SECCOMP_RET_ERRNO | libc::EBADF.unsigned_abs();
-            let fcntl =
-                u32::try_from(libc::SYS_fcntl).expect("a system call's number fits 32 bits");
-            let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-            let command = std::mem::offset_of!(libc::seccomp_data, args) + 8 + low;
-            let command = u32::try_from(command).expect("an offset in seccomp_data fits 32 bits");
-            let get_fd = u32::try_from(libc::F_GETFD).expect("F_GETFD fits 32 bits");
-            let get_fd_fails = [
-                statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-                statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 3, fcntl),
-                statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, command),
-                statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, get_fd),
-                statement(libc::BPF_RET, 0, refused),
-                statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-            ];
+            let get_fd_fails = get_fd_fails();
             let before = filters();
             assert!(
                 install(&get_fd_fails, 0).is_none(),
@@ -298,6 +284,80 @@ fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves
             let got = unsafe { libc::read(0, read.as_mut_ptr().cast(), read.len()) };
             assert_eq!(got, 4, "descriptor 0 still reads the pipe");
             assert_eq!(&read[..4], held, "descriptor 0 still reads the pipe");
+            assert_eq!(counted(), before, "the refused install adds no filter");
+        },
+    );
+}
+
+/// The returned filter answers `fcntl` with `EBADF` when its command is
+/// `F_GETFD` and allows every other call.
+fn get_fd_fails() -> [libc::sock_filter; 6] {
+    let refused = libc::SECCOMP_RET_ERRNO | libc::EBADF.unsigned_abs();
+    let fcntl = u32::try_from(libc::SYS_fcntl).expect("a system call's number fits 32 bits");
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let command = std::mem::offset_of!(libc::seccomp_data, args) + 8 + low;
+    let command = u32::try_from(command).expect("an offset in seccomp_data fits 32 bits");
+    let get_fd = u32::try_from(libc::F_GETFD).expect("F_GETFD fits 32 bits");
+    [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 3, fcntl),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, command),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, get_fd),
+        statement(libc::BPF_RET, 0, refused),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+    ]
+}
+
+#[test]
+fn a_plain_install_behind_a_filter_that_answers_f_getfd_with_ebadf_adds_its_filter() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_behind_a_filter_that_answers_f_getfd_with_ebadf_adds_its_filter",
+        CHILD_DEADLINE,
+        || {
+            install(&get_fd_fails(), 0);
+            let before = filters();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            assert!(
+                install(&allow, 0).is_none(),
+                "a plain install returns no listener"
+            );
+            assert_eq!(filters(), before + 1, "a plain install adds one filter");
+        },
+    );
+}
+
+#[test]
+fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open",
+        CHILD_DEADLINE,
+        || {
+            let status = fs::File::open("/proc/thread-self/status").expect("the status opens");
+            // SAFETY: `dup2` takes descriptor numbers by value.
+            let placed = unsafe { libc::dup2(status.as_raw_fd(), 0) };
+            assert_eq!(placed, 0, "descriptor 0 names the thread's status");
+            let counted = || {
+                let mut bytes = Vec::new();
+                io::Seek::rewind(&mut &status).expect("the status rewinds");
+                io::Read::read_to_end(&mut &status, &mut bytes).expect("the status reads");
+                filter_count(&bytes).expect("the status counts the thread's seccomp filters")
+            };
+            let returns_0 = answering(&[(libc::SYS_openat, libc::SECCOMP_RET_ERRNO)]);
+            install(&returns_0, 0);
+            let before = counted();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            let refused = panic::catch_unwind(|| install(&allow, 0))
+                .expect_err("the install refuses two opens that return one number");
+            let text = refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            let premise = "premise: this thread reads its filter count ahead of the install: both status opens returned 0";
+            assert_eq!(text, premise);
+            // SAFETY: `F_GETFD` requires only the descriptor and command
+            // arguments to `fcntl`.
+            let open = unsafe { libc::fcntl(0, libc::F_GETFD) };
+            assert!(open >= 0, "descriptor 0 stays open");
             assert_eq!(counted(), before, "the refused install adds no filter");
         },
     );
