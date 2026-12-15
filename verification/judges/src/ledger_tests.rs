@@ -252,6 +252,11 @@ fn a_tools_list_reads_comments_keys_and_items_strictly() {
     let both = "tools:\n  - cargo 1.99.0\n  - rustc 1.99.0\n";
     let cases = [
         (format!("{both}tools: []\n"), "block form"),
+        (format!("tools: []\n{both}"), "block form"),
+        (
+            format!("\"tools\":\n  - loom 0.7.2\n{both}"),
+            "no plain key",
+        ),
         (format!("{both}tools: [cargo 1.98.0]\n"), "block form"),
         (
             format!("{both}\"tools\":\n  - loom 0.7.2\n"),
