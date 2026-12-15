@@ -3035,9 +3035,9 @@ fn a_reply_wait_behind_a_reading_that_moved_toward_the_limit_lasts_what_that_rea
     assert!(left <= took && took < WATCH, "{took:?}");
 }
 
-/// The clock sets the second reading to `limit_us - 1` and keeps the same offset for the third, so their difference measures elapsed time. The `FLOOR` lower bound checks the minimum wait; the 100 ms overshoot bound allows for scheduling delay.
+/// The clock sets the second reading to `limit_us - 1` and keeps the same offset for the third, so their difference measures elapsed time. The `FLOOR` lower bound checks the minimum wait; the cutoff at `limit_us + WATCH / 2` allows for scheduling delay while still detecting a full `WATCH` wait.
 #[test]
-fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends_under_100_ms_past_it()
+fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends_under_half_a_watch_past_it()
  {
     let (stalled, mut step) = parked(1, 0, |_| Some(0), None);
     let limit_us = secs(10);
@@ -3064,7 +3064,8 @@ fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends
     let floor = FLOOR.as_micros() as u64;
     const { assert!(FLOOR.as_millis() == 20 && FLOOR.as_micros() > super::tools::POLL.as_micros()) };
     assert!(last - stale >= floor, "{readings:?}");
-    assert!(last - limit_us < 100_000, "{readings:?}");
+    let past = (WATCH / 2).as_micros() as u64;
+    assert!(last - limit_us < past, "{readings:?}");
 }
 
 #[test]
