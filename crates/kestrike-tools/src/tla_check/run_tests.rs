@@ -374,8 +374,18 @@ pub(in crate::tla_check) fn reaped(stamp: PathBuf) -> impl Fn() -> bool + Send +
 
 pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
     let pid = java_pid(stamp).expect("the holder records its PID");
-    let Ok(pinned) = Pinned::carrying(pid, "PATH", token.as_os_str()) else {
-        return;
+    let pinned = match Pinned::carrying(pid, "PATH", token.as_os_str()) {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            let stat = crate::process_support::Stat::read(pid)
+                .unwrap_or_else(|read| panic!("the holder {pid} is read: {read}"));
+            let live = stat.is_some_and(|stat| !matches!(stat.state, b'Z' | b'X' | b'x'));
+            assert!(
+                !live,
+                "the holder {pid} carries the case's token: {error}; {stat:?}"
+            );
+            return;
+        }
     };
     assert!(
         pinned.signal(libc::SIGKILL).is_ok(),
@@ -389,9 +399,9 @@ pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
     pinned.released();
 }
 
-/// The foreign arm's `sleep` carries another `PATH`, so `end_holder` leaves it running. The owned
-/// arm's `sleep` carries the case's token and stays unreaped until the case waits, so `end_holder`
-/// returns once `Pinned::ended` reports the holder's exit.
+/// The foreign arm's `sleep` carries another `PATH`, so `end_holder` refuses it and leaves it
+/// running. The owned arm's `sleep` carries the case's token and stays unreaped until the case
+/// waits, so `end_holder` returns once `Pinned::ended` reports the holder's exit.
 #[test]
 fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
     use std::os::unix::process::ExitStatusExt;
@@ -412,8 +422,9 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
         let stamp = scratch.0.join(format!("{arm}.pid"));
         new_file(&stamp, format!("{}\n", holder.id()).as_bytes()).unwrap();
         let began = Instant::now();
-        end_holder(&stamp, &token);
+        let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token));
         assert!(began.elapsed() < Duration::from_secs(4), "{arm}");
+        assert_eq!(ended.is_ok(), arm == "owned", "{arm}");
         let running = holder.try_wait().unwrap().is_none();
         if arm == "foreign" {
             assert!(running, "the foreign holder takes no signal");
@@ -3184,9 +3195,10 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let case_dir = output.join("bounded");
     let hold = hold_clock(reaped(case_dir.join("java.pid")), [Duration::ZERO; 2]);
     let began = Instant::now();
-    let error = made_run(&case, (&source, &output), &env, limits).unwrap_err();
+    let result = made_run(&case, (&source, &output), &env, limits);
     let spent = began.elapsed();
     end_holder(&case_dir.join("holder.pid"), &scratch.0);
+    let error = result.unwrap_err();
     assert!(spent < Duration::from_secs(5));
     assert_eq!(
         error.to_string(),

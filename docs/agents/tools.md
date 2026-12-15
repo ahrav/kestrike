@@ -1238,7 +1238,8 @@ standard error and exits 1. Its variants:
   `tla-check: interrupted by signal <number>` to standard error, and the entry's stream writer,
   which refuses each write once a signal is recorded, leaves that line unwritten.
 - `Stream`: a failed write or flush of a standard stream; class `OSError`. The command exits 120
-  and writes no error line.
+  and writes no line of the stream's own error; where the write or close of `results.json` also
+  fails, it writes that error behind `tla-check: ` ahead of the exit.
 
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
