@@ -62,19 +62,20 @@ cold open's second write into the root area, the point of a kind with no activat
 holds one, and its `start` and owner exit 2 for the word.
 
 Under `event` with an instant, `start` hands both words to its owner's unit. Under `control`, and with no
-instant, the unit gets neither word: it unsets both, and the tenure runs the base's composition and leaves no
+instant, the unit gets neither word: it unsets both, and the tenure runs unrecorded and leaves no
 `cell-writes`. A refusal of the instant's word prints the gated module's text of the two words ahead of the
 cell's usage text.
 
 ## The writes record
 
-`cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, over
-a disk that honors a flush. The cycle's first tenure under an instant, the one that finds no `cell-writes`,
-creates it and runs with the recording wrapper inside the cap of its driver. The record covers that tenure alone:
-its header states the start's ordinal. A later tenure of the cycle finds the record and runs the base's
-composition. Under an instant, a `cell-writes` of another run, cycle or instant, or one that opens with no
-header, is a refused input: `start` and the owner exit 2. A creation that fails leaves the open refused with the
-code `writes`.
+`cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose
+directory sync makes a new entry durable and whose cut leaves a prefix of an unsynced append, over a disk that
+honors a flush. The cycle's first tenure under an instant, the one that finds no `cell-writes`, creates it and
+runs with the recording wrapper inside the cap of its driver. The record is one more entry of the state
+directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
+start's ordinal. A later tenure of the cycle finds the record, says so in one line and runs unrecorded. Under an
+instant, a `cell-writes` of another run, cycle or instant, or one that opens with no header, is a refused input:
+`start` and the owner exit 2. A creation that fails leaves the open refused with the code `writes`.
 
 Each line is one JSON object, appended and synced at the point its row states:
 
@@ -86,9 +87,18 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a completion handed to the cache | `completed` (the write's number), `status`, `ok` | ahead of the completion's hand-over |
 | a read that starts in the root area | `read` with `start` and `len` | ahead of the read's submission |
 
-A reader takes the record by these rules. A last line without its line feed is an append the cut tore: its act
-did not happen. The act of the last whole line may not have happened. A `write` with neither a `completed` nor a
-`refused` line was in flight.
+A reader takes the record by these rules.
+
+- The record states the tenure of its header's ordinal and no other: a reader judges that tenure's writes by it,
+  and a record with no `write` line states that the tenure passed no write to the device.
+- A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the
+  completion's hand-over it would state did not happen. A torn `refused` line leaves its write reading as in
+  flight, and a torn `read` line says nothing of its read.
+- The submission or hand-over of the last whole line may not have happened. One pick states a completion and
+  hands it over for each completion in turn, ahead of the cache's reading of any, so the cache may have acted on
+  none of the `completed` lines that end the record in a run.
+- A `write` with neither a `completed` nor a `refused` line was in flight.
+- A whole line that is no object of the table refuses the record.
 
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 The wrapper then refuses every write ahead of the device, hands the cache no write's completion and reports the

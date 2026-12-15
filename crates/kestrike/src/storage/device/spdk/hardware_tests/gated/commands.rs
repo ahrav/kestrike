@@ -334,14 +334,20 @@ pub(crate) fn served(
 }
 
 /// `recorded` begins the writes record of the cycle's first tenure under an instant. Every other tenure has none
-/// and runs the base's composition.
+/// and runs unrecorded; a later tenure of the cycle says so in one line. The record is one more entry of the
+/// state directory, inside the reserve the start confirms.
 ///
 /// # Errors
 ///
 /// The refusal `writes` where the record's creation fails; the tenure then ends with a refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Option<Writes>, Refused> {
-    let Armed::First(instant) = armed else {
-        return Ok(None);
+    let instant = match armed {
+        Armed::First(instant) => instant,
+        Armed::Later(_) => {
+            told(format_args!("{WRITES} stands: this tenure is unrecorded"));
+            return Ok(None);
+        }
+        Armed::Nothing => return Ok(None),
     };
     let header = Header {
         run: base.run.clone(),

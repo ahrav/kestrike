@@ -128,7 +128,7 @@ impl Journal for Journaled {
 fn filed(dir: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
     let mut lines = text.split_inclusive('\n');
-    assert_eq!(Header::parse(WRITES, lines.next().unwrap()), Some(header()));
+    assert_eq!(Header::parse(lines.next().unwrap()), Some(header()));
     lines
         .map(|line| serde_json::from_str(line.strip_suffix('\n').expect("a whole line")).unwrap())
         .collect()
@@ -366,9 +366,9 @@ fn watched(kept: &Kept, devices: Rc<RefCell<Vec<SimControl>>>) -> Rc<RefCell<Vec
 }
 
 /// Three writes through a wrapped device, picked through sinks with room for one, none and all. It returns the
-/// breaches of RECORD-AHEAD: a write the device took, or a completion the sink took, that the durable record
-/// did not state by then.
-fn three_writes(idle: bool) -> Vec<String> {
+/// breaches of RECORD-AHEAD in two lists: those [`watched`] found at a sync's entry, and those found behind a
+/// pick, where a write the device took or a completion the sink took was not in the durable record.
+fn three_writes(idle: bool) -> (Vec<String>, Vec<String>) {
     let Wrapped {
         mut held,
         control,
@@ -376,7 +376,8 @@ fn three_writes(idle: bool) -> Vec<String> {
         ..
     } = wrapped(config_for(13));
     kept.idle.set(idle);
-    let breaches = watched(&kept, Rc::new(RefCell::new(vec![control.clone()])));
+    let at_entry = watched(&kept, Rc::new(RefCell::new(vec![control.clone()])));
+    let mut behind = Vec::new();
     let arena = arena();
     let buffers: Vec<_> = (0..3)
         .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
@@ -399,23 +400,22 @@ fn three_writes(idle: bool) -> Vec<String> {
         {
             let breach =
                 format!("the sink holds {handed:?} and the durable record states {durable:?}");
-            breaches.borrow_mut().push(breach);
+            behind.push(breach);
         }
     }
     assert_eq!(out.len(), 3, "each completion once");
-    breaches.take()
+    (at_entry.take(), behind)
 }
 
 /// RECORD-AHEAD at the wrapper: a write reaches the device only behind its durable line, and a completion the
 /// sink only behind its durable line, one at a time where the sink has room for one. The control is a journal
-/// whose sync makes nothing durable, which the same judgment refuses.
+/// whose sync makes nothing durable, which the judgment at a sync's entry and the one behind a pick each refuse.
 #[test]
 fn a_write_reaches_the_device_and_a_completion_the_sink_only_behind_its_durable_line() {
-    assert_eq!(three_writes(false), Vec::<String>::new());
-    assert!(
-        !three_writes(true).is_empty(),
-        "a sync that makes nothing durable"
-    );
+    assert_eq!(three_writes(false), (Vec::new(), Vec::new()));
+    let (at_entry, behind) = three_writes(true);
+    assert!(!at_entry.is_empty(), "a sync that makes nothing durable");
+    assert!(!behind.is_empty(), "a sync that makes nothing durable");
 }
 
 const GONE: SubmitRefusal = SubmitRefusal {
@@ -424,8 +424,8 @@ const GONE: SubmitRefusal = SubmitRefusal {
 };
 
 /// LATCH behind a sync that fails with its line appended. The completions of two writes stay with the wrapper, the
-/// wrapper reports the device lost, a later write is refused ahead of the device, and a read still passes and
-/// completes. A proven stop then ends what the wrapper kept back: a pick with room reports nothing.
+/// wrapper reports the device lost, a later write is refused ahead of the device, and a read that starts in the
+/// root area still passes and completes. Behind a proven stop a pick with room reports nothing more.
 #[test]
 fn a_line_that_does_not_sync_latches_the_wrapper_ahead_of_the_device_and_of_the_cache() {
     let Wrapped {
@@ -468,7 +468,7 @@ fn a_line_that_does_not_sync_latches_the_wrapper_ahead_of_the_device_and_of_the_
     let read = arena.acquire(PoolKind::ReadResponse).unwrap();
     let memory = read.range(UNIT as u32).unwrap();
     // SAFETY: as for the first writes.
-    unsafe { held.submit_read(token(4), units(9, 1), memory) }.unwrap();
+    unsafe { held.submit_read(token(4), units(0, 1), memory) }.unwrap();
     control.tick(64);
     held.pick_completions(&mut CompletionSink::new(&mut out, 8));
     let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
@@ -505,6 +505,38 @@ fn a_write_whose_line_tears_never_reaches_the_device() {
     assert_eq!(control.accepted(Operation::Write), 0);
     assert!(writes.borrow().latched());
     assert_eq!((kept.bytes.borrow().len(), kept.durable.get()), (5, 0));
+}
+
+/// LATCH behind a refusal's line that does not sync: the device's own refusal passes on unchanged, and the
+/// wrapper reports the device lost.
+#[test]
+fn a_refusal_whose_line_does_not_sync_passes_on_and_latches() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        writes,
+    } = wrapped(config_for(23));
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    control.refuse_next(full);
+    let (failing, syncs) = (Rc::clone(&kept), Cell::new(0));
+    *kept.ahead.borrow_mut() = Some(Box::new(move |_| {
+        syncs.set(syncs.get() + 1);
+        failing.unsynced.set(syncs.get() > 1);
+    }));
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(1), units(9, 1), memory) };
+    assert_eq!(refused, Err(full), "the device's refusal, not the latch's");
+    assert!(writes.borrow().latched() && held.lost());
+    let durable = kept.durable();
+    assert_eq!(stated(&durable, "write").len(), 1, "{durable:?}");
+    assert!(stated(&durable, "refused").is_empty(), "{durable:?}");
 }
 
 /// A submit that unwinds in the inner driver leaves the wrapper usable: its line stands, later commands pass and
@@ -599,7 +631,7 @@ fn a_creation_cut_ahead_of_its_directory_sync_leaves_no_header_that_reads() {
         "premise: the directory sync fails"
     );
     assert!(begun.is_err());
-    let line = header().line(WRITES);
+    let line = header().line();
     let left = std::fs::read_to_string(scratch.path().join(WRITES)).unwrap();
     assert_eq!(
         left,
@@ -657,8 +689,8 @@ fn the_record_s_file_syncs_each_line_and_its_creation_syncs_the_file_then_the_di
 }
 
 /// A gated tenure through the recording adapter over the journal double, filled and cut by a kill. It returns the
-/// breaches [`watched`] found at the tenure's syncs, and at its end.
-fn cut_tenure(idle: bool) -> Vec<String> {
+/// breaches of RECORD-AHEAD in two lists: those [`watched`] found at the tenure's syncs, and the one at its end.
+fn cut_tenure(idle: bool) -> (Vec<String>, Vec<String>) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -669,7 +701,8 @@ fn cut_tenure(idle: bool) -> Vec<String> {
     }));
     let kept = Rc::new(Kept::default());
     kept.idle.set(idle);
-    let breaches = watched(&kept, Rc::clone(&devices));
+    let at_entry = watched(&kept, Rc::clone(&devices));
+    let mut behind = Vec::new();
     let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let mut recording = Recording::new(Doubled::new(), writes);
     let first = killed(&setup, &mut rig, &mut recording, false);
@@ -679,7 +712,7 @@ fn cut_tenure(idle: bool) -> Vec<String> {
     let (taken, durable) = (taken(&devices.borrow()), kept.durable());
     if taken != passed(&durable) {
         let breach = format!("the medium took {taken:?} and the whole record states {durable:?}");
-        breaches.borrow_mut().push(breach);
+        behind.push(breach);
     }
     if !idle {
         let (writes, completed) = (stated(&durable, "write"), stated(&durable, "completed"));
@@ -690,23 +723,22 @@ fn cut_tenure(idle: bool) -> Vec<String> {
         );
         assert!(completed.iter().all(|number| writes.contains(number)));
     }
-    breaches.take()
+    (at_entry.take(), behind)
 }
 
-/// RECORD-AHEAD over a tenure: at each sync's entry, which is each point a host cut can fall on, the writes the
+/// RECORD-AHEAD over a tenure: at each sync's entry, where the newest line is not yet durable, the writes the
 /// medium took are a prefix of those the durable record states, and at the kill they are all of them. The
-/// control is a journal whose sync makes nothing durable.
+/// control is a journal whose sync makes nothing durable, which each of the two judgments refuses.
 #[test]
 fn a_tenure_cut_at_any_sync_leaves_a_durable_record_that_lacks_no_write_the_medium_took() {
-    assert_eq!(cut_tenure(false), Vec::<String>::new());
-    assert!(
-        !cut_tenure(true).is_empty(),
-        "a sync that makes nothing durable"
-    );
+    assert_eq!(cut_tenure(false), (Vec::new(), Vec::new()));
+    let (at_entry, behind) = cut_tenure(true);
+    assert!(!at_entry.is_empty(), "a sync that makes nothing durable");
+    assert!(!behind.is_empty(), "a sync that makes nothing durable");
 }
 
-/// LATCH over a tenure: the journal's syncs fail from the fourth line on. The tenure ends unopened, the record
-/// reads latched, and the medium took no write the durable record lacks.
+/// LATCH over a tenure: the journal's syncs fail once the durable record states a write. The tenure ends
+/// unopened, the record reads latched, and the one write the medium took is the one the durable record states.
 #[test]
 fn a_tenure_whose_record_latches_ends_with_no_write_the_durable_record_lacks() {
     let setup = owner_setup();
@@ -718,10 +750,9 @@ fn a_tenure_whose_record_latches_ends_with_no_write_the_durable_record_lacks() {
         attached.borrow_mut().extend(control.cloned());
     }));
     let kept = Rc::new(Kept::default());
-    let (failing, lines) = (Rc::clone(&kept), Cell::new(0));
-    *kept.ahead.borrow_mut() = Some(Box::new(move |_| {
-        lines.set(lines.get() + 1);
-        failing.unsynced.set(lines.get() > 3);
+    let failing = Rc::clone(&kept);
+    *kept.ahead.borrow_mut() = Some(Box::new(move |durable| {
+        failing.unsynced.set(!stated(durable, "write").is_empty());
     }));
     let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let mut recording = Recording::new(Doubled::new(), writes);
@@ -729,14 +760,15 @@ fn a_tenure_whose_record_latches_ends_with_no_write_the_durable_record_lacks() {
     assert!(recording.latched());
     assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
     let (taken, durable) = (taken(&devices.borrow()), kept.durable());
-    assert_eq!(durable.len(), 3, "{durable:?}");
-    assert!(
-        passed(&durable).starts_with(&taken),
-        "{taken:?} {durable:?}"
+    assert_eq!(
+        taken.len(),
+        1,
+        "the write behind the one durable write line"
     );
+    assert_eq!(passed(&durable), taken, "{durable:?}");
 }
 
-/// A tenure through the recording adapter over the record's own file opens and stops as the base's does: the rig
+/// A tenure through the recording adapter over the record's own file opens cold and stops clean: the rig
 /// gets each driver back and stops it. The file states the fresh sequence's activation write and root-area
 /// commands, each write completed, and the digests of each write no later write covers are the medium's.
 #[test]

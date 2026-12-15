@@ -12,8 +12,9 @@
 //!   write completed that the record lacks. A read and an inner refusal pass on without their line.
 //! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on
 //!   at most once, with the status and in the order the inner driver gave it.
-//! - ONE-RECORD-A-CYCLE: A tenure records only where no entry stands at the record's name, and runs unrecorded
-//!   beside the record of its own run, cycle and instant. Any other entry there is a refused input.
+//! - ONE-RECORD-A-CYCLE: Under an instant, a tenure records only where no entry stands at the record's name, and
+//!   runs unrecorded beside the record of its own run, cycle and instant; any other entry there is a refused
+//!   input. A command that names no instant reads no record.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -48,7 +49,7 @@ pub(crate) const PIECE: usize = IO_UNIT;
 const FORM: u64 = 1;
 const HEADER_LIMIT: u64 = 4096;
 
-/// The first line of a record of the state directory: the record's name, the start that wrote it and the instant.
+/// The first line of the writes record: the record's name, the start that wrote it and the instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) run: String,
@@ -58,10 +59,10 @@ pub(crate) struct Header {
 }
 
 impl Header {
-    pub(crate) fn line(&self, record: &str) -> String {
+    pub(crate) fn line(&self) -> String {
         let (authority, coverage) = Composition::Cache { named: None }.words();
         let value = json!({
-            "record": record,
+            "record": WRITES,
             "form": FORM,
             "run": self.run,
             "cycle": self.cycle,
@@ -74,12 +75,12 @@ impl Header {
         format!("{value}\n")
     }
 
-    /// `parse` reads a header line of `record`, with its line feed: `None` for a line of another record, form,
-    /// composition or piece length, and for one that lacks a member or its line feed.
-    pub(crate) fn parse(record: &str, line: &str) -> Option<Self> {
+    /// `parse` reads a header line, with its line feed: `None` for a line of another record, form, composition
+    /// or piece length, and for one that lacks a member or its line feed.
+    pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let (authority, coverage) = Composition::Cache { named: None }.words();
-        let stated = value["record"] == record
+        let stated = value["record"] == WRITES
             && value["form"] == FORM
             && value["authority"] == authority
             && value["coverage"] == coverage
@@ -98,8 +99,8 @@ impl Header {
 ///
 /// # Errors
 ///
-/// The reason, for a first line that is no header of the record, which a creation cut ahead of its last sync
-/// leaves, and for an entry that does not open or read.
+/// The reason, for a first line that is no header of the record, which a creation cut ahead of the header's line
+/// feed leaves, and for an entry that does not open or read.
 pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     let unread = |error: io::Error| format!("{WRITES} does not read: {:?}", error.kind());
     let opened = std::fs::OpenOptions::new()
@@ -114,7 +115,7 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     let mut line = String::new();
     let mut head = io::BufReader::new(io::Read::take(file, HEADER_LIMIT));
     head.read_line(&mut line).map_err(unread)?;
-    let header = Header::parse(WRITES, &line);
+    let header = Header::parse(&line);
     header
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
@@ -123,11 +124,11 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
 /// What a command's tenure does with the writes record of its state directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Armed {
-    /// The command names no instant: the base's composition, with no record.
+    /// The command names no instant: the tenure runs unrecorded.
     Nothing,
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records.
     First(Instant),
-    /// The cycle's writes record stands: a later tenure of the cycle, which runs the base's composition.
+    /// The cycle's writes record stands: a later tenure of the cycle, which runs unrecorded.
     Later(Instant),
 }
 
@@ -211,7 +212,7 @@ impl Writes {
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
             .open(dir.join(WRITES))?;
-        let line = header.line(WRITES);
+        let line = header.line();
         let (stated, feed) = line.split_at(line.len() - 1);
         file.write_all(stated.as_bytes())?;
         file.sync_all()?;
@@ -366,7 +367,10 @@ impl<D: Disk> HoldAt<D> {
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
 // call, and reads a write's memory only inside `submit_write`, ahead of the inner call (I3). Its own refusal, behind
 // a latch, returns ahead of the inner call and keeps nothing of the write (I1). It reports a token only from a
-// completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). Behind a latch
+// completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). It pushes within
+// the sink's room and keeps each completion the inner driver pushed, what an unwound pick left included, until it
+// hands it on or a stop is proven (I5); a submit that unwinds leaves its `passed` entry, so its completion is
+// still stated before it is handed on (I10). Behind a latch
 // it never reports a write's completion, which leaves I2's one completion unreported until a proven stop: a
 // completion that is not picked leaves its buffer with the caller and frees none, and the wrapper reports the
 // device lost, which ends the caller's commands through it.
@@ -382,7 +386,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         if device.start() < ROOT_UNITS * IO_UNIT as u64 {
-            // A read passes on whether or not its line synced: the record's verdicts read no read line.
+            // A read passes on whether or not its line synced: LATCH withholds writes and their completions alone.
             let line = json!({ "read": { "start": device.start(), "len": device.byte_len() } });
             self.writes.borrow_mut().line(&line);
         }

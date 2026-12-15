@@ -83,6 +83,11 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
         (name == "KESTRIKE_CELL_INSTANT").then(|| OsString::from_vec(vec![0xff]))
     };
     assert!(named(&raw).unwrap_err().ends_with(WORDS));
+    let unread = |name: &str| match name {
+        "KESTRIKE_CELL_ARM" => Some(OsString::from("control")),
+        _ => raw(name),
+    };
+    assert_eq!(named(&unread), Ok(None), "control reads no instant's word");
     for instant in Instant::ALL {
         let passed = instant.passed();
         let set = |name: &str| {
@@ -149,12 +154,15 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         assert_eq!(armed(&control, dir, scope), Ok(Armed::Nothing));
     }
     let path = dir.join(WRITES);
-    let line = header("made-run-1", 4, held).line(WRITES);
-    let of_another = line.replace(WRITES, "cell-trip");
+    let line = header("made-run-1", 4, held).line();
+    let of_another = line.replace(WRITES, "cell-other");
     for planted in ["", "{}\n", line.trim_end(), of_another.as_str()] {
         std::fs::write(&path, planted).unwrap();
         let refused = armed(&event, dir, own).unwrap_err();
         assert!(refused.contains("no header"), "{planted:?}: {refused}");
+        let unarmed = words(None, None);
+        assert_eq!(armed(&control, dir, own), Ok(Armed::Nothing), "{planted:?}");
+        assert_eq!(armed(&unarmed, dir, own), Ok(Armed::Nothing), "{planted:?}");
     }
     for tail in ["{\"write\":0}\n", "{\"write\":0}\n{\"comp"] {
         std::fs::write(&path, format!("{line}{tail}")).unwrap();
@@ -163,21 +171,20 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
 }
 
 /// Only the cycle's first tenure under an instant begins a writes record. With no instant and in a later tenure
-/// of the cycle the state directory gains no `cell-writes` and no entry at the names `cell-trip` and
-/// `cell-reading`. A creation beside a standing entry is refused as `writes` and leaves that entry.
+/// of the cycle the state directory gains no `cell-writes`. A creation beside a standing entry is refused as
+/// `writes` and leaves that entry.
 #[test]
 fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     let cycle = Cycle::new();
     let base = cycle.base();
-    let records =
-        || [WRITES, "cell-trip", "cell-reading"].map(|name| cycle.state.join(name).exists());
+    let stands = || cycle.state.join(WRITES).exists();
     for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite)] {
         assert!(recorded(&base, 2, unrecorded).unwrap().is_none());
-        assert_eq!(records(), [false; 3], "{unrecorded:?}");
+        assert!(!stands(), "{unrecorded:?}");
     }
     let first = Armed::First(Instant::SuffixWrite);
     assert!(recorded(&base, 2, first).unwrap().is_some());
-    assert_eq!(records(), [true, false, false]);
+    assert!(stands());
     let text = std::fs::read_to_string(cycle.state.join(WRITES)).unwrap();
     let stated = Header {
         run: base.run.clone(),
@@ -185,7 +192,7 @@ fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
         ordinal: 2,
         instant: Instant::SuffixWrite,
     };
-    assert_eq!(Header::parse(WRITES, &text), Some(stated));
+    assert_eq!(Header::parse(&text), Some(stated));
     let refused = recorded(&base, 3, first).err().expect("a standing entry");
     assert_eq!(refused.code, "writes");
     assert_eq!(
@@ -343,7 +350,8 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
 
 /// The owner's command reads the words as its start does. It exits 2 ahead of every custody step for an instant
 /// outside the nine names, for `root-slot-landed` and beside a writes record of another cycle. With a named
-/// instant it takes the base owner's custody steps, and a tenure refused ahead of its driver begins no record.
+/// instant it takes the custody steps `admitted`, `bound` and `release`, and a tenure refused ahead of its driver
+/// begins no record.
 #[test]
 fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
     let host = Host::system();
