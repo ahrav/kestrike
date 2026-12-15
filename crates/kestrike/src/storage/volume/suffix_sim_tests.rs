@@ -909,8 +909,8 @@ struct RemovalSeen {
     damage: u32,
     tails: u32,
     installed: u64,
-    /// The LSN of the removal's block, and the LSN to which the load read the tenure's suffix whole, its first
-    /// hole; `None` when the load did not end open or raised no such end.
+    /// The LSN of the removal's block, and the LSN to which the load read the tenure's suffix whole: its first
+    /// hole, or its recorded end where it has none; `None` when the load did not end open or raised no such end.
     r: u64,
     whole: Option<u64>,
     /// What the lookups of the entry's key and of each bystander's gave, the bystanders in publication order;
@@ -949,7 +949,6 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     use super::super::super::evict::Commit;
     use super::super::super::evict_tests::generous;
     use super::super::super::layout::SECTOR;
-    use super::super::super::record::framing;
     use super::super::super::recovery::delta::{Block, Identity, verifies};
     use super::super::super::volume_fixture::{device_byte, extent, identity_bytes};
     use super::sim_tests::shard_store_with;
@@ -1112,13 +1111,20 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     // volume behind the publication.
     let refill = key(draw.refill);
     if removal != Removal::Replaced {
-        let refilled = publish(&storage, &mut dev, &refill, &draw.body(draw.refill));
-        drop(refilled.expect("premise (step 5): the refill publishes"));
-        let named = framing(&extent(&storage, &dev.control, locator)).map(|(key, ..)| key);
-        assert_eq!(
-            named,
-            Some(refill),
-            "premise (step 5): the record header on the entry's unit names the refill's key"
+        let refilled = publish(&storage, &mut dev, &refill, &draw.body(draw.refill))
+            .expect("premise (step 5): the refill publishes");
+        let theirs = Identity {
+            key: refill,
+            allocation: refilled.id().record_tag(),
+            ..identity
+        };
+        drop(refilled);
+        assert!(
+            extent(&storage, &dev.control, locator)
+                == identity_bytes(&storage, &theirs, &refill[..4], &draw.body(draw.refill))
+                && theirs.allocation != identity.allocation,
+            "premise (step 5): the entry's unit holds the refill's record, whose header names the refill's key \
+             and an allocation word other than the entry's"
         );
     }
 
