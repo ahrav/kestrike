@@ -275,6 +275,9 @@ While another command holds the state directory's lifecycle lock, stop ends no u
 lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing. Under
 that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
 kind's standing record ahead of its first unit's stop.
+stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
+a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
+write, and the command exits 1.
 stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.

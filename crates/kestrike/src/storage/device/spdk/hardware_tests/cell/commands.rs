@@ -678,24 +678,17 @@ pub(crate) fn settled_by(
     }
 }
 
+/// `limit` sets the deadline for settling the release. [`PrintedWithin`] uses a separate window of `limit_s` seconds on `clock` when waiting to write the `RELEASE` line.
 pub(crate) fn released(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
-    timed: (&mut dyn FnMut() -> Option<u64>, u64),
+    (clock, limit): (&mut dyn FnMut() -> Option<u64>, u64),
+    limit_s: u64,
 ) -> bool {
-    released_to(binder, serial, whole, timed, &mut Printed)
-}
-
-pub(crate) fn released_to(
-    binder: &dyn Owner,
-    serial: &str,
-    whole: Option<&Recorded>,
-    timed: (&mut dyn FnMut() -> Option<u64>, u64),
-    out: &mut impl std::io::Write,
-) -> bool {
+    let timed: Clock<'_> = (&mut || clock(), limit);
     let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, out)
+    released_by(settled, &mut PrintedWithin { clock, limit_s })
 }
 
 pub(crate) fn released_by(
@@ -2184,8 +2177,9 @@ pub(crate) fn launched(
     let bound = bind(&device, manifest, binder, lock, clock, base);
     let custody = || marked(dir, &boot);
     let handed = |serial: &str, whole: Option<&Recorded>| {
-        window(&mut clock_us, base.limit_s)
-            .is_some_and(|limit| released(binder, serial, whole, (&mut clock_us, limit)))
+        window(&mut clock_us, base.limit_s).is_some_and(|limit| {
+            released(binder, serial, whole, (&mut clock_us, limit), base.limit_s)
+        })
     };
     let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
     let release = |made: Option<&Recorded>| {
@@ -2235,18 +2229,8 @@ pub(crate) fn submit_bound(
         opened_by(opened, &mut PrintedWithin { clock, limit_s })
     };
     let release = |limit| {
-        let timed = &mut || clock();
-        let out = &mut PrintedWithin {
-            clock: &mut || clock(),
-            limit_s,
-        };
-        released_to(
-            binder,
-            admitted.serial(),
-            Some(admitted),
-            (timed, limit),
-            out,
-        )
+        let timed: Clock<'_> = (&mut || clock(), limit);
+        released(binder, admitted.serial(), Some(admitted), timed, limit_s)
     };
     submitted(var, binder, given, units, clock, write_open, release)
 }
@@ -2364,7 +2348,9 @@ pub(crate) fn stop_by(
     let mut waited = || (*clock.borrow_mut())();
     let own = || {
         let binder = kind(binder(base), None)?;
-        Ok(move |serial: &str, limit: u64| released(&*binder, serial, None, (&mut read, limit)))
+        Ok(move |serial: &str, limit: u64| {
+            released(&*binder, serial, None, (&mut read, limit), base.limit_s)
+        })
     };
     stop_run(base, units, &mut waited, own, custody)
 }

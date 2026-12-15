@@ -416,7 +416,15 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let stopped = match by {
         By::Start => {
             let serial = admitted.serial();
-            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit));
+            let release = |limit| {
+                released(
+                    &binder,
+                    serial,
+                    Some(&admitted),
+                    (&mut clock, limit),
+                    base.limit_s,
+                )
+            };
             unwound(
                 Ok(Unit::Own),
                 (&mut manager, &base, 1),
@@ -425,8 +433,9 @@ fn held_through_a_stop_of_its_unit(by: By) {
             )
         }
         By::Stop => {
-            let release =
-                |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
+            let release = |serial: &str, limit| {
+                released(&binder, serial, None, (&mut clock, limit), base.limit_s)
+            };
             let exit = stop_run(&base, &mut manager, &mut clock_us, || Ok(release), custody);
             Err(format!("stop exits {exit}"))
         }
@@ -466,7 +475,8 @@ fn held_through_a_stop_of_its_unit(by: By) {
     assert!(custody_held(state, boot), "{by:?}: the mark stands");
     drop(locked(state));
     let mut clock = hasty();
-    let release = |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
+    let release =
+        |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit), base.limit_s);
     let exit = stop_run(&base, &mut manager, &mut clock_us, || Ok(release), custody);
     assert_eq!(exit, 1, "{by:?}: stop behind the mark");
     assert!(
