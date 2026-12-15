@@ -85,9 +85,15 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             if own.file_type().is_block_device() {
                 return Err(block.to_owned());
             }
-            alias(state, &own)?;
-            still_named(state)?;
-            still_target(path, &own)?;
+            alias(state, &own).and_then(|scanned| {
+                #[cfg(test)]
+                if let Some(pause) = BEHIND_ALIAS.take() {
+                    pause();
+                }
+                still_named(state)?;
+                still_target(path, &own)?;
+                still_store(state, scanned.as_ref())
+            })?;
             Ok(own)
         });
     let own = match checked {
@@ -248,14 +254,15 @@ fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
 
 /// `alias` rejects receipts that alias records in the locked state directory `state`: the mappings, an authority
 /// file, a retained refusal record, the atomic writer's staging file of one of them, or an entry of the soak
-/// store, matched by device and inode through any link.
+/// store, matched by device and inode through any link. It returns the store directory it listed, or `None` where
+/// `state` holds no store.
 ///
 /// # Errors
 ///
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
 /// returns an error, listing the store directory fails, reading a record's metadata fails with an error other than
 /// `NotFound`, or reading a store entry fails.
-fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
+fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
     let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr| match directory
         .target_metadata(name)
@@ -283,7 +290,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
         }
     }
     let Some(store) = store(state).map_err(store_lookup)? else {
-        return Ok(());
+        return Ok(None);
     };
     for name in store.names().map_err(store_lookup)? {
         if same(&store, &shown.join(STORE_DIR), &name)? {
@@ -292,6 +299,26 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
                 name.to_string_lossy()
             ));
         }
+    }
+    Ok(Some(store))
+}
+
+/// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed, or
+/// to be absent if `alias` returned `None`. `still_store` checks that condition at its post-scan lookup.
+fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(), String> {
+    let standing = store(state.directory()).map_err(store_lookup)?;
+    let listed = match (scanned, standing) {
+        (Some(scanned), Some(standing)) => {
+            let standing = standing.metadata().map_err(store_lookup)?;
+            scanned.is(&standing).map_err(store_lookup)?
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !listed {
+        return Err(format!(
+            "receipt: the {STORE_DIR} directory names another directory than the one the alias scan listed"
+        ));
     }
     Ok(())
 }
@@ -358,6 +385,7 @@ thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

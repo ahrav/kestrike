@@ -338,6 +338,49 @@ fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() 
     assert_eq!(beside, None, "the same name in another directory opens");
 }
 
+/// The swap runs after the receipt's parent opens, so the receipt opens the store's item through the parent while
+/// the scan lists the empty directory. `BEHIND_ALIAS` restores the store before `still_store` checks which directory
+/// the store path names.
+#[test]
+fn a_receipt_naming_a_store_item_is_refused_where_an_empty_directory_stood_for_the_store_during_the_scan()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-store-swapped");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("shard-0"), b"a shard record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let aside = state.with_extension("store-aside");
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_PARENT.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&at).unwrap();
+    })));
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_ALIAS.set(Some(Box::new(move || {
+        fs::remove_dir(&at).unwrap();
+        fs::rename(&moved, &at).unwrap();
+    })));
+    let refused = open_receipt(&store.join("shard-0"), &lock).err();
+    let swapped = BEHIND_PARENT.take().is_none();
+    let restored = BEHIND_ALIAS.take().is_none();
+    let kept = fs::read(store.join("shard-0")).unwrap();
+    drop(lock);
+    remove(&state);
+    assert!(
+        swapped && restored,
+        "premise: the empty directory stood at the store's name from the parent's open to the scan's end"
+    );
+    assert_eq!(
+        refused,
+        Some(
+            "receipt: the soak-store directory names another directory than the one the alias scan listed"
+                .to_owned()
+        )
+    );
+    assert_eq!(kept, b"a shard record", "the store entry keeps its bytes");
+}
+
 /// The name `bind::authority::refusal_name` gives one binding and key incarnation; the name of every retained
 /// refusal record starts with `authority-refused-`.
 const REFUSAL: &str =
@@ -801,6 +844,43 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
     }
 }
 
+/// `still_named` checks the final symlink itself, while `fs::metadata(&state)` follows the link and reaches the
+/// locked directory.
+#[test]
+fn a_link_at_the_state_path_to_the_locked_directory_refuses_the_receipt_and_keeps_its_bytes() {
+    let state = state("receipt-final-link");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let outside = state.with_extension("receipt");
+    let stable = open_receipt(&outside, &lock).map(drop);
+    fs::write(&outside, b"a receipt outside").unwrap();
+    let aside = state.with_extension("aside");
+    fs::rename(&state, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &state).unwrap();
+    let through = fs::metadata(&state).and_then(|named| lock.directory().is(&named));
+    let refused = open_receipt(&outside, &lock).err();
+    let kept = fs::read(&outside).unwrap();
+    drop(lock);
+    fs::remove_file(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    fs::remove_file(&outside).unwrap();
+    remove(&state);
+    assert_eq!(stable, Ok(()), "the control, with the path stable");
+    assert_eq!(
+        through.ok(),
+        Some(true),
+        "premise: the link's target is the locked directory"
+    );
+    assert_eq!(
+        refused,
+        Some(
+            "receipt: the state directory's path names another directory than the locked one"
+                .to_owned()
+        ),
+        "the check judged the link"
+    );
+    assert_eq!(kept, b"a receipt outside");
+}
+
 #[test]
 fn a_receipt_whose_parent_was_opened_in_a_stand_in_is_refused_when_the_state_path_names_the_locked_directory_again()
  {
@@ -860,6 +940,42 @@ fn a_receipt_whose_parent_was_opened_in_a_stand_in_is_refused_when_the_state_pat
     );
 }
 
+/// Only creation requires the parent check. An existing receipt opens when its path reaches the opened file, even
+/// if the parent was opened in a stand-in.
+#[test]
+fn an_existing_receipt_whose_parent_was_opened_in_a_stand_in_opens_where_its_path_reaches_the_opened_file()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-parent-stand-in-one-file");
+    fs::write(state.join("receipt"), b"an earlier receipt").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (aside, stand_in) = (
+        state.with_extension("aside"),
+        state.with_extension("stand-in"),
+    );
+    fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
+    fs::hard_link(state.join("receipt"), stand_in.join("receipt")).unwrap();
+    fs::rename(&state, &aside).unwrap();
+    fs::rename(&stand_in, &state).unwrap();
+    let (path, held, other) = (state.clone(), aside.clone(), stand_in.clone());
+    BEHIND_PARENT.set(Some(Box::new(move || {
+        fs::rename(&path, &other).unwrap();
+        fs::rename(&held, &path).unwrap();
+    })));
+    let opened = open_receipt(&state.join("receipt"), &lock).map(drop);
+    let restored = BEHIND_PARENT.take().is_none();
+    let truncated = fs::read(state.join("receipt")).unwrap();
+    drop(lock);
+    fs::remove_dir_all(&stand_in).unwrap();
+    remove(&state);
+    assert!(
+        restored,
+        "premise: the path named the locked directory again behind the parent's open"
+    );
+    assert_eq!(opened, Ok(()));
+    assert!(truncated.is_empty(), "the open truncated the one file");
+}
+
 #[test]
 fn a_receipt_addressed_through_a_retargeted_link_to_the_state_directory_is_refused() {
     use std::os::unix::fs::DirBuilderExt;
@@ -910,8 +1026,10 @@ fn a_receipt_whose_created_entry_is_replaced_behind_the_create_is_refused() {
         fs::rename(&at, &moved).unwrap();
         fs::write(&at, b"another file").unwrap();
     })));
+    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
     let refused = open_receipt(&receipt, &lock).err();
     let replaced = BEHIND_CREATE.take().is_none();
+    let cleaned = BEFORE_REMOVAL.take().is_none();
     let standing = fs::read(&receipt).ok();
     drop(lock);
     fs::remove_file(&receipt).unwrap();
@@ -919,10 +1037,13 @@ fn a_receipt_whose_created_entry_is_replaced_behind_the_create_is_refused() {
     remove(&state);
     assert!(replaced, "the premise: the created entry was replaced");
     assert_eq!(
-        refused.as_deref().map(|error| error.starts_with(MOVED)),
-        Some(true),
-        "{refused:?}"
+        refused,
+        Some(format!(
+            "{MOVED}; removing the receipt: its name links another file, which stays"
+        )),
+        "the opened file's check refused behind the create, and the cleanup found another file at the name"
     );
+    assert!(cleaned, "the cleanup of the created entry ran");
     assert_eq!(standing, Some(b"another file".to_vec()));
 }
 
@@ -1287,10 +1408,17 @@ fn fifo_or_socket_answers_false_where_its_lookup_fails() {
     let state = state("receipt-kind-lookup");
     let (absent, dangling) = (state.join("absent"), state.join("dangling"));
     std::os::unix::fs::symlink(&absent, &dangling).unwrap();
-    let answers = [&absent, &dangling].map(|named| {
+    let (fifo, linked) = (state.join("fifo"), state.join("linked"));
+    make_fifo(&fifo);
+    std::os::unix::fs::symlink(&fifo, &linked).unwrap();
+    let answers = [&absent, &dangling, &linked].map(|named| {
         let entry = Entry::of(named);
         entry.map(|entry| entry.fifo_or_socket()).ok()
     });
     remove(&state);
-    assert_eq!(answers, [Some(false), Some(false)]);
+    assert_eq!(
+        answers,
+        [Some(false), Some(false), Some(true)],
+        "a link to a FIFO answers by its target, so the dangling link answers by its failed lookup"
+    );
 }
