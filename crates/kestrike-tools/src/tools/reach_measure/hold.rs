@@ -3,19 +3,19 @@
 //! read and write ends of separate pipes, respectively. The script holds the opposite ends.
 //! The tool starts the command after reading the script's one-byte grant.
 //!
-//! Closing the script's end of `STOP`, writing a byte to that end, or sending SIGHUP, SIGINT or
-//! SIGTERM to the tool requests a stop. The tool blocks the three signals outside its waits. A
-//! signal that arrives between waits remains pending until `ppoll` unblocks it. A separate thread
-//! launches the command, and the tool watches `STOP` during the launch. A stop request that the
-//! tool reads before launch prevents the tool from starting the command. If the tool reads a stop
-//! request during launch handoff, it sends SIGKILL to the child in both direct and group modes,
-//! and it reaps the child if the launch returns within [`REAP`].
+//! After the grant, closing the script's end of `STOP`, writing a further byte to that end, or
+//! sending SIGHUP, SIGINT or SIGTERM to the tool requests a stop. The tool blocks the three
+//! signals outside its waits. A signal that arrives between waits remains pending until `ppoll`
+//! unblocks it. A separate thread launches the command, and the tool watches `STOP` during the
+//! launch. A stop request that the tool reads before launch prevents the tool from starting the
+//! command. If the tool reads a stop request during launch handoff, it sends SIGKILL to the child
+//! in both direct and group modes, and it reaps the child if the launch returns within [`REAP`].
 //!
 //! After launch, the tool answers the first stop request with the stop signal and SIGCONT. It
 //! sends them to the child through its process descriptor, or with `--group` to the process group
 //! the child leads. The tool sends SIGKILL through the descriptor to a child that remains alive
-//! for [`ESCALATE`] after them. With `--group`, the group gets the stop signal and SIGCONT again
-//! when the leader ends.
+//! for [`ESCALATE`] after them. With `--group`, the tool sends the stop signal and SIGCONT to the
+//! group again when the leader ends.
 //!
 //! The tool writes the status and a line feed to `STATUS` in one nonblocking write and closes
 //! `STATUS`. It then waits for the close of `STOP` and exits with the status, or with 125 if the
