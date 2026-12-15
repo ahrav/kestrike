@@ -31,6 +31,8 @@ pub(crate) struct Place {
 thread_local! {
     /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
+    pub(super) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Place {
@@ -93,6 +95,13 @@ fn component(name: &OsStr) -> io::Result<CString> {
     CString::new(bytes).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
+/// `openat` returns `EINTR` when a signal handler installed without `SA_RESTART` runs while the open waits.
+/// `openat` can block waiting for a FIFO peer, a lease break, or a response from a network or user-space file system.
+/// The retry limit prevents repeated signal interruptions from keeping `HeldDirectory::openat` in the retry loop
+/// indefinitely.
+/// Eight retries tolerate a short burst of signals, and a ninth consecutive interruption returns `Interrupted`.
+pub(super) const OPEN_RETRIES: u32 = 8;
+
 impl HeldDirectory {
     /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
     /// mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
@@ -153,6 +162,7 @@ impl HeldDirectory {
     ///
     /// `entry` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates errors from `openat`.
+    /// `entry` returns `Interrupted` when `EINTR` ends the first `openat` call and each of its [`OPEN_RETRIES`] retries.
     pub(crate) fn entry(
         &self,
         name: &OsStr,
@@ -163,27 +173,39 @@ impl HeldDirectory {
     }
 
     fn openat(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+        let mut retries = OPEN_RETRIES;
         loop {
-            // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
-            // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
-            // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
-            let fd = unsafe {
-                libc::openat(
-                    self.0.as_raw_fd(),
-                    name.as_ptr(),
-                    flags | libc::O_CLOEXEC,
-                    mode,
-                )
-            };
-            if fd >= 0 {
-                // SAFETY: a nonnegative result is a descriptor this process now owns.
-                return Ok(unsafe { File::from_raw_fd(fd) });
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
+            match self.attempt(name, flags, mode) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
+                    retries -= 1;
+                }
+                opened => return opened,
             }
         }
+    }
+
+    fn attempt(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+        #[cfg(test)]
+        if let Some(left) = INTERRUPTED.get().checked_sub(1) {
+            INTERRUPTED.set(left);
+            return Err(io::Error::from_raw_os_error(libc::EINTR));
+        }
+        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
+        // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                mode,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a nonnegative result is a descriptor this process now owns.
+        Ok(unsafe { File::from_raw_fd(fd) })
     }
 
     /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.

@@ -278,6 +278,62 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
     );
 }
 
+/// If every attempt returns `EINTR`, a descriptor-relative open returns the last `EINTR` after `OPEN_RETRIES` retries.
+/// The open returns the file even if only the final retry succeeds.
+#[test]
+fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
+    use super::held_directory::{INTERRUPTED, OPEN_RETRIES};
+    type Open = fn(&HeldDirectory) -> std::io::Result<()>;
+    let opens: [(&str, Open); 6] = [
+        ("entry", |held| {
+            held.entry(OsStr::new("record"), libc::O_RDONLY, 0)
+                .map(drop)
+        }),
+        ("entry that creates", |held| {
+            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+            held.entry(OsStr::new("created"), flags, 0o600).map(drop)
+        }),
+        ("link_metadata", |held| {
+            held.link_metadata(OsStr::new("record")).map(drop)
+        }),
+        ("subdirectory", |held| {
+            held.subdirectory(OsStr::new("inner")).map(drop)
+        }),
+        ("parent", |held| held.parent().map(drop)),
+        ("readable", |held| held.readable().map(drop)),
+    ];
+    let attempts = OPEN_RETRIES + 1;
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (open, call) in opens {
+        for (scripted, answer) in [
+            (0, Ok(())),
+            (OPEN_RETRIES, Ok(())),
+            (attempts, interrupted),
+            (attempts + 3, interrupted),
+        ] {
+            let dir = scratch("interrupted-open");
+            fs::create_dir(dir.join("inner")).unwrap();
+            fs::write(dir.join("record"), b"kept").unwrap();
+            let held = HeldDirectory::open(&dir).unwrap();
+            INTERRUPTED.set(scripted);
+            let opened = call(&held).map_err(|error| (error.kind(), error.raw_os_error()));
+            let made = scripted - INTERRUPTED.replace(0);
+            let created = dir.join("created").exists();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((open, scripted, opened, made, created));
+            let creates = open == "entry that creates" && answer.is_ok();
+            expected.push((open, scripted, answer, scripted.min(attempts), creates));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the open, the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, \
+         whether the created entry stands)"
+    );
+}
+
 #[test]
 fn a_place_is_taken_only_from_an_answer_that_holds_the_mount_id_and_the_inode() {
     let answer = |mask: u32| {
