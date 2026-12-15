@@ -333,6 +333,7 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
     let (mut names, mut pins) = (Vec::new(), BTreeMap::new());
     let (mut lists, mut inside, mut indent) = (0, false, None);
     for (number, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let at = |why: &str| refuse(format!("{shown}:{}: {why}", number + 1));
         if line.contains(BREAKS) {
             return Err(at("a line break other than a line feed"));
