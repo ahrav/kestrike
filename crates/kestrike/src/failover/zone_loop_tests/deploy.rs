@@ -1926,7 +1926,7 @@ fn effects(cell: &Actuated) -> Effects {
     (now.shards, now.census, requests)
 }
 
-fn held_ticks(cell: &mut Actuated, readings: &[(ShardState, Option<Blocker>)]) {
+fn held_ticks(cell: &mut Actuated, readings: &[Row]) {
     assert!(!readings.is_empty(), "one tick or more");
     for (tick, &expected) in readings.iter().enumerate() {
         let survey = cell.survey();
@@ -1940,10 +1940,8 @@ fn held_ticks(cell: &mut Actuated, readings: &[(ShardState, Option<Blocker>)]) {
 /// `from_start` supplies shard 1's expected readings for the first `ticks` surveys of a new loop. The first survey
 /// reads the owner short of live, so shard 1 reads `OwnerUnknown` with `OwnerNotReady`; each later survey reads
 /// `then`.
-fn from_start(
-    ticks: usize,
-    then: (ShardState, Option<Blocker>),
-) -> Vec<(ShardState, Option<Blocker>)> {
+fn from_start(ticks: usize, then: Row) -> Vec<Row> {
+    assert!(ticks > 0, "one tick or more");
     let first = (ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
     let mut readings = vec![then; ticks];
     readings[0] = first;
@@ -1974,6 +1972,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     assert!(cell.zone.gate().is_none());
     let closed = cell.survey();
     assert_eq!(closed.plan().steps, []);
+    assert_eq!(state_of(closed.plan(), 1), unplaced);
     let unopened = cell
         .zone
         .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
@@ -1984,6 +1983,8 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     cell.now_us += 10 * S;
     held_ticks(&mut cell, &[unplaced; 2]);
     let unrebuilt = cell.survey();
+    assert_eq!(unrebuilt.plan().steps, []);
+    assert_eq!(state_of(unrebuilt.plan(), 1), unplaced);
     let restored = cell.zone.rebuild_deploy(Vec::new(), moves(), cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let world = &mut cell.fixture.world;
@@ -2049,7 +2050,10 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(stale.err(), Some(Discard::Superseded));
         let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
         held_ticks(&mut cell, &vec![unplaced; warm]);
-        assert_eq!(cell.survey().status().gate, None);
+        let last = cell.survey();
+        assert_eq!(last.plan().steps, []);
+        assert_eq!(state_of(last.plan(), 1), unplaced);
+        assert_eq!(last.status().gate, None);
         assert_eq!(stored(&cell), refused);
     }
 }

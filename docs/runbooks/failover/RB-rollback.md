@@ -526,12 +526,15 @@ generations only rise across it. A shard record that names no checkpoint where t
   reconciles its own log with it. The controller passes that open a `started_s` strictly above every one an earlier loop of the zone opened
   with, and leaves the successor closed and escalates where it cannot establish such a value. The controller reads whether the phase is open from its own record and from no
   published status, sends no command and no rebuild as a probe, counts no reading of its record as a lost gate's last state, since a
-  published status reads the gate as the deploy phase of the tick before left it, so it opens no phase on a successor of a lost gate
-  until the cause [RB-wave](RB-wave.md) step 5 reads is repaired and `{approver}` agrees, takes each action that the lost halt withheld out of the log it gives that
+  published status shows no halt that the deploy phase behind its survey latches, so it opens no phase on a successor of a lost gate
+  until the cause [RB-wave](RB-wave.md) step 5 reads is repaired and `{approver}` agrees, keeps the successor's phase closed where its
+  record shows the lost gate no halt, since the read that shows whether the lost gate latched a halt behind its last published status is
+  `TBD - BLOCKS EXECUTION`, takes each action that the lost halt withheld out of the log it gives that
   successor's rebuild or records why it sends it again, and rebuilds an open phase that its record holds no successful rebuild of
   before any command or move,
   each as [RB-wave](RB-wave.md) step 3 states. A controller that keeps running reopens no phase whose gate
-  reads `Halted`, or whose state it holds no reading of, until the halt's cause is repaired and `{approver}`
+  reads `Halted`, or whose state it holds no reading of, a reading counting only where the controller takes it behind the loop's last
+  deploy phase with no `ZoneLoop::actuate` between the reading and the reopen, until the halt's cause is repaired and `{approver}`
   agrees, and before that reopen it takes each action that the halt withheld out of the log it gives the
   rebuild or records why it sends it again, as that step states: a reopen installs a new gate that holds no
   halt of the gate it replaces. A loop whose configuration names the controller gives no host a new role and flips no replacement

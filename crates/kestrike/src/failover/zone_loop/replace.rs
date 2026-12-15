@@ -876,12 +876,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// Flips `shard` to its verified `spare` and retires the `displaced` volume. The flip names the spare's host
-    /// the shard's owner, so it waits `Attacher` and keeps the write budget while `ZoneLoop::moving` holds that host
-    /// (SERVED in `zone_loop::deploy`). A rebuilt gate holds a host under a move outside the deploy gate
-    /// ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)), and the step flips on a tick after the
-    /// move's `HostMoved`. Under `Moves::Unknown`, the loop defers the flip and retains the write budget regardless
-    /// of the spare's host. The loop checks its own gate before flipping `shard`.
+    /// Flips `shard` to its verified `spare` and retires the `displaced` volume.
+    /// Because the flip makes the spare's host the shard's owner, the flip defers the ownership write and waits for
+    /// `Attacher` while `ZoneLoop::moving` holds that host (SERVED in `zone_loop::deploy`).
+    /// A rebuilt gate holds each host under a move outside the deploy gate until the move's `HostMoved`
+    /// ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)), and `Moves::Unknown` holds every host.
+    /// The check gates only this loop's shard-record write, using the loop's reading of host moves.
     fn promote(
         &mut self,
         gate: &StandbyGate,

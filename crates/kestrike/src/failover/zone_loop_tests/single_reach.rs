@@ -18,6 +18,7 @@ use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::host::duties::tests::rewrite;
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -1325,6 +1326,36 @@ fn a_single_reach_shards_own_unconfirmed_loss_keeps_its_state_and_reads_protecte
                     (true, _, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
                     (true, _, _) => assert_eq!(read, (ShardState::Protected, None), "{case}"),
                 }
+            }
+        }
+    }
+    let exhausted = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for attempts in [0, 1] {
+            let case = format!("{reach:?} E = {attempts} at the last generation");
+            let mut read = records(1, OWNER, None, volume_record());
+            read.record.reach = reach;
+            read.record.attempts = attempts;
+            read.record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+            read.judgement = VolumeJudgement {
+                health: Some(Health::Lost),
+                others: 1,
+                complete: false,
+                streak: 0,
+                confirmed: true,
+            };
+            let plan = Scene::new(vec![read]).plan_under(&bounds_with(|_| {}));
+            let replaces = (plan.steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
+            assert!(!replaces, "{case}: {:?}", plan.steps);
+            let row = plan.shards.iter().find(|row| row.shard == id(1)).unwrap();
+            let read = (row.state, row.blocker);
+            match (reach, attempts) {
+                (Reach::Shared, _) => assert_eq!(read, exhausted, "{case}"),
+                (_, 0) => assert_eq!(read, (ShardState::Initial, None), "{case}"),
+                _ => assert_eq!(read, (ShardState::Protected, None), "{case}"),
             }
         }
     }

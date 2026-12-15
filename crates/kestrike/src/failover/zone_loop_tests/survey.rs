@@ -4692,31 +4692,30 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
         }),
         (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired))
     );
+    let exhausted = |records: &mut ShardRecords| {
+        records.record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+        lost(records);
+    };
+    let correlated = |records: &mut ShardRecords, confirmed: bool| {
+        exhausted(records);
+        let judged = &mut records.judgement;
+        (judged.streak, judged.complete) = (0, false);
+        (judged.others, judged.confirmed) = (1, confirmed);
+    };
+    let spent = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
+    assert_eq!(with(&exhausted), spent);
     assert_eq!(
-        with(&|records| {
-            let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
-            records.record.generation = last;
-            lost(records);
-        }),
-        (
-            ShardState::ReplacementExhausted,
-            Some(Blocker::ReplacementExhausted)
-        )
+        with(&|records| correlated(records, true)),
+        spent,
+        "a confirmed loss beside another impaired volume at the last generation"
     );
     assert_eq!(
-        with(&|records| {
-            let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
-            records.record.generation = last;
-            lost(records);
-            let judged = &mut records.judgement;
-            (judged.streak, judged.complete) = (0, false);
-            (judged.others, judged.confirmed) = (1, true);
-        }),
-        (
-            ShardState::ReplacementExhausted,
-            Some(Blocker::ReplacementExhausted)
-        ),
-        "a confirmed loss beside another impaired volume at the last generation"
+        with(&|records| correlated(records, false)),
+        (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed)),
+        "the same loss at the last generation before its confirmation"
     );
     assert_eq!(
         with(&|records| {
@@ -4727,7 +4726,7 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
     );
     assert_eq!(
         *counts.borrow(),
-        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
         "a replace step for the lost volume with no receipt and for the open receipt alone"
     );
 }

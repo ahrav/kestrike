@@ -83,11 +83,10 @@
 //!   controller's standing moves, and a successor in a new process waits for the controller's standing moves. A
 //!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
 //!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
-//!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
-//!   whatever its configuration names. The latch starts at the open the loop refuses: the roles a loop under
-//!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
-//!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
-//!   [`Controller::Serves`] only while the controller's record holds no standing move.
+//!   rest of its life, blocking new host roles and replacement flips.
+//!   Roles granted by a loop under [`Controller::Absent`] before the refused open remain valid.
+//!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
+//!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
@@ -261,6 +260,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
     /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
+    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
     ///
     /// # Errors
     ///

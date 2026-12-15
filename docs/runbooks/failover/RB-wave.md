@@ -646,18 +646,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   carries, an empty list included. A read of the loop that tells a closed phase from an open one and changes
   nothing is `TBD - BLOCKS EXECUTION`. A loop in a new process holds no halt of the gate its predecessor lost:
   the new gate starts with none, a rebuild restores the unreleased actions without it, and the loop sends a
-  restored action again where its delivery checks pass. A status the loop publishes reads the gate as the deploy
-  phase of the tick before left it: the survey's status reads `Deploy::last` (`status` in
-  `crates/kestrike/src/failover/zone_loop/deploy.rs`), which the deploy phase of `ZoneLoop::actuate` writes
-  behind that survey, so a halt latched on the lost gate's last tick reaches no status, whether the process
-  stopped, crashed or was killed. No reading of the controller's record counts as the lost gate's last state:
-  the controller reads every gate of a lost process as one whose last state its record does not hold. Where the controller's record reads the lost gate
-  `Halted`, or holds no reading of the lost gate's last state, the controller opens no phase on the successor
-  until step 5's cause is repaired and `{approver}` agrees: record the lost halt and escalate to
-  `{escalation_owner}`. Where the record shows no halt, record the lost gate's last published state as the
-  cause step 5 reads. A state of `Held` with `rebuilding` counts as no reading of a gate, unless the controller's
-  record shows that the gate held no halt ahead of it: a gate whose rebuild is refused reads `Held` with
-  `rebuilding` ahead of a halt it still holds (`Gate::advance`). Step 6's own precondition and target proof cannot be read on that successor: a closed
+  restored action again where its delivery checks pass. A status the loop publishes shows no halt that the
+  deploy phase behind its survey latches: `ZoneLoop::actuate` runs the deploy phase behind the survey it
+  actuates, and the survey's status reads the gate ahead of that phase (`status` in
+  `crates/kestrike/src/failover/zone_loop/deploy.rs`): a survey whose reads are whole reads the outcome of the
+  loop's last deploy phase (`Deploy::last`), a survey with a failed read reads the halt the gate holds at the
+  survey or `Held` (`Gate::unobserved`), and an open phase that has run no deploy phase reads `Held` with
+  `rebuilding`. A halt latched on the lost gate's last tick therefore reaches no status, whether the process
+  stopped, crashed or was killed. No reading of the controller's record counts as the lost gate's last state,
+  so the controller opens no phase on the successor of a lost gate until step 5's cause is repaired and
+  `{approver}` agrees: record the lost halt and escalate to `{escalation_owner}`. Where the controller's record
+  reads the lost gate `Halted`, step 5 reads that halt's reason. Where the record shows the lost gate no halt,
+  its cause is unknown: record its last published state as evidence of the lost gate, and the read that shows
+  whether the lost gate latched a halt behind its last published status is `TBD - BLOCKS EXECUTION`, so the
+  successor's phase stays closed. Step 6's own precondition and target proof cannot be read on that successor: a closed
   phase publishes no `gate`, grades no action and answers an `Abandon` `Closed`. Before that open the controller
   takes each action that the lost halt withheld out of the log it gives the rebuild, under step 7's proofs and
   approval, or records why it sends it again. Until that open the successor gives no host a new role and sends no request.
@@ -667,8 +669,14 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   gate and reconciles its own log with it, and a latched halt stays latched for step 5 and step 6.
   A controller that keeps running holds a reopen to that halt as well: `ZoneLoop::open_deploy` on an open
   phase installs a new gate in the live one's place, and the new gate holds no halt of the gate it replaces.
-  Where the live gate reads `Halted`, or the controller holds no reading of its state, a state of `Held` with
-  `rebuilding` counted as above, the controller reopens no phase until step 5's cause is repaired and
+  A reading of the live gate's state counts for a reopen only where the controller takes it behind the loop's
+  last deploy phase, from `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no
+  `ZoneLoop::actuate` between the reading and the `open_deploy`: the deploy phase of an actuation can latch a
+  halt that no status published ahead of it shows, so every other reading counts as no reading. A state of
+  `Held` with `rebuilding` counts as no reading, unless the controller's record shows that the live gate held
+  no halt ahead of it: a gate whose rebuild is refused reads `Held` with `rebuilding` ahead of a halt it still
+  holds (`Gate::advance`). Where the live gate reads `Halted`, or the controller holds no reading of its state,
+  the controller reopens no phase until step 5's cause is repaired and
   `{approver}` agrees: record the halt and escalate to `{escalation_owner}`. Before that reopen it takes each
   action that the halt withheld out of the log it gives the rebuild, under step 7's proofs and approval, or
   records why it sends it again, as for a successor. Where the

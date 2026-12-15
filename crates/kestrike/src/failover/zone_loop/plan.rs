@@ -45,8 +45,8 @@
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
-//!   `Zone::crowded` defers the capacity end on a full volume for a current census entry host while that host's
-//!   report shows the hold, and plans it on a tick whose report shows the host outside the hold.
+//!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
+//!   shard's active volume.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -186,11 +186,14 @@
 //!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
 //!   A debt starts on the write's host at the write's time when the attach record write of
 //!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
-//!   (`Debts::wrote`); of two starts for one volume and host the later stands (`Debts::owe`). A survey starts a
-//!   debt where it reads a pending receipt whose created volume's record
+//!   (`Debts::wrote`); `Debts::owe` keeps the later of two debt starts for the same volume and host.
+//!   If a write follows a debt that charged the same host for the same volume at survey time, the write marks its
+//!   own new debt (`Debt::retried`).
+//!   A survey starts a debt where it reads a pending receipt whose created volume's record
 //!   `reconcile::unused` admits under the host of its one attach event, while `Debts` holds no entry of that
-//!   volume for that host (`Debts::observe`): each survey reads the receipts of the shards the directory lists,
-//!   and the restart read covers the shards the directory omits (Restart). One attach record starts one debt:
+//!   volume for that host (`Debts::observe`). A survey reads a listed shard's receipt after reading its shard record,
+//!   active volume and named spare, and the restart read covers the shards the directory omits (Restart).
+//!   One attach record starts one debt:
 //!   `Debts` keeps an ended debt's entry while a survey still reads records that start that debt (`recorded`),
 //!   or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
@@ -888,7 +891,7 @@ impl<'a> Zone<'a> {
     }
 
     /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
-    /// is owed.
+    /// is owed. `placed`'s own debt already accounts for its attachment on the host `Debts::retry` names.
     fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
         let max_us = self.bounds.config().debt_max_us;
         let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
@@ -1653,8 +1656,8 @@ impl<'a> Zone<'a> {
     /// of which lets that host enroll, and the loss or end of that host's attach, after which the entry goes to a
     /// host `choose` accepts with a live, enrolled attach.
     ///
-    /// `crowded` defers the capacity end when the current entry host reports a device-failure hold on the shard's
-    /// active volume (DEVICE-HOLD), and plans it on a tick whose report shows the host outside that hold.
+    /// `crowded` defers the capacity end while the current entry host reports a device-failure hold on the shard's
+    /// active volume.
     fn crowded(
         &self,
         records: &ShardRecords,
