@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::lanes::{Lane, Plan};
+use crate::lanes::{self, BINDING, Lane, Plan};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tree, verdict};
@@ -158,6 +158,15 @@ fn decide(
             )));
         }
     }
+    live(BINDING, &plan.binding.argv, lane.bounds.probe)?;
+    let (code, out, err) = recorded(dir, BINDING)?;
+    if code != 0 {
+        let error = verdict::first_error(&err);
+        return Err(refuse(format!(
+            "the {BINDING} probe exited {code}: {error}"
+        )));
+    }
+    let stem = lanes::bound(&plan.binding, &out)?;
     live("build", &plan.build, lane.bounds.build)?;
     let (code, _, err) = recorded(dir, "build")?;
     if code != 0 {
@@ -166,7 +175,7 @@ fn decide(
     }
     live("run", &plan.run, lane.bounds.run)?;
     let (code, out, err) = recorded(dir, "run")?;
-    Ok(verdict::libtest(&out, &err, code, &plan.stem, &plan.path))
+    Ok(verdict::libtest(&out, &err, code, &stem, &plan.path))
 }
 
 struct Ran {

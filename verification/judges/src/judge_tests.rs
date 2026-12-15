@@ -17,6 +17,7 @@ const CARGO: &str = "cargo 1.99.0 (5f94df478 2026-08-27)\n";
 const RUSTC: &str = "rustc 1.99.0 (b940084d7 2026-09-28)\n";
 const LOOM_TREE: &str = "loom v0.7.2\n[dev-dependencies]\n";
 const FINISHED: &str = "    Finished `test` profile [optimized + debuginfo] target(s) in 0.31s\n";
+const METADATA: &str = r#"{"packages": [{"name": "kestrike", "targets": [{"name": "kestrike", "kind": ["lib"]}, {"name": "storage_unit", "kind": ["test"]}]}, {"name": "kestrike-tools", "targets": [{"name": "kestrike_tools", "kind": ["lib"]}, {"name": "tools", "kind": ["test"]}]}], "version": 1}"#;
 
 fn split(words: &str) -> Vec<String> {
     words.split(' ').map(str::to_owned).collect()
@@ -42,6 +43,12 @@ fn unknown_words() -> Vec<String> {
 fn unit_words() -> Vec<String> {
     split(
         "sample-unit --package kestrike --target test:storage_unit --test storage::fill_tests::a_fill_holds",
+    )
+}
+
+fn elsewhere_words() -> Vec<String> {
+    split(
+        "unit-elsewhere --package kestrike-tools --target test:storage_unit --test storage::fill_tests::a_fill_holds",
     )
 }
 
@@ -78,6 +85,7 @@ impl Fixture {
             ledger_row("workspace", &with_id("twice", workspace_words())),
             ledger_row("workspace", &unknown_words()),
             ledger_row("workspace", &unit_words()),
+            ledger_row("workspace", &elsewhere_words()),
             {
                 "id": "other-launcher",
                 "judge": format!("verification/judges/workspace {}", with_id("other-launcher", workspace_words()).join(" ")),
@@ -176,6 +184,7 @@ fn probes<'a>(lane: &Lane) -> Vec<(&'a str, &'a str, &'a str, &'a str)> {
     if lane.name == "loom" {
         phases.push(("loom-tree", LOOM_TREE, "", "exit 0\n"));
     }
+    phases.push((BINDING, METADATA, "", "exit 0\n"));
     phases
 }
 
@@ -357,6 +366,62 @@ fn a_test_target_row_is_judged_in_that_targets_binary() {
             .as_str()
             .is_some_and(|detail| detail.contains("in storage_unit"))
     );
+    assert_eq!(
+        key["command"]["phases"][BINDING][2], "metadata",
+        "the key names the binding probe"
+    );
+    let fixture = Fixture::new();
+    let dir = fixture.evidence(&WORKSPACE, &unit_words(), &phases);
+    let kept = fs::read_to_string(dir.join("cargo-metadata.out")).expect("the probe's output");
+    assert_eq!(kept, METADATA);
+    let mut probe = phases.clone();
+    probe.retain(|(name, ..)| *name != BINDING);
+    let (got, key) = replayed(&WORKSPACE, &unit_words(), &probe);
+    assert_eq!(got, 2, "a run with no binding probe: {}", key["detail"]);
+}
+
+#[test]
+fn a_test_target_of_another_package_or_of_two_members_is_refused() {
+    let path = "storage::fill_tests::a_fill_holds";
+    let ran =
+        "     Running src/storage_unit.rs (target/debug/deps/storage_unit-0123456789abcdef)\n";
+    let pass = passed("body ran").replace(PATH, path);
+    let pass = pass
+        .strip_prefix(EMPTY)
+        .and_then(|text| text.strip_suffix(EMPTY))
+        .expect("one block")
+        .to_owned();
+    let mut phases = probes(&WORKSPACE);
+    phases.push(("build", "", FINISHED, "exit 0\n"));
+    phases.push(("run", &pass, ran, "exit 0\n"));
+    let (got, key) = replayed(&WORKSPACE, &elsewhere_words(), &phases);
+    assert_eq!(got, 2, "{}", key["detail"]);
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("belongs to kestrike, not kestrike-tools")),
+        "{}",
+        key["detail"]
+    );
+    let twice = METADATA.replace(
+        r#"{"name": "tools", "kind": ["test"]}"#,
+        r#"{"name": "storage_unit", "kind": ["test"]}"#,
+    );
+    let mut shared = phases.clone();
+    for phase in &mut shared {
+        if phase.0 == BINDING {
+            phase.1 = &twice;
+        }
+    }
+    let (got, key) = replayed(&WORKSPACE, &unit_words(), &shared);
+    assert_eq!(got, 2, "{}", key["detail"]);
+    assert!(
+        key["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("2 targets answer")),
+        "{}",
+        key["detail"]
+    );
 }
 
 #[test]
@@ -378,6 +443,7 @@ fn each_lane_runs_the_contracts_commands() {
         "phases": {
             "cargo-version": ["cargo", "+1.99.0", "--version"],
             "rustc-version": ["rustc", "+1.99.0", "--version"],
+            "cargo-metadata": ["cargo", "+1.99.0", "metadata", "--locked", "--no-deps", "--format-version", "1"],
             "build": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--no-run"],
             "run": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--", "--exact", path,
                 "--test-threads=1", "--show-output"],
@@ -406,6 +472,7 @@ fn each_lane_runs_the_contracts_commands() {
             "rustc-version": ["rustc", "+1.99.0", "--version"],
             "loom-tree": ["cargo", "+1.99.0", "tree", "--locked", "-p", "kestrike", "-i", "loom", "--target",
                 "all", "--depth", "0"],
+            "cargo-metadata": ["cargo", "+1.99.0", "metadata", "--locked", "--no-deps", "--format-version", "1"],
             "build": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module,
                 "--no-run"],
             "run": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module, "--",
