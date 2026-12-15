@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -333,16 +333,20 @@ records what the host holds now and prescribes no act: this guide holds no mutat
      record under the key or with a record that cannot be read, leaves the lookup unread: join no record and write
      none, run this step for the entry and send an escalation of its own, which says that the lookup is unread.
   4. Where the search answers that no C1 record of the entry stands, claim the entry ahead of every read of this step:
-     write the C1 record that claims the entry and names its handler, then run this step. The claim is a write that
-     creates the record only where none stands under the key, so a handler whose claim finds a record has written none
-     and joins that record, as a handler does whose search found one.
-  5. A handler that joins a C1 record attaches its alarm's or handoff's record to it and classifies the new record's
-     fields against it under the Action's inconsistency rule first, ahead of acts 6 to 8 and of the choice of how the
-     escalation is delivered.
+     write the C1 record that claims the entry, names its handler and holds this arrival's alarm record or handoff
+     record attached, then run this step. The claim is one write that creates the record only where none stands under
+     the key, so a handler whose claim finds a record has written none and searches again as act 3 does. Where that
+     search answers with one C1 record under the key that can be read, the handler joins it, as a handler does whose
+     first search found one. Any other answer, that none stands included, leaves the lookup unread, and the handler
+     takes act 3's branch for it.
+  5. A handler that joins a C1 record attaches its alarm's or handoff's record to it, beside each record the C1 record
+     holds and in place of none, and classifies the new record's fields against it under the Action's inconsistency
+     rule first, ahead of acts 6 to 8 and of the choice of how the escalation is delivered.
   6. Where the C1 record names no escalation, it is claimed or unfinished, and the joining handler sends no escalation
      of its own: the handler the record names completes its reads and sends its escalation, whose reference the
-     Deviation writes at the send. A record that still names no escalation at the Timeout's bound for an unfinished
-     record shows that no reference was written and leaves unknown whether an escalation was sent: go to act 8.
+     Deviation writes at the send. Where the record names an escalation inside the Timeout's bound for an unfinished
+     record, go to act 7. A record that still names no escalation at that bound shows that no reference was written
+     and leaves unknown whether an escalation was sent: go to act 8.
   7. Where the C1 record names an escalation, verify its current reference, the one written at the record's latest
      send, before it holds back an escalation: it is verified where `{escalation_owner}` acknowledges the escalation
      it names as this step's escalation under the record's key. Behind a verified reference, attach the new record
@@ -476,24 +480,24 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   acknowledgment and as no answer. A joining handler waits the same bound for a claimed or unfinished record to name
   its escalation.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
-  observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the lineage
-  of the retained state and each writer of the retained suffixes. Each send names the record's key where the entry
-  gives one, the claim under which `{escalation_owner}` holds the entry's escalation. At the send, write the reference
-  of the escalation, or of the follow-up of the Precondition's act 8, into the C1 record as its current reference, or
-  into this step's own record where the entry or the alarm gives no key. No read of this tree maps a retained
-  checkpoint or suffix to the host that wrote it, since each names a session and no host: the escalation carries what
-  the deployment's records hold of those writers, or the words that they hold none or cannot be read. The escalation
-  names the held bring-up's line as unread, since its read is `TBD - BLOCKS EXECUTION`; where a line or its join to
-  the refusing owner's run is missing, partial or ambiguous, the escalation says so and names no line. Where the
-  inconsistency rule names the report inconsistent, the escalation carries the words that the report is inconsistent
-  and the fields that differ. For an uncorrelated alarm the escalation carries, in the entry's place, the alarm
-  record, its series, its time, the label of its row and the word uncorrelated, and names as unread the entry, the
-  four fields step G1 names (its refusal, its cause, its account and its tenure), the account's `slot_withheld`,
-  `unread_units` and `suffix_unread`, and the refused load's checkpoint, suffixes and lineage; for a `load-refused`
-  alarm it names each label of that row's condition as a candidate, with the words that the label is unread. For an
-  entry that gives no key the escalation carries the entry with the fields read from it and the words that the entry
-  gives no key. Behind a search for a C1 record that failed or was ambiguous, the escalation carries the words that
-  the lookup is unread.
+  observation, each alarm record and handoff record that the entry's C1 record holds attached at the send and, where a
+  pair the clock withholds stays a candidate, the host that wrote the checkpoint, the lineage of the retained state
+  and each writer of the retained suffixes. Each send names the record's key where the entry gives one, the claim
+  under which `{escalation_owner}` holds the entry's escalation. At the send, write the reference of the escalation,
+  or of the follow-up of the Precondition's act 8, into the C1 record as its current reference, or into this step's
+  own record where the entry or the alarm gives no key. No read of this tree maps a retained checkpoint or suffix to
+  the host that wrote it, since each names a session and no host: the escalation carries what the deployment's records
+  hold of those writers, or the words that they hold none or cannot be read. The escalation names the held bring-up's
+  line as unread, since its read is `TBD - BLOCKS EXECUTION`; where a line or its join to the refusing owner's run is
+  missing, partial or ambiguous, the escalation says so and names no line. Where the inconsistency rule names the
+  report inconsistent, the escalation carries the words that the report is inconsistent and the fields that differ.
+  For an uncorrelated alarm the escalation carries, in the entry's place, the alarm record, its series, its time, the
+  label of its row and the word uncorrelated, and names as unread the entry, the four fields step G1 names (its
+  refusal, its cause, its account and its tenure), the account's `slot_withheld`, `unread_units` and `suffix_unread`,
+  and the refused load's checkpoint, suffixes and lineage; for a `load-refused` alarm it names each label of that
+  row's condition as a candidate, with the words that the label is unread. For an entry that gives no key the
+  escalation carries the entry with the fields read from it and the words that the entry gives no key. Where the
+  Precondition's act 3 or act 4 left the lookup unread, the escalation carries the words that the lookup is unread.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
@@ -510,5 +514,5 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   the label of its row and the word uncorrelated, with the entry, the four fields step G1 names (its refusal, its
   cause, its account and its tenure), the account's `slot_withheld`, `unread_units` and `suffix_unread`, and the
   refused load's checkpoint, suffixes and lineage recorded as unread; for an entry that gives no key, the words that
-  the entry gives no key; where the search for a C1 record failed or was ambiguous, the words that the lookup is
+  the entry gives no key; where the Precondition's act 3 or act 4 left the lookup unread, the words that the lookup is
   unread; and the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
