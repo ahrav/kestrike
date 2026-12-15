@@ -1204,10 +1204,8 @@ pub(crate) fn bound_record(
     Ok(record)
 }
 
-/// The pair `volume` enrolls for the holder's live attach when it is `pair`. INSTANCE-BOUND: an entry for that attach
-/// that binds an instance other than `holder.instance` refuses `Binding`, so a host whose attach another instance
-/// made takes no tenure from it; an entry that binds none passes.
-pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<Pair, Local> {
+/// A live attach's instance binding takes precedence over host enrollment.
+pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<(), Local> {
     if volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -1219,7 +1217,7 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
     match volume.enrolled(holder.host) {
         None => Err(Local::Unenrolled),
         Some(enrolled) if enrolled != pair => Err(Local::Altered),
-        Some(enrolled) => Ok(enrolled),
+        Some(_) => Ok(()),
     }
 }
 
