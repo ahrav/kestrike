@@ -82,6 +82,10 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let named = fixture().replace("\"members\":{}", "\"members\":{\"b\":2,\"a\":1}");
     let named = read(named.as_bytes()).expect("a header with members reads");
     assert_eq!(named.members, [("b".to_owned(), 2), ("a".to_owned(), 1)]);
+    let long = "m".repeat(LINE_MAX_BYTES);
+    let wide = fixture().replace("\"members\":{}", &format!("\"members\":{{\"{long}\":7}}"));
+    let wide = read(wide.as_bytes()).expect("a header past a row's bound and inside its own reads");
+    assert_eq!(wide.members, [(long, 7)]);
     let unowned = fixture().replace(",1800,0]", ",1800,null]");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
