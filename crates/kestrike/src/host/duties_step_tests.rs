@@ -1232,13 +1232,22 @@ fn two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix() {
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
-/// One cycle of seed 1 from the warm volume, then a second cycle whose expectation is altered for the first object of
-/// [`KEYS`] that the first cycle changed in one direction: with `dropped`, an object the cycle filled is taken out of
-/// the expectation; without it, an object the cycle invalidated is kept in the expectation with its warm bytes.
-/// Returns the object, the second cycle's failure, and the bytes of the object on the side that still holds it: the
-/// cycle's fill when dropped, the warm bytes when kept. A seed whose first cycle changes no object in the direction
-/// fails the caller.
-fn cycle_after_altered_expectation(dropped: bool) -> (u8, String, Vec<u8>) {
+/// How a control alters the driver's expectation of one object that the first cycle of seed 1 changed.
+#[derive(Clone, Copy, PartialEq)]
+enum Altered {
+    /// An object the cycle invalidated stays expected, with its warm bytes.
+    Kept,
+    /// An object the cycle filled is no longer expected.
+    Dropped,
+    /// An object the cycle filled stays expected, with its last byte changed.
+    Rewritten,
+}
+
+/// One cycle of seed 1 from the warm volume, then a second cycle whose expectation is altered as `how` says for the
+/// first object of [`KEYS`] that the first cycle changed that way. Returns the object, the second cycle's failure,
+/// the objects as the first cycle left them and the altered expectation. A seed whose first cycle changes no such
+/// object fails the caller.
+fn cycle_after_altered_expectation(how: Altered) -> (u8, String, Held, Held) {
     crate::host::serve::tests::inline(|| {
         let mut choices = Choices::of(1);
         let mut reached = Reached::default();
@@ -1250,19 +1259,30 @@ fn cycle_after_altered_expectation(dropped: bool) -> (u8, String, Vec<u8>) {
             &mut reached,
         )
         .unwrap_or_else(|failure| panic!("{failure}"));
-        let before = warm_objects();
+        let (warm, left) = (warm_objects(), held.clone());
         let changed = (KEYS.clone())
-            .find(|n| held.get(n) != before.get(n) && held.contains_key(n) == dropped)
+            .find(|n| left.get(n) != warm.get(n) && left.contains_key(n) != (how == Altered::Kept))
             .expect("the cycle changed an object in this direction");
-        let bytes = match held.remove(&changed) {
-            Some(filled) => filled,
-            None => {
-                held.insert(changed, before[&changed].clone());
-                before[&changed].clone()
+        match how {
+            Altered::Kept => {
+                held.insert(changed, warm[&changed].clone());
             }
-        };
+            Altered::Dropped => {
+                held.remove(&changed);
+            }
+            Altered::Rewritten => {
+                let bytes = held.get_mut(&changed).expect("the cycle holds the object");
+                *bytes.last_mut().expect("an object holds bytes") ^= 1;
+            }
+        }
+        let expected = held.clone();
         let failed = cycle(volume, &mut held, &mut choices, &mut reached);
-        (changed, failed.err().expect("the check fails"), bytes)
+        (
+            changed,
+            failed.err().expect("the check fails"),
+            left,
+            expected,
+        )
     })
 }
 
@@ -1272,22 +1292,36 @@ fn cycle_after_altered_expectation(dropped: bool) -> (u8, String, Vec<u8>) {
 /// mutation of the object fail with other texts, so they do not pass for the comparison.
 #[test]
 fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
-    let (changed, failure, held) = cycle_after_altered_expectation(false);
+    let (changed, failure, _, expected) = cycle_after_altered_expectation(Altered::Kept);
+    let held = &expected[&changed];
     assert_eq!(
         failure,
         format!("object {changed}: served None, held Some({held:?})")
     );
 }
 
-/// Control for the other direction of the same check: an expectation that drops an object the cycle filled fails the
-/// next cycle by the whole text of the check's comparison for that object, served the cycle's fill and held by
-/// nothing.
+/// Control for the second form of the same comparison: an expectation that drops an object the cycle filled fails
+/// the next cycle by the whole text of the comparison for that object, served the cycle's fill and held by nothing.
 #[test]
 fn a_cycle_expecting_a_published_fill_dropped_fails_its_check() {
-    let (changed, failure, served) = cycle_after_altered_expectation(true);
+    let (changed, failure, left, _) = cycle_after_altered_expectation(Altered::Dropped);
+    let served = &left[&changed];
     assert_eq!(
         failure,
         format!("object {changed}: served Some({served:?}), held None")
+    );
+}
+
+/// Control for the third form of the same comparison: an expectation that holds other bytes for an object the cycle
+/// filled fails the next cycle by the whole text of the comparison for that object, served the cycle's fill and held
+/// with the other bytes.
+#[test]
+fn a_cycle_expecting_other_bytes_of_a_published_fill_fails_its_check() {
+    let (changed, failure, left, expected) = cycle_after_altered_expectation(Altered::Rewritten);
+    let (served, held) = (&left[&changed], &expected[&changed]);
+    assert_eq!(
+        failure,
+        format!("object {changed}: served Some({served:?}), held Some({held:?})")
     );
 }
 
