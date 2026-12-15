@@ -528,13 +528,15 @@ generations only rise across it. A shard record that names no checkpoint where t
   published status, sends no command and no rebuild as a probe, counts no reading of its record as a lost gate's last state, since a
   published status shows no halt that the deploy phase behind its survey latches, so it opens no phase on a successor of a lost gate
   until the cause [RB-wave](RB-wave.md) step 5 reads is repaired and `{approver}` agrees, keeps the successor's phase closed where its
-  record shows the lost gate no halt, since the read that shows whether the lost gate latched a halt behind its last published status is
+  record shows the lost gate no halt, or a halt behind which it sent a `Resume` or a `Rollback`, since the read that shows whether the lost gate latched a halt behind its last published status is
   `TBD - BLOCKS EXECUTION`, takes each action that the lost halt withheld out of the log it gives that
   successor's rebuild or records why it sends it again, and rebuilds an open phase that its record holds no successful rebuild of
   before any command or move,
   each as [RB-wave](RB-wave.md) step 3 states. A controller that keeps running reopens no phase whose gate
   reads `Halted`, or whose state it holds no reading of, a reading counting only where the controller takes it behind the loop's last
-  deploy phase with no `ZoneLoop::actuate` between the reading and the reopen, until the halt's cause is repaired and `{approver}`
+  deploy phase, from `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no `ZoneLoop::actuate` between
+  the reading and the reopen that its own record of the loop's calls shows, and a state of `Held` with `rebuilding` counting as no
+  reading, until the halt's cause is repaired and `{approver}`
   agrees, and before that reopen it takes each action that the halt withheld out of the log it gives the
   rebuild or records why it sends it again, as that step states: a reopen installs a new gate that holds no
   halt of the gate it replaces. A loop whose configuration names the controller gives no host a new role and flips no replacement

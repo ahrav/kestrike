@@ -1191,6 +1191,60 @@ fn an_unread_tick_after_a_halt_publishes_the_halt_and_raises_no_hold_alarm() {
 }
 
 #[test]
+fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_and_a_reopen_clears()
+{
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!((outcome.state, outcome.reason), halted);
+    let twice = vec![
+        (host(1), MoveId::new([7; 16])),
+        (host(1), MoveId::new([8; 16])),
+    ];
+    let failed = (zone.fixture.zone).rebuild_deploy(Vec::new(), twice, zone.now_us);
+    let conflict = crate::failover::rollout::RebuildError::Move(host(1));
+    assert_eq!(failed, Some(Err(conflict)));
+    let rebuilding = (State::Held, Some(Reason::Rebuilding));
+    for tick in 0..3 {
+        zone.step();
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        assert_eq!((outcome.state, outcome.reason), rebuilding, "tick {tick}");
+        let gate = zone.fixture.zone.gate().unwrap();
+        assert_eq!(gate.halt(), halted.1, "tick {tick}");
+    }
+    zone.rebuild(Vec::new());
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!((outcome.state, outcome.reason), halted);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
+    let failed = (zone.fixture.zone).rebuild_deploy(
+        Vec::new(),
+        vec![
+            (host(1), MoveId::new([7; 16])),
+            (host(1), MoveId::new([8; 16])),
+        ],
+        zone.now_us,
+    );
+    assert_eq!(failed, Some(Err(conflict)));
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!((outcome.state, outcome.reason), rebuilding);
+    zone.open(101);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), None);
+    zone.rebuild(Vec::new());
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_ne!(outcome.state, State::Halted);
+}
+
+#[test]
 fn another_host_s_entry_naming_the_operation_stops_no_resend_to_the_owner() {
     let mut zone = Zone::new();
     zone.open(100);
