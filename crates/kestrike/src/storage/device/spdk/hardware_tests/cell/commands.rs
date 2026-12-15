@@ -702,14 +702,14 @@ pub(crate) fn released(
     whole: Option<&Recorded>,
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> Freed {
-    let (settled, held) = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    (released_by(settled, &mut Printed), held)
+    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
+    released_by(settled, &mut Printed)
 }
 
 pub(crate) fn released_by(
-    (read, released): (String, Result<(), String>),
+    ((read, released), held): ((String, Result<(), String>), Option<std::path::PathBuf>),
     out: &mut impl std::io::Write,
-) -> bool {
+) -> Freed {
     if let Err(error) = &released {
         told(format_args!("{error}"));
     }
@@ -718,7 +718,7 @@ pub(crate) fn released_by(
     if let Err(error) = &written {
         told(format_args!("standard output: {:?}", error.kind()));
     }
-    released.is_ok() && written.is_ok()
+    (released.is_ok() && written.is_ok(), held)
 }
 
 pub(crate) fn refusal(code: &str) -> OpenRecord {

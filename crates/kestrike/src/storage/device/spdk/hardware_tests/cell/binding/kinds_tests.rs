@@ -4292,8 +4292,8 @@ fn unrecorded_start(
         let given = whole.map_or("no record", Recorded::bdf);
         told.steps.borrow_mut().push(format!("handed {given}"));
         let mut ticks = clock();
-        let (settled, _) = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
-        released_by(settled, &mut Vec::new())
+        let settled = settled_on(&told, serial, whole, (&mut ticks, 4), (read, unread));
+        released_by(settled, &mut Vec::new()).0
     };
     let release = |made: Option<&Recorded>| {
         let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);

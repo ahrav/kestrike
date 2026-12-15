@@ -4762,11 +4762,13 @@ fn stopped_behind(
     let mut out = Vec::new();
     let release = |limit| {
         let node = || Some(read.to_owned());
-        let released = released_by(
-            settled_by(step, unasked, node, (&mut node_clock, limit)),
+        released_by(
+            (
+                settled_by(step, unasked, node, (&mut node_clock, limit)),
+                None,
+            ),
             &mut out,
-        );
-        (released, None)
+        )
     };
     let (exit, _) = stopped(&base, &mut units, (&mut clock, false), release);
     (settle, exit, String::from_utf8(out).unwrap())
@@ -4848,7 +4850,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
         "        },\n",
     );
     assert_eq!(settled.matches(fallback).count(), 1);
-    let reads = "    let (settled, held) = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));\n";
+    let reads = "    let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));\n";
     assert_eq!(settled.matches(reads).count(), 1);
     let scratch = Scratch::new();
     let sys = scratch.path().join("sys");
@@ -5358,13 +5360,13 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
         let seen = std::cell::RefCell::new(None);
         let release = |serial: &str, limit| {
             let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut stepping(20_000_000), limit);
-            let (settled, held) = settled_on(&binder, serial, None, node, (read, unread));
-            let refused = settled.1.clone().err();
+            let settled = settled_on(&binder, serial, None, node, (read, unread));
+            let refused = settled.0.1.clone().err();
             *seen.borrow_mut() = Some((
                 refused.is_some_and(|why| why.starts_with(PRIVATE)),
-                held.is_some(),
+                settled.1.is_some(),
             ));
-            (released_by(settled, &mut Vec::new()), held)
+            released_by(settled, &mut Vec::new())
         };
         let mut units = Fake {
             live: Vec::new(),
@@ -5566,8 +5568,8 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
         let mut out = Vec::new();
         let release = |serial: &str, limit| {
             let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
-            let (settled, held) = settled_on(&binder, serial, None, node, (read, unread));
-            (released_by(settled, &mut out), held)
+            let settled = settled_on(&binder, serial, None, node, (read, unread));
+            released_by(settled, &mut out)
         };
         let mut units = Fake {
             live: Vec::new(),
@@ -15115,7 +15117,7 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
         let read = |_: &dyn Reads, _: &str, _: &Recorded| Some("recorded".to_owned());
         let unread = |_: &dyn Reads, _: &str| Some("ok".to_owned());
         let release = |serial: &str, limit| {
-            let (settled, held) = settled_on(
+            let settled = settled_on(
                 &binder,
                 serial,
                 None,
@@ -15123,8 +15125,8 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
                 (read, unread),
             );
             let mut out = std::io::stdout().lock();
-            super::measure::tagged(&mut out, RELEASED, &settled.0).unwrap();
-            (released_by(settled, &mut Vec::new()), held)
+            super::measure::tagged(&mut out, RELEASED, &settled.0.0).unwrap();
+            released_by(settled, &mut Vec::new())
         };
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
