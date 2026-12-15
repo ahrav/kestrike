@@ -352,7 +352,11 @@ fn walked_with_one_descriptor_a_level() {
     assert!(left.is_empty(), "{left:?}");
     assert!(absent(scratch.path()), "the walk removes the tree");
     let counts = counts.into_inner();
-    assert_eq!(counts.len(), DEPTH + 1, "the root and each level: {counts:?}");
+    assert_eq!(
+        counts.len(),
+        DEPTH + 1,
+        "the root and each level: {counts:?}"
+    );
     let steps: Vec<usize> = (counts.windows(2)).map(|pair| pair[1] - pair[0]).collect();
     assert_eq!(steps, [1; DEPTH], "one descriptor a level: {counts:?}");
     std::mem::forget(scratch);
@@ -5326,7 +5330,11 @@ fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_enviro
         }
         super::measure::parted(Some(lock), retained);
         let again = OwnerLock::acquire(scratch.path());
-        assert_eq!(again.is_err(), retained, "the lock stays held behind the latch");
+        assert_eq!(
+            again.is_err(),
+            retained,
+            "the lock stays held behind the latch"
+        );
     }
 }
 

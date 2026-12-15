@@ -3210,7 +3210,10 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
         bind(&device, &manifest, &binder, lock, limit, &inputs.base())
     });
     let synced = (RecordStep::DirectorySync, Some(failed.1));
-    assert!(reached.contains(&synced), "the state directory's sync: {reached:?}");
+    assert!(
+        reached.contains(&synced),
+        "the state directory's sync: {reached:?}"
+    );
     let (why, standing) = bound.unwrap_err();
     assert!(why.starts_with("mappings: "), "{why}");
     assert_eq!(standing, Standing::None);

@@ -8924,7 +8924,10 @@ fn the_planner_charges_an_arena_of_1_gib_pages_and_one_with_an_empty_pool_as_the
         nodes: *shaped.nodes(),
         pools: &large,
     };
-    assert!(two_mib.validate().is_err(), "no 2 MiB page holds the buffer");
+    assert!(
+        two_mib.validate().is_err(),
+        "no 2 MiB page holds the buffer"
+    );
     let kept: Vec<PoolSpec> = (specs.into_iter())
         .filter(|spec| spec.kind != PoolKind::Reservation)
         .collect();
@@ -9218,7 +9221,10 @@ fn the_stop_s_snapshot_of_a_table_that_reports_reservation_limits_plans_the_buil
         capacity: 1 << 26,
     };
     assert_eq!(facts.identity, identity);
-    assert_eq!(facts.block_write, crate::storage::device::BlockWrite::Atomic);
+    assert_eq!(
+        facts.block_write,
+        crate::storage::device::BlockWrite::Atomic
+    );
     let decoded = facts.identify.decoded().unwrap();
     assert_eq!(
         (decoded.sectors, decoded.sector_size, decoded.awupf),

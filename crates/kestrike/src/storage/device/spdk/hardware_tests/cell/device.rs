@@ -601,14 +601,16 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
+pub(crate) type Unfinished = Box<(Environment, BufferArena<TestPlatform>)>;
+
 /// When `idle` is false, the caller must keep `env` and `arena` alive because a driver may still access `arena`.
 pub(crate) fn finished_when(
     idle: bool,
     (env, arena): (Environment, BufferArena<TestPlatform>),
-) -> Result<Result<(), String>, (Environment, BufferArena<TestPlatform>)> {
+) -> Result<Result<(), String>, Unfinished> {
     match idle {
         true => Ok(finish(env, arena)),
-        false => Err((env, arena)),
+        false => Err(Box::new((env, arena))),
     }
 }
 

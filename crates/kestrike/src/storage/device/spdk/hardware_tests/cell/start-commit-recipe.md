@@ -240,6 +240,15 @@ the named file for the plain key, for a quoted key with its first letter written
 holds none of the three in the start commit and in this one. A Cargo configuration file outside the tree, in a parent directory or in Cargo's home, is the
 operator's to keep empty.
 
+A host that runs a publishing block holds at least 32 GiB of memory for the block's builds. The first block's
+measure build, its `cargo test -v --locked -p kestrike --lib --release --no-run` under
+`KESTRIKE_MEASURE_INSTALL_RUN=shipped` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` in the start tree, completed
+twice on an aarch64 host of 32 vCPUs (Neoverse V2) and 256 GiB, in 31 minutes and 47 seconds and in 31 minutes
+and 26 seconds, and `/usr/bin/time -v` read the peak resident size of its largest process as 27,759,384 KiB and
+27,760,652 KiB, about 26.5 GiB. A later block's measure build of this tree, under its manifest's one unit, read
+17,638,220 KiB in one run of 18 minutes on the same host. The first block's peak stands above 24 GiB, so that
+build does not finish on a host of 24 GiB.
+
 ## Commands
 
 Run them in bash from the root of a checkout of the commit that holds this file. `head` is that commit. Each
@@ -1549,9 +1558,15 @@ as no pair.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
   is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
   version and, for a package from a path or a Git revision, its source in parentheses; a package from
-  crates.io printed none. No run was made with a package from another registry: a row that carries a source
-  in parentheses is refused by that source unless the reviewed set names it, and where Cargo prints no
-  source for a package of another registry, the check reads that package as one of crates.io. The block compares
+  crates.io printed none. One run was made with a package from another registry, over a scratch copy of this
+  tree whose `kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that
+  `CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source
+  `registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as
+  ``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with exit 1
+  and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),loom v0.7.2``.
+  A row that carries a source in parentheses is refused by that source unless the reviewed set names it; a
+  registry for which Cargo prints no source stands outside the runs made for this text, and the check reads its
+  package as one of crates.io. The block compares
   those rows with the reviewed set, which this text states as literals: none for `unit-test-attribute`, and
   `libc v0.2.191` and `loom v0.7.2`, both from crates.io, for `kept-threads`, as the tracked `Cargo.lock`
   resolved them when the set was reviewed. It reads no expected value from the tree's own lock file. The

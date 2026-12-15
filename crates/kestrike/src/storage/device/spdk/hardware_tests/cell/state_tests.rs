@@ -797,7 +797,11 @@ fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_s
         let (removed, reached) =
             super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
         let sync = "the removal syncs the directory that held the record";
-        assert_eq!(removed.map_err(|error| error.raw_os_error()), kind, "{sync}");
+        assert_eq!(
+            removed.map_err(|error| error.raw_os_error()),
+            kind,
+            "{sync}"
+        );
         assert_eq!(reached.len(), 3, "{reached:?}");
         assert!(!dir.join("record").exists());
         assert!(other.path().read_dir().unwrap().next().is_none());
