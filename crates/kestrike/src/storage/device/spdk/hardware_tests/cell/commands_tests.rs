@@ -6166,6 +6166,34 @@ fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
     (named.is_file() && (named.dev(), named.ino()) == (passed.dev(), passed.ino())).then_some(root)
 }
 
+/// Reopening the pipe gives the filler a separate open file description, so `O_NONBLOCK` applies only to the filler.
+fn filler_of(out: &std::io::PipeWriter) -> std::fs::File {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let again = format!("/proc/self/fd/{}", out.as_raw_fd());
+    let mut filling = std::fs::OpenOptions::new();
+    (filling.write(true).custom_flags(libc::O_NONBLOCK))
+        .open(again)
+        .unwrap()
+}
+
+/// `topped_up` returns the number of bytes added before a one-byte write would block. A pipe that stays full
+/// yields 0.
+fn topped_up(case: &str, filling: &mut std::fs::File) -> usize {
+    use std::io::Write;
+    let mut wrote = 0;
+    for block in [&[0u8; 4096][..], &[0u8]] {
+        loop {
+            match filling.write(block) {
+                Ok(some) => wrote += some,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{case}: the pipe's filling: {:?}", error.kind()),
+            }
+        }
+    }
+    wrote
+}
+
 fn stalled<L>(
     case: &str,
     env: (&str, &Path),
@@ -6208,24 +6236,8 @@ fn stalled_by<L>(
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (pipe, out) = std::io::pipe().unwrap();
-    let again = format!("/proc/self/fd/{}", out.as_raw_fd());
-    let mut filling = std::fs::OpenOptions::new();
-    let mut filling = (filling.write(true).custom_flags(libc::O_NONBLOCK))
-        .open(again)
-        .unwrap();
-    let fill = |filling: &mut std::fs::File| {
-        let mut wrote = 0;
-        for block in [&[0u8; 4096][..], &[0u8]] {
-            loop {
-                match filling.write(block) {
-                    Ok(some) => wrote += some,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(error) => panic!("{case}: the pipe's filling: {:?}", error.kind()),
-                }
-            }
-        }
-        wrote
-    };
+    let mut filling = filler_of(&out);
+    let fill = |filling: &mut std::fs::File| topped_up(case, filling);
     let filler = fill(&mut filling);
     let marker = std::fs::OpenOptions::new()
         .write(true)
@@ -12966,6 +12978,77 @@ fn start_exits_1_with_no_open_line_where_its_owner_confirms_another_workload_tha
         return;
     };
     unwound_with_no_open_line(&read);
+}
+
+/// `FullOut` redirects standard output to a full pipe and keeps the read end open, so a write to descriptor 1
+/// waits for room. Dropping `FullOut` restores the original standard output.
+struct FullOut {
+    first: std::os::fd::OwnedFd,
+    _pipe: std::io::PipeReader,
+}
+
+impl FullOut {
+    fn begin(case: &str) -> Self {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (pipe, out) = std::io::pipe().unwrap();
+        assert!(topped_up(case, &mut filler_of(&out)) > 0, "{case}");
+        let first = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+        // SAFETY: Both descriptors are open across the call, and `dup2` accesses only the descriptor table.
+        let put = unsafe { libc::dup2(out.as_raw_fd(), libc::STDOUT_FILENO) };
+        assert_eq!(put, libc::STDOUT_FILENO, "{case}: the full pipe's dup2");
+        Self { first, _pipe: pipe }
+    }
+}
+
+impl Drop for FullOut {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: Both descriptors are open across the call, and `dup2` accesses only the descriptor table.
+        let put = unsafe { libc::dup2(self.first.as_raw_fd(), libc::STDOUT_FILENO) };
+        assert_eq!(put, libc::STDOUT_FILENO, "the first descriptor 1's dup2");
+    }
+}
+
+/// When the `OPEN` write times out on a full pipe, the start command ends its unit, releases the device, and
+/// exits with status 1. Standard output contains zero `OPEN` lines.
+#[test]
+fn a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back() {
+    const FULL_OUT: &str = "KESTRIKE_CELL_CASE_FULL_OUT";
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
+    );
+    if std::env::var_os(FULL_OUT).is_some() {
+        let full = FullOut::begin(case);
+        let ended = digest_child_ended(&loaded_digest(), &|| ());
+        drop(full);
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (scratch, fixtures) = (Scratch::new(), Scratch::new());
+    let mut created = std::fs::OpenOptions::new();
+    let created = created.read(true).write(true).create_new(true);
+    let err = created.open(scratch.path().join("err")).unwrap();
+    let kept = err.try_clone().unwrap();
+    let (status, out) = child_read(
+        case,
+        |child| {
+            child.env(FULL_OUT, "1").stderr(err);
+            child.env("TMPDIR", fixtures.path());
+        },
+        true,
+    );
+    let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
+    assert!(status.success(), "{case}: {status}\n{err}");
+    let unwound = format!("1 1 [\"{LAUNCHED}\"] [\"release whole\"] false");
+    assert_eq!(lines_of(&out, ENDED), [unwound.as_str()], "{out}\n{err}");
+    assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
+    assert_eq!(
+        err.matches("cell: standard output: TimedOut").count(),
+        1,
+        "{err}"
+    );
 }
 
 /// A decoy `ended` file and an empty file renamed over `err`, both made after the child exits, leave the case's result unchanged.
