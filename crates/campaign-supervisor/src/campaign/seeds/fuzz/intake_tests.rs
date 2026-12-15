@@ -584,8 +584,7 @@ fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
     );
     let (status, _, kept) = discard("status", Some(read - 1));
     assert!(
-        matches!(&status, Err(Error::Unreadable(Unreadable::Io(error)))
-            if error.raw_os_error() == Some(libc::ENOENT)),
+        matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
         "the status query's ENOENT holds intake: {status:?}"
     );
     assert_eq!(

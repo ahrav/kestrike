@@ -252,9 +252,11 @@ pub(crate) fn hardware_markers(custody: &HardwareCustody) -> io::Result<bool> {
 ///
 /// # Errors
 ///
-/// [`Unreadable::NotRegular`] for another kind of file, and
-/// [`Unreadable::Io`] for a failed open, `NotFound` included, or a failed
-/// status query of the opened file.
+/// [`Unreadable::NotRegular`] for another kind of file;
+/// [`Unreadable::Symlink`] for an open that fails with `ELOOP` and
+/// [`Unreadable::CrossMount`] for one that fails with `EXDEV`;
+/// [`Unreadable::Io`] for any other failed open, `NotFound` included, and
+/// for a failed status query of the opened file.
 pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
     Opened::new(host_file(path)?)
 }
@@ -264,14 +266,21 @@ pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
 ///
 /// # Errors
 ///
-/// `opened_host` propagates every other error of the open and every error
-/// of `Opened::new`.
+/// As [`open_host`], except that `opened_host` wraps a status query's
+/// `NotFound` in an `io::Error` of kind `Other` and returns it as
+/// [`Unreadable::Io`]. After a successful open only that query can report
+/// the file missing, so `opened_host` treats the error as a host fault.
 pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
     let file = match host_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => file?,
     };
-    Opened::new(file).map(Some)
+    match Opened::new(file) {
+        Err(Unreadable::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Err(Unreadable::Io(io::Error::other(error)))
+        }
+        opened => opened.map(Some),
+    }
 }
 
 fn host_file(path: &Path) -> io::Result<fs::File> {
@@ -289,8 +298,9 @@ fn host_file(path: &Path) -> io::Result<fs::File> {
 /// # Errors
 ///
 /// As [`open_host`], except that a `NotFound` of the open returns
-/// `Ok(None)`, and [`Unreadable::Oversize`] past `bound`. A `NotFound` of
-/// the opened file's status query is [`Unreadable::Io`].
+/// `Ok(None)` and a status query's `NotFound` returns [`Unreadable::Io`]
+/// of kind `Other`; [`Unreadable::Io`] for a failed read of the bytes, and
+/// [`Unreadable::Oversize`] past `bound`.
 pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     read_host_sized(path, bound, 0)
 }
@@ -300,7 +310,8 @@ pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable>
 ///
 /// # Errors
 ///
-/// As [`opened_host`], and [`Unreadable::Oversize`] past `bound`.
+/// As [`opened_host`], [`Unreadable::Io`] for a failed read of the bytes,
+/// and [`Unreadable::Oversize`] past `bound`.
 pub(super) fn read_host_sized(
     path: &Path,
     bound: u64,

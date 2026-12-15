@@ -3096,9 +3096,8 @@ fn suspects_take_the_open_s_enoent_alone_as_no_list() {
     assert_eq!(reached, [Step::Open]);
     let (status, reached) = listed(Some(1));
     assert!(
-        matches!(&status, Err(Error::Unreadable(crate::store::Unreadable::Io(error)))
-            if error.raw_os_error() == Some(libc::ENOENT)),
-        "the status query's ENOENT is an error: {status:?}"
+        matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
+        "the status query's ENOENT is a host fault: {status:?}"
     );
     assert_eq!(reached, [Step::Open, Step::Stat]);
     let (read, _) = listed(None);

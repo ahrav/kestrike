@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 
-use super::fixture::{Case, bind, name, observed, scripted};
+use super::fixture::{Case, bind, name, observed, scripted, vanished};
 use super::{Error, Name, Store, Unreadable};
 use crate::exit::Supervisor;
 use crate::step::{Outcome, Step};
@@ -145,9 +145,8 @@ fn read_host_takes_the_open_s_enoent_alone_as_an_absent_file() {
     assert_eq!(reached, [Step::Open]);
     let (status, reached) = scripted([(1, enoent)], || super::read_host(&path, 64));
     assert!(
-        matches!(&status, Some(Err(Unreadable::Io(error)))
-            if error.raw_os_error() == Some(libc::ENOENT)),
-        "the status query's ENOENT is an error: {status:?}"
+        matches!(&status, Some(Err(error)) if vanished(error)),
+        "the status query's ENOENT is a host fault: {status:?}"
     );
     assert_eq!(reached, [Step::Open, Step::Stat]);
     let (read, _) = scripted([], || super::read_host(&path, 64));
