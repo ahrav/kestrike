@@ -4465,9 +4465,15 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         );
     }
     let limit = concat!(
-        "No run was made with a package from another registry: a row that carries a source in parentheses is ",
-        "refused by that source unless the reviewed set names it, and where Cargo prints no source for a package ",
-        "of another registry, the check reads that package as one of crates.io.",
+        "One run was made with a package from another registry, over a scratch copy of this tree whose ",
+        "`kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that ",
+        "`CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source ",
+        "`registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as ",
+        "``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with ",
+        "exit 1 and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),",
+        "loom v0.7.2``. A row that carries a source in parentheses is refused by that source unless the reviewed ",
+        "set names it; a registry for which Cargo prints no source stands outside the runs made for this text, and ",
+        "the check reads its package as one of crates.io.",
     );
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");

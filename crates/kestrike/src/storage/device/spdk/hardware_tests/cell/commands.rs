@@ -6,7 +6,9 @@ use std::time::Duration;
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
-use super::device::{Spdk, arena, authorities, finished_when, no_iommu_allowed, reported, unbound};
+use super::device::{
+    Spdk, Teardown, arena, authorities, finish, no_iommu_allowed, released_when, reported, unbound,
+};
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
@@ -1541,14 +1543,7 @@ fn tenure(
     let idle = rig.idle();
     drop(rig);
     drop(guard);
-    let stopped = match finished_when(idle, (env, arena)) {
-        Err(kept) => {
-            std::mem::forget(kept);
-            Stopped::Unproven("a driver's stop is unproven".to_owned())
-        }
-        Ok(Ok(())) => Stopped::Clean,
-        Ok(Err(unfinished)) => Stopped::Unfinished(unfinished),
-    };
+    let stopped = tenure_stopped(idle, (env, arena));
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     // `said` queues the announcement diagnostics; the `Deferred` scope writes them after the owner hands back
@@ -1556,6 +1551,16 @@ fn tenure(
     let (Ok(deferred) | Err(deferred)) = noted;
     deferred.tell();
     parted && served
+}
+
+pub(crate) fn tenure_stopped(idle: bool, pair: Teardown) -> Stopped {
+    match released_when(idle, pair) {
+        None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        Some((env, arena)) => match finish(env, arena) {
+            Ok(()) => Stopped::Clean,
+            Err(unfinished) => Stopped::Unfinished(unfinished),
+        },
+    }
 }
 
 #[cfg(test)]

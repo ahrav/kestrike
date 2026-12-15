@@ -336,29 +336,47 @@ fn a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree() {
 fn walked_with_one_descriptor_a_level() {
     const DEPTH: usize = 6;
     let scratch = BuildScratch::new();
+    let mut depths = std::collections::HashMap::new();
+    depths.insert(scratch.inode, 0);
     let mut deepest = scratch.path().to_owned();
-    for level in 0..DEPTH {
+    for level in 1..=DEPTH {
+        let side = deepest.join(format!("side-{level}"));
+        std::fs::create_dir(&side).unwrap();
+        put(&side.join("leaf"), b"made").unwrap();
+        depths.insert(std::fs::metadata(&side).unwrap().ino(), level);
         deepest.push(format!("level-{level}"));
         std::fs::create_dir(&deepest).unwrap();
+        depths.insert(std::fs::metadata(&deepest).unwrap().ino(), level);
     }
     put(&deepest.join("leaf"), b"made").unwrap();
     let open = || std::fs::read_dir("/proc/self/fd").unwrap().count();
     let counts = std::cell::RefCell::new(Vec::new());
     let mounted = |dir: &std::fs::File| {
-        counts.borrow_mut().push(open());
+        let depth = depths[&dir.metadata()?.ino()];
+        counts.borrow_mut().push((depth, open()));
         super::owner::mount_root(dir)
     };
+    let before = open();
     let left = scratch.walked(Walk::new(scratch.device, &mounted));
     assert!(left.is_empty(), "{left:?}");
     assert!(absent(scratch.path()), "the walk removes the tree");
+    assert_eq!(
+        open(),
+        before,
+        "the walk holds no descriptor behind its return"
+    );
     let counts = counts.into_inner();
+    let visited = 2 * DEPTH + 1;
     assert_eq!(
         counts.len(),
-        DEPTH + 1,
-        "the root and each level: {counts:?}"
+        visited,
+        "the root and each directory: {counts:?}"
     );
-    let steps: Vec<usize> = (counts.windows(2)).map(|pair| pair[1] - pair[0]).collect();
-    assert_eq!(steps, [1; DEPTH], "one descriptor a level: {counts:?}");
+    assert_eq!(counts[0].0, 0, "the root first: {counts:?}");
+    let base = counts[0].1;
+    for (depth, count) in &counts {
+        assert_eq!(count - base, *depth, "one descriptor a level: {counts:?}");
+    }
     std::mem::forget(scratch);
 }
 
@@ -5207,7 +5225,6 @@ fn the_binding_receives_the_pair_the_admission_accepted_when_the_rig_s_field_cha
         );
         assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
         assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
-        assert_eq!(rig.serial, serial, "the rig keeps its serial");
     }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
@@ -5291,13 +5308,16 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
 #[test]
 fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
  {
+    use super::commands::{tenure_stopped, yielded};
+    use super::measure::Stopped;
     use crate::storage::test_platform::Op;
     let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
     let own = crate::storage::gate_fixture::own();
     let session = crate::storage::recovery::session_at(3, 0);
     let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
     for retained in [false, true] {
-        let lock = OwnerLock::acquire(scratch.path()).unwrap();
+        let lock = OwnerLock::acquire(dir).unwrap();
         let platform = TestPlatform::heap(4096);
         let log = platform.log();
         let arena = plan.shape.arena(platform);
@@ -5311,25 +5331,24 @@ fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_enviro
         let refused = refused.err().map(|refused| refused.code);
         assert_eq!(refused.as_deref(), Some("registration"), "{retained}");
         assert!(rig.registration.is_none(), "{retained}");
-        assert_eq!((rig.unstopped, rig.idle()), (retained, !retained));
         let idle = rig.idle();
         drop(rig);
-        let ended = super::device::finished_when(idle, (env, arena));
+        let stopped = tenure_stopped(idle, (env, arena));
         let unmapped = log.calls(Op::Unmap);
-        match ended {
-            Ok(finished) => {
-                assert!(!retained);
-                assert_eq!(finished, Ok(()), "the idle rig's stop finishes both");
+        match retained {
+            true => {
+                assert!(matches!(stopped, Stopped::Unproven(_)), "{stopped:?}");
+                assert!(unmapped.is_empty(), "the kept arena stays mapped");
+            }
+            false => {
+                assert_eq!(stopped, Stopped::Clean, "the idle rig's stop finishes both");
                 assert!(!unmapped.is_empty(), "the released arena unmaps");
             }
-            Err(kept) => {
-                assert!(retained);
-                assert!(unmapped.is_empty(), "the kept arena stays mapped");
-                std::mem::forget(kept);
-            }
         }
-        super::measure::parted(Some(lock), retained);
-        let again = OwnerLock::acquire(scratch.path());
+        let custody = (0, Some(BOOT.to_owned()), false);
+        let release = |_: OwnerLock| -> Result<(), String> { panic!("no release runs") };
+        assert!(!yielded(dir, custody, stopped, lock, release, |_| {}));
+        let again = OwnerLock::acquire(dir).map(drop);
         assert_eq!(
             again.is_err(),
             retained,

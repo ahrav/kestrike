@@ -238,8 +238,8 @@ the first, the compare found other bytes or covered fewer than 67108864, the hit
 count, or the compared bytes or the share pass it.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven or with an arena registration that failed with its error retained, or found the stop mark of
-such a run of this boot, and the device is still bound: reboot
+driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that
+failed, or found the stop mark of such a run of this boot, and the device is still bound: reboot
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.

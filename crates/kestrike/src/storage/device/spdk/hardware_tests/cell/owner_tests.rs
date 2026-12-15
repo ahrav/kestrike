@@ -2842,17 +2842,43 @@ fn a_clean_stop_refused_at_the_owner_line_s_bound_keeps_the_earlier_owner_file()
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.fallback), (Opened::Warm, false));
-    rig.serial = "a".repeat(state::OWNER_LIMIT);
+    let earlier = std::mem::replace(&mut rig.serial, "a".repeat(state::OWNER_LIMIT));
+    let long = owner::Authorization {
+        serial: rig.serial.clone(),
+        owner_sha256: super::tools::sha256_of(file.line().as_bytes()),
+    };
+    let planted = rig.device_path.join(owner::entry(&rig.serial));
+    state::publish(
+        &rig.device_path,
+        &owner::entry(&rig.serial),
+        long.line().as_bytes(),
+    )
+    .unwrap();
+    let held = std::fs::read(&planted).unwrap();
+    let standing = kept(&rig, dir);
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
     assert!(
         cut.what.starts_with("owner-file ") && cut.what.ends_with(" bytes"),
         "{cut:?}"
     );
     assert!(!rig.attached());
-    let (standing, scoped, _) = kept(&rig, dir);
-    assert_eq!(standing, owner, "the owner file stands");
+    let (owned, scoped, _) = kept(&rig, dir);
+    assert_eq!(owned, owner, "the owner file stands");
     assert_eq!(scoped, scope, "the scope line stands");
+    assert!(
+        kept(&rig, dir) == standing,
+        "the medium holds no unit of the stop"
+    );
     assert_eq!(std::fs::read(&authorization).unwrap(), authorized);
+    let revoked = "the long serial's authorization stands";
+    assert_eq!(std::fs::read(&planted).unwrap(), held, "{revoked}");
+    rig.serial = earlier;
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&hit| hit == Outcome::Hit), "{hits:?}");
+    stop(&mut rig, tenure).unwrap();
 }
 
 #[test]
@@ -5111,9 +5137,12 @@ fn a_checkpoint_unit_that_waits_for_its_submit_reads_the_gate_ahead_of_each_furt
         });
         let steps: Vec<usize> = read.windows(2).map(|pair| pair[1] - pair[0]).collect();
         assert!(steps.iter().all(|&step| step <= 1), "{read:?}");
-        let refused = control.refused(Origin::Script);
-        let retried = steps.iter().filter(|&&step| step == 1).count();
-        assert!(retried >= refused.min(deferred as usize), "{read:?}");
+        let tail = tried() - read.last().copied().unwrap_or(0);
+        let ended = stopped.is_ok();
+        assert!(
+            tail <= usize::from(ended),
+            "{tail} submits behind the last reading"
+        );
         let wrote = (marks.iter()).find_map(|mark| match mark {
             Mark::Stop { writes, .. } => Some(*writes - before),
             _ => None,
@@ -8628,12 +8657,32 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     let scoped = state::read(dir, state::SCOPE).unwrap();
     let owned = state::read(dir, state::OWNER).unwrap();
     assert!(owned.is_some(), "the earlier stop's owner file");
+    let authorization = rig.device_path.join(owner::entry(&rig.serial));
+    let authorized = std::fs::read(&authorization).unwrap();
+    let held = kept(&rig, dir);
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
     let past = format!("owner-scope {} bytes", state::SCOPE_LIMIT + 1);
     assert_eq!(cut, Cut::new(past), "the writer's bound");
     let standing = state::read(dir, state::OWNER).unwrap();
     assert_eq!(standing, owned, "the earlier owner file stands");
     assert_eq!(state::read(dir, state::SCOPE).unwrap(), scoped);
+    assert!(
+        kept(&rig, dir) == held,
+        "the medium holds no unit of the stop"
+    );
+    let republished = "the authorization stands";
+    assert_eq!(
+        std::fs::read(&authorization).unwrap(),
+        authorized,
+        "{republished}"
+    );
+    rig.run = "r".repeat(pad);
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
+    assert!(hits.iter().all(|&hit| hit == Outcome::Hit), "{hits:?}");
+    stop(&mut rig, tenure).unwrap();
     rig.run = super::sim::RUN.to_owned();
 
     let layout = shape().admitted().unwrap();
@@ -8765,14 +8814,18 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
         2 * BUFFER_BYTES,
         2,
     );
-    let (stride, shaped) = (
-        wider.report(PoolKind::Maintenance),
-        of_shape.report(PoolKind::Maintenance),
-    );
-    assert_eq!(
-        (stride.count, stride.buffer_len),
-        (shaped.count, 2 * shaped.buffer_len)
-    );
+    for kind in PoolKind::ALL {
+        let (made, shaped) = (wider.report(kind), of_shape.report(kind));
+        let wide = match kind == PoolKind::Maintenance {
+            true => 2,
+            false => 1,
+        };
+        assert_eq!(
+            (made.count, made.buffer_len),
+            (shaped.count, wide * shaped.buffer_len),
+            "{kind:?}"
+        );
+    }
     let rows = [
         ("the shape's pools", &of_shape),
         ("one more", &one_more),
@@ -8785,6 +8838,10 @@ fn a_clean_stop_whose_warm_attach_passes_the_budget_is_cut_and_publishes_nothing
     assert!(
         charges[0] < charges[1],
         "one more read-response buffer of the same length moves the charge: {charges:?}"
+    );
+    assert_eq!(
+        charges[2], charges[0],
+        "the attach charges no maintenance stride: {charges:?}"
     );
 }
 
@@ -8867,8 +8924,7 @@ fn a_clean_stop_over_an_arena_on_node_one_charges_as_the_same_pools_on_node_zero
     .unwrap();
     let platform = TestPlatform::heap(4096);
     platform.fake_page_nodes(vec![1]);
-    let mut unlimited = crate::storage::EngineBudget::new(usize::MAX);
-    let arena = BufferArena::initialize(&validated, platform, &mut unlimited).unwrap();
+    let arena = super::shape::heap_arena(&validated, platform).unwrap();
     assert_eq!(arena.placement().nodes, one);
     let of_shape = broad().arena(TestPlatform::heap(4096));
     for kind in PoolKind::ALL {

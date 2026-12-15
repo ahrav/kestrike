@@ -601,17 +601,15 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
-pub(crate) type Unfinished = Box<(Environment, BufferArena<TestPlatform>)>;
+pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
 
-/// When `idle` is false, the caller must keep `env` and `arena` alive because a driver may still access `arena`.
-pub(crate) fn finished_when(
-    idle: bool,
-    (env, arena): (Environment, BufferArena<TestPlatform>),
-) -> Result<Result<(), String>, Unfinished> {
-    match idle {
-        true => Ok(finish(env, arena)),
-        false => Err(Box::new((env, arena))),
+/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
+pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
+    if idle {
+        return Some(pair);
     }
+    std::mem::forget(pair);
+    None
 }
 
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
@@ -650,7 +648,6 @@ pub(super) enum Medium {
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
-    /// When `idle()` returns false, the caller must keep `env` and `arena` alive because a driver may still access `arena`.
     pub(crate) fn idle(&self) -> bool {
         self.registration.is_none() && !self.unstopped
     }

@@ -3185,39 +3185,49 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     use super::binding::{BOOT, Binder, Check, RecordStep, eio_on, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
-    let scratch = Scratch::new();
-    let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
-    let inputs = inputs(&state);
-    let mappings = Record::sample();
-    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
-    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
-    let renumbered = "0000:00:1e.0";
-    planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
-    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
-    let driver = host.sys().join("bus/pci/devices").join(renumbered);
-    symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&state);
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let device = probed(&inputs.base(), &host, &lock).unwrap();
-    assert_eq!(device.step, Binding::RemoveThenBind);
-    let binder = Binder::new(host, state.clone());
-    let manifest = mappings.manifest();
-    let mut now = clock();
-    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let failed = (RecordStep::DirectorySync, eio_on(&state));
-    let (bound, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || {
-        bind(&device, &manifest, &binder, lock, limit, &inputs.base())
-    });
-    let synced = (RecordStep::DirectorySync, Some(failed.1));
-    assert!(
-        reached.contains(&synced),
-        "the state directory's sync: {reached:?}"
-    );
-    let (why, standing) = bound.unwrap_err();
-    assert!(why.starts_with("mappings: "), "{why}");
-    assert_eq!(standing, Standing::None);
-    assert!(!mappings_path(&state).exists());
+    let other = Scratch::new();
+    for at_state in [true, false] {
+        let scratch = Scratch::new();
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let inputs = inputs(&state);
+        let mappings = Record::sample();
+        let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+        let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+        let renumbered = "0000:00:1e.0";
+        planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+        std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+        let driver = host.sys().join("bus/pci/devices").join(renumbered);
+        symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
+        mappings.write(&state);
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let device = probed(&inputs.base(), &host, &lock).unwrap();
+        assert_eq!(device.step, Binding::RemoveThenBind);
+        let binder = Binder::new(host, state.clone());
+        let manifest = mappings.manifest();
+        let mut now = clock();
+        let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+        let failing = match at_state {
+            true => state.as_path(),
+            false => other.path(),
+        };
+        let failed = (RecordStep::DirectorySync, eio_on(failing));
+        let (bound, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || {
+            bind(&device, &manifest, &binder, lock, limit, &inputs.base())
+        });
+        let synced = (RecordStep::DirectorySync, Some(failed.1));
+        assert!(reached.contains(&synced), "{at_state}: {reached:?}");
+        assert!(!mappings_path(&state).exists(), "{at_state}");
+        let why = bound
+            .err()
+            .map(|(why, standing)| (why, standing == Standing::None));
+        let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+        let unsynced = (format!("mappings: {eio:?}"), true);
+        match at_state {
+            true => assert_eq!(why, Some(unsynced), "the state directory's sync fails"),
+            false => assert_ne!(why, Some(unsynced), "another directory's sync fails"),
+        }
+    }
 }
 
 #[test]

@@ -1557,8 +1557,8 @@ as no pair.
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
   is a package as the `cargo tree` of Cargo 1.99.0 printed it in the runs made for this text: its name and
-  version and, for a package from a path or a Git revision, its source in parentheses; a package from
-  crates.io printed none. One run was made with a package from another registry, over a scratch copy of this
+  version and, for a package from a path or a Git revision, its source in parentheses, and for a package of a
+  registry other than crates.io the registry's name in parentheses; a package from crates.io printed none. One run was made with a package from another registry, over a scratch copy of this
   tree whose `kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that
   `CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source
   `registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as

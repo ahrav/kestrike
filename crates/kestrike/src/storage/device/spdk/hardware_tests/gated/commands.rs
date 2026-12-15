@@ -10,7 +10,9 @@ use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
 };
-use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
+use super::super::cell::device::{
+    Spdk, arena, finish, no_iommu_allowed, released_when, reported, unbound,
+};
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
@@ -411,21 +413,19 @@ fn tenure(
         readying.withdraw();
     }
     reported(&mut rig.started);
-    let idle = rig.registration.is_none() && !rig.unstopped;
+    let proven = matches!(tenured.stopped, Stopped::Clean | Stopped::Unfinished(_));
+    let idle = rig.idle() && proven;
     drop(rig);
     drop(guard);
-    let stopped = match (idle, &tenured.stopped) {
-        (true, Stopped::Clean | Stopped::Unfinished(_)) => match finish(env, arena) {
+    let stopped = match released_when(idle, (env, arena)) {
+        Some((env, arena)) => match finish(env, arena) {
             Ok(()) => tenured.stopped.clone(),
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
-        (_, stopped) => {
-            std::mem::forget((env, arena));
-            match stopped {
-                Stopped::Unproven(why) => Stopped::Unproven(why.clone()),
-                _ => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-            }
-        }
+        None => match &tenured.stopped {
+            Stopped::Unproven(why) => Stopped::Unproven(why.clone()),
+            _ => Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        },
     };
     let accepted = ended_clean(&tenured);
     let clean = stopped == Stopped::Clean;
