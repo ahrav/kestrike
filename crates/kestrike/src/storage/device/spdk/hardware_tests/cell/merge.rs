@@ -134,11 +134,11 @@ that is missing, of another form or not the form the measure command writes: a r
 key the measure command writes, of the JSON type it writes, and no other key; a record whose exit is not 0, or
 is 0 beside a cut, teardown, unstopped, release, judge, limit or unsynced mark, with no kernel_read, or beside a
 hit counted under gets_reported_from_draining; an executable_sha256, tools_sha256 or samples_sha256 that is not
-64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is not; a seed of 16777216 or
-more; a shape with a read_ops or a metadata_commands of 0, read and receive pools whose counts pass 32 bits,
-pools whose records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes, the
-input check's two byte bounds, a read_ops whose read records, ready set and waiting set take more than the
-268435456 bytes of an attach's budget, a
+64 lowercase hexadecimal digits, or a wc_manifest_sha256 that is not, or a targets_sha256 that is neither that
+nor null; a seed of 16777216 or more; a shape with a read_ops or a metadata_commands of 0, read and receive pools
+whose counts pass 32 bits, pools whose records take more than 268435456 bytes or whose backing takes more than
+34359738368 bytes, the input check's two byte bounds, a read_ops whose read records, ready set and waiting set
+take more than the 268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
@@ -675,6 +675,8 @@ struct Record {
     wc_manifest_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
     samples_sha256: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    targets_sha256: Option<String>,
     #[serde(deserialize_with = "stated")]
     io: Option<Map<String, Value>>,
     #[serde(deserialize_with = "stated")]
@@ -1219,6 +1221,7 @@ impl Record {
             ]
             .into_iter()
             .all(digest)
+            && (self.targets_sha256.as_deref()).is_none_or(|text| hex(text, 64))
             && (self.shape.as_ref()).is_none_or(|Keyed(shape)| shape.stated());
         held.then(|| header_line(&header, &self.run))
     }

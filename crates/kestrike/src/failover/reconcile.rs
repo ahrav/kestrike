@@ -125,7 +125,8 @@
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
 //!   that lacks one and is otherwise the record it creates. Both hold under a receipt that reads issued. Under a
 //!   receipt that records its created volume the create returns that volume's record as stored and names nothing,
-//!   so a record whose create finished without a shard holds none until a flip names it.
+//!   so a record whose create finished without a shard holds none until a flip names it. Where `Provider::admits`
+//!   refuses that record's layout, `Reconciler::create_replacement` returns the refusal in place of the record.
 //!   [`Reconciler::flip`] and [`Reconciler::flip_for`] name
 //!   the shard of the shard record they read on the two volumes that read names: the spare they activate, in the
 //!   write that raises its version (ACTIVATION-FENCE), and the active volume they displace, in the write that
@@ -147,8 +148,8 @@
 //!   volume retires through none of these writes, and no receipt stands in for the name. A flip names its shard on
 //!   the spare it activates, so the record of a volume that a flip made active names the shard that names it
 //!   active, and a step given another shard writes no retired state for it. The removal of a spare the shard
-//!   record names (the second case of `retire_spare`, and its first case for a named spare) rests on that record,
-//!   whatever the volume record names.
+//!   record names (the second case of `retire_spare`) returns [`ReconcileError::ForeignVolume`] before any write
+//!   where the volume record names another shard.
 //! - RETIRE-AFTER-ISSUED-CREATE: a retirement step writes the retired state of a volume that its shard read names
 //!   in no role, and whose record reads short of active, only after a read of the shard's replacement receipt
 //!   that does not read issued. A create under a receipt stores its volume record before the receipt records the
@@ -608,7 +609,11 @@ pub enum ReconcileError {
     /// `Layout::check_floor` rejects the layout `provision` was asked to record or the layout of an issued
     /// replacement receipt; or [`Layout::check_created`] rejects the layout of a replacement receipt to start, the
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
-    /// given. The same layout refuses again.
+    /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
+    /// volume record that step 2 or step 4 of [`Reconciler::create_replacement`] yields, whose volume the receipt
+    /// then records. The layout checks refuse the same layout again. [`Provider::admits`] answers by the provider's
+    /// present create spec, so after a configuration change its answer for a recorded volume can differ from the
+    /// zone loop's reading of the volume's listing row, in either direction.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -1593,6 +1598,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 5. The step reads the shard record again. An issued receipt whose generation the shard record holds, before
     ///    step 3 or by this read, returns `Stale` after step 4, with its volume recorded for the caller to retire.
     ///    The second read covers a flip that commits while the provider call is in flight.
+    /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the record's layout, the
+    ///    receipt's layout that step 4 recorded, to [`Provider::admits`]. On refusal, `create_replacement` returns
+    ///    [`ReconcileError::Layout`], and the receipt keeps the volume it records, which the caller reads there.
+    ///    The answer follows the provider's configuration at the call: a volume whose listing row holds its layout
+    ///    (LAYOUT-LISTED) reads refused while that configuration refuses the layout, and a volume settled under a
+    ///    configuration that refused its layout passes step 6 if [`Provider::admits`] admits that layout on a
+    ///    later call.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
     /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
@@ -1605,7 +1617,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// issue write for an open receipt's layout that [`Layout::check_created`] refuses; an issued receipt keeps its
     /// token under the floor check alone, since its create may have reached the provider. If
     /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
-    /// the issue write;
+    /// the issue write. If [`Provider::admits`] refuses the layout at step 6, `create_replacement` returns
+    /// [`ReconcileError::Layout`] with the volume recorded in the receipt;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
@@ -1627,7 +1640,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.create_at(gate, shard, others, None, provider)
+        let record = self.create_at(gate, shard, others, None, provider, &mut false)?;
+        (provider.admits(&record.value().layout)).map_err(ReconcileError::Layout)?;
+        Ok(record)
     }
 
     /// Creates the replacement for the `request` and `attempt` the caller admitted. `create_attempt` sends only the
@@ -1638,12 +1653,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// receipt retains its token for settlement by [`Reconciler::create_replacement`]. When the shard record reaches
     /// that generation while the provider call is in flight, `create_attempt` records the returned volume in the
     /// receipt and returns [`ReconcileError::Stale`], as step 5 of [`Reconciler::create_replacement`] states.
+    /// `create_attempt` returns the volume record from step 2 or step 4 whether or not [`Provider::admits`]
+    /// admits its layout, and the zone loop judges the volume by its row of the zone listing (LAYOUT-LISTED).
+    /// The second value is `true` exactly when `create_attempt` attempts a store write.
     ///
     /// # Errors
     ///
     /// [`ReconcileError::Stale`] for a stored receipt of another request or attempt, and for a shard record whose
     /// generation differs from the request's predecessor generation, before the provider call or by the read after
-    /// it; otherwise, errors from
+    /// it; otherwise, errors from steps 1 to 5 of
     /// [`Reconciler::create_replacement`].
     pub fn create_attempt(
         &mut self,
@@ -1651,14 +1669,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         (request, attempt): (Request, u32),
         others: usize,
         provider: &mut impl Provider,
-    ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.create_at(
-            gate,
-            request.shard,
-            others,
-            Some((request, attempt)),
-            provider,
-        )
+    ) -> (Result<Read<VolumeRecord>, ReconcileError>, bool) {
+        let mut wrote = false;
+        let admitted = Some((request, attempt));
+        let created = self.create_at(gate, request.shard, others, admitted, provider, &mut wrote);
+        (created, wrote)
     }
 
     fn create_at(
@@ -1668,6 +1683,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         admitted: Option<(Request, u32)>,
         provider: &mut impl Provider,
+        wrote: &mut bool,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
@@ -1678,6 +1694,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Held);
         }
         if others > 0 && !current.released {
+            *wrote = true;
             let next = Receipt {
                 held: true,
                 ..current.clone()
@@ -1713,6 +1730,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 provider
                     .admits(&current.layout)
                     .map_err(ReconcileError::Layout)?;
+                *wrote = true;
                 let next = Receipt {
                     phase: Phase::Issued,
                     ..current.clone()
@@ -1734,11 +1752,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = match answer {
             Ok(volume) => volume,
             Err(CreateError::Failed) => {
-                self.client.replace(&read, next_attempt(current, others)?)?;
+                let next = next_attempt(current, others)?;
+                *wrote = true;
+                self.client.replace(&read, next)?;
                 return Err(ReconcileError::Create(CreateError::Failed));
             }
             Err(unknown) => return Err(ReconcileError::Create(unknown)),
         };
+        *wrote = true;
         let named = Some(current.request.shard);
         let record = match self.provision_naming(named, volume, current.layout) {
             Err(ReconcileError::Conflict) => {
@@ -2292,9 +2313,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///    which clears the volume from the spare slot, under any `(g, owner, E)` the request carries. Where the
     ///    shard record does not name the volume spare, the step makes that write only for a volume whose record
     ///    names `shard` (RETIRE-UNDER-NAMED-SHARD).
-    /// 2. The shard record names the volume spare. [`Retirement::admit`] checks the request against that shard read,
-    ///    and the step returns [`ReconcileError::Stale`] if the request's `(g, owner, E)` differs from the shard
-    ///    record's, before any write. After admission, if the receipt records the volume, `fence` writes the receipt
+    /// 2. The shard record names the volume spare. [`Retirement::admit`] checks the request against that shard read.
+    ///    Before any write, the step returns [`ReconcileError::Stale`] if the request's `(g, owner, E)` differs
+    ///    from the shard record's; otherwise, it returns [`ReconcileError::ForeignVolume`] if the volume record
+    ///    names another shard. After admission, if the receipt records the volume, `fence` writes the receipt
     ///    back unchanged (SUPERSESSION-FENCE). The step then removes the spare by an exact-version write over the
     ///    shard read, writes the retired state and settles.
     /// 3. The volume occupies no shard role. For a volume whose record names `shard` (RETIRE-UNDER-NAMED-SHARD) the
@@ -2317,7 +2339,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Stale`] in case 2, when the request's `(g, owner, E)` differs
     /// from the shard record's;
     /// [`ReconcileError::Named`] while the shard record names the volume active; [`ReconcileError::Conflict`] for a
-    /// request of the active role; [`ReconcileError::ForeignVolume`], before any write, in cases 1 and 3 for a
+    /// request of the active role; [`ReconcileError::ForeignVolume`], before any write, in case 2 for a spare whose
+    /// record names another shard, and in cases 1 and 3 for a
     /// volume that the shard record names in no role and whose record names another shard or none; then
     /// [`ReconcileError::Conflict`], before any write, in case 3 for a volume record short of active while the
     /// shard's receipt reads issued.
@@ -2326,6 +2349,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         request: &Retirement,
     ) -> Result<Retired, ReconcileError> {
+        let judged = self.judge_spare(shard, request)?;
+        self.retire_judged(judged)
+    }
+
+    /// [`Reconciler::retire_spare`] completes `judge_spare` before issuing its first write.
+    pub(crate) fn judge_spare<'r>(
+        &mut self,
+        shard: Shard,
+        request: &'r Retirement,
+    ) -> Result<SpareJudged<'r>, ReconcileError> {
         if request.role != Role::Spare {
             return Err(ReconcileError::Conflict);
         }
@@ -2336,26 +2369,54 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Named);
         }
         let retired = read.value().state >= VolumeState::Retired;
-        let record = match (named(record.value(), volume), retired) {
-            (true, true) => record,
+        let removes = named(record.value(), volume) && !retired;
+        let receipt = match (named(record.value(), volume), retired) {
+            (true, true) => None,
             (true, false) => {
                 request
                     .admit(record.value())
                     .map_err(|_| ReconcileError::Stale)?;
-                let receipt = self.receipt(shard)?;
-                self.fence(receipt.as_ref(), volume)?;
-                self.client.retire(&record, request)?
+                nameable(read.value(), shard)?;
+                self.receipt(shard)?
             }
             (false, _) => {
                 belongs(read.value(), shard)?;
                 self.unissued(shard, read.value())?;
-                record
+                None
             }
         };
-        if !retired {
+        Ok(SpareJudged {
+            request,
+            read,
+            record,
+            removes,
+            receipt,
+        })
+    }
+
+    /// `retire_judged` issues the writes of [`Reconciler::retire_spare`] over the reads in `judged`.
+    pub(crate) fn retire_judged(
+        &mut self,
+        judged: SpareJudged<'_>,
+    ) -> Result<Retired, ReconcileError> {
+        let SpareJudged {
+            request,
+            read,
+            record,
+            removes,
+            receipt,
+        } = judged;
+        let record = match removes {
+            true => {
+                self.fence(receipt.as_ref(), request.volume)?;
+                self.client.retire(&record, request)?
+            }
+            false => record,
+        };
+        if read.value().state < VolumeState::Retired {
             self.write_retired(&read)?;
         }
-        self.settle_on(&record, volume)
+        self.settle_on(&record, request.volume)
     }
 
     /// RETIRE-AFTER-ISSUED-CREATE for a retirement step over `held`, a volume record that names `shard` and that the
@@ -2400,6 +2461,20 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             shard: record.value().shard,
             volume,
         })
+    }
+}
+
+pub(crate) struct SpareJudged<'r> {
+    request: &'r Retirement,
+    read: Read<VolumeRecord>,
+    record: Read<ShardRecord>,
+    removes: bool,
+    receipt: Option<Read<Receipt>>,
+}
+
+impl SpareJudged<'_> {
+    pub(crate) fn volume(&self) -> &VolumeRecord {
+        self.read.value()
     }
 }
 

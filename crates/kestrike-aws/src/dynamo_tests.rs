@@ -19,8 +19,8 @@ use kestrike::net::EntropyError;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use kestrike::storage::store::{
-    Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, Refusal, Regression, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, RecordClass, Refusal, Regression, Store,
+    StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use serde_json::{Value, json};
 
@@ -1714,13 +1714,104 @@ fn every_scripted_fault_sends_at_most_one_request_and_maps_to_its_fault() {
                         _ => Err(Fault::Transport),
                     }
                 }
-                Expect::Lost(..) => Err(Fault::Transport),
+                Expect::Lost(Stage::Credentials | Stage::Connect, _) => Err(Fault::Unsent),
+                Expect::Lost(Stage::Exchange, _) => Err(Fault::Transport),
             };
             assert_eq!(outcome, expected, "{} write={write}", fault.name);
             assert_eq!(sends.get(), 1, "{}: one send", fault.name);
         }
         assert_eq!(settled(&scripted), Ok(()), "write={write}");
     }
+}
+
+/// A `Stage::Connect` fault ends the call before the service receives `PutItem`.
+/// A `Stage::Exchange` fault stays `Unknown` (UNKNOWN-MAY-COMMIT).
+#[test]
+fn a_put_item_that_ends_at_connect_reads_not_sent_and_one_lost_in_the_exchange_reads_unknown() {
+    let deadline = Duration::from_millis(500);
+    let lost: Vec<Scripted> = faults(deadline)
+        .into_iter()
+        .filter(|fault| matches!(fault.expect, Expect::Lost(..)))
+        .collect();
+    let page = RecordClass::Page;
+    let mut stages = Vec::new();
+    for fault in &lost {
+        let Expect::Lost(stage, _) = fault.expect else {
+            unreachable!("the filter keeps the lost sends")
+        };
+        let wire = if fault.tls {
+            Https::new()
+        } else {
+            Https::plain()
+        };
+        let table = table_at(wire, &fault.host, deadline);
+        let mut client = StoreClient::open(Dynamo(table), Log::default()).unwrap();
+        let (error, refused, unknown) = match stage {
+            Stage::Connect => (StoreError::Refused(Refusal::Unsent), 1, 0),
+            Stage::Exchange => (StoreError::Unknown, 0, 1),
+            Stage::Credentials => unreachable!("{}: the role holds credentials", fault.name),
+        };
+        let created = client.create_shard(ShardRecord {
+            namespace: Namespace::new([0x5a; 16]).unwrap(),
+            ..record()
+        });
+        assert_eq!(created.map(drop), Err(error), "{}", fault.name);
+        let tally = client.outcomes();
+        let counts = (
+            tally.get(page, Tallied::Refused),
+            tally.get(page, Tallied::Unknown),
+        );
+        assert_eq!(counts, (refused, unknown), "{}", fault.name);
+        stages.push(stage);
+    }
+    assert!(stages.contains(&Stage::Connect) && stages.contains(&Stage::Exchange));
+    assert_eq!(
+        settled(&lost),
+        Ok(()),
+        "each row's connections and complete request heads"
+    );
+}
+
+/// When refresh fails and the client lacks valid cached credentials, `PutItem` ends at `Stage::Credentials`,
+/// before `Wire::send`.
+#[test]
+fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
+    let metadata = metadata(Arc::new(Mutex::new(Credentials::Fail)));
+    let unwarmed = || {
+        let wire = Counting::new(FakeTable::new());
+        let sends = Rc::clone(&wire.sends);
+        let client = crate::loopback::client(
+            wire,
+            "fake".to_owned(),
+            metadata.address,
+            Manual::at(origin()),
+            DEADLINE,
+        );
+        let table = Table {
+            client,
+            name: NAME.to_owned(),
+            namespace: Namespace::new([0x5a; 16]).unwrap(),
+            nonce: NONCE,
+            writes: 0,
+        };
+        (table, sends)
+    };
+    let create = Write::Create(Vec::new());
+    let (mut table, sends) = unwarmed();
+    let fault = table.client.send(&crate::loopback::call()).unwrap_err();
+    assert_eq!(fault.stage, Stage::Credentials);
+    assert_eq!(table.write("shard#7", &create), Err(Fault::Unsent));
+    assert_eq!(table.get("shard#7"), Err(Fault::Unsent));
+    assert_eq!(sends.get(), 0, "the wire sent nothing");
+    let (table, sends) = unwarmed();
+    let mut store = Dynamo(table);
+    let key = Key::Shard(shard());
+    assert_eq!(
+        store.write(&key, &create),
+        Outcome::NotCommitted(Refusal::Unsent)
+    );
+    assert_eq!(store.read(&key), Err(Unavailable));
+    assert_eq!(sends.get(), 0, "the wire sent nothing");
 }
 
 #[test]
