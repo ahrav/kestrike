@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -194,11 +194,17 @@
   the action stands unreleased. The same holds after `restarting-transfer-unknown` when the record still names the
   owner's tenure.
   An owner that is lost after that restart changes the record and not the action's end: the target, still the
-  record's standby, takes the shard over at `E + 2`, the attempt counter a completed transfer ends on, and the gate
-  grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. It halts
+  record's standby, takes the shard over at `E + 2`, the attempt counter a completed transfer ends on. Where the
+  gate read the owner's `restarting-transfer-refused` for this operation (`Latched::Refused` in
+  `failover/rollout/gate.rs`) or the owner's record at `E + 1`, no transfer of the gate explains that owner
+  change (`Gate::explains`): a tick that reads the record under the target with no halt standing, and no other
+  halt read ahead of it, halts `takeover` whatever the target's entry reports, and a tick under a standing halt
+  takes the target as the shard's owner and compares nothing. Beside that comparison the gate
+  grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. The grade halts
   `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`. Where the entry reads no
-  kind, or the `restart` or `lineage` of a restart the target ran after its takeover, it halts nothing and releases
-  nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved `Abandon`.
+  kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
+  releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
+  `Abandon`.
   `restarting-planned` is never this handoff's status. A transfer's withdrawal leads to `exited`,
   `restarting-transfer-refused` or `restarting-transfer-unknown` and to no other restart; the machine restarts
   `planned` only for a requested same-host restart or a roll (`Planned::withdrawn` in
@@ -238,12 +244,17 @@
   [RB-activation](RB-activation.md#step-7-a-planned-request-in-transit-has-a-bound), which reads
   `TBD - BLOCKS EXECUTION`: until it is stated, escalate to `{escalation_owner}` once the state has stood for
   `{wave_hold_alarm_us}`, and keep reading. The gate's record holds no reason of a refusal (`Admitted` in
-  `failover/rollout/gate.rs`), so the route for `inventory` takes two reads: the gate's record shows the retry
-  not admitted, and a fresh report of the owner host, or of the target of step 2's `Admitted` action, holds an
-  entry of such a volume, the cause the check refuses. On those two reads: the
-  action stays unreleased and the gate
-  checks its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the gate admits
-  the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for `inventory`. The
+  `failover/rollout/gate.rs`), so no reading shows that the gate refused this retry `inventory`. Two reads show
+  a possible blocker and no more: the gate's record shows the retry not admitted, and a fresh report of the
+  owner host, or of the target of step 2's `Admitted` action, holds an entry of such a volume, a cause the
+  check refuses. Read the shard record first, against the owner, the `(g, E)` and the standby step 2's action
+  was admitted at: the gate refuses the retry `moved` ahead of its other checks where the record names another
+  owner, tenure or standby (`Gate::retry`), and that case goes to [RB-wave](RB-wave.md) step 4's `moved` and
+  not to this route. Where the record stands as admitted and both reads hold: the action stays unreleased and
+  the gate checks its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the
+  gate admits the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for
+  `inventory`, with the escalation naming the refusal as one that no reading shows: a zone hold or another
+  refusal of this retry can stand beside the entry. The
   retry is a request of its own under another operation id,
   which the gate derives from step 2's id (`retry_identity` in `failover/rollout/gate.rs`); the readback of that
   id, the gate's action list, reads `TBD - BLOCKS EXECUTION`. Watch the retry from this step's start under its own
@@ -358,8 +369,10 @@
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
   slot; escalate. A record at `E + 2` with this reading is an owner that restarted on its own tenure, for one after
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
-  over. Above `E + 1` the kind is the gate's only reading of a takeover (`took_over` in
-  `failover/rollout/grade.rs`): a target that took the shard over there and reports no `entries.recovery.kind`, or
+  over. Where the gate read that owner's `restarting-transfer-refused` for the operation or its record at
+  `E + 1`, the owner change itself halts `takeover` as step 3's Deviation states, whatever the target's entry
+  reports. Above `E + 1` the kind is the grade's only reading of a takeover (`took_over` in
+  `failover/rollout/grade.rs`): by the grade, a target that took the shard over there and reports no `entries.recovery.kind`, or
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing. That restart reads `lineage`
   where it preempted the former owner's recorded holder, as the restart does that follows a takeover whose attempt
   ended behind its committed write, and `restart` where the target's own pair already held. It is not released

@@ -22,6 +22,7 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+mod baseline;
 mod changed;
 mod gate;
 mod host_move;
