@@ -223,7 +223,11 @@ impl<'a> Solver<'a> {
                 Event::Error(error) => self.error(file, site, error),
                 Event::Opaque {
                     name, words, sink, ..
-                } if *sink || words.contains("mod") && words.contains("path") => {
+                } if *sink
+                    || words.contains("Failure")
+                        && (words.contains("Violation") || words.contains("type"))
+                    || words.contains("mod") && words.contains("path") =>
+                {
                     self.error(
                         file,
                         site,
@@ -428,6 +432,12 @@ impl<'a> Solver<'a> {
                             file,
                             site,
                             &format!("{name} uses explicit generic arguments"),
+                        );
+                    } else if call.args.len() != function.arity {
+                        self.error(
+                            file,
+                            site,
+                            &format!("{name} expects {} arguments", function.arity),
                         );
                     } else if let Some(value) = call.args.get(arg) {
                         self.resolve(file, site, value);
