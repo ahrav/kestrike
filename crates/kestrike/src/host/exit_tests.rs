@@ -48,3 +48,33 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
         assert!(!Exit::Rerun(cause).parks(), "{cause:?}");
     }
 }
+
+#[test]
+fn the_failover_runbooks_quote_each_serving_fault_text_as_the_code_writes_it() {
+    let texts = [super::duties::MISBOUND, super::serve::SINGLE_REACH_FOREIGN];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover");
+    let mut quoted = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("the failover runbooks") {
+        let path = entry.expect("a runbook entry").path();
+        if path.extension().is_none_or(|extension| extension != "md") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a runbook reads as text");
+        for span in text.split('`').skip(1).step_by(2) {
+            if span.starts_with("duties: ") || span.starts_with("serve: ") {
+                assert!(
+                    texts.contains(&span),
+                    "{}: `{span}` is no fault text of the code",
+                    path.display()
+                );
+                quoted.push(span.to_owned());
+            }
+        }
+    }
+    for text in texts {
+        assert!(
+            quoted.iter().any(|span| span == text),
+            "no failover runbook quotes `{text}`"
+        );
+    }
+}
