@@ -4053,6 +4053,135 @@ fn a_restore_that_holds_with_no_search_stands_beside_a_restore_whose_search_is_s
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leading {
+    AheadOfAnEndAcrossARestore,
+    AheadOfARestore,
+    AnEndInsideARemoval,
+    InsideARemoval,
+}
+
+fn restored_behind_a_leading_removal(leading: Leading) -> (History, OpId) {
+    let across = |s: &mut Script| {
+        let expiry = s.begin_expire(K, A, 1);
+        s.restore(K, A, OTHER_CUT);
+        s.close(expiry, None);
+    };
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    match leading {
+        Leading::AheadOfAnEndAcrossARestore => {
+            s.expire(K, A, 1);
+            let ended = s.begin_ended(K, A, VisibilityCause::GraceEnd);
+            s.restore(K, A, OTHER_CUT);
+            s.close(ended, None);
+            across(&mut s);
+        }
+        Leading::AheadOfARestore => {
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            across(&mut s);
+        }
+        Leading::AnEndInsideARemoval | Leading::InsideARemoval => {
+            let around = s.begin_expire(K, A, 1);
+            if leading == Leading::AnEndInsideARemoval {
+                s.ended(K, A, VisibilityCause::GraceEnd);
+            }
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            s.close(around, None);
+        }
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
+    let behind = |leading: Leading| {
+        let (served, hit) = restored_behind_a_leading_removal(leading);
+        let rows = served.rows();
+        let of = |kind: ActionKind| -> Vec<&_> {
+            (rows.iter())
+                .filter(|row| row.kind == kind && row.cut.is_none_or(|cut| cut == OTHER_CUT))
+                .collect()
+        };
+        let restores = of(ActionKind::Restore);
+        let expiries = of(ActionKind::Expire);
+        let ends = of(ActionKind::VisibilityEnded);
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let ended = matches!(
+            leading,
+            Leading::AheadOfAnEndAcrossARestore | Leading::AnEndInsideARemoval
+        );
+        assert_eq!((restores.len(), expiries.len()), (2, 2), "{leading:?}");
+        assert_eq!(ends.len(), usize::from(ended), "{leading:?}");
+        assert!(restores[1].responded < capture.responded);
+        let (first, second) = (expiries[0], expiries[1]);
+        for removal in expiries.iter().chain(&ends) {
+            assert!(removal.records_event() && !removal.evidence.is_recovery());
+            assert!(removal.responded < capture.responded, "{leading:?}");
+        }
+        for end in &ends {
+            assert_eq!(end.cause, Some(VisibilityCause::GraceEnd));
+        }
+        match leading {
+            Leading::AheadOfAnEndAcrossARestore | Leading::AheadOfARestore => {
+                assert!(first.responded < restores[0].responded);
+                assert!(ends.iter().all(|end| {
+                    first.responded < end.invoked
+                        && end.invoked < restores[0].responded
+                        && restores[0].responded < end.responded
+                        && end.responded < second.invoked
+                }));
+                assert!(restores[0].responded < second.invoked);
+                assert!(second.invoked < restores[1].responded);
+                assert!(restores[1].responded < second.responded);
+            }
+            Leading::AnEndInsideARemoval | Leading::InsideARemoval => {
+                let (inner, around) = (first, second);
+                assert!(around.invoked < restores[0].responded);
+                assert!(ends.iter().all(|end| {
+                    around.invoked < end.responded && end.responded < restores[0].responded
+                }));
+                assert!(restores[0].responded < inner.responded);
+                assert!(inner.responded < restores[1].responded);
+                assert!(restores[1].responded < around.responded);
+            }
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for leading in [
+        Leading::AheadOfAnEndAcrossARestore,
+        Leading::AheadOfARestore,
+        Leading::AnEndInsideARemoval,
+    ] {
+        let held = check(&behind(leading).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{leading:?}: {held:?}"));
+        }
+    }
+    let (supplied, hit) = behind(Leading::InsideARemoval);
+    if !revived_at(&supplied, hit) {
+        unexpected.push(format!("InsideARemoval: {:?}", check(&supplied)));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Filled {
     AheadOfTheEviction,
     PublishedAheadOfTheRestore,

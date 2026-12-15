@@ -1171,8 +1171,7 @@ impl Member<'_> {
                 && self.placed(row, tenure)
                 && self.agrees(row, tenure)
         });
-        let leads = |removal: usize| (0..restored).all(|restore| follows(removal, restore));
-        let removing = pick(restored..captured, &|removal| published || !leads(removal));
+        let removing = pick(restored..captured, &|_| true);
         if pick(restored..captured, &|removal| follows(held, removal)) & removing != 0 {
             return Ok(false);
         }
