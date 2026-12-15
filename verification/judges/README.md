@@ -61,11 +61,15 @@ in the head beside its row. A skip line is a line that starts `not run:` or
 body reads as an unmet witness. A detail quotes at most 16 lines of a
 panic's message.
 
-A binary of P is the one whose file is
-`<stem>-<16 hex digits>`, where the stem is P, or `NAME` for `--target
-test:NAME`, with each `-` as `_`. For `--target test:NAME` the judge
-names the binary by `NAME` alone: the row's `--package P` is one of its
-words, and no probe reads which package holds the target.
+A binary of P is the one whose file is `<stem>-<16 hex digits>`, where the
+stem is the name of P's target with each `-` as `_`. Ahead of the build
+phase each lane runs `cargo +1.99.0 metadata --locked --no-deps
+--format-version 1`, keeps its output in the evidence as the phase
+`cargo-metadata`, and takes the target from it: P's one lib target, or for
+`--target test:NAME` the one test target `NAME` of the workspace's members,
+which P must own. A package the workspace does not hold once, a target of
+another member and a target name two members hold exit 2; a replay reads the
+recorded output the same way.
 
 A refusal of the words, the row, the pins or the receipt's path exits 2
 before any tool starts and writes no receipt. Every later end writes the
@@ -76,18 +80,28 @@ receipt, a stop and a fault of the judge's own included.
 A live or a mutant run:
 
 1. requires the root to be the top of its Git work tree, lists its tracked
-   files with `git ls-files`, copies each into a
-   fresh scratch directory under `TMPDIR` (mode 0700, outside the root), and
+   files with `git ls-files`, copies each regular file in chunks of 1 MiB into
+   a fresh scratch directory under `TMPDIR` (mode 0700, outside the root),
+   checking the copy's deadline and the stop flag before each chunk, and
    takes the sha256 of each input: each tracked file under `crates/` and
-   `.cargo/`, the root `Cargo.toml` and `Cargo.lock`;
-2. writes `record.json` into the new directory `FILE.evidence/`;
+   `.cargo/`, the root `Cargo.toml` and `Cargo.lock`; a tracked symbolic
+   link and a tracked path under `target/` exit 2;
+2. writes `record.json` into the new directory `FILE.evidence/`, where the
+   copy's Git steps also write their streams, status and group id; a stop
+   during the copy writes `copy.status`, and a replay of evidence with no
+   record reads the copy's stop as incomplete;
 3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
-   copy's `mutant.path`, where `old` occurs exactly once;
+   copy's `mutant.path`, where `old` occurs exactly once and no component of
+   the path is a symbolic link;
 4. makes the copy a Git work tree with an index of its files, which the
-   workspace's build script that judges the index reads;
-5. runs the version probes, the build phase and the run phase, each with its
-   streams, status and process group id written into `FILE.evidence/`, and
-   stops at the first phase that decides the outcome;
+   workspace's build script that judges the index reads, and refuses a
+   cargo configuration outside the copy: `.cargo/config.toml` or
+   `.cargo/config` in a directory above it, or `config.toml` or `config` in
+   `CARGO_HOME` (`$HOME/.cargo` where it is unset);
+5. runs the version probes, the metadata probe, the build phase and the run
+   phase, each with its streams, status and process group id written into
+   `FILE.evidence/`, and stops at the first phase that decides the outcome;
+   a build that cargo reports a SIGKILL ended exits 3;
 6. removes the scratch directory, build output included, and publishes the
    receipt at `FILE`.
 

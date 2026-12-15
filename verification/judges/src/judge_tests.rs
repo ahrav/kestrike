@@ -753,3 +753,243 @@ fn the_judges_digest_covers_every_source_it_builds() {
     }
     assert_eq!(judge_digest().len(), 64);
 }
+
+#[test]
+fn a_cargo_configuration_above_the_copy_or_in_the_cargo_home_is_refused() {
+    let scratch = fresh();
+    let tree = scratch.path().join("a/b/tree");
+    fs::create_dir_all(&tree).expect("a tree");
+    let home = scratch.path().join("home");
+    fs::create_dir(&home).expect("a cargo home");
+    unshaped(&tree, &home).expect("no configuration outside the copy");
+    fs::create_dir_all(tree.join(".cargo")).expect("the copy's own configuration");
+    fs::write(tree.join(".cargo/config.toml"), "[build]\n").expect("a configuration");
+    unshaped(&tree, &home).expect("the copy's own configuration is the tree's");
+    fs::create_dir_all(scratch.path().join("a/.cargo")).expect("a directory");
+    fs::write(scratch.path().join("a/.cargo/config"), "[build]\n").expect("a configuration");
+    let detail = unshaped(&tree, &home)
+        .expect_err("an ancestor's configuration")
+        .detail;
+    assert!(
+        detail.contains("a/.cargo/config lies outside the copy"),
+        "{detail}"
+    );
+    fs::remove_file(scratch.path().join("a/.cargo/config")).expect("the file goes");
+    fs::write(home.join("config.toml"), "[build]\n").expect("a configuration");
+    let detail = unshaped(&tree, &home)
+        .expect_err("the cargo home's configuration")
+        .detail;
+    assert!(
+        detail.contains("home/config.toml lies outside the copy"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_tracked_link_is_refused_and_a_mutant_never_passes_through_one() {
+    let scratch = fresh();
+    let (root, tree) = (scratch.path().join("root"), scratch.path().join("tree"));
+    let outside = scratch.path().join("outside");
+    for dir in [&root, &tree, &outside] {
+        fs::create_dir(dir).expect("a directory");
+    }
+    fs::write(outside.join("lib.rs"), "let b = 2;\n").expect("a source");
+    std::os::unix::fs::symlink(outside.join("lib.rs"), root.join("link.rs")).expect("a link");
+    let detail = tree::copy_one(&root, &tree, "link.rs", &|| Ok(1))
+        .expect_err("a tracked link")
+        .detail;
+    assert!(detail.contains("tracked symbolic link"), "{detail}");
+    std::os::unix::fs::symlink(&outside, tree.join("dir")).expect("a directory link");
+    let mutant = ledger::Mutant {
+        path: "dir/lib.rs".to_owned(),
+        old: "let b = 2;".to_owned(),
+        new: "let b = 3;".to_owned(),
+    };
+    let detail = tree::mutate(&tree, &mutant)
+        .expect_err("a mutant through a link")
+        .detail;
+    assert!(
+        detail.contains("passes through a symbolic link"),
+        "{detail}"
+    );
+    let kept = fs::read_to_string(outside.join("lib.rs")).expect("the outside source");
+    assert_eq!(kept, "let b = 2;\n");
+}
+
+#[test]
+fn a_file_copy_checks_its_bound_between_chunks() {
+    let scratch = fresh();
+    let (root, tree) = (scratch.path().join("root"), scratch.path().join("tree"));
+    fs::create_dir(&root).expect("a root");
+    fs::create_dir(&tree).expect("a tree");
+    fs::write(root.join("large"), vec![7u8; (3 << 20) + 1]).expect("a large file");
+    let calls = std::cell::Cell::new(0);
+    let check = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            1 | 2 => Ok(1),
+            _ => Err(Verdict::new(
+                crate::Outcome::Incomplete,
+                "the tree copy reached its deadline (124)",
+            )),
+        }
+    };
+    let verdict = tree::copy_one(&root, &tree, "large", &check).expect_err("a copy stopped");
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::Incomplete,
+        "{}",
+        verdict.detail
+    );
+    assert_eq!(calls.get(), 3);
+    let written = fs::metadata(tree.join("large"))
+        .expect("the partial copy")
+        .len();
+    assert_eq!(written, 2 << 20);
+}
+
+#[test]
+fn a_git_step_stopped_before_its_output_is_incomplete() {
+    let scratch = fresh();
+    let stop = AtomicI32::new(libc::SIGINT);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let verdict = tree::git(&["status"], scratch.path(), &context, 60).expect_err("a stop");
+    assert_eq!(
+        verdict.outcome,
+        crate::Outcome::Incomplete,
+        "{}",
+        verdict.detail
+    );
+}
+
+#[test]
+fn a_copy_stopped_before_its_record_replays_as_incomplete() {
+    let fixture = Fixture::new();
+    let dir = fixture.path("stopped.evidence");
+    fs::create_dir(&dir).expect("an evidence directory");
+    fs::write(dir.join("git-ls-files.status"), "sent 130\n").expect("a stopped step");
+    let receipt = fixture.path("stopped.json");
+    let tail = [
+        "--evidence",
+        dir.to_str().expect("a UTF-8 path"),
+        "--receipt",
+        receipt.to_str().expect("a UTF-8 path"),
+    ];
+    assert_eq!(fixture.judge(&WORKSPACE, &workspace_words(), &tail), 3);
+    let written = ledger::json(&receipt).expect("the receipt");
+    assert!(
+        written["key"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("(130)")),
+        "{}",
+        written["key"]["detail"]
+    );
+}
+
+#[test]
+fn a_build_process_killed_by_sigkill_is_incomplete() {
+    let mut phases = probes(&WORKSPACE);
+    let killed = "error: could not compile `kestrike`\n\nCaused by:\n  process didn't exit \
+                  successfully: `/usr/bin/rustc --crate-name kestrike` (signal: 9, SIGKILL: kill)\n";
+    phases.push(("build", "", killed, "exit 101\n"));
+    let (got, key) = replayed(&WORKSPACE, &workspace_words(), &phases);
+    assert_eq!(got, 3, "{}", key["detail"]);
+}
+
+#[test]
+fn a_tool_is_found_on_absolute_path_entries_alone() {
+    let scratch = fresh();
+    let bin = scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a directory");
+    let tool = bin.join("tool");
+    fs::write(&tool, "#!/bin/true\n").expect("a tool");
+    let path = std::ffi::OsString::from(format!("relative:{}", bin.display()));
+    let detail = started_in(&path, "tool")
+        .expect_err("a relative entry")
+        .detail;
+    assert!(detail.contains("not absolute"), "{detail}");
+    let path = std::ffi::OsString::from(bin.display().to_string());
+    assert!(
+        started_in(&path, "tool").is_err(),
+        "a tool that does not execute"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).expect("an executable");
+    let digest = started_in(&path, "tool").expect("the tool");
+    assert_eq!(digest, tree::sha256(b"#!/bin/true\n"));
+}
+
+#[test]
+fn a_mutant_scan_stops_at_its_second_occurrence() {
+    let scratch = fresh();
+    let text = format!("{}b\n", "a".repeat(4 << 20));
+    fs::write(scratch.path().join("lib.rs"), &text).expect("a source");
+    let mutant = ledger::Mutant {
+        path: "lib.rs".to_owned(),
+        old: format!("{}b", "a".repeat(4096)),
+        new: "c".to_owned(),
+    };
+    let began = std::time::Instant::now();
+    tree::mutate(scratch.path(), &mutant).expect("a mutant that occurs once");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    let overlapping = ledger::Mutant {
+        path: "lib.rs".to_owned(),
+        old: "aa".to_owned(),
+        new: "x".to_owned(),
+    };
+    let detail = tree::mutate(scratch.path(), &overlapping)
+        .expect_err("an old text that occurs twice")
+        .detail;
+    assert!(detail.contains("twice or more"), "{detail}");
+}
+
+#[test]
+fn a_tracked_path_in_the_target_directory_is_refused() {
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir_all(root.join("target/debug")).expect("a root");
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("a manifest");
+    fs::write(root.join("target/debug/stale"), "x\n").expect("a tracked build file");
+    for args in [&["init", "--quiet"][..], &["add", "--force", "--all"]] {
+        let ran = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let evidence = scratch.path().join("evidence");
+    fs::create_dir(&evidence).expect("an evidence directory");
+    let stop = AtomicI32::new(0);
+    let copier = tree::Copier {
+        context: Context {
+            dir: &evidence,
+            grace: 10,
+            stop: &stop,
+        },
+        scratch: scratch.path(),
+        probe: 60,
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    let detail = copier
+        .copy(&root)
+        .err()
+        .map(|verdict| verdict.detail)
+        .unwrap_or_default();
+    assert!(
+        detail.contains("target/debug/stale stands in the build's target"),
+        "{detail}"
+    );
+    assert!(
+        evidence.join("git-ls-files.status").is_file(),
+        "the step's record"
+    );
+}

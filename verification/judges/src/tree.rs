@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -13,11 +13,10 @@ use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::{Judged, Outcome, Verdict, refuse};
 
 pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    format!("{:x}", Sha256::digest(bytes))
 }
+
+const CHUNK: usize = 1 << 20;
 
 pub fn input(path: &str) -> bool {
     path.starts_with("crates/")
@@ -34,7 +33,14 @@ pub fn relative(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn copy_one(root: &Path, tree: &Path, path: &str) -> Judged<String> {
+/// `copy_one` calls `check` before each read of up to `CHUNK` bytes and returns the sha256 of
+/// the bytes it wrote. `copy_one` rejects tracked symbolic links.
+pub(crate) fn copy_one(
+    root: &Path,
+    tree: &Path,
+    path: &str,
+    check: &dyn Fn() -> Judged<u64>,
+) -> Judged<String> {
     let fail = |error: std::io::Error| refuse(format!("copying {path}: {error}"));
     let (from, to) = (root.join(path), tree.join(path));
     if let Some(parent) = to.parent() {
@@ -42,9 +48,7 @@ fn copy_one(root: &Path, tree: &Path, path: &str) -> Judged<String> {
     }
     let meta = fs::symlink_metadata(&from).map_err(fail)?;
     if meta.file_type().is_symlink() {
-        let target = fs::read_link(&from).map_err(fail)?;
-        symlink(&target, &to).map_err(fail)?;
-        return Ok(sha256(target.as_os_str().as_encoded_bytes()));
+        return Err(refuse(format!("{path} is a tracked symbolic link")));
     }
     let mut file = File::options()
         .read(true)
@@ -53,21 +57,30 @@ fn copy_one(root: &Path, tree: &Path, path: &str) -> Judged<String> {
         .map_err(fail)?;
     let opened = file.metadata().map_err(fail)?;
     if !opened.is_file() {
-        return Err(refuse(format!("{path} is no regular file or link")));
+        return Err(refuse(format!("{path} is no regular file")));
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(fail)?;
     let mut copy = File::options()
         .write(true)
         .create_new(true)
         .mode(opened.permissions().mode() & 0o777)
         .open(&to)
         .map_err(fail)?;
-    copy.write_all(&bytes).map_err(fail)?;
-    Ok(sha256(&bytes))
+    let (mut hasher, mut chunk) = (Sha256::new(), vec![0u8; CHUNK]);
+    loop {
+        check()?;
+        let read = match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(fail(error)),
+        };
+        copy.write_all(&chunk[..read]).map_err(fail)?;
+        hasher.update(&chunk[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) -> Judged<Vec<u8>> {
+pub(crate) fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) -> Judged<Vec<u8>> {
     let argv: Vec<String> = ["git"]
         .iter()
         .chain(args)
@@ -82,12 +95,11 @@ fn git(args: &[&str], cwd: &Path, context: &Context, seconds: u64) -> Judged<Vec
         seconds,
     };
     let status = phase::run(&step, context, &mut Clock::default())?;
-    let out = ledger::read(&phase::file(context.dir, &name, "out"))?;
     match status {
-        Status::Exited(0) => Ok(out),
+        Status::Exited(0) => ledger::read(&phase::file(context.dir, &name, "out")),
         status => {
-            let err = ledger::text(&phase::file(context.dir, &name, "err")).unwrap_or_default();
             let code = crate::verdict::ended(&format!("copy's {name}"), status)?;
+            let err = ledger::text(&phase::file(context.dir, &name, "err")).unwrap_or_default();
             Err(refuse(format!(
                 "{} exited {code}: {}",
                 argv.join(" "),
@@ -104,27 +116,36 @@ pub struct Copied {
 
 pub struct Copier<'a> {
     pub context: Context<'a>,
+    pub scratch: &'a Path,
     pub probe: u64,
     pub until: Instant,
 }
 
 impl Copier<'_> {
+    pub fn stopped(&self) -> Option<i32> {
+        match self.context.stop.load(Ordering::SeqCst) {
+            0 if Instant::now() < self.until => None,
+            0 => Some(124),
+            signal => Some(128 + signal),
+        }
+    }
+
     fn seconds(&self) -> Judged<u64> {
         let left = self
             .until
             .saturating_duration_since(Instant::now())
             .as_secs();
-        match self.context.stop.load(Ordering::SeqCst) {
-            0 if left > 0 => Ok(left.min(self.probe)),
-            0 => Err(Verdict::new(
+        match self.stopped() {
+            None if left > 0 => Ok(left.min(self.probe)),
+            None | Some(124) => Err(Verdict::new(
                 Outcome::Incomplete,
                 "the tree copy reached its deadline (124)",
             )),
-            signal => Err(Verdict::new(
+            Some(code) => Err(Verdict::new(
                 Outcome::Incomplete,
                 format!(
-                    "the tree copy was stopped by signal {signal} ({})",
-                    128 + signal
+                    "the tree copy was stopped by signal {} ({code})",
+                    code - 128
                 ),
             )),
         }
@@ -146,7 +167,7 @@ impl Copier<'_> {
             &self.context,
             self.seconds()?,
         )?;
-        let tree = self.context.dir.join("tree");
+        let tree = self.scratch.join("tree");
         DirBuilder::new()
             .mode(0o700)
             .create(&tree)
@@ -162,12 +183,16 @@ impl Copier<'_> {
             if !relative(path) {
                 return Err(refuse(format!("the tracked path {path} leaves the tree")));
             }
+            if path == "target" || path.starts_with("target/") {
+                return Err(refuse(format!(
+                    "the tracked path {path} stands in the build's target directory"
+                )));
+            }
             if path == last {
                 continue;
             }
             last = path;
-            self.seconds()?;
-            let digest = copy_one(root, &tree, path)?;
+            let digest = copy_one(root, &tree, path, &|| self.seconds())?;
             if input(path) {
                 inputs.insert(path.to_owned(), digest);
             }
@@ -198,6 +223,17 @@ pub fn mutate(tree: &Path, mutant: &Mutant) -> Judged<()> {
         )));
     }
     let target = tree.join(&mutant.path);
+    let mut walked = tree.to_path_buf();
+    for part in Path::new(&mutant.path).components() {
+        walked.push(part);
+        let linked = fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink());
+        if linked {
+            return Err(refuse(format!(
+                "the mutant's path {} passes through a symbolic link",
+                mutant.path
+            )));
+        }
+    }
     let regular = fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_file());
     if !regular {
         return Err(refuse(format!(
@@ -206,15 +242,23 @@ pub fn mutate(tree: &Path, mutant: &Mutant) -> Judged<()> {
         )));
     }
     let text = ledger::text(&target)?;
-    let count = (0..text.len())
-        .filter(|&at| text.is_char_boundary(at) && text[at..].starts_with(&mutant.old))
-        .count();
-    if mutant.old.is_empty() || count != 1 {
+    let old = mutant.old.as_str();
+    let first = (!old.is_empty()).then(|| text.find(old)).flatten();
+    let again = first.and_then(|at| {
+        let step = text[at..].chars().next().map_or(1, char::len_utf8);
+        text[at + step..].find(old)
+    });
+    let Some(at) = first.filter(|_| again.is_none()) else {
+        let count = if first.is_none() {
+            "0 times"
+        } else {
+            "twice or more"
+        };
         return Err(refuse(format!(
-            "the mutant's old text occurs {count} times in {}",
+            "the mutant's old text occurs {count} in {}",
             mutant.path
         )));
-    }
-    let changed = text.replacen(&mutant.old, &mutant.new, 1);
+    };
+    let changed = [&text[..at], mutant.new.as_str(), &text[at + old.len()..]].concat();
     fs::write(&target, changed).map_err(|error| refuse(format!("{}: {error}", target.display())))
 }

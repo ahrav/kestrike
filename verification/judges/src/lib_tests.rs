@@ -56,12 +56,25 @@ pub fn allocated<T>(work: impl FnOnce() -> T) -> (T, usize) {
 }
 
 #[test]
-fn the_installed_handler_records_the_judges_termination() {
-    install();
-    // SAFETY: `raise` takes a signal number; the handler `install` set records it.
-    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-    assert_eq!(STOP.load(Ordering::SeqCst), libc::SIGTERM);
-    STOP.store(0, Ordering::SeqCst);
+fn the_installed_handler_unblocks_and_records_the_judges_interrupt_and_termination() {
+    // SAFETY: `sigset_t` admits an all-zero bit pattern.
+    let mut stops: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `stops` is a live, writable `sigset_t`; the case blocks the two signals on its own
+    // thread, as an inherited mask would.
+    let blocked = unsafe {
+        libc::sigemptyset(&mut stops) == 0
+            && libc::sigaddset(&mut stops, libc::SIGINT) == 0
+            && libc::sigaddset(&mut stops, libc::SIGTERM) == 0
+            && libc::pthread_sigmask(libc::SIG_BLOCK, &stops, std::ptr::null_mut()) == 0
+    };
+    assert!(blocked);
+    install().expect("the handler installs");
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: `raise` takes a signal number; the handler `install` set records it.
+        assert_eq!(unsafe { libc::raise(signal) }, 0);
+        assert_eq!(STOP.load(Ordering::SeqCst), signal);
+        STOP.store(0, Ordering::SeqCst);
+    }
 }
 
 #[test]

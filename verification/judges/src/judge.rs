@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -51,11 +51,23 @@ struct Prepared {
 }
 
 fn started(name: &str) -> Judged<String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
+    started_in(&std::env::var_os("PATH").unwrap_or_default(), name)
+}
+
+fn started_in(path: &std::ffi::OsStr, name: &str) -> Judged<String> {
+    for dir in std::env::split_paths(path) {
+        if !dir.is_absolute() {
+            return Err(refuse(format!(
+                "PATH holds the entry {:?}, which is not absolute",
+                dir.display().to_string()
+            )));
+        }
         let candidate = dir.join(name);
-        let executable = std::fs::metadata(&candidate)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        let named = std::ffi::CString::new(candidate.as_os_str().as_encoded_bytes())
+            .map_err(|_| refuse(format!("{} holds a NUL byte", candidate.display())))?;
+        let regular = std::fs::metadata(&candidate).is_ok_and(|meta| meta.is_file());
+        // SAFETY: `named` is a NUL-terminated path that outlives the `access` call.
+        let executable = regular && unsafe { libc::access(named.as_ptr(), libc::X_OK) } == 0;
         if executable {
             return Ok(tree::sha256(&ledger::read(&candidate)?));
         }
@@ -169,6 +181,15 @@ fn decide(
     let stem = lanes::bound(&plan.binding, &out)?;
     live("build", &plan.build, lane.bounds.build)?;
     let (code, _, err) = recorded(dir, "build")?;
+    let killed = err
+        .lines()
+        .any(|line| line.trim_end().ends_with("(signal: 9, SIGKILL: kill)"));
+    if code == 101 && killed {
+        return Err(Verdict::new(
+            crate::Outcome::Incomplete,
+            "a process of the build phase was ended by a SIGKILL (137)",
+        ));
+    }
     if code != 0 {
         let error = verdict::first_error(&err);
         return Err(refuse(format!("the build failed, exit {code}: {error}")));
@@ -185,6 +206,34 @@ struct Ran {
     clock: Clock,
 }
 
+/// `unshaped` rejects entries at paths Cargo searches for configuration when building in
+/// `tree`: `.cargo/config.toml` and `.cargo/config` in each directory above `tree`, and
+/// `config.toml` and `config` in `home`, the effective Cargo home.
+fn unshaped(tree: &Path, home: &Path) -> Judged<()> {
+    let found = |path: PathBuf| std::fs::symlink_metadata(&path).is_ok().then_some(path);
+    let above = tree
+        .ancestors()
+        .skip(1)
+        .flat_map(|dir| [dir.join(".cargo/config.toml"), dir.join(".cargo/config")]);
+    let homed = [home.join("config.toml"), home.join("config")];
+    match above.chain(homed).find_map(found) {
+        Some(path) => Err(refuse(format!(
+            "the cargo configuration {} lies outside the copy",
+            path.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn cargo_home() -> PathBuf {
+    match std::env::var_os("CARGO_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cargo"),
+    }
+}
+
+const COPY: [&str; 3] = ["git-rev-parse", "git-ls-files", "copy"];
+
 fn live(
     lane: &Lane,
     root: &Path,
@@ -193,16 +242,29 @@ fn live(
     ran: &mut Ran,
 ) -> Judged<Verdict> {
     let scratch = scratch::scratch(root)?;
+    let evidence = prepared.target.evidence();
     let copier = tree::Copier {
         context: Context {
-            dir: scratch.path(),
+            dir: &evidence,
             grace: lane.bounds.grace,
             stop,
         },
+        scratch: scratch.path(),
         probe: lane.bounds.probe,
         until: Instant::now() + Duration::from_secs(lane.bounds.copy),
     };
-    let copied = copier.copy(root)?;
+    let copied = match copier.copy(root) {
+        Ok(copied) => copied,
+        Err(verdict) => {
+            if let Some(code) = copier.stopped() {
+                phase::write(
+                    &phase::file(&evidence, "copy", "status"),
+                    &Status::Sent(code).line(),
+                )?;
+            }
+            return Err(verdict);
+        }
+    };
     ran.inputs = json!(copied.inputs);
     let record = json!({
         "row": prepared.words.row,
@@ -211,15 +273,18 @@ fn live(
         "inputs": ran.inputs,
         "starts": ran.starts,
     });
-    let evidence = prepared.target.evidence();
     receipt::record(&evidence, &record)?;
     if let (Mode::Mutant, Some(mutant)) = (&prepared.words.mode, &prepared.row.mutant) {
         tree::mutate(&copied.tree, mutant)?;
     }
     copier.index(&copied.tree)?;
+    unshaped(&copied.tree, &cargo_home())?;
     let mut env = prepared.plan.env.clone();
-    let target = copied.tree.join("target").display().to_string();
-    env.push(("CARGO_TARGET_DIR".to_owned(), target));
+    let target = copied.tree.join("target");
+    let target = target
+        .to_str()
+        .ok_or_else(|| refuse(format!("{} is not UTF-8", target.display())))?;
+    env.push(("CARGO_TARGET_DIR".to_owned(), target.to_owned()));
     let context = Context {
         dir: &evidence,
         grace: lane.bounds.grace,
@@ -240,7 +305,18 @@ fn live(
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
-    let record = ledger::json(&dir.join("record.json"))?;
+    let recorded = dir.join("record.json");
+    if std::fs::symlink_metadata(&recorded).is_err() {
+        for name in COPY {
+            let Ok(text) = ledger::text(&phase::file(dir, name, "status")) else {
+                continue;
+            };
+            if let Some(status) = Status::parse(&text) {
+                verdict::ended(name, status)?;
+            }
+        }
+    }
+    let record = ledger::json(&recorded)?;
     if record.get("row").and_then(Value::as_str) != Some(prepared.words.row.as_str()) {
         let id = &prepared.words.row;
         return Err(refuse(format!(
@@ -346,7 +422,8 @@ pub fn judge(
         prepared.words.mode.name(),
         verdict.outcome,
     );
-    println!(
+    let _ = writeln!(
+        std::io::stdout(),
         "{name}: {row}: {mode}: {}: {}",
         outcome.name(),
         verdict.detail
