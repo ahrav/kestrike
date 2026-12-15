@@ -1166,14 +1166,16 @@ fn cloned_with_no_exit_signal() -> io::Result<()> {
     let none: libc::c_long = 0;
     // SAFETY: With zero flags, `clone` ignores the TID and TLS arguments and accepts a null
     // stack pointer because the child has a separate address space.
-    let made = unsafe { libc::syscall(libc::SYS_clone, none, none, none, none, none) };
+    let made = unsafe { libc::syscall(libc::SYS_clone, none, none, none, none, none, none) };
     match made {
         -1 => Err(io::Error::last_os_error()),
         0 => {
             let last = libc::c_long::from(u32::MAX);
             // SAFETY: POSIX guarantees that `sleep` and `_exit` are async-signal-safe.
             unsafe {
-                libc::syscall(libc::SYS_close_range, none, last, none);
+                if libc::syscall(libc::SYS_close_range, none, last, none, none, none, none) != 0 {
+                    libc::_exit(1);
+                }
                 libc::sleep(300);
                 libc::_exit(0)
             }
