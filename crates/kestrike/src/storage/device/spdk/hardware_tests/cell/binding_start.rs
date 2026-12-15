@@ -1015,6 +1015,10 @@ impl Resolved {
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+pub(crate) fn eio_on(_dir: &Path) -> Scripted {
+    Scripted::Errno(libc::EIO)
+}
+
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
@@ -1316,6 +1320,10 @@ macro_rules! head_form {
 }
 pub(crate) use head_form;
 
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    (crate::net::serving::Serving::start(Duration::MAX), None)
+}
+
 pub(crate) enum HeldLog {}
 
 impl HeldLog {
@@ -1326,4 +1334,6 @@ impl HeldLog {
     pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
         None
     }
+
+    pub(crate) fn aside() {}
 }

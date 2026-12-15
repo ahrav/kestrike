@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use super::super::super::disk::SpdkDisk;
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
-use super::super::cell::commands;
+use super::super::cell::commands::{self, Put};
 use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
@@ -224,7 +225,7 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 /// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
 /// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
 /// both threads hold it through their shared descriptor table.
-pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
+pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
 pub(crate) fn boot_ticks() -> Option<u64> {
@@ -274,10 +275,10 @@ pub(crate) struct Tenured {
 pub(crate) enum Recorded {
     /// The line that matches `Tenured::open` stands.
     Written,
-    /// The refused line's write failed and the entry's removal succeeded.
-    Removed,
-    /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
-    /// `Opened::Refused`, or a write ended on another writer's entry at the name, which stays as it stands.
+    /// The refused line is unconfirmed at the record name. The name may hold another writer's entry, or this
+    /// writer's accepted line if byte-checked removal fails. In that case, the record can read `cold` or `warm`
+    /// beside `Opened::Refused`. A failed directory sync behind the link can leave the refused line there unsynced.
+    /// An accepted open reads `Unresolved` where the record name holds other bytes at the tenure's return.
     Unresolved,
 }
 
@@ -413,34 +414,37 @@ struct Scope<'d> {
     pattern: (u64, u64),
     publish: &'d Publisher<'d>,
     launch: Option<String>,
-    kept: [AtomicBool; 2],
-    /// `taken[0]` is set for the open record's name and `taken[1]` for the start record's once a write at that
-    /// name ends on another writer's entry. `written` then publishes nothing further at the name.
-    taken: [AtomicBool; 2],
+    /// `kept` latches when a start-record publish fails with an entry at the staging name. While that entry stands,
+    /// `written` returns `AlreadyExists` before calling the publisher on a later start-record attempt.
+    kept: AtomicBool,
+    taken: AtomicBool,
     unsettled: AtomicBool,
+    /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
+    /// when `failed.foreign` is true.
+    foreign: AtomicBool,
+    /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
+    spared: AtomicBool,
+    /// `offered` holds the accepted line and the spare from the start of `accepted`.
+    offered: OnceLock<(String, String)>,
 }
 
 impl Scope<'_> {
-    fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fn written(&self, name: &str, bytes: &[u8], form: Put) -> io::Result<()> {
         let start = name == self.start_name();
-        let (kept, taken) = (
-            &self.kept[usize::from(start)],
-            &self.taken[usize::from(start)],
-        );
-        if taken.load(Ordering::Acquire) {
+        if start && self.taken.load(Ordering::Acquire) {
             return Err(state::another(&self.dir, name));
         }
-        if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
+        if start && self.kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let publish = || (self.publish)(&self.dir, name, bytes);
+        let publish = || (self.publish)(&self.dir, name, bytes, form);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-        if written.as_ref().is_err_and(state::replaced) {
-            taken.store(true, Ordering::Release);
+        if start && written.as_ref().is_err_and(state::replaced) {
+            self.taken.store(true, Ordering::Release);
         }
-        if written.is_err() && state::staged(&self.dir, name) {
-            kept.store(true, Ordering::Release);
+        if start && written.is_err() && state::staged(&self.dir, name) {
+            self.kept.store(true, Ordering::Release);
         }
         if start {
             self.unsettled.store(written.is_err(), Ordering::Release);
@@ -454,9 +458,7 @@ impl Scope<'_> {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
         };
-        match self.kept[usize::from(start)].load(Ordering::Acquire)
-            && state::staged(&self.dir, name)
-        {
+        match start && self.kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             true => {
                 format!("{why}; {name} left unwritten: another entry stands at its staging name")
             }
@@ -484,7 +486,7 @@ impl Scope<'_> {
             "keys": self.pattern.1,
         });
         let name = self.start_name();
-        (self.written(&name, format!("{value}\n").as_bytes()))
+        (self.written(&name, format!("{value}\n").as_bytes(), Put::Replacing))
             .map_err(|error| self.failure(&name, &error))
     }
 
@@ -523,34 +525,73 @@ impl Scope<'_> {
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
         let line = self.line(open, code, Some(session), None);
         let spare = self.line(Opened::Refused, "record", None, None);
-        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
+        let (line, spare) = self.offered.get_or_init(|| (line, spare));
+        let mut publish =
+            |_: &Path, name: &str, bytes: &[u8], form: Put| self.written(name, bytes, form);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
         commands::published(&self.dir, &name, published, &mut publish, &mut notes).map_err(
-            |error| {
+            |failed| {
+                self.spared.store(failed.spared, Ordering::Release);
+                let error = failed.error;
+                if failed.foreign || state::replaced(&error) || state::foreign_staging(&error) {
+                    self.foreign.store(true, Ordering::Release);
+                }
                 let why = self.failure(&name, &error);
                 (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
             },
         )
     }
 
+    /// `refused` links its line at the record name through `state::lodged`, which preserves any existing entry.
+    /// When `offered` is set and `foreign` is clear, `refused` attempts to reclaim its own record before the link: it
+    /// removes the entry only if its bytes match the accepted line or, when `spared` is set, the spare. The returned
+    /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
-        let Err(error) = self.written(&name, line.as_bytes()) else {
-            return (Recorded::Written, None);
-        };
-        let why = self.failure(&name, &error);
-        if state::replaced(&error) {
-            let why = format!("{why}; {name} holds another writer's entry, which stays");
-            return (Recorded::Unresolved, Some(why));
-        }
-        match state::remove(&self.dir, &name) {
-            Ok(()) => (Recorded::Removed, Some(why)),
-            Err(kept) => {
-                let why = format!("{why}, its removal {:?}", kept.kind());
-                (Recorded::Unresolved, Some(why))
+        let stays = format!("{name} holds another writer's entry, which stays");
+        let removal = match self.offered.get() {
+            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
+                let spared = self.spared.load(Ordering::Acquire);
+                let own = |bytes: &[u8]| {
+                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+                };
+                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+                removed
+                    .err()
+                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
             }
+            _ => None,
+        };
+        match state::lodged(&self.dir, &name, line.as_bytes()) {
+            Ok(true) => {
+                let (record, note) = self.stands(&line);
+                (record, joined(removal, note))
+            }
+            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Err(error) if state::replaced(&error) => {
+                (Recorded::Unresolved, joined(removal, Some(stays)))
+            }
+            Err(error) => (
+                Recorded::Unresolved,
+                joined(removal, Some(record_error(&error))),
+            ),
+        }
+    }
+
+    fn stands(&self, line: &str) -> (Recorded, Option<String>) {
+        let name = self.name();
+        match state::read_bounded(&self.dir, &name, state::TEXT_LIMIT) {
+            Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT && bytes == line.as_bytes() => {
+                (Recorded::Written, None)
+            }
+            Ok(Some(_)) => {
+                let stays = format!("{name} holds another writer's entry, which stays");
+                (Recorded::Unresolved, Some(stays))
+            }
+            Ok(None) => (Recorded::Unresolved, Some(format!("{name} is absent"))),
+            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
 }
@@ -649,12 +690,22 @@ where
         pattern: (gated.seed, gated.keys),
         publish: gated.publish,
         launch: gated.launch.clone(),
-        kept: [AtomicBool::new(false), AtomicBool::new(false)],
-        taken: [AtomicBool::new(false), AtomicBool::new(false)],
+        kept: AtomicBool::new(false),
+        taken: AtomicBool::new(false),
         unsettled: AtomicBool::new(false),
+        foreign: AtomicBool::new(false),
+        spared: AtomicBool::new(false),
+        offered: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
-        Ok(tenured) => tenured,
+        Ok(mut tenured) => {
+            if let Some((accepted, _)) = scope.offered.get() {
+                let (record, note) = scope.stands(accepted);
+                tenured.record = record;
+                tenured.ended = joined(tenured.ended, note);
+            }
+            tenured
+        }
         Err(ending) => {
             let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {
@@ -1216,6 +1267,7 @@ where
     };
     let warm = tenure.warm().is_some();
     let link = crate::host::link::Link::default();
+    let mut discarded = std::io::sink();
     let handover = Handover {
         holder,
         shard,
@@ -1223,6 +1275,7 @@ where
         status: &link.status,
         recovery: status,
         tries: 1,
+        sink: &mut discarded,
     };
     let attachment = Attachment {
         storage,
@@ -1551,7 +1604,7 @@ where
         ended,
         stopped: self::stopped(released),
         installed,
-        record: Recorded::Written,
+        record: Recorded::Unresolved,
         start_unsettled: false,
     })
 }
