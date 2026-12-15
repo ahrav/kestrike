@@ -2475,9 +2475,17 @@ fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
     };
     let Admitted { lock, left, .. } = admit_by(&inputs.base(), user, retargeting, claim).unwrap();
     assert_eq!(left, None);
-    let held = std::fs::canonicalize(&locked).unwrap();
     assert_eq!(std::fs::canonicalize(&given).unwrap(), elsewhere);
-    assert_eq!(claimed_in.take(), Some(held));
+    let claimed_in = claimed_in.take().expect("the claim ran");
+    let (held, named) = (
+        std::fs::metadata(&locked).unwrap(),
+        std::fs::metadata(&claimed_in).unwrap(),
+    );
+    assert_eq!(
+        (named.dev(), named.ino()),
+        (held.dev(), held.ino()),
+        "the claim names the locked directory: {claimed_in:?}"
+    );
     let identity = state::read(&locked, "cell-identity").unwrap();
     assert_eq!(identity.as_deref(), Some(line.as_str()));
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -2488,6 +2496,45 @@ fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
     mark(&elsewhere, boot).unwrap();
     assert!(marked(&given, boot).is_err());
     assert_eq!(probed(&inputs.base(), &host, &lock), unmarked);
+}
+
+/// The owner lock binds a measure's claim to the directory it holds across a rename. Where that directory is renamed
+/// aside and a fresh directory takes its path before `linked` creates `cell-identity`, a claim killed behind that
+/// link leaves both names on one file in the held directory and the fresh one empty, and the next admission of the
+/// held directory reads the claim as unresolved.
+#[test]
+fn a_measure_s_claim_links_its_mark_and_its_identity_in_the_directory_its_lock_holds() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&path);
+    let inputs = inputs(&path);
+    let user = owner(&path);
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let moving = |file: &File, named: &Path| {
+        std::fs::rename(&path, &aside)?;
+        super::owner_tests::private(&path);
+        super::ledger::linked(file, named)
+    };
+    let kill = |_: &Path| -> io::Result<()> { panic!("killed behind the identity's link") };
+    let claim = |state: &Path, line: &str| super::measure::claimed_by(state, line, moving, kill);
+    let admission = || admit_by(&inputs.base(), user, fresh, claim).map(drop);
+    let ended = catch_unwind(AssertUnwindSafe(admission));
+    assert_eq!(killed_at(ended), "killed behind the identity's link");
+    assert!(
+        entries(&path).is_empty(),
+        "the directory at the path receives no entry"
+    );
+    let (named, mark) = (aside.join("cell-identity"), aside.join("cell-identity.tmp"));
+    assert_eq!(
+        identity_of(&named),
+        identity_of(&mark),
+        "both names link one file in the held directory"
+    );
+    assert_eq!(admitted(&aside, &line, Binding::Bind), unresolved());
+    assert_eq!(identity_of(&named), identity_of(&mark), "both names stay");
 }
 
 /// A launch's admission reads and claims the identity record in the directory its start holds. Its base spells that directory as a held descriptor, so where the path the owner lock resolved names another directory behind the admission's check, the claim still lands in the held one and the directory at the path receives no entry.
@@ -3115,8 +3162,8 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
 
     let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
-    let claim = |state: &Path, line: &str| {
-        super::measure::claimed_by(state, line, unread, state::sync_directory)
+    let claim = |_: &Path, line: &str| {
+        super::measure::claimed_by(&dir, line, unread, state::sync_directory)
     };
     let base = inputs.base();
     let started = super::commands::admitted_start_by(&base, owner(&dir), fresh, claim);
@@ -3174,8 +3221,8 @@ fn a_lookup_that_fails_behind_a_successful_sync_leaves_the_identity_and_ends_sta
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
 
     let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
-    let claim = |state: &Path, line: &str| {
-        super::measure::claimed_by(state, line, super::ledger::linked, unread)
+    let claim = |_: &Path, line: &str| {
+        super::measure::claimed_by(&dir, line, super::ledger::linked, unread)
     };
     let base = inputs.base();
     let started = super::commands::admitted_start_by(&base, owner(&dir), fresh, claim);

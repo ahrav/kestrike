@@ -761,12 +761,12 @@ pub(crate) fn admit_by(
     state_rule(&inputs.state, owner).map_err(stated)?;
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
-    let held = held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
+    held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
     // A launch's base spells the directory its start holds, so the identity record is read and claimed in that
     // directory, whatever the path the lock resolved names behind the check above.
     let state = match inputs.launch {
         Some(_) => inputs.state.clone(),
-        None => held,
+        None => binding::held_state(&lock),
     };
     let device = probe(&lock).map_err(|error| format!("KESTRIKE_CELL_DEVICE: {error}"))?;
     if !fits(inputs.bytes, device.size) {
