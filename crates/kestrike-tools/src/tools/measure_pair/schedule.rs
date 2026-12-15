@@ -1,0 +1,151 @@
+//! [`held`] holds a driver's samples file to the schedule its workload file and seed give, so
+//! no program between the driver and this command shapes a figure.
+//!
+//! The header's `kind` and `workload_sha256` are the workload file's and its `seed` one of the
+//! workload's. The `load` rows are the load section of the tape of that workload and seed, in
+//! order. The `steady` GET rows are the first `requests_per_second * steady_s` rows of the open
+//! section, each intended at the phase's `begin_us` plus its offset; a fill stands directly
+//! behind a miss of its key and intended time and is first tried at or behind that miss's end.
+//! The `saturation` rows follow the saturation section in order, from its start again where it
+//! ends. Every row's `bytes` is the body size of its key's class, and every hit's `compared` the
+//! metadata and body size of that class. Neither closed-loop phase holds more than `concurrency`
+//! requests in flight, the saturation phase spans `saturation_s` seconds or more, and the closing
+//! line holds the counts the rows give: the hit rows, the sum of their `compared`, the
+//! acknowledged fill rows and, as `read_back`, the acknowledged fills of the steady phase.
+
+use super::driven::{Closing, Driven, Entry, Span};
+use super::run::in_flight;
+use super::tape::Tape;
+use crate::measure::samples::Outcome;
+use crate::measure::workload::Workload;
+
+/// The refusal of a steady GET row whose intended send is off its tape row's offset.
+const OFF_TIME: &str = "is intended off its tape row's offset";
+
+/// The refusal of a steady fill with no miss of its key and intended send directly ahead of it
+/// that ended by the fill's first attempt.
+const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
+
+/// # Errors
+///
+/// The first point in which `driven` differs from the schedule, in the order of the module's
+/// text, a row's point with the row's line number.
+pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
+    if driven.kind != workload.kind() {
+        return Err("the header names another kind than the workload file".to_owned());
+    }
+    if driven.workload_sha256 != workload.sha256() {
+        return Err("the header names another workload file's digest".to_owned());
+    }
+    let tape = Tape::of(workload, driven.seed)?;
+    let [load, steady, saturation] = &driven.spans[..] else {
+        unreachable!("the reader takes a closing line behind three closed phases alone");
+    };
+    let refuse =
+        |span: &Span, at: usize, what: &str| format!("line {}: {what}", span.line + 1 + at);
+    let sized = |row: &Entry, class: usize| {
+        let (body, metadata) = (
+            workload.object_bytes()[class],
+            workload.metadata_bytes()[class],
+        );
+        if row.bytes != body {
+            return Err("holds other bytes than the body size of its key's class");
+        }
+        if row.outcome == Outcome::Hit && row.compared != body.checked_add(metadata) {
+            return Err("is a hit whose compared is not the metadata and body size of its class");
+        }
+        Ok(())
+    };
+
+    if load.entries.len() != tape.load.len() {
+        let (found, planned) = (load.entries.len(), tape.load.len());
+        return Err(format!(
+            "the load phase holds {found} rows, the tape's load section {planned}"
+        ));
+    }
+    for (at, (row, step)) in load.entries.iter().zip(&tape.load).enumerate() {
+        if row.key != step.key {
+            return Err(refuse(load, at, "is not the tape's load row"));
+        }
+        sized(row, step.class).map_err(|what| refuse(load, at, what))?;
+    }
+
+    let planned = workload.requests_per_second() * workload.steady_s();
+    let planned = usize::try_from(planned).ok();
+    let planned = planned.and_then(|planned| tape.open.get(..planned));
+    let mut steps = planned
+        .ok_or("the tape's open section is shorter than the steady phase")?
+        .iter();
+    let mut missed: Option<(&Entry, usize)> = None;
+    for (at, row) in steady.entries.iter().enumerate() {
+        let class = if row.fill {
+            let answers = |(miss, _): &(&Entry, usize)| {
+                miss.key == row.key
+                    && miss.intended_us == row.intended_us
+                    && miss.end_us <= row.attempted_us
+            };
+            let answered = missed.take().filter(answers);
+            answered.ok_or_else(|| refuse(steady, at, UNANSWERED))?.1
+        } else {
+            let what = "is a GET behind the last open row the tape gives the steady phase";
+            let step = steps.next().ok_or_else(|| refuse(steady, at, what))?;
+            if row.key != step.key {
+                return Err(refuse(steady, at, "is not the tape's open row"));
+            }
+            if steady.begin_us.checked_add(step.offset_us) != Some(row.intended_us) {
+                return Err(refuse(steady, at, OFF_TIME));
+            }
+            missed = (row.outcome == Outcome::Miss).then_some((row, step.class));
+            step.class
+        };
+        sized(row, class).map_err(|what| refuse(steady, at, what))?;
+    }
+    if steps.next().is_some() {
+        return Err("the steady phase ends ahead of the open rows the tape gives it".to_owned());
+    }
+
+    let cycled = tape.saturation.iter().cycle();
+    for (at, (row, step)) in saturation.entries.iter().zip(cycled).enumerate() {
+        if row.key != step.key {
+            return Err(refuse(saturation, at, "is not the tape's saturation row"));
+        }
+        sized(row, step.class).map_err(|what| refuse(saturation, at, what))?;
+    }
+
+    let concurrency = workload.concurrency();
+    for (word, span) in [("load", load), ("saturation", saturation)] {
+        let most = in_flight(span.entries.iter().map(|row| (row.start_us, row.end_us)));
+        if most > concurrency {
+            return Err(format!(
+                "the {word} phase holds {most} requests in flight, above the workload file's \
+                 concurrency of {concurrency}"
+            ));
+        }
+    }
+    let spanned = u128::from(saturation.end_us - saturation.begin_us);
+    if spanned < u128::from(workload.saturation_s()) * 1_000_000 {
+        return Err(
+            "the saturation phase spans less than the workload file's saturation_s".to_owned(),
+        );
+    }
+
+    let rows = || driven.spans.iter().flat_map(|span| &span.entries);
+    let count = |outcome| rows().filter(|row| row.outcome == outcome).count() as u64;
+    let mut compared = rows().filter_map(|row| row.compared);
+    let compared = compared.try_fold(0u64, u64::checked_add);
+    let acked = |row: &&Entry| row.outcome == Outcome::Acked;
+    let given = compared.map(|compared_bytes| Closing {
+        hits: count(Outcome::Hit),
+        compared_bytes,
+        fills: count(Outcome::Acked),
+        read_back: steady.entries.iter().filter(acked).count() as u64,
+    });
+    if given != Some(driven.closing) {
+        return Err("the closing line holds other counts than the rows give".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "schedule_tests.rs"]
+mod tests;

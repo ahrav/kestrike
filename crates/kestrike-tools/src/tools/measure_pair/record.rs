@@ -1,0 +1,134 @@
+//! [`text`] writes the record of one run: one JSON object on one line, which no `MEASURE` line
+//! reads.
+//!
+//! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`; `seed`;
+//! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in microseconds);
+//! `outcomes`, the count of rows by outcome; `owners`, the count of rows by the owner that
+//! answered, under `null` where none did, and for the hit gate's form under the label of the
+//! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the
+//! `hits` and the `fills` of the steady phase that count for a measure, each with its `count` and
+//! the nearest-rank `p50_us`, `p90_us`, `p99_us` and `p999_us` of its latencies, `null` where it
+//! holds no sample; `lag_us`, the largest first attempt less intended send among the steady GET
+//! rows; `rates`, the rows a second of each closed-loop phase over its span; `in_flight`, the
+//! largest count of requests in flight in each phase; and, for the hit gate's form, its `slots`
+//! and under `comparison` the sentence on its byte comparison.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::run::{Form, Request, Run, Stage, in_flight, object};
+use crate::hit_gate::{QUANTILES, quantile};
+use crate::measure::samples::Outcome;
+use crate::measure::tape::quoted;
+use crate::measure::workload::Workload;
+
+/// Each outcome with the word a samples row writes for it, in the order of `outcomes`.
+const OUTCOMES: [(Outcome, &str); 5] = [
+    (Outcome::Hit, "hit"),
+    (Outcome::Miss, "miss"),
+    (Outcome::Acked, "acked"),
+    (Outcome::Refused, "refused"),
+    (Outcome::Error, "error"),
+];
+
+const COMPARISON: &str = "the cell gives a GET the stratum hit only behind its own comparison of \
+                          every returned byte with the record it generates, and its samples file \
+                          holds no count of compared bytes";
+
+fn number(value: Option<u64>) -> String {
+    value.map_or("null".to_owned(), |value| value.to_string())
+}
+
+/// The count and the quantiles of `latencies`, in microseconds.
+fn figures(latencies: impl Iterator<Item = u64>) -> String {
+    let mut sorted: Vec<u64> = latencies.collect();
+    sorted.sort_unstable();
+    let quantiles = QUANTILES.iter();
+    let quantiles =
+        quantiles.map(|(name, q)| (format!("{name}_us"), number(quantile(&sorted, *q))));
+    object(
+        [("count".to_owned(), sorted.len().to_string())]
+            .into_iter()
+            .chain(quantiles),
+    )
+}
+
+pub(super) fn text(workload: &Workload, run: &Run) -> String {
+    let staged = |stage: Stage| {
+        run.requests
+            .iter()
+            .filter(move |request| request.stage == stage)
+    };
+    let outcomes = OUTCOMES.map(|(outcome, word)| {
+        let count = run
+            .requests
+            .iter()
+            .filter(|request| request.outcome == outcome);
+        (word.to_owned(), count.count().to_string())
+    });
+    let mut owners: BTreeMap<Option<u64>, u64> = BTreeMap::new();
+    for request in &run.requests {
+        *owners.entry(request.owner).or_default() += 1;
+    }
+    let owners = owners.into_iter();
+    let sizes: BTreeSet<u64> = workload.object_bytes().iter().copied().collect();
+    let sizes = sizes.into_iter().map(|size| {
+        let of = |outcome: Outcome| {
+            let sized = staged(Stage::Steady)
+                .filter(move |request| request.outcome == outcome && request.bytes == size);
+            figures(sized.map(|request| request.latency_us))
+        };
+        let both = [
+            ("hits".to_owned(), of(Outcome::Hit)),
+            ("fills".to_owned(), of(Outcome::Acked)),
+        ];
+        (size.to_string(), object(both))
+    });
+    let gets = staged(Stage::Steady).filter(|request| !request.fill);
+    let stages = || {
+        Stage::ALL
+            .into_iter()
+            .filter(|stage| staged(*stage).next().is_some())
+    };
+    let flown =
+        |stage: Stage| in_flight(staged(stage).map(|request| (request.start_us, request.end_us)));
+    let rates = run
+        .spans
+        .iter()
+        .filter(|(stage, ..)| *stage != Stage::Steady);
+    let rates = rates.map(|&(stage, begin_us, end_us)| {
+        let rows = staged(stage).count() as u128 * 1_000_000;
+        let rate = rows.checked_div(u128::from(end_us - begin_us));
+        let rate = rate.map_or("null".to_owned(), |rate| rate.to_string());
+        (stage.word().to_owned(), rate)
+    });
+    let form = match run.form {
+        Form::Driven => "2",
+        Form::Gate { .. } => "\"hit-gate\"",
+    };
+    let mut members = vec![
+        ("form".to_owned(), form.to_owned()),
+        ("workload_sha256".to_owned(), quoted(workload.sha256())),
+        ("seed".to_owned(), run.seed.to_string()),
+        ("zero_unix_us".to_owned(), run.zero_unix_us.to_string()),
+        ("outcomes".to_owned(), object(outcomes)),
+        (
+            "owners".to_owned(),
+            object(owners.map(|(owner, count)| (number(owner), count.to_string()))),
+        ),
+        ("sizes".to_owned(), object(sizes)),
+        (
+            "lag_us".to_owned(),
+            number(gets.map(|get: &Request| get.lag_us).max()),
+        ),
+        ("rates".to_owned(), object(rates)),
+        (
+            "in_flight".to_owned(),
+            object(stages().map(|stage| (stage.word().to_owned(), flown(stage).to_string()))),
+        ),
+    ];
+    if let Form::Gate { slots } = run.form {
+        members.push(("slots".to_owned(), slots.to_string()));
+        members.push(("comparison".to_owned(), quoted(COMPARISON)));
+    }
+    format!("{}\n", object(members))
+}

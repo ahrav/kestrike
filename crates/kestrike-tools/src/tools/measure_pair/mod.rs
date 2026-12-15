@@ -1,0 +1,50 @@
+//! `measure-pair lines --workload FILE --samples FILE [--targets FILE] [--record FILE]
+//! [--member NAME=NUMBER]...` reads one samples file of the host pair into the `MEASURE` lines of
+//! its device kind, on standard output, with its notes on standard error.
+//!
+//! The file's first line names its form. An object whose `form` is 2 is a measuring driver's
+//! file, which `driven` reads and `schedule` holds to the tape of the workload file and the
+//! header's seed; it gives the seven rows of `rows::ROWS`. An object with `workload`, `records`
+//! and `rate` is the file of the open-loop hit gate's client cell, which `gate` reads through the
+//! hit gate judge's own items and holds to the workload file; it gives the four hit-latency rows.
+//! A first line of any other shape is refused. The tool takes no word for the class of a run.
+//!
+//! A latency is a sample's end less its intended send, a quantile the nearest rank
+//! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
+//! `high`, and a line the text `measure::judge` writes. A refused input prints no line.
+//!
+//! The tool runs on Linux, where the hit gate's module is built.
+
+pub const NAME: &str = "measure-pair";
+
+#[cfg(target_os = "linux")]
+mod command;
+#[cfg(target_os = "linux")]
+mod driven;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "fixtures_tests.rs"]
+mod fixtures;
+#[cfg(target_os = "linux")]
+mod gate;
+#[cfg(target_os = "linux")]
+mod record;
+#[cfg(target_os = "linux")]
+mod rows;
+#[cfg(target_os = "linux")]
+mod run;
+#[cfg(target_os = "linux")]
+mod schedule;
+#[cfg(target_os = "linux")]
+mod tape;
+
+#[cfg(target_os = "linux")]
+pub use command::run;
+
+/// `run` refuses the run with exit 2 on a host other than Linux, where the hit gate's module is
+/// not built.
+#[cfg(not(target_os = "linux"))]
+pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(b"measure-pair: error: the run needs Linux\n");
+    2
+}
