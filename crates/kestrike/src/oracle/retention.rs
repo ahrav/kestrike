@@ -679,7 +679,8 @@ impl Member<'_> {
     /// or a capture of that tenure, counting the publications and restores
     /// `kept` selects. A publication holds the member when it may take hold
     /// in that tenure before `bound`, its deadline stands at `bound`'s
-    /// sample, and each use of the member can follow the publication in
+    /// sample, [`Member::covered`] returns `false` for the publication at the
+    /// hit, and each use of the member can follow the publication in
     /// that tenure or a later tenure. A restore holds the member when it
     /// responds before `bound` and its cut captured the member before the
     /// drop or carries it ([`Member::carried`]).
