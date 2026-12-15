@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -34,6 +34,7 @@ use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
+use crate::restart::Holder;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("replay_recorded.json"))
@@ -272,14 +273,21 @@ fn overlay(tree: &mut Tree, edits: &Object, places: &Places) {
     }
 }
 
-/// `place` creates entries under `root`. It creates files exclusively with mode `0o644` subject to
-/// the umask, then applies any recorded mode after writing.
+/// `place` is [`place_beside`] with a step that does nothing.
+fn place(root: &Path, tree: &Tree) {
+    place_beside(root, tree, &mut || {});
+}
+
+/// `place_beside` creates entries under `root`. It creates files exclusively with mode `0o644`
+/// subject to the umask, then applies any recorded mode after writing. For each file whose recorded
+/// mode holds an execute bit it calls `beside` once, behind the file's bytes and while the file is
+/// open for writing.
 ///
 /// # Panics
 ///
-/// `place` panics if `Path::components()` yields a component other than `Component::Normal` for a
-/// name.
-fn place(root: &Path, tree: &Tree) {
+/// `place_beside` panics if `Path::components()` yields a component other than
+/// `Component::Normal` for a name.
+fn place_beside(root: &Path, tree: &Tree, beside: &mut dyn FnMut()) {
     for (name, (entry, mode)) in tree {
         let inside = Path::new(name)
             .components()
@@ -303,8 +311,11 @@ fn place(root: &Path, tree: &Tree) {
                 .open(&path)
                 .expect("the file is created");
             file.write_all(bytes).expect("the file is written");
+            if mode.is_some_and(|mode| mode & 0o111 != 0) {
+                beside();
+            }
             if let Some(mode) = mode {
-                let mode = std::os::unix::fs::PermissionsExt::from_mode(*mode);
+                let mode = fs::Permissions::from_mode(*mode);
                 file.set_permissions(mode).expect("the mode is set");
             }
         }
@@ -978,4 +989,51 @@ fn a_path_with_a_space_is_plain() {
     assert_eq!(plain(Path::new("/scratch dir/top")), "/scratch dir/top");
     let quoted = std::panic::catch_unwind(|| plain(Path::new("/scratch'dir/top")).len());
     assert!(quoted.is_err(), "a quote is outside the alphabet");
+}
+
+/// A child that this process forks while it holds a file open for writing keeps that descriptor
+/// until the child ends, and the kernel refuses the start of a file that is open for writing with
+/// `ETXTBSY`. The case forks a child during the write of a placed file with an execute bit and
+/// starts the file while the child lives. The start succeeds only where this process held no
+/// descriptor for writing the file at the fork.
+#[test]
+fn a_placed_executable_starts_while_a_child_forked_during_its_write_lives() {
+    let scratch = Scratch::new("rc11-replay-writer");
+    let file = |text: &str, mode| (Entry::File(text.as_bytes().to_vec()), mode);
+    let tree = Tree::from([
+        (
+            "bin/stand-in".to_owned(),
+            file("#!/bin/sh\nexit 7\n", Some(0o755)),
+        ),
+        ("bin/unread".to_owned(), file("unread", Some(0o200))),
+        ("text".to_owned(), file("text", None)),
+    ]);
+    let mut held = Vec::new();
+    place_beside(&scratch.0, &tree, &mut || held.push(Holder::forked()));
+    let stand_in = scratch.0.join("bin/stand-in");
+    let started = Command::new(&stand_in).stdin(Stdio::null()).status();
+    assert_eq!(
+        held.len(),
+        1,
+        "the one file with an execute bit forks one child"
+    );
+    for holder in held {
+        holder.released();
+    }
+    let started = started
+        .map(|status| status.code())
+        .map_err(|error| error.raw_os_error());
+    assert_eq!(started, Ok(Some(7)), "ETXTBSY is error {}", libc::ETXTBSY);
+    let mode = |name: &str| {
+        let found = fs::symlink_metadata(scratch.0.join(name)).expect("the entry stands");
+        assert!(found.is_file(), "{name}");
+        found.permissions().mode() & 0o7777
+    };
+    assert_eq!(mode("bin/stand-in"), 0o755);
+    assert_eq!(mode("bin/unread"), 0o200);
+    assert_eq!(mode("text") & 0o111, 0);
+    assert_eq!(
+        fs::read(&stand_in).expect("the file reads"),
+        b"#!/bin/sh\nexit 7\n"
+    );
 }
