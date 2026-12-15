@@ -241,7 +241,9 @@ mod short_stack {
             let mut measure = || {
                 let mark = 0_u8;
                 let at = std::hint::black_box(&raw const mark).addr();
-                room = at.checked_sub(floor).expect("the local stands above the floor");
+                room = at
+                    .checked_sub(floor)
+                    .expect("the local stands above the floor");
             };
             let ceiling = floor.checked_add(left).expect("the stack ends in memory");
             below(ceiling, &mut measure);
@@ -252,7 +254,10 @@ mod short_stack {
     #[test]
     fn a_frame_of_max_depth_entries_exceeds_the_stack_of_a_read_within_the_budget() {
         let (room, frame) = (room_within(STACK), MAX_DEPTH * ENTRY);
-        assert!(room <= STACK, "{room} bytes of stack within a budget of {STACK}");
+        assert!(
+            room <= STACK,
+            "{room} bytes of stack within a budget of {STACK}"
+        );
         assert!(
             room < frame,
             "{room} bytes of stack hold a frame of {MAX_DEPTH} entries of {ENTRY} bytes"

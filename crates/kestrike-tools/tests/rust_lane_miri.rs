@@ -529,7 +529,10 @@ fn a_caller_s_measure_install_tick_reaches_no_build_the_lane_starts() {
     assert_eq!(got.code, Some(1), "{got:?}");
     assert_eq!(miri_calls(&lane).len(), 5, "{got:?}");
     let dump = lane.read("cargo-env-dump.txt");
-    assert!(dump.contains("\nPATH=") || dump.starts_with("PATH="), "{dump}");
+    assert!(
+        dump.contains("\nPATH=") || dump.starts_with("PATH="),
+        "{dump}"
+    );
     let reached: Vec<_> = dump
         .lines()
         .filter(|line| line.starts_with("KESTRIKE_MEASURE_INSTALL_RUN="))
