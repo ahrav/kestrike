@@ -422,8 +422,14 @@ extern "C" fn forked() {
 /// `told` attempts at most one write of `line` to `descriptor` and returns true only for a full
 /// write. For a regular file or the null device, `told` calls `write`. For a pipe, a FIFO or a
 /// socket, it calls [`unwaited`]. For any other character device, terminals included, for any
-/// other type, or when `fstat` fails, `told` returns false before attempting a write. Post-fork
-/// use of `told` requires async-signal-safe implementations of `fstat`, `write` and
+/// other type, or when `fstat` fails, `told` returns false before attempting a write.
+///
+/// [`unwaited`] fails with `EAGAIN` or returns a short count when a pipe or socket buffer lacks
+/// room for `line`. A file system freeze can block the `write` to a regular file until thaw. On a
+/// network or userspace file system, `fstat` or `write` can block while waiting for a server
+/// reply.
+///
+/// Post-fork use of `told` requires async-signal-safe implementations of `fstat`, `write` and
 /// `libc::syscall`.
 fn told(descriptor: RawFd, line: &[u8]) -> bool {
     // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the
