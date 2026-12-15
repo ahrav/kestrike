@@ -223,12 +223,20 @@ fn published(target: &Target, value: &Value, syncs: Syncs) -> Judged<()> {
         .and_then(|()| staged.sync_all())
         .map_err(fail("writing"))?;
     link(&staged, &target.dir, &target.name).map_err(fail("linking"))?;
-    (syncs.dir)(&target.dir).map_err(|error| {
-        refuse(format!(
-            "the receipt {} stands, and its directory did not sync: {error}",
-            path.display()
-        ))
-    })
+    let Err(error) = (syncs.dir)(&target.dir) else {
+        return Ok(());
+    };
+    // SAFETY: `target.name` is a NUL-terminated name that outlives the `unlinkat` call.
+    let removed = unsafe { libc::unlinkat(target.dir.as_raw_fd(), target.name.as_ptr(), 0) } == 0;
+    let kept = match (removed, removed && (syncs.dir)(&target.dir).is_ok()) {
+        (true, true) => "the judge removed it again",
+        (true, false) => "the judge removed it again, and that removal did not sync",
+        (false, _) => "it stands",
+    };
+    Err(refuse(format!(
+        "the receipt {}: its directory did not sync after the link ({error}), and {kept}",
+        path.display()
+    )))
 }
 
 #[cfg(test)]

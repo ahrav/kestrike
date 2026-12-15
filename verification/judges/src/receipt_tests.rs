@@ -204,26 +204,35 @@ fn an_evidence_directory_that_cannot_sync_or_was_replaced_leaves_no_receipt() {
 }
 
 #[test]
-fn a_directory_sync_that_fails_after_the_link_says_the_receipt_stands() {
+fn a_directory_sync_that_fails_after_the_link_removes_the_receipt_again() {
+    fn first(dir: &File) -> io::Result<()> {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        match CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Err(io::Error::other("a failed sync")),
+            _ => dir.sync_all(),
+        }
+    }
     let scratch = fresh();
     let root = scratch.path().join("root");
     fs::create_dir(&root).expect("a root");
     let file = scratch.path().join("linked.json");
     let stood = target(&root, &file).expect("a target");
     let syncs = Syncs {
-        dir: failing,
+        dir: first,
         ..SYNCS
     };
     let detail = published(&stood, &json!({"key": 1}), syncs)
         .expect_err("an unsynced directory")
         .detail;
     assert!(
-        detail.contains("stands, and its directory did not sync"),
+        detail.contains(
+            "did not sync after the link (a failed sync), and the judge removed it again"
+        ),
         "{detail}"
     );
-    assert_eq!(
-        fs::read_to_string(&file).expect("the receipt"),
-        "{\n  \"key\": 1\n}\n"
+    assert!(
+        !file.exists(),
+        "no receipt stands beside the judge's refusal"
     );
 }
 
