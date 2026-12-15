@@ -424,6 +424,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   construction, and the writer's order behind such an update, where every earlier check passes. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 is recorded as failed at that reading.
+  Each of the Precondition's two questions to `{escalation_owner}`, for the acknowledgment of a stored reference
+  and for an escalation of the same entry, waits for its answer up to one bound, `{escalation_answer_wait}`, and a
+  question unanswered at that bound reads as no acknowledgment and as no answer.
 - **Deviation:** record the readings and escalate to `{escalation_owner}` with the entry, the architecture, each
   observation and, where a pair the clock withholds stays a candidate, the host that wrote the checkpoint, the
   lineage of the retained state and each writer of the retained suffixes. No read of this tree maps a retained
