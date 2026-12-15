@@ -1155,6 +1155,7 @@ pub struct SubDir {
 #[derive(Debug)]
 pub enum Found {
     Vacant,
+    /// The entry is a directory, which the `SubDir` holds open.
     Directory(SubDir),
     Other,
 }
@@ -1290,6 +1291,12 @@ impl HeldDir {
         let Some((held, status)) = found else {
             return Ok(Found::Vacant);
         };
+        if status.mode() & libc::S_IFMT == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a status query returned success and no file type",
+            ));
+        }
         if !status.is_dir() {
             return Ok(Found::Other);
         }

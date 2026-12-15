@@ -2763,7 +2763,8 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
                 names(&root),
                 std::fs::read_to_string(root.join("corpus.swap")).ok(),
                 watch.take().renames,
-                snapshot(&root.join("corpus.old"))
+                snapshot(&root.join("corpus.old")),
+                snapshot(&root.join("corpus.new"))
             ),
             (
                 io::ErrorKind::InvalidData,
@@ -2771,10 +2772,12 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
                 recorded,
                 Some(record),
                 usize::from(!stood),
-                before
+                before,
+                corpus("merged")
             ),
             "link {link}, a standing record {stood}: the refusal, the root's names, the \
-             record, the swap's renames and the original at `corpus.old`"
+             record, the swap's renames, the original at `corpus.old` and the merged \
+             directory at `corpus.new`"
         );
         if let Some((_, file)) = &standing_record {
             assert_eq!(
@@ -2825,6 +2828,54 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
          and no step that found a directory at `corpus.old` or none at `corpus` and no \
          rename of the swap"
     );
+}
+
+#[test]
+fn a_swap_whose_status_of_corpus_holds_no_file_type_or_fails_changes_no_root() {
+    use std::sync::{Arc, Mutex};
+    const ID: &str = "campaign::seeds::fuzz::tests::\
+        a_swap_whose_status_of_corpus_holds_no_file_type_or_fails_changes_no_root";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let pending = Arc::new(Mutex::new(None::<(usize, i64)>));
+    let answers = Arc::clone(&pending);
+    crate::sys::tests::answered(libc::SYS_statx, move |_| {
+        let mut pending = answers.lock().unwrap();
+        let (skip, value) = (*pending)?;
+        *pending = skip.checked_sub(1).map(|skip| (skip, value));
+        (skip == 0).then_some(value)
+    });
+    let untyped = io::Error::new(
+        io::ErrorKind::InvalidData,
+        "a status query returned success and no file type",
+    );
+    let unread = io::Error::from_raw_os_error(libc::EIO);
+    for (leg, value, lookup) in [
+        ("no file type", 0, untyped),
+        ("failed", -i64::from(libc::EIO), unread),
+    ] {
+        let merged = merged_root(&root);
+        let before = standing(&root);
+        *pending.lock().unwrap() = Some((1, value));
+        let refused = swapped(&root, &merged);
+        let unanswered = pending.lock().unwrap().take();
+        let refused = refused.expect_err("a swap whose status of corpus names no directory");
+        assert_eq!(
+            (
+                unanswered,
+                refused.kind(),
+                refused.to_string(),
+                standing(&root)
+            ),
+            (None, lookup.kind(), lookup.to_string(), before),
+            "{leg}: the answer left for a status query the swap did not reach, the swap's \
+             error and the root behind it"
+        );
+    }
 }
 
 #[test]
