@@ -63,7 +63,7 @@
 use super::action::ActionKind;
 use super::candidates::landings;
 use super::coverage::Cover;
-use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
@@ -860,8 +860,9 @@ impl Member<'_> {
 
     /// Whether `publication` may take hold in `tenure` behind the drop.
     fn placed(&self, publication: &Row, tenure: Tenure) -> bool {
-        segments(self.live, publication, self.log)
-            .is_some_and(|(low, high)| high > self.dropper && low == tenure)
+        !expired(publication.deadline, Some(ClockSample::Seconds(0)))
+            && segments(self.live, publication, self.log)
+                .is_some_and(|(low, high)| high > self.dropper && low == tenure)
     }
 
     /// Whether `activation`'s tenure holds the member before `bound`, a hit

@@ -2976,7 +2976,12 @@ fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
     let held = check(&behind);
     assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
     let mut unexpected = Vec::new();
-    for (deadline, used) in [(None, false), (Some(9), false), (Some(1), true)] {
+    for (deadline, used) in [
+        (None, false),
+        (Some(9), false),
+        (Some(1), true),
+        (Some(0), false),
+    ] {
         let (served, hit) = restored_inside_an_expiry_behind_a_retry(deadline, used);
         let rows = served.rows();
         let expiry = (rows.iter())
