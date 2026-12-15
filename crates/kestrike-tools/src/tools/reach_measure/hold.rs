@@ -358,6 +358,9 @@ fn stopped(
                 ));
             }
             if reaped_within(&mut child, ESCALATE).is_none() {
+                if group {
+                    let _ = by_id(pid, true, libc::SIGKILL);
+                }
                 let _ = child.kill();
                 let _ = reaped_within(&mut child, REAP);
             }
@@ -390,6 +393,9 @@ fn stopped(
                 "reach-measure: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
             if reaped_within(&mut child, ESCALATE).is_none() {
+                if group {
+                    let _ = by_id(pid, true, libc::SIGKILL);
+                }
                 let _ = process::killed_through(&descriptor);
                 let _ = reaped_within(&mut child, REAP);
             }

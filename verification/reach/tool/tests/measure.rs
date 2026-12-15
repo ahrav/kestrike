@@ -2942,13 +2942,20 @@ fn listened(
                 error: 0,
                 flags: proceed,
             };
-            // SAFETY: the `ioctl` reads `response`, which lives through the call.
-            let answered = unsafe {
-                libc::ioctl(
-                    listener.as_raw_fd(),
-                    libc::SECCOMP_IOCTL_NOTIF_SEND,
-                    &raw mut response,
-                )
+            let answered = loop {
+                // SAFETY: the `ioctl` reads `response`, which lives through the call.
+                let answered = unsafe {
+                    libc::ioctl(
+                        listener.as_raw_fd(),
+                        libc::SECCOMP_IOCTL_NOTIF_SEND,
+                        &raw mut response,
+                    )
+                };
+                if answered == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    break answered;
+                }
             };
             if answered != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
             {
