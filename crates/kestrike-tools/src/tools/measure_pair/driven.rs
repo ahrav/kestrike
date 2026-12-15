@@ -1,21 +1,31 @@
 //! [`read`] reads a measuring driver's samples file, form 2, and refuses the whole file at the
-//! first line outside the form, with that line's number.
+//! first fault it detects, with that fault's line number. A row that ends past its phase's
+//! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z}`. The phases `load`, `steady` and `saturation` follow in that order,
-//! each opened by `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
+//! ...},"zero_unix_us":Z}`. Every stamp of the file is on the driver's sample clock, which reads
+//! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
+//! microseconds since the Unix epoch: it places an event of another host among the requests. No
+//! figure reads it, and the reader holds it to a whole number alone.
+//!
+//! The phases `load`, `steady` and `saturation` follow in that order, each opened by
+//! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between
 //! the two. The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
-//! order, each once. Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and
-//! every other line at most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
+//! order, each once. The value starts at the line's first byte and ends directly ahead of the
+//! line feed: white space between its tokens is taken, and white space around it is refused.
+//! Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and every other line at
+//! most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
 //!
-//! Held here: every stamp and count is a whole number; `intended_us <= attempted_us <= start_us
+//! Held here: every stamp and count is a whole number; a GET ends as `hit`, `miss`, `refused` or
+//! `error` and a fill as `acked`, `refused` or `error`; `intended_us <= attempted_us <= start_us
 //! <= end_us` in every row, with `attempted_us` equal to `start_us` in `load` and `saturation`; a
 //! row is intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and
-//! a phase begins at or behind the end of the one before it; `load` holds fills alone and
-//! `saturation` GETs alone, since a driver answers no saturation miss with a fill; `compared` is a
-//! whole number in a hit and `null` in every other row; `owner` is `null` or a whole number.
+//! a phase begins at or behind the end of the one before it and ends at or behind its own begin;
+//! `load` holds fills alone and `saturation` GETs alone, since a driver answers no saturation
+//! miss with a fill; `compared` is a whole number in a hit and `null` in every other row; `owner`
+//! is `null` or a whole number.
 //!
 //! A driver that stopped at a failed comparison writes `{"failed":{"phase":P,"key":K,"why":W,
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
@@ -108,8 +118,9 @@ impl Driven {
 
 /// # Errors
 ///
-/// The first line outside the form, as `line N: <what>`; `the file holds no closing line` for a
-/// file that ends ahead of it.
+/// The first fault detected, as `line N: <what>`: each line's own form as the line is read, and a
+/// row's end against its phase's `end_us` at the phase's closing line. `the file holds no closing
+/// line` for a file that ends ahead of it.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n').enumerate();
     let header = lines.next().map(|(_, line)| value(line, 1)).transpose()?;
@@ -195,6 +206,9 @@ fn value(line: &[u8], number: usize) -> Result<Value, String> {
     };
     if body.len() > limit {
         return Err(refuse(format!("is longer than {limit} bytes")));
+    }
+    if body.trim_ascii() != body {
+        return Err(refuse("holds white space around its value".to_owned()));
     }
     reader::parse(body).map_err(|fault| refuse(fault.to_string()))
 }

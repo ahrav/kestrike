@@ -28,8 +28,8 @@ Prints the MEASURE lines of one samples file of the host pair on standard output
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
 records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
-of the four hit-latency rows. A row with no counting sample, or with no rank on one side of its
-interval, gives a note and no line.
+of the four hit-latency rows. A row with no counting sample, with no rank on one side of its
+interval or over a phase that spans no time gives a note and no line.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where it holds no closing line, and where it ends in a
 failed line, which the refusal names. The hit gate's file is refused where its header differs

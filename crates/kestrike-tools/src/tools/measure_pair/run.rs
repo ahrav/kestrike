@@ -86,18 +86,40 @@ pub(super) struct Run {
     pub(super) requests: Vec<Request>,
 }
 
+/// What an edge of a request does to the count in flight. At one stamp the ends are applied
+/// first, then the requests of no length, then the starts, which is the variants' order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    End,
+    Instant,
+    Start,
+}
+
 /// The largest count of requests in flight at one instant among `spans`, each a request's
-/// `start_us` and `end_us`. A request is in flight from its start to the instant before its end,
-/// so a request that starts where another ends takes that one's place.
+/// `start_us` and `end_us` with the start at or ahead of the end, as far as the stamps force it.
+/// A request that spans time is in flight from its start to the instant before its end, so a
+/// request that starts where another ends takes that one's place. A request that starts and
+/// ends at one stamp holds one slot at that stamp beside the requests that span it; several such
+/// requests at one stamp may have run one behind another, so together they count as one.
 pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
-    let mut edges: Vec<(u64, bool)> = spans
-        .flat_map(|(start, end)| [(start, true), (end, false)])
-        .collect();
+    let mut edges: Vec<(u64, Edge)> = Vec::new();
+    for (start, end) in spans {
+        match start == end {
+            true => edges.push((start, Edge::Instant)),
+            false => edges.extend([(start, Edge::Start), (end, Edge::End)]),
+        }
+    }
     edges.sort_unstable();
     let (mut now, mut most) = (0i64, 0i64);
-    for (_, starts) in edges {
-        now += if starts { 1 } else { -1 };
-        most = most.max(now);
+    for (_, edge) in edges {
+        match edge {
+            Edge::End => now -= 1,
+            Edge::Instant => most = most.max(now + 1),
+            Edge::Start => {
+                now += 1;
+                most = most.max(now);
+            }
+        }
     }
     most.unsigned_abs()
 }

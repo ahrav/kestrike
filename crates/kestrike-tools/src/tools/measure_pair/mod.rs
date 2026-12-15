@@ -7,7 +7,8 @@
 //! header's seed; it gives the seven rows of `rows::ROWS`. An object with `workload`, `records`
 //! and `rate` is the file of the open-loop hit gate's client cell, which `gate` reads through the
 //! hit gate judge's own items and holds to the workload file; it gives the four hit-latency rows.
-//! A first line of any other shape is refused. The tool takes no word for the class of a run.
+//! Each row is given as a line or, where the row has no figure, as a note. A first line of any
+//! other shape is refused. The tool takes no word for the class of a run.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and

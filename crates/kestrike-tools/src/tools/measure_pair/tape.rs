@@ -5,6 +5,9 @@ use crate::measure::reader::{self, Value};
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
 
+/// The refusal of a seed that the workload file does not list.
+pub(super) const NO_SEED: &str = "the seed is none of the workload file's seeds";
+
 /// One row of a tape section: its key, the key's class and, in the open section, its offset
 /// from the phase's start; 0 in the other sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +32,7 @@ impl Tape {
         let mut text = Vec::new();
         match tape::write(workload, seed, &mut text) {
             Ok(()) => {}
-            Err(TapeError::Seed) => {
-                return Err("the seed is none of the workload file's seeds".to_owned());
-            }
+            Err(TapeError::Seed) => return Err(NO_SEED.to_owned()),
             Err(TapeError::Write(error)) => return Err(format!("the tape is not built: {error}")),
         }
         let mut tape = Tape::default();
