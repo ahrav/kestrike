@@ -458,6 +458,12 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
             one_build,
         ),
         ("the patch set", lineage.clone(), Some(PATCH), stale),
+        (
+            "a repeated patches line",
+            format!("{lineage}{}", inputs_of(&measure)),
+            None,
+            stale,
+        ),
         ("a compilers line", measured("Compilers: "), None, one_build),
         ("a configure line", measured("Configure: "), None, one_build),
         ("an archive line", measured("Archive: "), None, one_build),

@@ -579,6 +579,19 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
             "{refused}"
         );
     }
+    let late = member(
+        "late.o",
+        "ERR_print_errors_fp U         \nspdk_env_init T 0 10\n",
+    );
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a's member late.o defines spdk_env_init and names \
+                 ERR_print_errors_fp";
+    for refused in [
+        std::format!("{patched}{late}"),
+        std::format!("{late}{patched}"),
+    ] {
+        let reason = check_env_init_log(archive, &refused).unwrap_err();
+        assert!(reason.starts_with(named), "{refused}: {reason}");
+    }
     let undefined = member(
         "init.o",
         "ERR_print_errors_cb U         \nspdk_env_init U         \n",

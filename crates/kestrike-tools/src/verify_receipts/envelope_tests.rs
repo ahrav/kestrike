@@ -280,6 +280,16 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
             );
         }
     }
+    let patched = "Target: t\nPatches: p\n";
+    fs::write(installs.join("patched"), patched).unwrap();
+    let identity = format!(r#""{}""#, python::hexdigest(patched.as_bytes()));
+    assert_eq!(gaps(&top.0, &quoted("patched"), &identity), none);
+    fs::write(
+        installs.join("noted"),
+        "Target: t\nNote: Source: SPDK a DPDK b\n",
+    )
+    .unwrap();
+    assert_eq!(gaps(&top.0, &quoted("noted"), r#""unrecorded""#), none);
     assert_eq!(
         gaps(&top.0, &quoted("built"), r#""unrecorded""#),
         [format!(

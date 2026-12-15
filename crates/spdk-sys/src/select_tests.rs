@@ -1335,6 +1335,45 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[test]
+fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("native/patches/0002-env-dpdk-log-openssl-init-failures.patch");
+    let patch = std::fs::read_to_string(&path).unwrap();
+    let body = |sign: char, header: &str| -> Vec<&str> {
+        let lines = patch.lines();
+        let signed = lines.filter(|line| line.starts_with(sign) && !line.starts_with(header));
+        signed.map(|line| line[1..].trim()).collect()
+    };
+    assert_eq!(
+        body('-', "---"),
+        [
+            r#"fprintf(stderr, "Failed to create openssl settings object\n");"#,
+            "ERR_print_errors_fp(stderr);",
+            r#"fprintf(stderr, "Failed to initialize OpenSSL\n");"#,
+            "ERR_print_errors_fp(stderr);",
+        ],
+        "the lines the patch takes out of spdk_env_init"
+    );
+    let added = body('+', "+++");
+    let direct: Vec<&&str> = added
+        .iter()
+        .filter(|line| line.contains("stderr") || line.contains("ERR_print_errors_fp"))
+        .collect();
+    assert!(direct.is_empty(), "the patch adds {direct:?}");
+    let count = |line: &str| added.iter().filter(|added| **added == line).count();
+    for (line, times) in [
+        (
+            r#"SPDK_ERRLOG("Failed to create openssl settings object\n");"#,
+            1,
+        ),
+        (r#"SPDK_ERRLOG("Failed to initialize OpenSSL\n");"#, 1),
+        ("ERR_print_errors_cb(openssl_error_logged, NULL);", 2),
+    ] {
+        assert_eq!(count(line), times, "{line}");
+    }
+}
+
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
@@ -1409,6 +1448,33 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
     let build = |digest: &str| started(&["build"], digest);
     let (passed, stderr) = build("measured");
     assert!(passed, "the install's copy builds:\n{stderr}");
+    let outs: Vec<PathBuf> = std::fs::read_dir(root.join("target/debug/build"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("out"))
+        .filter(|out| out.join("link-plan.txt").exists())
+        .collect();
+    assert_eq!(outs.len(), 1, "{outs:?}");
+    let plan = std::fs::read_to_string(outs[0].join("link-plan.txt")).unwrap();
+    let planned: Vec<&Path> = plan
+        .lines()
+        .filter_map(|line| {
+            let whole = line.strip_prefix("archive ");
+            whole.or_else(|| line.strip_prefix("static "))
+        })
+        .map(Path::new)
+        .collect();
+    assert!(!planned.is_empty(), "{plan}");
+    for archive in planned {
+        let installed = std::fs::read(archive).unwrap();
+        let copy = outs[0].join("archives").join(archive.file_name().unwrap());
+        let copied = std::fs::read(&copy).ok();
+        assert!(
+            copied.as_ref() == Some(&installed),
+            "{} is no copy of {}",
+            copy.display(),
+            archive.display()
+        );
+    }
     let source = root.join("init.c");
     let object = root.join("init.o");
     std::fs::write(
