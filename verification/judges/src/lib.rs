@@ -98,4 +98,4 @@ pub fn main(lane: &Lane) -> i32 {
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]
-mod tests;
+pub(crate) mod tests;

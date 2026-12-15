@@ -186,15 +186,10 @@ fn lane_cases(lane: &Lane, words: &[String], path: &str, ran: &str, stem: &str) 
     let fail = failed().replace(PATH, path);
     let pass = pass.replace(PATH, path);
     let zero = out(EMPTY);
-    let ignored = pass
-        .replace(
-            &format!("test {path} ... ok"),
-            &format!("test {path} ... ignored"),
-        )
-        .replace(
-            "ok. 1 passed; 0 failed; 0 ignored",
-            "ok. 0 passed; 0 failed; 1 ignored",
-        );
+    let ignored = out(&format!(
+        "\nrunning 1 test\ntest {path} ... ignored\n\nsuccesses:\n\nsuccesses:\n\ntest result: ok. \
+         0 passed; 0 failed; 1 ignored; 0 measured; 5849 filtered out; finished in 0.00s\n\n"
+    ));
     let not_run = passed("not run: root searches a directory of mode 0o000").replace(PATH, path);
     let single = |text: &str| -> String {
         if lane.name == "loom" {

@@ -65,9 +65,11 @@ fn started(name: &str) -> Judged<String> {
 
 fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
     let words = words::parse(lane.selectors, args)?;
-    let row = ledger::row(&root.join(LEDGER), &words.row)?;
+    let checkout = ledger::Root::open(root)?;
+    let row = ledger::row(&checkout, LEDGER, &words.row)?;
     let launcher = format!("verification/judges/{}-judge", lane.name);
-    let Some((first, rest)) = row.judge.split_first() else {
+    let judged: Vec<&str> = row.judge().collect();
+    let Some((first, rest)) = judged.split_first() else {
         return Err(refuse(format!("row {} has no judge words", words.row)));
     };
     if *first != launcher {
@@ -76,7 +78,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
             "row {id} names the judge {first}, not {launcher}"
         )));
     }
-    if rest != words.own.as_slice() {
+    if !rest.iter().eq(words.own.iter()) {
         let (own, id) = (words.own.join(" "), &words.row);
         return Err(refuse(format!(
             "the words `{own}` differ from row {id}'s judge words"
@@ -84,7 +86,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
     }
     let plan = (lane.plan)(&words.selected)?;
     let tools: Vec<&str> = plan.probes.iter().map(|probe| probe.tool).collect();
-    let pins = ledger::pins(&root.join(PROJECT), &tools)?;
+    let pins = ledger::pins(&checkout, PROJECT, &tools)?;
     let target = receipt::target(root, &words.receipt)?;
     let mut starts = BTreeMap::new();
     if !matches!(words.mode, Mode::Replay(_)) {
@@ -200,7 +202,8 @@ fn live(
         "inputs": ran.inputs,
         "starts": ran.starts,
     });
-    receipt::record(prepared.target.evidence(), &record)?;
+    let evidence = prepared.target.evidence();
+    receipt::record(&evidence, &record)?;
     if let (Mode::Mutant, Some(mutant)) = (&prepared.words.mode, &prepared.row.mutant) {
         tree::mutate(&copied.tree, mutant)?;
     }
@@ -209,7 +212,7 @@ fn live(
     let target = copied.tree.join("target").display().to_string();
     env.push(("CARGO_TARGET_DIR".to_owned(), target));
     let context = Context {
-        dir: prepared.target.evidence(),
+        dir: &evidence,
         grace: lane.bounds.grace,
         stop,
     };
@@ -224,8 +227,7 @@ fn live(
         };
         phase::run(&step, &context, clock).map(|_| ())
     };
-    let dir = prepared.target.evidence();
-    decide(lane, prepared, dir, &mut ran.lines, &mut run)
+    decide(lane, prepared, &evidence, &mut ran.lines, &mut run)
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
