@@ -29,16 +29,13 @@ if [ "${1:-}" = --prefixes ]; then
 fi
 includedir=$1
 shift
-# The install's headers are the files cc lists whose path opens with the include root and a slash. The two are
-# compared as strings of bytes, which no shell option and no byte of the root changes: a `.` or a `[` in the root
-# stands for itself. A listing with no such file fails.
-root=$includedir/
-listed=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | sort -u)
-headers=()
-while IFS= read -r path; do
-  if [ "${path:0:${#root}}" = "$root" ]; then headers+=("$path"); fi
-done <<<"$listed"
-[ ${#headers[@]} -gt 0 ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
+# The install's headers are the files cc lists whose path opens with the include root and a slash. awk compares
+# the two as strings of bytes, in the C locale this script sets, so no byte of the root is read as syntax: a `.`
+# or a `[` in the root stands for itself. A listing with no such file fails.
+list=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' \
+  | ROOT="$includedir/" awk 'index($0, ENVIRON["ROOT"]) == 1' | sort -u)
+[ -n "$list" ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
+mapfile -t headers <<<"$list"
 names=$(mktemp -d)
 trap 'rm -rf "$names"' EXIT
 # The paths of the headers that hold the install's lead, each between two line feeds. One grep finds them, so
