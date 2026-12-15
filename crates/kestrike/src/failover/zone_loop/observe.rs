@@ -40,6 +40,7 @@
 //!   incarnation of the owner bumps, the match stands until the loop holds the owner's first report sealed after the
 //!   agent took that incarnation's `Starting` status: one report period and a tick when reports arrive, and at most the
 //!   fresh window, past which the owner reads other than live.
+//! - UNSENT-HOLD: The loop takes [`ShardRecords::unsent`] from the last report it holds for the record owner.
 //! - A failed census fails every shard and a failed shard read fails that shard, each as [`Source::Store`]. A store
 //!   error that withdraws the reconciler's client (`Regression`, `Namespace`, `Log`) makes every later store read of
 //!   the loop return `Withdrawn`.
@@ -54,7 +55,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::{InstanceId, Unlisted};
+use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -138,6 +139,12 @@ pub struct ShardRecords {
     /// restart that read `E - 1` leaves the record once its bump commits. The match is diagnostic evidence: it shows
     /// no bump committed or uncommitted, and the plan names a blocker from it and orders no step.
     pub held: bool,
+    /// With `E = record.attempts`, `unsent` is true when `record.owner` reports an entry matching `record.shard`,
+    /// `record.active` and `record.generation` at epoch `2E` or `2E - 2`, and [`VolumeEntry::held_unsent`] returns
+    /// true for that entry.
+    /// An earlier restart's bump of unknown outcome can commit after the unsent hold, leaving `record.attempts` one
+    /// higher than when the hold began.
+    pub unsent: bool,
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
@@ -197,21 +204,11 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
-    /// `listing` returns the attachments of `volume` when at least one row matches, every matching row lists the same
-    /// attachments, and each identifier parses as an instance identifier.
+    /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
+    /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
+    /// `InUse` row lists at least one attachment.
     pub(crate) fn listing(&self, volume: VolumeId) -> Option<&[String]> {
-        let listed = self.volumes.as_ref().ok()?;
-        let mut rows = listed.iter().filter(|row| row.volume == volume);
-        let first = rows.next()?;
-        let sorted = |ids: &[String]| {
-            let mut ids = ids.to_vec();
-            ids.sort();
-            ids
-        };
-        let ids = sorted(&first.attachments);
-        let agree = rows.all(|row| sorted(&row.attachments) == ids);
-        let readable = ids.iter().all(|id| InstanceId::new(id).is_some());
-        (agree && readable).then_some(first.attachments.as_slice())
+        ListedVolume::attachments_of(self.volumes.as_ref().ok()?, volume)
     }
 }
 
@@ -387,18 +384,19 @@ pub(crate) fn held_entry<'e>(
     let below = !HELD_AT_RECORD_ONLY.get();
     #[cfg(not(test))]
     let below = true;
-    let current = u64::from(record.attempts) * 2;
-    let at = |entry: &VolumeEntry| {
-        entry.tenure.is_some_and(|(generation, epoch)| {
-            let epoch = u64::from(epoch.get());
-            generation == record.generation && (epoch == current || (below && epoch + 2 == current))
-        })
-    };
     entries.into_iter().find(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
             && entry.held_restart()
-            && at(entry)
+            && at_read(record, entry, below)
+    })
+}
+
+fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
+    let current = u64::from(record.attempts) * 2;
+    entry.tenure.is_some_and(|(generation, epoch)| {
+        let epoch = u64::from(epoch.get());
+        generation == record.generation && (epoch == current || (below && epoch + 2 == current))
     })
 }
 
@@ -679,9 +677,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|&epoch| epoch > 0)
             .and_then(ActivatedEpoch::new)
             .map(|epoch| (record.generation, epoch));
+        let unsent = (held.iter()).any(|(host, entry)| {
+            *host == record.owner
+                && entry.volume == record.active
+                && entry.held_unsent()
+                && at_read(&record, entry, true)
+        });
         let entries = (held.iter())
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
-            .filter(|(_, entry)| entry.volume == record.active && !entry.held_restart())
+            .filter(|(_, entry)| entry.volume == record.active)
+            .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
             .map(|&(host, entry)| (host, *entry))
             .collect();
         let held = held_restart(&record, held, live);
@@ -700,6 +705,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             replacement,
             entries,
             held,
+            unsent,
             judgement,
         }))
     }
