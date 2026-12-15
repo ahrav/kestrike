@@ -98,6 +98,8 @@ const UNSIGNALLED: libc::c_int = 127;
 /// `raised` and `watched` place each descriptor copy at or above `FLOOR`, above the standard
 /// streams.
 const FLOOR: RawFd = 3;
+/// Memory character devices, including `/dev/null`, share major number 1.
+const MEMORY: libc::c_uint = 1;
 
 /// [`forked`] writes this line if descriptor 2 can accept it immediately and the kernel refuses
 /// the child's request to receive SIGKILL when its forking thread exits.
@@ -375,8 +377,9 @@ extern "C" fn forked() {
     let (report, spare) = (REPORT.load(Ordering::SeqCst), SPARE.load(Ordering::SeqCst));
     let requested = set_parent_process_death_signal(Some(Signal::KILL)).is_ok();
     // SAFETY: the post-fork handler requires async-signal-safe implementations of `close`,
-    // `getpid`, `getppid`, `kill`, `_exit` and every call in `handed`, in `told` and in
-    // `tests::before_the_line`.
+    // `getpid`, `getppid`, `sigemptyset`, `sigaddset`, `sigprocmask`, `kill`, `_exit` and every
+    // call in `handed`, in `told` and in `tests::before_the_line`. `piped` is a valid signal set
+    // that outlives the calls that write and read it.
     unsafe {
         if spare >= 0 {
             libc::close(spare);
@@ -394,7 +397,13 @@ extern "C" fn forked() {
         };
         if let Some(line) = failed {
             tests::before_the_line();
-            let _a_line_left_out_ends_the_child_alike = told(libc::STDERR_FILENO, line);
+            // Blocking `SIGPIPE` lets the child continue to its `SIGKILL` request if the line's
+            // write fails with `EPIPE`.
+            let mut piped: libc::sigset_t = std::mem::zeroed();
+            let blocked = libc::sigemptyset(&raw mut piped) == 0
+                && libc::sigaddset(&raw mut piped, libc::SIGPIPE) == 0
+                && libc::sigprocmask(libc::SIG_BLOCK, &raw const piped, std::ptr::null_mut()) == 0;
+            let _a_line_left_out_ends_the_child_alike = blocked && told(libc::STDERR_FILENO, line);
             libc::kill(libc::getpid(), libc::SIGKILL);
             libc::_exit(UNSIGNALLED);
         }
@@ -402,23 +411,21 @@ extern "C" fn forked() {
 }
 
 /// `told` attempts at most one write of `line` to `descriptor` and returns true only for a full
-/// write. For a regular file or a character device on which `tcgetattr` fails, `told` calls
-/// `write`. For a pipe, a FIFO or a socket, it calls [`unwaited`]. For a character device on
-/// which `tcgetattr` succeeds, for any other type, or where `fstat` fails, it writes nothing.
-/// Post-fork use of `told` requires async-signal-safe implementations of `fstat`, `tcgetattr`,
-/// `write` and `libc::syscall`.
+/// write. For a regular file or a memory character device, whose major number is 1 (the null
+/// device, `/dev/zero`, `/dev/full`), `told` calls `write`. For a pipe, a FIFO or a socket, it
+/// calls [`unwaited`]. For any other character device, terminals included, for any other type,
+/// or when `fstat` fails, `told` returns false before attempting a write. Post-fork use of
+/// `told` requires async-signal-safe implementations of `fstat`, `write` and `libc::syscall`.
 fn told(descriptor: RawFd, line: &[u8]) -> bool {
-    // SAFETY: all-zero bytes are a valid `stat` and a valid `termios`, which `fstat` and
-    // `tcgetattr` write and which outlive the calls. `write` reads the `line.len()` bytes of
-    // `line`.
+    // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the
+    // call. `line` provides `line.len()` readable bytes for the duration of `write`.
     let wrote = unsafe {
         let mut found: libc::stat = std::mem::zeroed();
-        let mut terminal: libc::termios = std::mem::zeroed();
         if libc::fstat(descriptor, &raw mut found) != 0 {
             return false;
         }
         match found.st_mode & libc::S_IFMT {
-            libc::S_IFCHR if libc::tcgetattr(descriptor, &raw mut terminal) == 0 => return false,
+            libc::S_IFCHR if libc::major(found.st_rdev) != MEMORY => return false,
             libc::S_IFREG | libc::S_IFCHR => {
                 usize::try_from(libc::write(descriptor, line.as_ptr().cast(), line.len()))
             }

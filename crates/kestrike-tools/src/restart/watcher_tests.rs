@@ -1457,26 +1457,19 @@ fn fill(descriptor: RawFd) {
     }
 }
 
-/// The case's bound starts at the fork's return. The role keeps `heard` open and unread while
-/// `child.until` waits, so a blocking write to the full pipe would outlast [`BOUND`].
-#[test]
-fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill() {
-    const NAME: &str =
-        "a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill";
-    if started_again(START).is_none() {
-        again(NAME, |_| ());
-        return;
-    }
+/// `ended_on` fails a start through a record socket whose far end is dropped, with `descriptor`
+/// on descriptor 2 in the child, and returns the child's status. The parent samples `begun`
+/// after capturing the fork error and before restoring descriptor 2, and the wait's bound counts
+/// from `begun`.
+fn ended_on(descriptor: RawFd, name: &str) -> ExitStatus {
     let [far, near] = pair().expect("the record socket is made");
     drop(far);
     REPORT.store(near.into_raw_fd(), Ordering::SeqCst);
-    let (heard, said) = io::pipe().expect("the pipe is made");
     let kept = fcntl_dupfd_cloexec(io::stderr(), FLOOR).expect("the role's standard error is kept");
-    FILLING.store(true, Ordering::SeqCst);
-    // SAFETY: the role writes nothing while descriptor 2 names the pipe. The child runs the fork
-    // handler and then `_exit`, an async-signal-safe call.
+    // SAFETY: the role writes nothing while descriptor 2 names `descriptor`. The child runs the
+    // fork handler and then `_exit`, an async-signal-safe call.
     let (forked, begun, restored) = unsafe {
-        let placed = libc::dup2(said.as_raw_fd(), libc::STDERR_FILENO) == 2;
+        let placed = libc::dup2(descriptor, libc::STDERR_FILENO) == 2;
         let child = if placed { libc::fork() } else { -1 };
         if child == 0 {
             libc::_exit(0);
@@ -1490,16 +1483,56 @@ fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sig
     let (child, error) = forked;
     assert!(
         child > 0,
-        "the case places the pipe on descriptor 2 and forks: {error}"
+        "the case places {name} on descriptor 2 and forks: {error}"
     );
     let child = Owned::forked(child);
     assert!(restored, "the role's standard error is put back");
-    let status = ExitStatus::from_raw(child.until(begun, BOUND, "the child of a full pipe"));
+    ExitStatus::from_raw(child.until(begun, BOUND, name))
+}
+
+/// The role keeps `heard` open and unread while `ended_on` waits, so a blocking write to the
+/// full pipe would outlast [`BOUND`].
+#[test]
+fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill() {
+    const NAME: &str =
+        "a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill";
+    if started_again(START).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    let (heard, said) = io::pipe().expect("the pipe is made");
+    FILLING.store(true, Ordering::SeqCst);
+    let status = ended_on(said.as_raw_fd(), "the child of a full pipe");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
     let full = unwaited(said.as_raw_fd(), b".") == -1
         && io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
     assert!(full, "the step filled the pipe ahead of the line");
     drop(heard);
+}
+
+/// With the default disposition, a write to descriptor 2 can terminate the child with SIGPIPE;
+/// both rows require SIGKILL.
+#[test]
+fn a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill() {
+    const NAME: &str = "a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill";
+    if started_again(START).is_none() {
+        again(NAME, |_| ());
+        return;
+    }
+    // SAFETY: `SIG_DFL` is a valid disposition of SIGPIPE.
+    let default = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) } != libc::SIG_ERR;
+    assert!(default, "the role sets SIGPIPE to its default action");
+    let (heard, said) = io::pipe().expect("the pipe is made");
+    drop(heard);
+    let (near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
+    drop(near);
+    for (descriptor, name) in [
+        (said.as_raw_fd(), "a pipe with no reader"),
+        (far.as_raw_fd(), "a socket with no peer"),
+    ] {
+        let status = ended_on(descriptor, name);
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{name}: {status}");
+    }
 }
 
 /// `terminal` opens a new pseudo-terminal and returns its controller and its terminal end.
@@ -1566,6 +1599,8 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     let null = null.expect("the null device opens");
     assert!(told(null.as_raw_fd(), UNHANDED), "the null device");
     let [controller, end] = terminal().expect("a pseudo-terminal opens");
+    let number = u32::try_from(end.as_raw_fd()).expect("a descriptor's number");
+    filtered([libc::SYS_ioctl; 2], Some(number), REFUSED).expect("the role's filter is set");
     assert!(!told(end.as_raw_fd(), UNHANDED), "a terminal");
     assert!(
         !readable_within(&controller, 0),
