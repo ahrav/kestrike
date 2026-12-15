@@ -40,6 +40,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use super::store::STORE_DIR;
+use crate::bind::record_step::sync_directory;
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
@@ -245,7 +246,7 @@ impl<'p> Entry<'p> {
                         ),
                     });
                 }
-                return (self.readable.sync_all()).map_err(|error| {
+                return sync_directory(&self.readable).map_err(|error| {
                     format!(
                         "the entry at {shown}, which the lookup read as the created receipt, is unlinked; \
                          syncing the receipt's directory: {error}"
@@ -263,7 +264,7 @@ impl<'p> Entry<'p> {
             }
         };
         let refusal = match self.directory.rename_noreplace(&aside, self.name) {
-            Ok(()) => match self.readable.sync_all() {
+            Ok(()) => match sync_directory(&self.readable) {
                 Ok(()) => back,
                 Err(error) => format!("{back}; syncing the receipt's directory: {error}"),
             },

@@ -463,6 +463,94 @@ fn a_refused_receipt_whose_name_leaves_no_room_for_the_aside_suffix_keeps_the_cr
     );
 }
 
+/// Cleanup syncs the receipt's directory once after it unlinks the created file or restores another writer's file.
+/// At the `DirectorySync` step, the aside lookup returns `NotFound`, and reading the receipt returns `NotFound`
+/// after the unlink or the other writer's bytes after the restore. A scripted sync error appends
+/// `syncing the receipt's directory: <error>` to the cleanup's text.
+#[test]
+fn a_refused_receipt_syncs_its_directory_after_the_unlink_or_the_restore_and_reports_a_failed_sync()
+{
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let failed = Scripted::Errno(libc::EIO);
+    let rows = [
+        (false, None),
+        (false, Some(failed)),
+        (true, None),
+        (true, Some(failed)),
+    ];
+    let mut seen = Vec::new();
+    for (replaced, outcome) in rows {
+        let state = state("receipt-sync");
+        looped_store_entry(&state);
+        let receipt = state.join("fresh");
+        if replaced {
+            let writer = receipt.clone();
+            BEFORE_REMOVAL.set(Some(Box::new(move || {
+                fs::remove_file(&writer).unwrap();
+                fs::write(&writer, b"another writer's file").unwrap();
+            })));
+        }
+        let at_sync = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (noted, named) = (std::rc::Rc::clone(&at_sync), receipt.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::from_iter(outcome.map(|outcome| (RecordStep::DirectorySync, outcome))),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::DirectorySync {
+                    noted.set(Some((read(&named), lookup(&aside(&named)))));
+                }
+            }),
+        }));
+        let refused = open(&receipt, &state).unwrap_err();
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        let hook = BEFORE_REMOVAL.take();
+        remove(&state);
+        assert!(hook.is_none(), "the refusal followed a create: {refused}");
+        let looped = format!(
+            "soak-store/looped: {}",
+            std::io::Error::from_raw_os_error(libc::ELOOP)
+        );
+        let (check, cleanup) = match refused.split_once("; removing the receipt: ") {
+            Some((check, cleanup)) => (check, Some(cleanup)),
+            None => (refused.as_str(), None),
+        };
+        assert!(check.ends_with(&looped), "{refused}");
+        let shown = aside(&receipt).display().to_string();
+        let cleanup = cleanup.map(|text| text.replace(&shown, "<aside>"));
+        seen.push((reached, at_sync.take(), cleanup));
+    }
+    let io = std::io::Error::from_raw_os_error(libc::EIO);
+    let gone = Err(std::io::ErrorKind::NotFound);
+    let written = Ok(b"another writer's file".to_vec());
+    let empty = Some(std::io::ErrorKind::NotFound);
+    let stays = "its name links another file, which stays";
+    let synced = |outcome| vec![(RecordStep::DirectorySync, outcome)];
+    assert_eq!(
+        seen,
+        [
+            (synced(None), Some((gone.clone(), empty)), None),
+            (
+                synced(Some(failed)),
+                Some((gone, empty)),
+                Some(format!(
+                    "the entry at <aside>, which the lookup read as the created receipt, is unlinked; syncing \
+                     the receipt's directory: {io}"
+                ))
+            ),
+            (
+                synced(None),
+                Some((written.clone(), empty)),
+                Some(stays.to_owned())
+            ),
+            (
+                synced(Some(failed)),
+                Some((written, empty)),
+                Some(format!("{stays}; syncing the receipt's directory: {io}"))
+            ),
+        ]
+    );
+}
+
 /// When the lookup cannot establish the aside entry's identity, cleanup restores the entry to the receipt name and
 /// the refusal carries the lookup's error. The lookup fails for want of a descriptor, and the case runs in a child
 /// because the descriptor limit applies process-wide.
@@ -565,20 +653,39 @@ fn the_receipt_cases_open_holds_a_spawn_guard_membership_while_it_holds_the_owne
     in_child(
         "soak::receipt::tests::the_receipt_cases_open_holds_a_spawn_guard_membership_while_it_holds_the_owner_lock",
         || {
-            use crate::bind::fixture::memberships;
+            use crate::bind::fixture::{EDGES, Edge, memberships};
+            fn free(state: &Path) -> Result<(), std::io::ErrorKind> {
+                let taken = OwnerLock::acquire(state).map(drop);
+                taken.map_err(|error| error.kind())
+            }
             let state = state("receipt-membership");
             let receipt = state.join("fresh");
             let during = std::rc::Rc::new(std::cell::Cell::new(None));
-            let seen = std::rc::Rc::clone(&during);
-            BEHIND_PARENT.set(Some(Box::new(move || seen.set(Some(memberships())))));
+            let (seen, held) = (std::rc::Rc::clone(&during), state.clone());
+            BEHIND_PARENT.set(Some(Box::new(move || {
+                seen.set(Some((memberships(), free(&held))));
+            })));
+            let edges = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (noted, probed) = (std::rc::Rc::clone(&edges), state.clone());
+            EDGES.set(Some(Box::new(move |edge| {
+                noted
+                    .borrow_mut()
+                    .push((edge, memberships(), free(&probed)));
+            })));
             let before = memberships();
             let opened = open(&receipt, &state).map(drop);
             let after = memberships();
-            drop(BEHIND_PARENT.take());
+            drop((BEHIND_PARENT.take(), EDGES.take()));
             remove(&state);
+            let would_block = Err(std::io::ErrorKind::WouldBlock);
             assert_eq!(
                 (before, during.get(), opened, after),
-                (0, Some(1), Ok(()), 0)
+                (0, Some((1, would_block)), Ok(()), 0)
+            );
+            assert_eq!(
+                edges.take(),
+                [(Edge::Start, 0, Ok(())), (Edge::End, 1, Ok(()))],
+                "the owner lock is free where its membership starts and where it ends"
             );
         },
     );

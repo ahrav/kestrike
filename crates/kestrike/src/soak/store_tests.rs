@@ -95,8 +95,15 @@ fn lock(state: &Path) -> Held {
 fn the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life() {
     let id = "soak::store::tests::the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life";
     crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
-        use crate::bind::fixture::memberships;
+        use crate::bind::fixture::{EDGES, Edge, memberships};
         let state = state("held-membership");
+        let edges = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (noted, probed) = (std::rc::Rc::clone(&edges), state.clone());
+        EDGES.set(Some(Box::new(move |edge| {
+            let free = OwnerLock::acquire(&probed).map(drop);
+            let free = free.map_err(|error| error.kind());
+            noted.borrow_mut().push((edge, memberships(), free));
+        })));
         let before = memberships();
         let held = lock(&state);
         let holding = memberships();
@@ -104,11 +111,22 @@ fn the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life() {
         let beside = memberships();
         drop(held);
         let after = memberships();
+        drop(EDGES.take());
         remove(&state);
-        let would_block = Some(std::io::ErrorKind::WouldBlock);
+        let would_block = std::io::ErrorKind::WouldBlock;
         assert_eq!(
             (before, holding, refused, beside, after),
-            (0, 1, would_block, 1, 0)
+            (0, 1, Some(would_block), 1, 0)
+        );
+        assert_eq!(
+            edges.take(),
+            [
+                (Edge::Start, 0, Ok(())),
+                (Edge::Start, 1, Err(would_block)),
+                (Edge::End, 2, Err(would_block)),
+                (Edge::End, 1, Ok(())),
+            ],
+            "the owner lock is free where its membership starts and where it ends"
         );
     });
 }
