@@ -90,8 +90,9 @@ starts from the changed tree before the sitting has approved.
 
 ## Recommendation
 
-Option 1. The doc texts then state what the code does, and the writer's reads end on
-every entry a model or trace path can name. The remake the change needs is the one
+Option 1. The doc texts then state what the code does, and the writer's reads refuse a
+FIFO with no block, a symbolic link, a file past the bound and a file whose read
+differs from its size at the open. The remake the change needs is the one
 make that the other two changes of the sitting need as well. The diff
 is the sitting's to approve, and the twelve pairs are the owner's to name for
 retirement, or the named delegate's. Filing this note retires no pair, starts no run and
