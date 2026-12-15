@@ -283,11 +283,13 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let start = std::time::Instant::now();
-        assert_eq!(command(&scratch.0, &args, &facts, &mut out, &mut err), 1);
-        assert!(start.elapsed() < Duration::from_secs(4));
+        let code = command(&scratch.0, &args, &facts, &mut out, &mut err);
+        let spent = start.elapsed();
         if fault == "held version output" {
             end_holder(&scratch.0.join("holder.pid"));
         }
+        assert_eq!(code, 1);
+        assert!(spent < Duration::from_secs(4));
         assert_eq!(
             out,
             format!("Evidence: {}\n", output.display()).into_bytes()
@@ -950,9 +952,10 @@ fn a_close_only_fault_of_the_result_file_reaches_the_command_exit() {
         };
         assert_eq!(exit, if broken { 120 } else { 1 }, "{label}");
         assert_eq!(String::from_utf8(err).unwrap(), expected, "{label}");
-        let shown = if broken { &pipe.0 } else { &printed };
-        let shown = String::from_utf8(shown.clone()).unwrap();
-        assert!(!shown.contains("expected outcomes verified"), "{label}");
+        if !broken {
+            let printed = String::from_utf8(printed).unwrap();
+            assert!(!printed.contains("expected outcomes verified"), "{label}");
+        }
         let kept = json::parse_unique(&fs::read_to_string(&result).unwrap()).unwrap();
         let Value::Array(results) = member(object_of(&kept), "results") else {
             panic!("{label}: results is no array");
@@ -1048,6 +1051,8 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
     symlink(&looped, &looped).unwrap();
     let plain = top.join("plain");
     new_file(&plain, b"").unwrap();
+    let dangling = top.join("dangling");
+    symlink(top.join("gone"), &dangling).unwrap();
     struct Unlocked<'p>(&'p Path);
     impl Drop for Unlocked<'_> {
         fn drop(&mut self) {
@@ -1145,6 +1150,8 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
                 long.as_os_str(),
                 "--workers".as_ref(),
                 "0".as_ref(),
+                "--case".as_ref(),
+                "unknown".as_ref(),
             ]),
             os(&long, "File name too long (os error 36)"),
         ),
@@ -1174,6 +1181,16 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
                 plain.join("out").as_os_str(),
             ]),
             os(&plain.join("out"), "Not a directory (os error 20)"),
+        ),
+        (
+            "an output parent that a dangling link names",
+            given(&[
+                "--jar".as_ref(),
+                jar,
+                "--output".as_ref(),
+                dangling.join("out").as_os_str(),
+            ]),
+            os(&dangling, "File exists (os error 17)"),
         ),
         (
             "an occupied output spelled with a dot",

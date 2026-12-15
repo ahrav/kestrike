@@ -1212,6 +1212,31 @@ the output or the wait for and the end of the child, names that step ahead of th
 and output that is not UTF-8 names its source: `java -version output`, `SANY output`, the model a
 mutation edits or the jar's manifest.
 
+The runner library's error, `RunFailure` of `crates/kestrike-tools/src/tla_check/run.rs`, serves two
+callers: `run_case`, which a caller of the library starts for one case, and the command, which
+writes each error behind `tla-check: ` on standard error. Its variants:
+
+- `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
+- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
+  class `OSError`.
+- `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
+  `the read of <source>`, `the wait for <output>`, `the wait for java`, `the end of java`), written
+  `<step>: <error>`; class `OSError`.
+- `Case`: a refusal of the case library, with the library's own class.
+- `Decode`: bytes that are not UTF-8, written `<source> is not UTF-8: <decoder error>`; class
+  `UnicodeDecodeError`.
+- `Invalid`: an input or a retained file the runner refuses; class `ValueError`.
+- `Runtime`: a failed `java -version`, a failed SANY step or a TLC log the case's checks refuse; class
+  `RuntimeError`.
+- `Limit`: a byte bound or a deadline that passed; class `Limit`.
+- `Sigchld`: SIGCHLD ignored or set with `SA_NOCLDWAIT` ahead of a Java start; class `Sigchld`.
+- `Interrupted`: a recorded signal, by its number; the command exits 128 plus the number.
+- `Stream`: a failed write or flush of a standard stream; the command exits 120.
+
+The progress a run reports is the `Evidence:` line, a `RUN  <case>` line (two spaces) ahead of each case's TLC start
+and a `PASS <case> (<seconds>s)` line behind each case that passes, then `All <count> expected outcomes
+verified.`; each progress line is flushed when it is written.
+
 SANY and TLC receive the jar path as native filename bytes. The evidence line
 also prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after

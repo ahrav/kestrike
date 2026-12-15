@@ -170,8 +170,7 @@ fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure>
         return path.canonicalize().map_err(at(path));
     }
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let temporary = Path::new("temporary output");
-    ["TMPDIR", "TEMP", "TMP"]
+    let made = ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
         .filter_map(|var| environ::get(environ, var))
         .filter(|value| !value.is_empty())
@@ -183,9 +182,13 @@ fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure>
             here,
         ])
         .find_map(|parent| temp_dir::make_temp_dir("kestrike-tlc-", &parent).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no usable temporary directory"))
-        .and_then(|made| made.canonicalize())
-        .map_err(at(temporary))
+        .ok_or_else(|| {
+            at(Path::new("temporary output"))(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no usable temporary directory",
+            ))
+        })?;
+    made.canonicalize().map_err(at(&made))
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {

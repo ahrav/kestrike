@@ -704,7 +704,7 @@ impl Java<'_> {
         loop {
             if status.is_none() {
                 *status = poll()
-                    .map_err(during("the wait for java".into()))?
+                    .map_err(|error| during("the wait for java".into())(error))?
                     .map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;

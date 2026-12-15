@@ -2997,10 +2997,11 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
         };
         let began = Instant::now();
         let result = job.captured(1024, "made output");
-        assert!(began.elapsed() < Duration::from_secs(8), "{late}");
+        let spent = began.elapsed();
         if late == "end of file" {
             end_holder(&scratch.0.join("holder.pid"));
         }
+        assert!(spent < Duration::from_secs(8), "{late}");
         let pid = java_pid(&scratch.0.join("java.pid")).expect("the stand-in records its PID");
         assert!(
             matches!(process::held(pid as u32), Ok(process::Held::Gone)),
@@ -3037,9 +3038,10 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     };
     let began = Instant::now();
     let error = made_run(&case, (&source, &output), &env, limits).unwrap_err();
-    assert!(began.elapsed() < Duration::from_secs(5));
+    let spent = began.elapsed();
     let case_dir = output.join("bounded");
     end_holder(&case_dir.join("holder.pid"));
+    assert!(spent < Duration::from_secs(5));
     assert_eq!(
         error.to_string(),
         "bounded: tla2sany.SANY did not end within 0.5 seconds"
@@ -3140,4 +3142,23 @@ fn undecodable_sany_output_and_a_mutated_model_name_their_source() {
         "M.tla is not UTF-8: invalid utf-8 sequence of 1 bytes from index 32"
     );
     assert!(!output.join("bounded/model.cfg").exists());
+}
+
+#[test]
+fn a_failed_bounded_read_names_what_it_read() {
+    struct Failing;
+    impl Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+    let error = read_limited(Failing, 8, "the jar").unwrap_err();
+    assert!(
+        matches!(error, RunFailure::Step { ref step, ref error } if step == "the read of the jar" && error.raw_os_error() == Some(libc::EIO)),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the read of the jar: Input/output error (os error 5)"
+    );
 }
