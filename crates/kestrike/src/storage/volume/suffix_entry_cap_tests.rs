@@ -1638,8 +1638,8 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
 /// returned extent included; the shard hold that would build its owner reads the cutoff.
 ///
 /// 1. A cold tenure fills the bystander and then the entry, one extent each, publishes a checkpoint of both
-///    through the store double and opens its suffix. Once the suffix's blocks landed the volume gets no turn, so
-///    the history gives the tenure's device no command from there to the crash.
+///    through the store double and opens its suffix. Once the suffix's blocks landed the history hands the volume
+///    to no call, so the tenure's device is given no command from there to the crash.
 /// 2. A fill of an object of two extents is promised. The entry is removed by `Storage::remove`, which tells no
 ///    client and adds no coverage, and slot service runs.
 /// 3. `Storage::close`.
@@ -1823,7 +1823,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     }
 }
 
-/// Judges one placement history in the order of its steps 4 to 8. The history gives the volume no turn behind
+/// Judges one placement history in the order of its steps 4 to 8. The history hands the volume to no call behind
 /// the suffix's landing, so the device's count cannot move whatever the storage does: its two comparisons pin
 /// that schedule and show that the REMOVE's block reached no device.
 fn judge_placement(seen: &Placement) {
