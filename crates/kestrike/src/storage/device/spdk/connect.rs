@@ -363,8 +363,20 @@ pub(crate) fn unregistered(
 /// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
 /// indefinitely when it drops the watchdog.
 pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
-    Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
-        .map_err(|error| format!("watchdog: {error}"))
+    parking_watchdog(Duration::from_secs(30), "the teardown watchdog expired")
+}
+
+/// Arms a watchdog of `deadline` over [`Park`], which parks the watchdog's worker behind the notice `expired` when
+/// the deadline is missed.
+///
+/// # Errors
+///
+/// The OS error of a watchdog thread that cannot start, as text.
+pub(crate) fn parking_watchdog(
+    deadline: Duration,
+    expired: &'static str,
+) -> Result<Watchdog, String> {
+    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(|error| format!("watchdog: {error}"))
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table
@@ -399,13 +411,13 @@ pub fn stop_table<N: Native>(
     )
 }
 
-/// The teardown watchdog's supervisor: on a missed deadline it parks the watchdog's thread, so the owner thread that
-/// drops the watchdog waits on it for good.
-struct Park;
+/// The supervisor of a teardown's or a native phase's watchdog: on a missed deadline it parks the watchdog's thread
+/// behind its notice, so the owner thread that drops the watchdog waits on it for good.
+struct Park(&'static str);
 
 impl Supervisor for Park {
     fn contain(&self) {
-        hold("the teardown watchdog expired");
+        hold(self.0);
     }
 }
 

@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, attach, concluded, exit_status,
-    limits, moved, printed, step,
+    CHANGED, Judged, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, attach, concluded,
+    exit_status, limits, moved, phase_watchdog, printed, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
 use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
+use crate::native::watchdog_tests::{Scripted as Deadline, scripted_for};
 use crate::native::{Environment, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::stop;
@@ -192,6 +193,7 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
         &nvme,
         limits().unwrap(),
         out,
+        phase_watchdog,
     )
     .unwrap();
     let maps = mapped();
@@ -779,6 +781,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     mappings.nvme.as_ref().unwrap(),
                     limits().unwrap(),
                     out,
+                    phase_watchdog,
                 );
                 let prefix = if closed {
                     "standard output: broken pipe; unregister: "
@@ -1103,6 +1106,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut Closed,
+                phase_watchdog,
             );
             assert_eq!(
                 stepped.err(),
@@ -1161,6 +1165,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     mappings.nvme.as_ref().unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
+                    phase_watchdog,
                 ));
             });
             let attaching = Instant::now();
@@ -1340,6 +1345,7 @@ fn stepping(
         checked,
         limits().unwrap(),
         &mut out,
+        phase_watchdog,
     )
     .unwrap();
     (out, ended(env, arena, stepped))
@@ -1778,6 +1784,267 @@ fn a_deadline_that_passes_behind_the_finish_s_last_check_contains_no_finished_te
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
 }
 
+/// The clock reaches the deadline inside the last finalizer while the watchdog's worker stays in its wait, so the
+/// worker has published no expiry when the finish reaches its last check. That check reads the clock: the teardown
+/// ends contained, releases no arena, and the supervisor is asked to contain once.
+#[test]
+fn a_finalizer_that_crosses_the_deadline_ahead_of_the_owner_s_disarm_ends_in_containment() {
+    let supervisor = Arc::new(Contained::default());
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let finalized = std::cell::Cell::new(0);
+    let contained = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            Environment::detached().finish_with(watchdog, |_| {
+                finalized.set(finalized.get() + 1);
+                if finalized.get() == 2 {
+                    deadline.cross();
+                    assert!(!watchdog.expired(), "the worker published no expiry");
+                }
+            })
+        },
+        || panic!("a teardown that missed its deadline released its arena"),
+    );
+    assert!(
+        contained
+            .as_ref()
+            .is_err_and(|error| error.starts_with("environment finish: Contained")),
+        "{contained:?}"
+    );
+    assert_eq!(finalized.get(), 2, "both finalizers ran");
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
+
+/// The deadlines a step armed over scripted clocks, in order, each with the bound the step asked for.
+type Deadlines = Arc<Mutex<Vec<(Duration, Deadline)>>>;
+
+/// An arm for [`step`]: each deadline runs on a scripted clock of its own, joins `deadlines`, and asks `supervisor`
+/// to contain at its expiry.
+fn arming(
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+) -> impl Fn(Duration) -> Result<Watchdog, String> {
+    move |bound| {
+        let (watchdog, deadline) = scripted_for(bound, supervisor.clone());
+        deadlines.lock().unwrap().push((bound, deadline));
+        Ok(watchdog)
+    }
+}
+
+/// The real-time bound of each wait of a stalled step's test.
+const SETTLED: Duration = Duration::from_secs(60);
+
+/// An `ebs` step on a thread of its own whose scripted native call never returns.
+struct Stalled {
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+    written: Arc<Mutex<Vec<u8>>>,
+    stepping: std::thread::JoinHandle<()>,
+    /// The native call log as the stalled call read it, sent from inside that call.
+    entered: std::sync::mpsc::Receiver<Vec<Call>>,
+}
+
+/// Puts a hook on the calling thread's script, to run inside one scripted native call.
+type Install = fn(Box<dyn FnOnce()>);
+
+/// Starts the step with a hook that `install` puts on the stepping thread's script. The hook sends the call log and
+/// then parks for good, so the native call it runs in never returns.
+fn stalled(bdf: &'static str, install: Install) -> Stalled {
+    let (deadlines, supervisor) = (Deadlines::default(), Arc::new(Contained::default()));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (entering, entered) = std::sync::mpsc::channel();
+    let (armed, containing, out) = (deadlines.clone(), supervisor.clone(), written.clone());
+    let stepping = std::thread::spawn(move || {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        install(Box::new(move || {
+            entering.send(calls()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }));
+        let mappings = setup.lock.mappings().unwrap();
+        let provenance = Provenance {
+            instance: &mappings.instance,
+            boot: &mappings.boot,
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let (registration, _) = registration_tests::registered_counted(&env, &arena);
+        drop(step::<Scripted>(
+            setup.host(),
+            &setup.lock,
+            registration,
+            provenance,
+            mappings.nvme.as_ref().unwrap(),
+            limits().unwrap(),
+            &mut Shared(out),
+            arming(armed, containing),
+        ));
+    });
+    Stalled {
+        deadlines,
+        supervisor,
+        written,
+        stepping,
+        entered,
+    }
+}
+
+impl Stalled {
+    /// Waits until the stalled call sent its call log, and returns the log.
+    fn entered(&self) -> Vec<Call> {
+        self.entered
+            .recv_timeout(SETTLED)
+            .expect("the step entered the call that stalls")
+    }
+
+    fn contained(&self) -> usize {
+        self.supervisor.0.load(Ordering::SeqCst)
+    }
+
+    /// Holds the last deadline the step armed to its bound on that deadline's clock: nothing is contained one
+    /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
+    /// inside its call.
+    fn contains_at(&self, bound: Duration) {
+        let deadlines = self.deadlines.lock().unwrap();
+        let (asked, deadline) = deadlines.last().expect("the step armed a deadline");
+        assert_eq!(*asked, bound, "the bound the step armed");
+        assert!(
+            !deadline.wake_at(bound - Duration::from_nanos(1)),
+            "the deadline runs one nanosecond short of {bound:?}"
+        );
+        assert_eq!(
+            self.contained(),
+            0,
+            "nothing is contained short of {bound:?}"
+        );
+        assert!(deadline.wake_at(bound), "the deadline expired at {bound:?}");
+        let containing = Instant::now();
+        while self.contained() == 0 {
+            assert!(
+                containing.elapsed() < SETTLED,
+                "the expiry asked for no containment"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.contained(), 1, "the supervisor contained once");
+        assert!(
+            !self.stepping.is_finished(),
+            "the step returned from a call that never returns"
+        );
+    }
+
+    fn written(&self) -> String {
+        String::from_utf8(self.written.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// The stop's admin poll never returns. The step armed a deadline of 30 seconds over its attach, which the attach's
+/// return ended with nothing contained, and a second of 30 seconds over its stop. At 30 seconds on the stop's
+/// clock, and no earlier, the supervisor is asked to contain, with the owner still inside the poll, the record
+/// printed and the controller attached.
+#[test]
+fn a_native_admin_poll_that_never_returns_ends_the_step_in_containment_at_30_seconds() {
+    child(
+        "a_native_admin_poll_that_never_returns_ends_the_step_in_containment_at_30_seconds",
+        || {
+            const BDF: &str = "0000:5c:1e.5";
+            let step = stalled(BDF, Scripted::on_admin_poll);
+            let log = step.entered();
+            assert_eq!(log.last(), Some(&Call::Admin), "{log:?}");
+            assert!(log.contains(&Call::Disconnect), "the stop began: {log:?}");
+            {
+                let deadlines = step.deadlines.lock().unwrap();
+                let bounds: Vec<_> = deadlines.iter().map(|(bound, _)| *bound).collect();
+                assert_eq!(bounds, [PHASE; 2], "one deadline for each phase");
+                assert!(
+                    !deadlines[0].1.pass(),
+                    "the attach's return ended the attach's deadline"
+                );
+            }
+            assert_eq!(PHASE, Duration::from_secs(30));
+            step.contains_at(Duration::from_secs(30));
+            assert_eq!(step.written(), accepted_ebs(BDF), "the record printed once");
+            assert!(scripted_attached(BDF), "the controller stays attached");
+        },
+    );
+}
+
+/// The attach's connect never returns. The one deadline the step armed, ahead of the connect, asks the supervisor to
+/// contain at 30 seconds on its clock; the step printed nothing and armed no second deadline.
+#[test]
+fn a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_seconds() {
+    child(
+        "a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_seconds",
+        || {
+            let step = stalled("0000:5c:1e.6", Scripted::on_connect);
+            let log = step.entered();
+            assert_eq!(log, [Call::ConnectOptions, Call::Connect]);
+            step.contains_at(Duration::from_secs(30));
+            assert_eq!(step.deadlines.lock().unwrap().len(), 1);
+            assert_eq!(step.written(), "", "the stalled attach printed nothing");
+        },
+    );
+}
+
+/// A phase whose last native call returns with the clock at the deadline is contained though no call stalled: the
+/// phase's final checkpoint reads the clock while the watchdog's worker stays in its wait. The step returns the
+/// phase's error and no judgment. Behind a late attach it prints nothing, arms no second deadline and starts no
+/// stop; behind a late stop the record stands printed and the driver detached.
+#[test]
+fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing() {
+    child(
+        "a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing",
+        || {
+            let hooks: [(&str, &str, Install); 2] = [
+                ("attach", "0000:5c:1e.7", Scripted::on_connect),
+                ("stop", "0000:5c:1f.0", on_detach),
+            ];
+            for (phase, bdf, install) in hooks {
+                let setup = recorded_attach(0, Live::Recorded, bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let crossing = deadlines.clone();
+                install(Box::new(move || {
+                    let armed = crossing.lock().unwrap();
+                    let (_, deadline) = armed.last().expect("a deadline armed ahead of the call");
+                    deadline.cross();
+                }));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    mappings.nvme.as_ref().unwrap(),
+                    limits().unwrap(),
+                    &mut out,
+                    arming(deadlines.clone(), supervisor.clone()),
+                );
+                assert_eq!(
+                    stepped.map(|stepped| stepped.judged),
+                    Err(format!("{phase}: the phase outlived its deadline"))
+                );
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
+                let (armed, out) = (deadlines.lock().unwrap().len(), String::from_utf8(out));
+                if phase == "attach" {
+                    assert_eq!((armed, out.as_deref()), (1, Ok("")));
+                    assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
+                } else {
+                    assert_eq!((armed, out), (2, Ok(accepted_ebs(bdf))));
+                    assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
+                }
+            }
+        },
+    );
+}
+
 /// The tail of a refused guard install or registration over the detached environment: the finish, then the release.
 fn unstepped_on(
     env: Environment,
@@ -2172,6 +2439,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut out,
+                phase_watchdog,
             );
             assert_eq!(
                 stepped.err(),

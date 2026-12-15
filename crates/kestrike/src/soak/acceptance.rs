@@ -1,4 +1,9 @@
 //! The device acceptance mode of `kestrike-soak`, which prints the bound device's acceptance record or attach refusal.
+//!
+//! The mode's attach and its stop each run under a watchdog deadline of [`PHASE`], and its teardown under the
+//! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
+//! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
+//! supervisor's containment, which parks the process with its custody held.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -10,10 +15,14 @@ use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
 use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::admission::AdmissionError;
-use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
+use crate::native::{
+    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address,
+};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
-use crate::storage::device::connect::{Inspected, attach_or_hold, teardown_watchdog, unregistered};
+use crate::storage::device::connect::{
+    Inspected, attach_or_hold, hold, parking_watchdog, teardown_watchdog, unregistered,
+};
 use crate::storage::{
     BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance,
     ReservationLimits, SpdkAttachError, SpdkDisk,
@@ -59,6 +68,12 @@ pub(super) const CHANGED: &str =
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
 pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+
+/// The deadline of the step's attach and of its stop, each armed for its own phase: the stop's patience, which is
+/// also the admin timeout the attach's commands run under.
+pub(super) const PHASE: Duration = SMOKE.patience;
+
+const _: () = assert!(PHASE.as_micros() == SPDK.timeout_admin_us as u128);
 
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
@@ -114,8 +129,29 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         &nvme,
         limits,
         &mut out,
+        phase_watchdog,
     )?;
     concluded(stepped, |watchdog| env.finish(watchdog), || release(arena))
+}
+
+/// Arms the deadline of one phase of the step. At expiry its supervisor parks the watchdog's worker, so the owner
+/// thread waits for good where it drops the watchdog, and the process keeps its custody until the host is contained.
+pub(super) fn phase_watchdog(bound: Duration) -> Result<Watchdog, String> {
+    parking_watchdog(bound, "the acceptance step outlived its deadline")
+}
+
+/// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by
+/// the worker's decision or by this checkpoint's reading of the clock, is contained: the drop of `deadline` joins
+/// the worker behind its supervisor's containment, which never returns under [`phase_watchdog`]'s supervisor.
+///
+/// # Errors
+///
+/// The phase outlived its deadline and the supervisor's containment returned.
+fn inside(deadline: Watchdog, phase: &str) -> Result<(), String> {
+    match deadline.disarm() {
+        Disarm::Ended => Ok(()),
+        Disarm::Expired => Err(format!("{phase}: the phase outlived its deadline")),
+    }
 }
 
 pub(super) fn concluded<E: std::fmt::Debug>(
@@ -197,6 +233,20 @@ fn refusal(
     }
 }
 
+/// Attaches for inspection, prints the record or the refusal, and stops the driver. The attach and the stop each
+/// run under a deadline of [`PHASE`] that `arm` starts ahead of the phase's first native call and [`inside`] ends
+/// at the phase's return, so a native call that has not returned when the deadline passes ends in the supervisor's
+/// containment. The print between the two runs under no deadline; its sink bounds it.
+///
+/// # Errors
+///
+/// A phase that outlived its deadline where the containment returned, and a stop or an unregistration that failed.
+/// On each the environment still counts the registration, and the caller runs no finish and no release. A stop
+/// whose deadline cannot arm parks the thread with the controller attached.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the step takes the arm of its deadlines with its host, device, limits and output"
+)]
 pub(super) fn step<N: Native>(
     host: &Host,
     lock: &OwnerLock,
@@ -205,11 +255,17 @@ pub(super) fn step<N: Native>(
     nvme: &NvmeBinding,
     limits: ReservationLimits,
     out: &mut dyn Sink,
+    arm: impl Fn(Duration) -> Result<Watchdog, String>,
 ) -> Result<Stepped, String> {
     if Serving::requested() {
         return refused(registration, Err(STOPPED.to_owned()));
     }
+    let attaching = match arm(PHASE) {
+        Ok(deadline) => deadline,
+        Err(error) => return refused(registration, Err(error)),
+    };
     let attached = attach::<N>(host, lock, &mut registration, provenance, nvme, limits);
+    inside(attaching, "attach")?;
     let stopping = Serving::requested();
     let disk = match attached {
         Ok(disk) => disk,
@@ -234,9 +290,13 @@ pub(super) fn step<N: Native>(
         let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
         (judged, printed)
     };
-    let watchdog = disk
-        .stop(registration, SMOKE.patience)
-        .map_err(|error| joined(&printed, error))?;
+    // The stop runs no native call ahead of its deadline: a deadline that cannot arm leaves the controller attached
+    // under the parked thread.
+    let deadline =
+        arm(PHASE).unwrap_or_else(|error| hold(&format!("the stop's deadline: {error}")));
+    let stopped = disk.stop(registration, SMOKE.patience);
+    inside(deadline, "stop").map_err(|error| joined(&printed, error))?;
+    let watchdog = stopped.map_err(|error| joined(&printed, error))?;
     Ok(Stepped {
         judged,
         watchdog,

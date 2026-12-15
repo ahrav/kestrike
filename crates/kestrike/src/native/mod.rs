@@ -151,5 +151,6 @@ pub use registration::{
     Unregistered,
 };
 pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use watchdog::Disarm;
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

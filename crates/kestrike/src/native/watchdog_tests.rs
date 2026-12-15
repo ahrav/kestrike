@@ -153,28 +153,71 @@ fn armed(gate: Option<Receiver<()>>) -> (Watchdog, Arc<Script>, Arc<Observer>) {
 pub(crate) struct Scripted {
     script: Arc<Script>,
     shared: Shared,
+    deadline: Duration,
 }
 
 pub(crate) fn scripted(supervisor: Arc<dyn Supervisor>) -> (Watchdog, Scripted) {
+    scripted_for(DEADLINE, supervisor)
+}
+
+/// [`scripted`] with a deadline of `deadline`, which starts at reading zero of the scripted clock.
+pub(crate) fn scripted_for(
+    deadline: Duration,
+    supervisor: Arc<dyn Supervisor>,
+) -> (Watchdog, Scripted) {
     let script = Arc::new(Script::default());
-    let watchdog = Watchdog::arm_with(DEADLINE, supervisor, script.clone()).unwrap();
+    let watchdog = Watchdog::arm_with(deadline, supervisor, script.clone()).unwrap();
     let shared = watchdog.shared();
-    (watchdog, Scripted { script, shared })
+    let scripted = Scripted {
+        script,
+        shared,
+        deadline,
+    };
+    (watchdog, scripted)
 }
 
 impl Scripted {
-    /// `pass` waits up to `BOUND` in real time for the worker to record expiry on the scripted clock.
-    pub(crate) fn pass(&self) -> bool {
-        self.script
-            .advance_and_wake(&self.shared, DEADLINE + Duration::from_secs(1));
+    /// Waits up to `BOUND` in real time until `settled` holds, and fails the test when it does not.
+    fn until(&self, settled: impl Fn() -> bool, what: &str) {
         let start = Instant::now();
-        let settled = || Arc::strong_count(&self.shared) <= 2 || watchdog::expired(&self.shared);
         while !settled() && start.elapsed() < BOUND {
             thread::sleep(Duration::from_millis(1));
         }
-        assert!(
-            settled(),
-            "the worker recorded its expiry or ended within {BOUND:?}"
+        assert!(settled(), "{what} within {BOUND:?}");
+    }
+
+    /// `pass` waits up to `BOUND` in real time for the worker to record expiry on the scripted clock.
+    pub(crate) fn pass(&self) -> bool {
+        self.script
+            .advance_and_wake(&self.shared, self.deadline + Duration::from_secs(1));
+        self.until(
+            || Arc::strong_count(&self.shared) <= 2 || watchdog::expired(&self.shared),
+            "the worker recorded its expiry or ended",
+        );
+        watchdog::expired(&self.shared)
+    }
+
+    /// Sets the scripted clock to the deadline once the worker is in its first wait, and wakes nothing: the worker
+    /// stays in that wait with the clock it read at the arm, and the next reader of the clock finds the deadline
+    /// reached.
+    pub(crate) fn cross(&self) {
+        self.script.until_waiting(1);
+        self.script.advance(self.deadline);
+    }
+
+    /// Sets the scripted clock to `now` and wakes the worker, then waits up to `BOUND` in real time until the worker
+    /// recorded expiry or entered a wait for the rest of the deadline from `now`. Returns whether it recorded
+    /// expiry.
+    pub(crate) fn wake_at(&self, now: Duration) -> bool {
+        self.script.until_waiting(1);
+        self.script.advance_and_wake(&self.shared, now);
+        let left = self.deadline.saturating_sub(now);
+        self.until(
+            || {
+                watchdog::expired(&self.shared)
+                    || self.script.waits.lock().unwrap().last() == Some(&left)
+            },
+            "the worker recorded its expiry or waited for the rest of the deadline",
         );
         watchdog::expired(&self.shared)
     }
@@ -228,11 +271,12 @@ fn a_spurious_wake_and_a_partial_advance_each_wait_again_for_the_remaining_time(
     assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
 }
 
-/// The clock passes the deadline, and the disarm reaches the worker first:
-/// the locked decision is the disarm, so the worker returns on it and the
-/// drop joins a worker that made zero containment calls.
+/// The clock passes the deadline, and a drop that follows no checkpoint
+/// reaches the worker first: the drop reads no clock, so the locked decision
+/// is the end of the deadline, the worker returns on it and the drop joins a
+/// worker that made zero containment calls.
 #[test]
-fn a_disarm_that_wins_the_locked_race_prevents_containment_past_the_deadline() {
+fn a_drop_that_wins_the_locked_race_ends_the_deadline_with_no_clock_reading() {
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
     let shared = watchdog.shared();
@@ -290,15 +334,23 @@ fn an_expiry_that_wins_the_locked_race_contains_and_blocks_the_drop_until_the_ga
     assert_eq!(observer.entries(), 1);
 }
 
+/// The clock stands one nanosecond short of the deadline at the final
+/// checkpoint: the call ends the deadline, and a clock that passes it later
+/// contains nothing. A second call returns the decision already made. Behind
+/// an expiry the worker recorded, the call reports that expiry.
 #[test]
-fn a_disarm_call_ends_the_deadline_when_it_wins_the_lock_and_reports_an_expiry_the_worker_recorded()
-{
+fn a_disarm_call_ends_a_deadline_it_finds_running_and_reports_an_expiry_the_worker_recorded() {
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
     let shared = watchdog.shared();
-    script.advance(DEADLINE * 2);
+    script.advance(DEADLINE - Duration::from_nanos(1));
     assert_eq!(watchdog.disarm(), Disarm::Ended);
     script.advance_and_wake(&shared, DEADLINE * 3);
+    assert_eq!(
+        watchdog.disarm(),
+        Disarm::Ended,
+        "a clock past the deadline leaves the ended deadline ended"
+    );
     drop(watchdog);
     assert_eq!(observer.entries(), 0);
     assert!(!watchdog::expired(&shared));
@@ -313,6 +365,35 @@ fn a_disarm_call_ends_the_deadline_when_it_wins_the_lock_and_reports_an_expiry_t
     drop(watchdog);
     assert_eq!(observer.entries(), 1);
     assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
+}
+
+/// The clock reaches the deadline while the worker stays in its first wait,
+/// and the final checkpoint takes the lock ahead of the worker: the call
+/// reads the clock, latches the expiry and wakes the worker, which contains
+/// once with the expiry visible at entry. The worker's only wait is its
+/// first, so the expiry is the checkpoint's decision and not the worker's.
+#[test]
+fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once() {
+    let (watchdog, script, observer) = armed(None);
+    assert_eq!(script.until_waiting(1), [DEADLINE]);
+    script.advance(DEADLINE);
+    assert!(!watchdog.expired(), "the worker published no expiry");
+    assert_eq!(watchdog.disarm(), Disarm::Expired);
+    assert!(watchdog.expired(), "the checkpoint published the expiry");
+    assert_eq!(
+        watchdog.disarm(),
+        Disarm::Expired,
+        "a second call returns the decision already made"
+    );
+    drop(watchdog);
+    assert_eq!(observer.entries(), 1, "the worker contained once");
+    assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
+    assert!(observer.returned.load(Ordering::Acquire));
+    assert_eq!(
+        *script.waits.lock().unwrap(),
+        [DEADLINE],
+        "the worker entered no wait behind its first"
+    );
 }
 
 #[test]
