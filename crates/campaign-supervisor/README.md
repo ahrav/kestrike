@@ -1345,7 +1345,10 @@ A run goes through these steps:
    another directory than the merged one or none, finds an entry that
    is no directory, or fails; and, where that read gives the merged
    directory, where its read of `corpus/` behind it gives the merged
-   directory itself or finds no directory there. The first exit's
+   directory itself or an entry that is no directory, a file or a
+   symlink, whose error reads `corpus is no directory`, or finds no
+   entry there. A read of `corpus/` there that fails ends the swap with
+   that read's error and no record. The first exit's
    error is the refusal of `corpus.new/` where its read gave a
    directory or none, and that read's own error otherwise. At
    the first exit it reads `corpus/`: where

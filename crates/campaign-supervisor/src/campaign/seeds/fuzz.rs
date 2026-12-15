@@ -817,7 +817,14 @@ fn replaced(
             Err(unread) => failed_as_well(&refused, "the read of corpus", &unread),
         });
     }
-    let original = held.directory(&current)?;
+    let original = match held.found(&current)? {
+        crate::store::Found::Vacant => None,
+        crate::store::Found::Directory(dir) => Some(dir),
+        crate::store::Found::Other => {
+            let refused = io::Error::new(io::ErrorKind::InvalidData, "corpus is no directory");
+            return Err(with_record(refused));
+        }
+    };
     if original.as_ref().map(|dir| dir.identity()) == install {
         let reason = "corpus gives the directory the run made for its merge";
         let refused = io::Error::new(io::ErrorKind::InvalidData, reason);
