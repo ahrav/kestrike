@@ -17,7 +17,7 @@ use super::preservation::preserved;
 use super::script::Script;
 use super::tenure::Place;
 use super::tenure_golden::{CUT, Retained, T1, retained};
-use super::verdict::{Inconclusive, Verdict};
+use super::verdict::{Activations, Inconclusive, Verdict};
 
 const OTHER_CUT: CutId = CutId(2);
 const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
@@ -4177,6 +4177,70 @@ fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
     let (supplied, hit) = behind(Leading::InsideARemoval);
     if !revived_at(&supplied, hit) {
         unexpected.push(format!("InsideARemoval: {:?}", check(&supplied)));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn restored_behind_the_capture(supplied: bool, later: u32) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if supplied {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    for _ in 0..later {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn restores_behind_the_capture_take_no_width_of_the_order_search() {
+    let judged = |supplied: bool, later: u32| {
+        let (served, hit) = restored_behind_the_capture(supplied, later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let behind = (restores.iter())
+            .filter(|restore| capture.responded < restore.responded)
+            .count();
+        assert_eq!(behind, later as usize);
+        assert_eq!(restores.len() - behind, 1 + usize::from(supplied));
+        assert!(restores.iter().all(|restore| log.tag(restore) == T1_SECOND));
+        assert_eq!(rows.len() > super::bounds::HISTORY_BOUND, later > 0);
+        let retained = super::retention::judge_retention(&rows, &log, &mut Activations::default());
+        (retained.map_err(|failed| (failed.rule, failed.op)), hit)
+    };
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let wide = u128::BITS;
+    let mut unexpected = Vec::new();
+    for later in [0, wide] {
+        let (held, _) = judged(true, later);
+        if held != Ok(None) {
+            unexpected.push(format!("a supplied removal, {later}: {held:?}"));
+        }
+        let (ended, hit) = judged(false, later);
+        if ended != Err((revived, hit)) {
+            unexpected.push(format!("a removal of the only restore, {later}: {ended:?}"));
+        }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }

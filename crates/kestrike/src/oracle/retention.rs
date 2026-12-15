@@ -1156,11 +1156,14 @@ impl Member<'_> {
     /// restore `hold`. A hit or an expired lookup of the member that
     /// [`precedes`] orders before the capture is a step of the order: it
     /// needs the member resident and preserves residency. Each order
-    /// places every such lookup that precedes `hold`.
+    /// places every such lookup that precedes `hold`. A restore that
+    /// [`precedes`] orders after `capture` contributes zero rows toward the
+    /// 128-row limit.
     ///
     /// # Errors
     ///
-    /// `SearchBound` when the search's budget is spent.
+    /// `SearchBound` when the search's budget is spent or the order holds
+    /// more than 128 rows.
     fn supplied_ahead(
         &self,
         hold: &Row,
@@ -1174,6 +1177,7 @@ impl Member<'_> {
                 && row.records_event()
                 && self.names(row)
                 && self.log.tag(row) == tenure
+                && !precedes(self.live, capture, row, tenure, self.log)
         });
         let lookups = (self.live.iter().copied()).filter(|row| {
             row.kind == ActionKind::Lookup
