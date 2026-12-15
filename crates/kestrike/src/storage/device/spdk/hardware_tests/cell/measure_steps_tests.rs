@@ -1157,11 +1157,7 @@ fn a_claim_killed_between_its_link_and_its_verdict_reads_as_unresolved_to_the_ne
     let removing = || panic!("killed inside the admission's removal");
     state::TAKING.set(Some(Box::new(removing)));
     let ended = catch_unwind(AssertUnwindSafe(|| next(dir)));
-    let stopped = ended.expect_err("the admission ends at its kill");
-    assert_eq!(
-        stopped.downcast_ref::<&str>(),
-        Some(&"killed inside the admission's removal")
-    );
+    assert_eq!(killed_at(ended), "killed inside the admission's removal");
     assert_eq!(entries(dir), ["cell-identity.tmp"], "the cut mark stays");
     assert_eq!(
         next(dir),
@@ -2847,8 +2843,8 @@ fn unresolved() -> Result<(), Unclaimed> {
     Err(Unclaimed::Left(why.to_owned()))
 }
 
-fn killed_at(ended: std::thread::Result<Result<bool, Unclaimed>>) -> String {
-    let stopped = ended.expect_err("the claim ends at its kill");
+fn killed_at<T: std::fmt::Debug>(ended: std::thread::Result<T>) -> String {
+    let stopped = ended.expect_err("the call ends at its kill");
     match stopped.downcast::<&str>() {
         Ok(said) => (*said).to_owned(),
         Err(stopped) => *stopped.downcast::<String>().expect("the kill's words"),
