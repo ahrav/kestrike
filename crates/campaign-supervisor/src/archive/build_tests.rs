@@ -522,6 +522,10 @@ fn a_long_lockfile_path_is_shown_to_the_bound_of_a_located_reply() {
     let _processes = processes();
     let case = Case::new();
     let dir = checkout(&case, true);
+    assert!(
+        dir.to_str().expect("UTF-8").chars().count() < 200,
+        "premise: the cut lands in the names outside ASCII"
+    );
     let cut = |root: &Path| {
         let path = root.join("Cargo.lock").to_str().expect("UTF-8").to_owned();
         assert!(

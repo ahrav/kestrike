@@ -539,27 +539,33 @@ fn a_corpus_that_cannot_be_listed_holds_intake_with_the_workers_files_kept() {
 fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
     use crate::step::{Outcome, Step};
     let case = Case::new();
-    let found = Evidence {
-        key: "a claim".to_owned(),
-        input: None,
-        claimed: true,
-        files: Vec::new(),
-    };
     let discard = |leg: &str, at: Option<usize>| {
         let (base, artifacts) = (case.root.join(leg), case.root.join(leg).join("artifacts"));
         std::fs::create_dir_all(base.join("corpus")).unwrap();
         std::fs::create_dir(&artifacts).unwrap();
         std::fs::write(base.join("corpus/same"), "the input").unwrap();
+        let input = artifacts.join("first-failure.input");
+        std::fs::write(&input, "the input").unwrap();
+        let found = Evidence {
+            key: "a claim".to_owned(),
+            input: Some(input.clone()),
+            claimed: true,
+            files: vec![input.clone()],
+        };
         let at = at.map(|at| (at, Outcome::Errno(libc::ENOENT)));
         let (discarded, reached) = crate::store::fixture::scripted(at, || {
             discarded(&base, &artifacts, &found, Some(b"the input"))
         });
-        let kept = base.join("corpus/same").exists();
+        let kept = (base.join("corpus/same").exists(), input.exists());
         (discarded.expect("the discard returns"), reached, kept)
     };
     let (discarded, reached, kept) = discard("read", None);
     discarded.expect("an entry with the input's bytes is discarded");
-    assert!(!kept, "the entry with the input's bytes stays");
+    assert_eq!(
+        kept,
+        (false, false),
+        "the entry or the worker's input stays"
+    );
     let read = reached.iter().position(|step| *step == Step::Read);
     let read = read.expect("the entry's bytes are read");
     assert_eq!(
@@ -571,14 +577,22 @@ fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
         opened.is_ok(),
         "the open's ENOENT reads as no file: {opened:?}"
     );
-    assert!(kept, "an entry that read as no file is removed");
+    assert_eq!(
+        kept,
+        (true, false),
+        "an entry that read as no file is removed"
+    );
     let (status, _, kept) = discard("status", Some(read - 1));
     assert!(
         matches!(&status, Err(Error::Unreadable(Unreadable::Io(error)))
             if error.raw_os_error() == Some(libc::ENOENT)),
         "the status query's ENOENT holds intake: {status:?}"
     );
-    assert!(kept, "an entry whose status query failed is removed");
+    assert_eq!(
+        kept,
+        (true, true),
+        "the held intake removes the entry or the worker's input"
+    );
 }
 
 /// A corpus entry that intake cannot read may be the failing input, so

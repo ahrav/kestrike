@@ -288,7 +288,9 @@ fn host_file(path: &Path) -> io::Result<fs::File> {
 ///
 /// # Errors
 ///
-/// As [`read_host_sized`].
+/// As [`open_host`], except that a `NotFound` of the open returns
+/// `Ok(None)`, and [`Unreadable::Oversize`] past `bound`. A `NotFound` of
+/// the opened file's status query is [`Unreadable::Io`].
 pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     read_host_sized(path, bound, 0)
 }
