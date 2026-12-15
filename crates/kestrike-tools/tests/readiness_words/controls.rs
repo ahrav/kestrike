@@ -16,7 +16,7 @@ use super::cuts::cut_all;
 use super::held::{document_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk};
-use super::{Cut, Region, Step, cut, document, hand, held, table, top};
+use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
 use crate::scratch_support::scratch_root;
 
 /// A directory of mode 0700 that the case made under a fresh name in the scratch root; drop removes it.
@@ -62,6 +62,11 @@ impl Tree {
         let table = read_text("tables/t.json", &format!("{{\"rows\": [{row}]}}"))
             .unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
         held_in(&self.0, &table.rows()[0])
+    }
+
+    /// `held` checks `row`, a row of any table, against the documents below the case's directory.
+    pub(super) fn held(&self, row: &Row) -> Vec<String> {
+        held_in(&self.0, row)
     }
 
     /// `document` reads `path` below the case's directory as the row check reads a row's document.

@@ -6,7 +6,7 @@
 use super::controls::{Tree, failed_on, row_on};
 use super::read::read_text;
 use super::walking::Kind;
-use super::{document, held, without_comments};
+use super::{document, held, reading};
 
 const NONE: [String; 0] = [];
 
@@ -49,7 +49,7 @@ fn a_markdown_document_that_holds_a_comment_opener_is_refused_with_the_opener_s_
         ),
         (
             "span",
-            "intro\nWrite `<!--` to open one.\n",
+            "intro\nWrite `a<!--` to open one.\n",
             2,
             "to open one",
         ),
@@ -98,7 +98,7 @@ fn a_markdown_document_that_holds_a_comment_opener_is_refused_with_the_opener_s_
 fn a_document_whose_name_does_not_end_in_md_is_read_with_the_openers_it_holds() {
     let tree = Tree::new();
     let text = "// <!-- a note --> kept\n<!--\nhidden\n-->\nlast\n";
-    for name in ["doc.rs", "doc.txt", "upper.MD", "doc.md.txt", "md"] {
+    for name in ["doc.sh", "doc.txt", "upper.MD", "doc.md.txt", "md"] {
         tree.write(name, text.as_bytes());
         assert_eq!(tree.document(name).as_deref(), Ok(text), "{name}");
         assert_eq!(
@@ -107,14 +107,14 @@ fn a_document_whose_name_does_not_end_in_md_is_read_with_the_openers_it_holds() 
             "{name}"
         );
         assert_eq!(
-            without_comments(name, text.to_owned()).as_deref(),
+            reading(name, text.to_owned()).as_deref(),
             Ok(text),
             "{name}"
         );
     }
     tree.write("doc.md", text.as_bytes());
     assert_eq!(tree.document("doc.md"), Err(refusal(1)));
-    assert_eq!(without_comments("doc.md", text.to_owned()), Err(refusal(1)));
+    assert_eq!(reading("doc.md", text.to_owned()), Err(refusal(1)));
     let record = br#"{"note": "a <!-- kept --> b"}"#;
     let note = r#"[{"member": ["note"]}]"#;
     let keys = r#", "equals": "a <!-- kept --> b""#;

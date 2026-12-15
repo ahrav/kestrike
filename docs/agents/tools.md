@@ -1804,11 +1804,54 @@ is `{"rows": [...]}`, and a row has one of three forms:
 - A hand row holds `case`, `hand` (a label) and `words`, any JSON value that a hand-written case
   reads through `hand`.
 
-A Markdown document that the word tables read holds no HTML comment: for a `document` whose
-path ends in `.md`, the reader refuses one that holds the comment opener on any line, inside a
-fenced block or outside one, and every row of it fails with that line's number. The reader
-removes nothing, so a row is held to the lines the file holds. A document of another kind is
-read as its file stands.
+A Markdown document that the word tables read holds its text where a rendered page shows it. For a
+`document` whose path ends in `.md`, the reader refuses a document that holds one of the forms
+below, and every row of it fails with the number of the first refused line and the form that line
+holds. The reader removes nothing, so a row is held to the lines the file holds. It follows a
+fenced block that opens behind at most three spaces and a code span that opens and closes on one
+line, whose text a page shows as written, and it refuses:
+
+- the comment opener `<!--` on any line, inside a fenced block or outside one;
+- outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
+  an HTML element, whose attributes and hidden content a page does not show, or an address in
+  angle brackets;
+- outside them, `![`, an image, and a link whose parentheses hold white space, a control character
+  or the line's end ahead of the closing `)`: a title, or a destination in angle brackets;
+- a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
+  behind it or holds `]:` there: a link reference definition, which a page does not show;
+- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
+  the delimiter row, which a page drops, and a code span over a `|` with no backslash ahead of it,
+  since a page splits a row into cells ahead of its code spans;
+- a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
+  which a page draws;
+- each form under which a page can pair a code span or a fence otherwise than the reader: a run of
+  backticks that no run of its length follows on its line; a run of backticks behind `://`, `www.`,
+  `mailto:` or `xmpp:` with no white space between; a run of three or more backticks or tildes that
+  opens its line behind a list or quote mark, a tab or more than three spaces; inside a fenced
+  block, a closing run at another indent than the block's fence, and a line left of the fence of an
+  indented block.
+
+A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
+fenced block.
+
+For a `document` whose path ends in `.rs`, a row reads the file's code: the text with one blank in
+place of each character of each comment, line and block, doc comments included, and each line feed
+kept. A block comment that never closes refuses the document with its line. A document of another
+kind is read as its file stands.
+
+A mark of a word row or an entries row stands at a place that holds: a place with a character
+other than white space outside a link's destination of a Markdown document (the text between `](`
+and its `)`, outside a code span and a fenced block) and outside the content of a string or
+character literal of a `.rs` document (the text behind the literal's first character through its
+end). A mark that runs from a link's text or bracket into its destination holds, and so does a mark
+that opens at a literal's quote or ends in code behind it; a mark inside a destination or a
+literal's content alone holds no place. The keys `in`, `count`, `order`, `starts` and `ends` and
+the cuts `after`, `before`, `after_last`, `line`, `row`, `step`, `field` and `section` read the
+places that hold. `out` fails on a mark at any place, and `equals` compares the region's text. A
+row that reads a doc comment or the words of a literal opens its region with the cut
+`{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
+the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
+the row check's.
 
 The cuts, each a JSON object:
 
@@ -1829,6 +1872,8 @@ The cuts, each a JSON object:
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
+- `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
+  stands, its comments and the contents of its literals included, for the cuts behind it.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut
@@ -1841,7 +1886,8 @@ compared by `in`, `out` and `equals` as the document holds it. A `member` cut re
 of up to 1,000 levels of nesting. The reader refuses a table, with one line for
 each row, where a row has none of the three forms (a word row with no key among them), a key or cut
 is unknown, a mark is empty or stands in both `in` and `out`, a `count` is 0, an `order` holds one
-mark, or `nonempty` holds any value but `true`. The walking cases refuse a `case` that stands in two
+mark, `nonempty` holds any value but `true`, or the cut `written` stands elsewhere than first in
+the region of a word row over a `.rs` document. The walking cases refuse a `case` that stands in two
 tables, with one line at the later table's first row of it; `table(name)` reads one table and leaves
 that check to them.
 
