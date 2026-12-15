@@ -9,9 +9,10 @@
 use std::cell::{Cell, RefCell};
 use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
@@ -19,11 +20,13 @@ use super::bringup::{
     Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, Unproven};
-use super::dataplane::{DataplaneError, StartupReport, allowed_devices, stations, stop_port};
-use super::dataplane_tests::mappings;
+use super::dataplane::{
+    DataplaneError, StartupReport, allowed_devices, current, stations, stop_port,
+};
+use super::dataplane_tests::{host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
-use super::env::{EnvConfig, EnvError, Environment, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
 use super::pci::Function;
@@ -37,7 +40,7 @@ use super::registration_tests::{Call, Fake, Recorder, register};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::Mappings;
+use crate::bind::{Host, Mappings};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
@@ -171,8 +174,14 @@ impl Script {
 /// The scripted stages of one process.
 struct Scripted {
     script: Rc<Script>,
-    /// Set by the first environment stage, as the process's latch is.
-    latched: bool,
+    /// The process's latch: a start reserves it ahead of its arena, and the
+    /// environment stage spends the reservation, as the process's own does.
+    latch: &'static AtomicBool,
+    /// The scratch host the inventory is checked against, and its root.
+    host: (Host, PathBuf),
+    /// Runs once inside the next arena stage, ahead of its mapping: what
+    /// another thread of the process does while this start is under way.
+    inside_arena: Option<Box<dyn FnOnce()>>,
     fake: Fake,
     pci: Dir,
     /// The receive pool's mock, made at the view stage, the last ahead of it that gets the arena.
@@ -200,6 +209,12 @@ impl Scripted {
     }
 }
 
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.host.1);
+    }
+}
+
 fn refused(step: RegistrationStep) -> RegistrationError {
     RegistrationError {
         step,
@@ -222,8 +237,12 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
 }
 
 impl Stages<TestPlatform> for Scripted {
-    fn latched(&self) -> bool {
-        self.latched
+    fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        current(&self.host.0, mappings)
+    }
+
+    fn reserve(&mut self) -> Option<Reservation<'static>> {
+        Reservation::of(self.latch)
     }
 
     fn core(&mut self) -> Option<u32> {
@@ -236,6 +255,9 @@ impl Stages<TestPlatform> for Scripted {
         platform: TestPlatform,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<TestPlatform>, ArenaFailure> {
+        if let Some(overlap) = self.inside_arena.take() {
+            overlap();
+        }
         if self.script.up(Stage::Arena) {
             let kept = self.script.plants(Plant::KeptMapping);
             return Err(ArenaFailure {
@@ -256,12 +278,16 @@ impl Stages<TestPlatform> for Scripted {
         Ok(arena)
     }
 
-    fn environment(&mut self, config: &EnvConfig<'_>) -> Result<Environment, EnvError> {
+    fn environment(
+        &mut self,
+        config: &EnvConfig<'_>,
+        reservation: Reservation<'static>,
+    ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
         assert_eq!(config.allowed, allowed_devices(&mappings(false)));
         // The process latches at its first initialization past the configuration checks, whatever its outcome.
-        self.latched = true;
+        reservation.spent();
         if self.script.up(Stage::Environment) {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
@@ -692,6 +718,8 @@ struct Process {
     stages: Scripted,
     caller: Caller,
     supervisor: Arc<Recorder>,
+    /// The inventory each start is given.
+    inventory: Mappings,
     /// The platform log of the last start's arena.
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
@@ -700,11 +728,23 @@ struct Process {
 
 impl Process {
     fn new() -> Self {
+        Self::under(Box::leak(Box::new(AtomicBool::new(false))))
+    }
+
+    /// Another thread's start in `self`'s process: its own stages and
+    /// script under the same latch.
+    fn beside(&self) -> Self {
+        Self::under(self.stages.latch)
+    }
+
+    fn under(latch: &'static AtomicBool) -> Self {
         let script = Rc::new(Script::default());
         Self {
             stages: Scripted {
                 script: Rc::clone(&script),
-                latched: false,
+                latch,
+                host: host(),
+                inside_arena: None,
                 fake: Fake::iommu(),
                 pci: Dir::new(0x0406, None),
                 receive: None,
@@ -717,6 +757,7 @@ impl Process {
                 lease: None,
             },
             supervisor: Arc::new(Recorder::new()),
+            inventory: mappings(false),
             script,
             memory: None,
             charged: 0,
@@ -727,6 +768,11 @@ impl Process {
     fn unmaps(&self) -> usize {
         let log = self.memory.as_ref().expect("a start ran");
         log.calls(Op::Unmap).len()
+    }
+
+    /// Whether the process's one environment is reserved or spent.
+    fn latched(&self) -> bool {
+        self.stages.latch.load(Ordering::Acquire)
     }
 
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
@@ -750,7 +796,7 @@ impl Process {
         let ended = run(
             &mut self.stages,
             config,
-            &mappings(false),
+            &self.inventory,
             self.supervisor.clone(),
             platform,
             &mut budget,
@@ -961,7 +1007,7 @@ fn negative_control_a_pool_recorded_behind_the_arena_fails_the_stop_s_order() {
 /// configuration checks is refused with its own error and calls no stage,
 /// whether the first start served or failed at that stage; a start refused
 /// at the arena leaves the environment unspent, so a later start runs. The
-/// latch here is the script's, set where the process's is.
+/// latch here is the script's, reserved and spent where the process's is.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -989,6 +1035,100 @@ fn a_second_start_is_refused_and_reaches_no_stage() {
     released(later.release);
 }
 
+/// A start that begins while another start of the process is inside its
+/// arena stage, ahead of the environment's, is refused as a second start:
+/// it calls no stage and maps nothing, whether the start it overlaps then
+/// serves or fails at its arena. A start that fails at its arena gives the
+/// process's one environment back, so a start behind it runs.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
+    for fail in [None, Some(Stage::Arena)] {
+        let mut first = Process::new();
+        let mut second = first.beside();
+        let overlapped = Rc::new(RefCell::new(None));
+        let seen = Rc::clone(&overlapped);
+        first.stages.inside_arena = Some(Box::new(move || {
+            let (ended, log) = second.served(None, None);
+            let memory = second.memory.as_ref().expect("the start ran").all();
+            *seen.borrow_mut() = Some((ended.body.err(), ended.release, log, memory.len()));
+        }));
+        let (ended, _) = first.served(fail, None);
+        let (body, release, log, platform_calls) = overlapped
+            .take()
+            .expect("the second start ran inside the first's arena stage");
+        assert_eq!(body, Some(StartError::Second), "{fail:?}");
+        assert_eq!(release, Ok(super::ReleaseReport::default()));
+        assert_eq!(log, [], "{fail:?}: an overlapping start calls no stage");
+        assert_eq!(
+            platform_calls, 0,
+            "{fail:?}: an overlapping start maps nothing"
+        );
+        assert_eq!(ended.body.is_ok(), fail.is_none(), "{fail:?}");
+        released(ended.release);
+        let (later, _) = first.beside().served(None, None);
+        match fail {
+            None => assert_eq!(later.body, Err(StartError::Second)),
+            Some(_) => {
+                later
+                    .body
+                    .expect("a start refused at its arena gives the environment back");
+                released(later.release);
+            }
+        }
+    }
+}
+
+/// An inventory of another instance or another boot, and a host whose
+/// identity is unreadable, each refuse the start ahead of everything: no
+/// stage is called, so no environment probes a device the inventory names,
+/// nothing is mapped, the release has nothing to run, and the process's one
+/// environment is not reserved, so a start with this boot's inventory runs
+/// behind the refusal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    let mut earlier = mappings(false);
+    earlier.boot = "earlier".into();
+    for (inventory, check) in [(other, "instance"), (earlier, "boot")] {
+        let mut process = Process::new();
+        process.inventory = inventory;
+        let (ended, log) = process.served(None, None);
+        let stale = StartError::Inventory(DataplaneError::Inventory(check));
+        assert_eq!(stale.stage(), None);
+        assert_eq!(ended.body, Err(stale), "{check}");
+        assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+        assert_eq!(
+            log,
+            [],
+            "{check}: no acquisition, no probe and no release ran"
+        );
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{check}: nothing was mapped");
+        assert!(!process.latched(), "{check}: the start reserved nothing");
+        process.inventory = mappings(false);
+        let (current, _) = process.served(None, None);
+        current.body.expect("this boot's inventory starts");
+        released(current.release);
+    }
+    let mut process = Process::new();
+    std::fs::remove_dir_all(&process.stages.host.1).unwrap();
+    let (ended, log) = process.served(None, None);
+    let unread = StartError::Inventory(DataplaneError::Inventory("host"));
+    assert_eq!(ended.body, Err(unread));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert_eq!(log, []);
+    assert!(!process.latched(), "the start reserved nothing");
+}
+
 /// A start that cannot begin calls no stage: an unreadable core and an
 /// invalid arena configuration each return their error with nothing
 /// acquired and the environment unspent.
@@ -1010,7 +1150,7 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
     assert_eq!(ended.body, Err(unconfigured));
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
-    assert!(!process.stages.latched);
+    assert!(!process.latched());
 }
 
 /// Each refused release stage ends the release there with the stage, its
@@ -1286,7 +1426,7 @@ fn a_mapping_the_kernel_keeps_holds_the_release_at_the_arena() {
     };
     assert_eq!(ended.release, Err(held));
     assert_eq!(log, [Step::Up(Stage::Arena)]);
-    assert!(!process.stages.latched, "the environment stays unspent");
+    assert!(!process.latched(), "the environment stays unspent");
     assert_eq!(process.supervisor.requests(), 0);
 }
 
@@ -1455,4 +1595,92 @@ fn a_peer_without_a_next_hop_fails_the_start_at_its_stations() {
     );
     assert_eq!(ups(&log).last(), Some(&Stage::Stations));
     assert_eq!(released(ended.release), release_of(&UP[..13]));
+}
+
+/// The longest the native binding's case waits for the child that runs its body.
+const CHILD: Duration = Duration::from_secs(120);
+
+/// The process's own binding through the public entry, in a child process,
+/// since a spent latch lasts for the life of its process. An inventory that
+/// is not this host's is refused ahead of everything and reserves nothing.
+/// A start that an invalid arena configuration refuses gives the process's
+/// latch back. Once an environment's attempt spent the latch, a start over
+/// this host's own inventory is refused as a second start. No start here
+/// calls the platform, charges the budget or runs its body. Where the
+/// host's identity is unreadable, the inventory's check refuses every start,
+/// and the case ends behind its first part.
+#[test]
+fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
+    let id = concat!(
+        "native::bringup_tests::",
+        "the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired",
+    );
+    crate::exact_child::run(id, CHILD, || {
+        let state = crate::scratch::own_dir(&std::env::temp_dir(), "bringup-native", 0o700);
+        let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+            let platform = TestPlatform::heap(4096);
+            let log = platform.log();
+            let mut budget = EngineBudget::unlimited();
+            let mut ran = false;
+            let ended = super::bring_up(
+                config,
+                inventory,
+                &lock,
+                Arc::new(Recorder::new()),
+                platform,
+                &mut budget,
+                &mut (),
+                |dataplane, ()| {
+                    ran = true;
+                    (Returned::Transport(dataplane.transport), ())
+                },
+            );
+            assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+            assert!(log.all().is_empty(), "the start called the platform");
+            assert_eq!(budget.used(), 0, "the start charged the budget");
+            assert!(!ran, "the body ran");
+            ended.body.err()
+        };
+        let stale = start(&config(), &mappings(false));
+        assert!(
+            matches!(
+                stale,
+                Some(StartError::Inventory(DataplaneError::Inventory(
+                    "host" | "instance" | "boot"
+                )))
+            ),
+            "the fixture's inventory is no running host's: {stale:?}"
+        );
+        assert!(
+            !Environment::latched(),
+            "a stale inventory reserves nothing"
+        );
+        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+            let current = Mappings {
+                instance,
+                boot,
+                ..mappings(false)
+            };
+            let mut invalid = config();
+            invalid.arena.pools = &[];
+            assert_eq!(
+                start(&invalid, &current),
+                Some(StartError::Config(BufferConfigError::NoPools))
+            );
+            assert!(
+                !Environment::latched(),
+                "a refused configuration gives the process's latch back"
+            );
+            let refused = crate::native::refused_pre_init();
+            assert!(
+                matches!(refused, Some(EnvError::PreInit(_))),
+                "premise: the attempt ends at its pre-init hook: {refused:?}"
+            );
+            assert!(Environment::latched(), "premise: the attempt set the latch");
+            assert_eq!(start(&config(), &current), Some(StartError::Second));
+        }
+        drop(lock);
+        std::fs::remove_dir_all(&state).unwrap();
+    });
 }

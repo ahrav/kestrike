@@ -34,12 +34,20 @@
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
-//! - One start per process: a start in a process whose environment latch is
-//!   set returns [`StartError::Second`] and reaches no stage. The latch is
-//!   read ahead of the arena and taken at the environment's stage, so starts
-//!   that overlap in time are the caller's to exclude: the later of two such
-//!   starts maps and releases an arena and returns the environment's
-//!   refusal in [`StartError::Environment`].
+//! - One start per process: a start reserves the process's one environment
+//!   through the environment's own latch ahead of the arena's stage, so a
+//!   start in a process whose latch is set, by an earlier start's
+//!   environment or by a start that holds its reservation at that moment,
+//!   returns [`StartError::Second`] and reaches no stage. The environment's
+//!   stage spends the reservation; a start that ends ahead of that stage
+//!   gives it back, so a refused configuration and a refused arena leave
+//!   the process's one environment unspent.
+//! - The inventory is checked ahead of everything: a start whose mappings
+//!   are another instance's or another boot's, or on a host whose identity
+//!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
+//!   and nothing acquired. The environment's probe maps, enables and
+//!   resets each device the inventory names, so the check stands ahead of
+//!   it; the port's attach checks again.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -53,11 +61,12 @@ use std::time::Duration;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, StartupReport, allowed_devices, attach_port, start_port, stations, stop_port,
+    DataplaneError, StartupReport, allowed_devices, attach_port, current, start_port, stations,
+    stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
-use super::env::{EnvConfig, EnvError, Environment, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
 use super::registration::{
@@ -154,7 +163,11 @@ pub enum ReleaseStage {
 /// stage's error. `E` is the caller's stage's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError<E> {
-    /// The process already started an environment; no stage ran.
+    /// The inventory is another instance's or another boot's, or the
+    /// host's identity is unreadable; no stage ran and the process's one
+    /// start is unreserved.
+    Inventory(DataplaneError),
+    /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
     Core,
@@ -185,13 +198,13 @@ pub enum StartError<E> {
 }
 
 impl<E> StartError<E> {
-    /// The stage the error belongs to: `None` for a second start and an
-    /// unreadable core, which belong to none. An invalid arena configuration
-    /// belongs to the arena's stage, though it is refused ahead of that
-    /// stage's call.
+    /// The stage the error belongs to: `None` for a stale inventory, a
+    /// second start and an unreadable core, which belong to none. An
+    /// invalid arena configuration belongs to the arena's stage, though it
+    /// is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
-            Self::Second | Self::Core => return None,
+            Self::Inventory(_) | Self::Second | Self::Core => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -267,8 +280,8 @@ pub struct Held<E> {
 
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
-/// a second start, an unreadable core, an invalid configuration, and an
-/// arena stage that failed with its rollback complete.
+/// a stale inventory, a second start, an unreadable core, an invalid
+/// configuration, and an arena stage that failed with its rollback complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
     pub stages: Vec<ReleaseStage>,
@@ -393,8 +406,10 @@ pub enum Returned<'b, 'e> {
 /// One method for each acquisition and release, in the order [`run`] calls
 /// them, over the native types. [`Native`] binds the process's calls.
 pub(crate) trait Stages<P: Platform> {
-    /// Whether the process already started an environment.
-    fn latched(&self) -> bool;
+    /// Whether `mappings` are this host's, from this boot.
+    fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    /// Reserves the process's one environment: `None` where another start holds or spent it.
+    fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
     fn core(&mut self) -> Option<u32>;
     fn arena(
@@ -403,7 +418,12 @@ pub(crate) trait Stages<P: Platform> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<P>, ArenaFailure>;
-    fn environment(&mut self, config: &EnvConfig<'_>) -> Result<Environment, EnvError>;
+    /// The environment, which spends `reservation`.
+    fn environment(
+        &mut self,
+        config: &EnvConfig<'_>,
+        reservation: Reservation<'static>,
+    ) -> Result<Environment, EnvError>;
     fn register<'a>(
         &mut self,
         env: &'a Environment,
@@ -520,8 +540,12 @@ pub(crate) trait Stages<P: Platform> {
 pub(crate) struct Native;
 
 impl<P: Platform> Stages<P> for Native {
-    fn latched(&self) -> bool {
-        Environment::latched()
+    fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        current(&Host::system(), mappings)
+    }
+
+    fn reserve(&mut self) -> Option<Reservation<'static>> {
+        Environment::reserve()
     }
 
     fn core(&mut self) -> Option<u32> {
@@ -537,8 +561,12 @@ impl<P: Platform> Stages<P> for Native {
         BufferArena::initialize(config, platform, budget)
     }
 
-    fn environment(&mut self, config: &EnvConfig<'_>) -> Result<Environment, EnvError> {
-        Environment::initialize(config)
+    fn environment(
+        &mut self,
+        config: &EnvConfig<'_>,
+        reservation: Reservation<'static>,
+    ) -> Result<Environment, EnvError> {
+        Environment::initialize_reserved(config, reservation)
     }
 
     fn register<'a>(
@@ -724,8 +752,11 @@ impl<P: Platform> Stages<P> for Native {
 ///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
-/// result holds that stage's [`StartError`] in the body's place. A second
-/// start in the process returns [`StartError::Second`] before any stage.
+/// result holds that stage's [`StartError`] in the body's place. A start
+/// over an inventory that is not this host's, from this boot, returns
+/// [`StartError::Inventory`] before anything else, and a second start in
+/// the process, one that overlaps a start still under way included, returns
+/// [`StartError::Second`] before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach or check that unwinds. A started port stops as
@@ -797,9 +828,13 @@ where
         body: Err(error),
         release: Ok(ReleaseReport::default()),
     };
-    if stages.latched() {
-        return unstarted(StartError::Second);
+    if let Err(error) = stages.current(mappings) {
+        return unstarted(StartError::Inventory(error));
     }
+    // Dropped by each return ahead of the environment's stage, which gives the process's one start back.
+    let Some(reservation) = stages.reserve() else {
+        return unstarted(StartError::Second);
+    };
     let Some(core) = stages.core() else {
         return unstarted(StartError::Core);
     };
@@ -837,7 +872,7 @@ where
         ran: Vec::new(),
         platform: PhantomData,
     };
-    let (body, ended) = match start.stages.environment(&environment) {
+    let (body, ended) = match start.stages.environment(&environment, reservation) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
             let mut view = None;

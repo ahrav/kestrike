@@ -190,6 +190,23 @@ pub fn stations(
     Ok((local, peers))
 }
 
+/// Checks that the inventory is this host's, from this boot.
+///
+/// # Errors
+///
+/// `Inventory` naming the host, instance or boot check.
+pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
+    let (instance, boot) = host
+        .instance_and_boot()
+        .ok_or(DataplaneError::Inventory("host"))?;
+    mappings.check_current(&instance, &boot).map_err(|error| {
+        DataplaneError::Inventory(match error {
+            MappingsError::Instance => "instance",
+            _ => "boot",
+        })
+    })
+}
+
 /// The inventory's ENI, once the inventory is this host's, from this boot.
 ///
 /// # Errors
@@ -199,15 +216,7 @@ pub(crate) fn current_eni<'m>(
     host: &Host,
     mappings: &'m Mappings,
 ) -> Result<&'m EniBinding, DataplaneError> {
-    let (instance, boot) = host
-        .instance_and_boot()
-        .ok_or(DataplaneError::Inventory("host"))?;
-    mappings.check_current(&instance, &boot).map_err(|error| {
-        DataplaneError::Inventory(match error {
-            MappingsError::Instance => "instance",
-            _ => "boot",
-        })
-    })?;
+    current(host, mappings)?;
     mappings.eni.as_ref().ok_or(DataplaneError::NoEni)
 }
 
