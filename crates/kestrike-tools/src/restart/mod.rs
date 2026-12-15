@@ -1,10 +1,16 @@
 //! The library's unit tests start their own test executable again through [`Start`].
 
 #[cfg(target_os = "linux")]
+#[path = "../../tests/restart/beside.rs"]
+mod beside;
+#[cfg(target_os = "linux")]
 #[path = "../../tests/restart/bounded.rs"]
 mod bounded;
 #[cfg(target_os = "linux")]
 mod guard;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/restart/holder.rs"]
+mod holder;
 #[path = "../../../kestrike/src/restart/own.rs"]
 mod own;
 #[cfg(target_os = "linux")]
@@ -24,9 +30,13 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
+pub(crate) use beside::install_beside;
+#[cfg(target_os = "linux")]
 pub(crate) use bounded::bounded;
 #[cfg(target_os = "linux")]
 pub(crate) use guard::{beside_profiles, passes_under, role_needs_its_token, runs_its_own_rows};
+#[cfg(target_os = "linux")]
+pub(crate) use holder::Holder;
 use own::Own;
 use token::expect_child;
 pub(crate) use token::started_again;
@@ -40,6 +50,17 @@ pub(crate) use watcher::exempt;
 #[cfg(all(target_os = "linux", miri))]
 pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
     start()
+}
+
+/// # Panics
+///
+/// `own_proc` panics if [`crate::process::own_view`] returns an error for `/proc` and this
+/// process's id.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_proc() {
+    if let Err(error) = crate::process::own_view(Path::new("/proc"), std::process::id()) {
+        panic!("{error}");
+    }
 }
 
 use crate::paths::tests::Scratch;
