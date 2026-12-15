@@ -5,7 +5,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 
-use super::super::fixtures::{Desk, counted, driver, flying, gate, number, rows, with, workload};
+use super::super::fixtures::{
+    Desk, counted, driver, flying, gate, latencies, number, rows, with, workload,
+};
 use super::super::rows::ROWS;
 use super::{created, ended};
 use crate::json::{self, Value};
@@ -282,10 +284,9 @@ fn held(value: &Value, path: &[&str]) -> String {
     json::line(member)
 }
 
-/// The count and the nearest-rank quantiles, as the record writes them, of `latencies`.
-fn table(latencies: impl Iterator<Item = u64>) -> String {
-    let mut sorted: Vec<u64> = latencies.collect();
-    sorted.sort_unstable();
+/// The count and the nearest-rank quantiles, as the record writes them, of the ascending
+/// latencies `sorted`.
+fn table(sorted: &[u64]) -> String {
     let n = sorted.len() as u64;
     let ranked =
         |a: u64, b: u64| sorted[(n * a / b + u64::from(!(n * a).is_multiple_of(b))) as usize - 1];
@@ -298,13 +299,6 @@ fn table(latencies: impl Iterator<Item = u64>) -> String {
     format!(
         r#"{{"count": {n}, "p50_us": {p50}, "p90_us": {p90}, "p99_us": {p99}, "p999_us": {p999}}}"#
     )
-}
-
-/// The latencies, the end at `end` less the intended send, of the rows of `lines` that hold
-/// `mark`.
-fn latencies<'a>(lines: &'a [String], end: usize, mark: &'a str) -> impl Iterator<Item = u64> + 'a {
-    let marked = lines.iter().filter(move |line| line.contains(mark));
-    marked.map(move |line| number(line, end) - number(line, 0))
 }
 
 /// `--record` creates one JSON object with the run's counts, its table by object size, its lag,
@@ -348,11 +342,11 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         ),
         (
             &["sizes", "241011", "hits"],
-            table(latencies(steady, 2, ",241011,\"hit\"")),
+            table(&latencies(steady, 2, ",241011,\"hit\"")),
         ),
         (
             &["sizes", "8192", "fills"],
-            table(latencies(steady, 2, ",8192,\"acked\"")),
+            table(&latencies(steady, 2, ",8192,\"acked\"")),
         ),
         (&["lag_us"], "2".to_owned()),
         (
@@ -400,7 +394,7 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         (&["owners"], r#"{"1": 3200}"#.to_owned()),
         (
             &["sizes", "241011", "hits"],
-            table(latencies(&gate[1..], 3, ",2,\"hit\",")),
+            table(&latencies(&gate[1..], 3, ",2,\"hit\",")),
         ),
         (&["sizes", "8192", "fills"], empty.to_owned()),
         (&["lag_us"], "2".to_owned()),

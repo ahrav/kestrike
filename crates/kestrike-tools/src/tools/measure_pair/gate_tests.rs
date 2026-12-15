@@ -4,7 +4,7 @@
 use std::fs;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, flying, gate, gate_of, member, number, text, with, workload,
+    Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
 };
 use crate::hit_gate::{self, HEADER_KEYS};
 use crate::measure::workload::Workload;
@@ -296,9 +296,7 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
     };
     assert_eq!(figures("hit-latency-large-p99"), figures("hit-latency-p99"));
 
-    let hits = lines[1..].iter().filter(|line| line.contains("\"hit\""));
-    let mut sorted: Vec<u64> = hits.map(|line| number(line, 3) - number(line, 0)).collect();
-    sorted.sort_unstable();
+    let sorted = latencies(&lines[1..], 3, "\"hit\"");
     let n = sorted.len();
     let ranked = |a: usize, b: usize| sorted[(n * a).div_ceil(b) - 1];
     let (p99, p999) = (ranked(99, 100), ranked(999, 1000));

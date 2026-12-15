@@ -73,6 +73,17 @@ pub(crate) fn number(line: &str, at: usize) -> u64 {
     member(line, at).parse().expect("the member is a number")
 }
 
+/// The ascending latencies, the member `end` less the intended send, of the rows of `lines`
+/// that hold `mark`.
+pub(crate) fn latencies(lines: &[String], end: usize, mark: &str) -> Vec<u64> {
+    let marked = lines.iter().filter(|line| line.contains(mark));
+    let mut sorted: Vec<u64> = marked
+        .map(|line| number(line, end) - number(line, 0))
+        .collect();
+    sorted.sort_unstable();
+    sorted
+}
+
 /// The largest count of the rows `lines` in flight at one instant, each from its member
 /// `start` to its member `end`: a row is in flight from that start to the instant before its
 /// end, and the count is the most rows that hold some row's start.
