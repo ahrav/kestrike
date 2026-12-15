@@ -30,6 +30,8 @@ fn an_argument_beside_the_redirection_or_inside_the_capture_is_refused() {
         "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 --features x | units",
         "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run 2>&1 | units --features x",
         "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run '--cfg=a)' 2>&1 | units)\"",
+        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run)",
+        "measured=\"$(TICK=shipped cargo test --locked -p kestrike --lib --release --no-run",
     ] {
         let text = recipe(line);
         let at = text.lines().position(|found| found == line).unwrap() + 1;

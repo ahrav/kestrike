@@ -62,6 +62,10 @@ fn laid(top: &Path) {
     write(&top.join("run.sh"), b"#!/bin/sh\n");
     fs::set_permissions(top.join("run.sh"), fs::Permissions::from_mode(0o755)).expect("mode");
     std::os::unix::fs::symlink("a/inner", top.join("linked")).expect("linked");
+    write(&top.join("nested/target/kept.rs"), b"pub fn kept() {}\n");
+    write(&top.join("tagged/CACHEDIR.TAG"), b"Signature: none\n");
+    write(&top.join("tagged/kept"), b"kept\n");
+    write(&top.join("large.bin"), &vec![b'k'; 200_000]);
 }
 
 #[test]

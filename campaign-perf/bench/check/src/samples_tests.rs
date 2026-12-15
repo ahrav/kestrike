@@ -127,6 +127,7 @@ fn a_cut_or_malformed_file_is_refused_at_its_line() {
         "[41,41,45,get,1,8192,\"hit\"]",
         "[41, 41,45,\"get\",1,8192,\"hit\"]",
         "[41,41,45,\"get\",1,18446744073709551616,\"hit\"]",
+        "[41,41,45,\"get\",1,8192,\"hit\",1]",
     ] {
         let text = saturated(&[row]);
         let line = text.lines().position(|line| line == row).unwrap() as u64 + 1;
@@ -155,12 +156,16 @@ fn a_row_outside_a_phase_and_a_phase_opened_twice_are_refused() {
 fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
     let text = saturated(&[]).replacen("{\"form\":1,", "{\"form\":2,", 1);
     assert_eq!(read(&text), Err(Fault::Line(1, "a header of another form")));
-    let long = format!(
-        "[41,41,45,\"get\",1,8192,\"hit\"]{}",
-        " ".repeat(LINE_LIMIT)
-    );
+    let cut = saturated(&[]).replacen(&format!("{HEADER}\n"), "{\"form\":1,\"run\":\"r\"\n", 1);
+    assert_eq!(read(&cut), Err(Fault::Line(1, "a header of another form")));
+    let row = "[41,41,45,\"get\",1,8192,\"hit\"]";
+    let widest = format!("{row}{}", " ".repeat(LINE_LIMIT - row.len()));
+    let text = saturated(&[&widest]);
+    let line = text.lines().position(|line| line == widest).unwrap() as u64 + 1;
+    let what = "a line of no known form";
+    assert_eq!(read(&text), Err(Fault::Line(line, what)));
+    let long = format!("{widest} ");
     let text = saturated(&[&long]);
-    let line = text.lines().position(|line| line == long).unwrap() as u64 + 1;
     assert_eq!(
         read(&text),
         Err(Fault::Line(line, "a line above the limit"))
@@ -190,6 +195,12 @@ fn a_phase_open_at_the_end_or_closed_under_another_name_is_refused_at_its_line()
     let other = file(&[LOAD[0], LOAD[1], "{\"phase\":\"steady\",\"end_us\":30}"]);
     let what = "a closing line of a phase that is not open";
     assert_eq!(read(&other), Err(Fault::Line(4, what)));
+    let whole = saturated(&[]);
+    let cut = whole.strip_suffix(&format!("{}\n", LATER[5]));
+    let cut = cut.expect("the file ends with the refill's closing line");
+    let last = cut.lines().count() as u64;
+    let what = "a phase still open at the end of the file";
+    assert_eq!(read(cut), Err(Fault::Line(last, what)));
 }
 
 #[test]
@@ -199,6 +210,11 @@ fn a_row_the_writer_never_writes_is_refused_at_its_line() {
         "[41,41,45,\"fill\",1,8192,\"hit\"]",
         "[41,41,45,\"invalidate\",1,8192,\"acked\"]",
         "{\"phase\":\"warmup\",\"begin_us\":41}",
+        "{\"phase\":\"restart\",\"begin_us\":x}",
+        "{\"phase\":\"restart\",\"begin_us\":41,\"command_us\":x}",
+        "{\"phase\":\"restart\",\"begin_us\":41,\"command_us\":042}",
+        "{\"phase\":\"saturation\",\"end_us\":x}",
+        "{\"phase\":\"saturation\",\"end_us\":}",
     ] {
         let text = saturated(&[row]);
         let line = text.lines().position(|line| line == row).unwrap() as u64 + 1;
@@ -212,6 +228,9 @@ fn a_row_the_writer_never_writes_is_refused_at_its_line() {
     let load = file(&[LOAD[0], get, LOAD[2]]);
     let what = "a get row in a phase that holds fills alone";
     assert_eq!(read(&load), Err(Fault::Line(3, what)));
+    let refill = saturated(&[]).replacen(LATER[4], get, 1);
+    let line = refill.lines().position(|line| line == get).unwrap() as u64 + 1;
+    assert_eq!(read(&refill), Err(Fault::Line(line, what)));
 }
 
 #[test]

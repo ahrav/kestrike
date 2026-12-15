@@ -27,17 +27,16 @@ pub(crate) fn user() -> Result<u32, String> {
 /// `trusted` requires every path component to be a directory owned by root or the process UID,
 /// writable by group or others only on an ancestor with the sticky bit.
 pub(crate) fn trusted(directory: &Path) -> Result<(), String> {
-    owned(directory, true)
+    owned(directory, true, user()?)
 }
 
 /// `private` requires every path component to be a directory owned by root or the process UID, with
 /// its group and other write bits clear.
 pub(crate) fn private(directory: &Path) -> Result<(), String> {
-    owned(directory, false)
+    owned(directory, false, user()?)
 }
 
-fn owned(directory: &Path, sticky: bool) -> Result<(), String> {
-    let user = user()?;
+pub(crate) fn owned(directory: &Path, sticky: bool, user: u32) -> Result<(), String> {
     let parts: Vec<_> = directory.components().collect();
     let mut at = PathBuf::new();
     for (index, part) in parts.iter().enumerate() {

@@ -1,9 +1,11 @@
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::custody::{Lock, private, trusted};
+use crate::custody::{Lock, owned, private, trusted, user};
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
@@ -13,7 +15,25 @@ pub(crate) fn repository() -> PathBuf {
 
 impl Scratch {
     pub(crate) fn new(case: &str) -> Self {
-        let base = std::env::temp_dir();
+        Self::under(&std::env::temp_dir(), case)
+    }
+
+    /// `Scratch::private` requires a base directory that only its owner can write.
+    pub(crate) fn private(case: &str) -> Self {
+        let exe = std::env::current_exe().expect("the test executable");
+        let bases = [
+            std::env::temp_dir(),
+            exe.parent().expect("a directory").to_owned(),
+        ];
+        let base = (bases.iter().find(|base| private(base).is_ok())).unwrap_or_else(|| {
+            panic!(
+                "no directory of {bases:?} is one that its owner alone writes: name one in TMPDIR"
+            )
+        });
+        Self::under(base, case)
+    }
+
+    fn under(base: &Path, case: &str) -> Self {
         for attempt in 0..100u32 {
             let path = base.join(format!("check-{case}-{}-{attempt}", std::process::id()));
             if fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
@@ -30,6 +50,37 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Only the child writer opens the executable for writing, and it closes the descriptor before
+/// `script` returns.
+pub(crate) fn script(path: &Path, text: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the writer starts");
+    let mut input = writer.stdin.take().expect("a pipe");
+    input.write_all(text.as_bytes()).expect("written");
+    drop(input);
+    assert!(writer.wait().expect("the writer ends").success());
+}
+
+pub(crate) fn opened(path: &Path) -> usize {
+    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    descriptors
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == path)
+        .count()
+}
+
+pub(crate) fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !holds() {
+        assert!(Instant::now() < deadline, "{what} within 30 seconds");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -61,6 +112,18 @@ fn a_directory_others_may_write_or_a_linked_one_is_refused() {
     let linked = scratch.0.join("linked");
     std::os::unix::fs::symlink(&kept, &linked).expect("linked");
     assert!(trusted(&linked).is_err());
+    let stranger = stranger(&kept);
+    assert!(owned(&kept, true, stranger).is_err());
+}
+
+/// For a caller-owned `directory`, `stranger` returns a nonzero UID distinct from the directory
+/// owner's UID. As root it first hands `directory` to UID 65534.
+pub(crate) fn stranger(directory: &Path) -> u32 {
+    let own = user().expect("this process's user reads");
+    if own == 0 {
+        std::os::unix::fs::chown(directory, Some(65534), None).expect("root hands it over");
+    }
+    own + 1
 }
 
 #[test]
@@ -111,4 +174,32 @@ fn a_held_lock_is_waited_on_and_a_recreated_name_is_refused() {
     drop(held);
     let again = Lock::take(&path, Duration::from_secs(5)).expect("taken again");
     assert_eq!(again.named(), Ok(()));
+}
+
+fn waiter(path: &Path) -> std::thread::JoinHandle<Result<Lock, String>> {
+    let before = opened(path);
+    let waited = path.to_owned();
+    let waiter = std::thread::spawn(move || Lock::take(&waited, Duration::from_secs(60)));
+    until("the waiter opens the lock", || opened(path) > before);
+    std::thread::sleep(Duration::from_millis(300));
+    waiter
+}
+
+#[test]
+fn a_waiter_takes_the_lock_its_holder_lets_go_and_refuses_a_name_recreated_during_its_wait() {
+    let scratch = Scratch::new("handover");
+    let path = scratch.0.join("device.lock");
+    let held = Lock::take(&path, Duration::ZERO).expect("taken");
+    let waiting = waiter(&path);
+    drop(held);
+    let taken = waiting.join().expect("the waiter ends");
+    let taken = taken.expect("the waiter takes the lock once its holder lets go");
+    assert_eq!(taken.named(), Ok(()));
+    let waiting = waiter(&path);
+    fs::remove_file(&path).expect("removed");
+    fs::write(&path, b"").expect("recreated");
+    drop(taken);
+    let refusal = waiting.join().expect("the waiter ends").err();
+    let refusal = refusal.expect("the lock taken is no longer the file its name names");
+    assert!(refusal.contains("names another file"), "{refusal}");
 }

@@ -6,8 +6,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    Capture, LINE_LIMIT, Link, NAMES, Said, Staged, TURN, artifact, assignments, bench, bounded,
-    built, executable, finish, lines, listed, probed, refused, unpublish,
+    Capture, LINE_LIMIT, LINK, Link, NAMES, Said, Staged, TURN, artifact, assignments, bench,
+    bounded, built, executable, finish, lines, listed, probed, refused, unpublish,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -133,6 +133,8 @@ fn the_listing_holds_the_measure_case_and_no_armed_case() {
     let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
     assert_eq!(listed(&format!("a: test\n{measure}\n")), Ok(()));
     assert!(listed("a: test\n").is_err());
+    assert!(listed(&format!("other::{measure}\n")).is_err());
+    assert!(listed(&format!("{measure}_again: test\n")).is_err());
     let armed = [
         "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
         "a_flush_whose_key_reservation_is_refused_writes_its_rows_once_and_its_phase_closes_with_no_compared_sum",
@@ -229,6 +231,49 @@ fn a_held_link_keeps_its_checkout_and_a_later_build_repoints_it() {
     fs::remove_file(&path).expect("removed");
     std::os::unix::fs::symlink(resolved(&first), &path).expect("repointed by another");
     assert!(again.unmoved().is_err());
+    drop(again);
+    let kept = Link::point(&path, &second, Duration::from_secs(5)).expect("pointed");
+    assert_eq!(kept.unmoved(), Ok(()));
+    let lock = format!("{path}.lock");
+    fs::remove_file(&lock).expect("removed");
+    fs::write(&lock, b"").expect("the lock's name is made again by another");
+    let refusal = kept
+        .unmoved()
+        .expect_err("the lock held is no longer the one named");
+    assert!(refusal.contains("names another file"), "{refusal}");
+}
+
+#[test]
+fn nothing_is_published_behind_a_moved_link_and_a_failed_publication_withdraws_the_rest() {
+    let scratch = Scratch::new("unpublished");
+    let (top, other) = (scratch.0.join("top"), scratch.0.join("other"));
+    fs::create_dir(&top).expect("made");
+    fs::create_dir(&other).expect("made");
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).expect("made");
+    let built = scratch.0.join("built");
+    fs::write(&built, b"bytes").expect("written");
+    let path = link_in(&scratch);
+    let held = Link::point(&path, &top, Duration::ZERO).expect("pointed");
+    let staged = |names: &[&str]| -> Vec<Staged> {
+        (names.iter())
+            .map(|name| Staged::copy(&built, &out, name).expect("staged"))
+            .collect()
+    };
+    fs::create_dir(out.join("kestrike-tools")).expect("a directory at a published name");
+    let refusal = finish(&out, staged(&["measure", "kestrike-tools"]), &held, || {
+        Ok(None)
+    })
+    .expect_err("the second publication fails");
+    assert!(refusal.contains("cannot be published"), "{refusal}");
+    assert!(!out.join("measure").exists());
+    fs::remove_dir(out.join("kestrike-tools")).expect("removed");
+    fs::remove_file(&path).expect("removed");
+    std::os::unix::fs::symlink(&other, &path).expect("repointed by another");
+    let refusal = finish(&out, staged(&["measure"]), &held, || Ok(None))
+        .expect_err("the link names another checkout");
+    assert!(refusal.contains("names another entry"), "{refusal}");
+    assert!(!out.join("measure").exists());
 }
 
 #[test]
@@ -315,7 +360,14 @@ fn a_build_waits_on_the_turn_another_build_holds_and_leaves_its_executables() {
         );
     }
     drop(held);
-    assert!(built(&scratch.0, Path::new("absent.md"), false, Duration::ZERO).is_err());
+    let refusal = built(
+        &scratch.0,
+        Path::new("absent.md"),
+        false,
+        Duration::from_secs(30),
+    )
+    .expect_err("the recipe is absent");
+    assert!(refusal.contains("absent.md"), "{refusal}");
     assert!(NAMES.iter().all(|name| !out.join(name).exists()));
 }
 
@@ -597,4 +649,196 @@ fn the_one_executable_cargo_names_is_the_artifact() {
     assert!(artifact(&[escaped]).is_err());
     let relative = tools.replace("\"/t/", "\"t/");
     assert!(artifact(&[relative]).is_err());
+}
+
+const STAND_IN: &str = "CHECK_STAND_IN_BUILD";
+
+const SURVEY: &str = "CHECK_STAND_IN_SURVEY";
+
+const CARGO: &str = r#"#!/bin/sh
+set -e
+scratch="$CHECK_STAND_IN_BUILD"
+printf '%s | tick %s | target %s\n' "$*" "${TICK-unset}" "$CARGO_TARGET_DIR" >> "$scratch/cargo.log"
+case "$*" in
+  "test "*)
+    built="$CARGO_TARGET_DIR/release/deps/kestrike-0a1b"
+    mkdir -p "$CARGO_TARGET_DIR/release/deps"
+    { printf '#!/bin/sh\ntick=%s\n' "${TICK-unset}"; cat "$scratch/measure.body"; } > "$built"
+    chmod 755 "$built"
+    echo '   Compiling kestrike v0.1.0' >&2
+    echo '  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)' >&2 ;;
+  *"--bin kestrike-tools" | *"--bin driver")
+    for name; do :; done
+    mkdir -p "$CARGO_TARGET_DIR/release"
+    echo "$name" > "$CARGO_TARGET_DIR/release/$name"
+    printf '{"reason":"compiler-artifact","package_id":"p","executable":"%s","fresh":false}\n' \
+      "$CARGO_TARGET_DIR/release/$name"
+    echo '{"reason":"build-finished","success":true}' ;;
+  *) exit 9 ;;
+esac
+"#;
+
+const MEASURE_BODY: &str = r#"mode="$(cat "$CHECK_STAND_IN_BUILD/mode")"
+case "$1" in
+  --list)
+    echo 'storage::device::spdk::hardware_tests::cell::measure::measure: test'
+    if [ "$mode" = armed ]; then
+      echo 'storage::x::an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it: test'
+    fi ;;
+  *)
+    if [ "$tick" = shipped ] && [ "$mode" != probe ]; then
+      echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out'
+    else
+      echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out'
+      exit 101
+    fi ;;
+esac
+"#;
+
+struct StandIn {
+    scratch: Scratch,
+    result: String,
+}
+
+impl StandIn {
+    fn build(case: &str, mode: &str, environment: &[(&str, &str)]) -> Self {
+        let scratch = Scratch::new(case);
+        let top = scratch.0.join("top");
+        let sources = top.join("campaign-perf/bench/src");
+        fs::create_dir_all(&sources).expect("made");
+        fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
+        fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
+        let line = "TICK=shipped cargo test --locked -p kestrike --lib --release --no-run";
+        let recipe = format!("{}\n\n```bash\n{line}\n```\n", crate::recipe::SECTION);
+        fs::write(top.join("recipe.md"), recipe).expect("written");
+        let bin = scratch.0.join("bin");
+        fs::create_dir(&bin).expect("made");
+        crate::custody_tests::script(&bin.join("cargo"), CARGO);
+        fs::write(scratch.0.join("measure.body"), MEASURE_BODY).expect("written");
+        fs::write(scratch.0.join("mode"), mode).expect("written");
+        let ran = Command::new(std::env::current_exe().expect("the test executable"))
+            .args([
+                "building_tests::a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env(STAND_IN, &scratch.0)
+            .env(LINK, scratch.0.join("link"))
+            .envs(environment.iter().copied())
+            .output()
+            .expect("the child starts");
+        assert!(ran.status.success(), "{case}: {ran:?}");
+        let result = fs::read_to_string(scratch.0.join("result")).expect("the child's result");
+        Self { scratch, result }
+    }
+
+    fn published(&self) -> Vec<&'static str> {
+        let out = self.scratch.0.join("top/target/campaign-perf");
+        let entries = fs::read_dir(&out).expect("the out directory lists");
+        let found: Vec<String> = entries
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        let known = |name: &String| NAMES.contains(&name.as_str());
+        assert!(found.iter().all(known), "{found:?}");
+        (NAMES.into_iter())
+            .filter(|name| found.iter().any(|found| found == name))
+            .collect()
+    }
+
+    fn cargo_runs(&self) -> Vec<String> {
+        let log = fs::read_to_string(self.scratch.0.join("cargo.log")).unwrap_or_default();
+        log.lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
+    if let Some(scratch) = std::env::var_os(STAND_IN) {
+        let scratch = PathBuf::from(scratch);
+        let survey = std::env::var_os(SURVEY).is_some();
+        let limit = Duration::from_secs(30);
+        let result = built(&scratch.join("top"), Path::new("recipe.md"), survey, limit);
+        let result = result.err().unwrap_or_else(|| "built".to_owned());
+        fs::write(scratch.join("result"), result).expect("written");
+        return;
+    }
+    let whole = StandIn::build("stand-in", "good", &[]);
+    assert_eq!(whole.result, "built");
+    assert_eq!(whole.published(), NAMES);
+    let top = whole.scratch.0.join("top");
+    let link = link_in(&whole.scratch);
+    let resolved = fs::canonicalize(&top).expect("the checkout resolves");
+    assert_eq!(fs::read_link(&link).expect("the link reads"), resolved);
+    let target = top.join("target");
+    let shown = target.display();
+    let json = "--message-format=json-render-diagnostics";
+    let runs = [
+        format!(
+            "test --locked --manifest-path {link}/Cargo.toml -p kestrike --lib --release --no-run \
+             | tick shipped | target {shown}"
+        ),
+        format!(
+            "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
+             --bin kestrike-tools | tick unset | target {shown}"
+        ),
+        format!(
+            "build --locked --release {json} --manifest-path {link}/campaign-perf/bench/Cargo.toml \
+             --bin driver | tick unset | target {shown}/campaign-perf-bench"
+        ),
+    ];
+    assert_eq!(whole.cargo_runs(), runs);
+    let out = target.join("campaign-perf");
+    let measure = format!("#!/bin/sh\ntick=shipped\n{MEASURE_BODY}");
+    assert_eq!(
+        fs::read_to_string(out.join("measure")).expect("reads"),
+        measure
+    );
+    let tools = fs::read_to_string(out.join("kestrike-tools")).expect("reads");
+    assert_eq!(tools, "kestrike-tools\n");
+    assert_eq!(
+        fs::read_to_string(out.join("driver")).expect("reads"),
+        "driver\n"
+    );
+    let length = |path: &Path| fs::metadata(path).expect("reads").len();
+    let own = std::env::current_exe().expect("the test executable");
+    assert_eq!(length(&out.join("check")), length(&own));
+    let survey = StandIn::build("stand-in-survey", "good", &[(SURVEY, "1")]);
+    assert_eq!(survey.result, "built");
+    assert_eq!(survey.published(), NAMES[..3]);
+    assert_eq!(survey.cargo_runs().len(), 2);
+}
+
+#[test]
+fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environment() {
+    let tick = "the environment sets TICK, which the measure build line of recipe.md assigns";
+    for (case, mode, environment, refusal, runs) in [
+        (
+            "probe",
+            "probe",
+            &[][..],
+            "the measure executable is refused",
+            1,
+        ),
+        ("armed", "armed", &[], "lists the armed case", 1),
+        (
+            "flags",
+            "good",
+            &[("RUSTFLAGS", "-Cdebuginfo=0")],
+            "sets RUSTFLAGS",
+            0,
+        ),
+        ("taken", "good", &[("TICK", "other")], tick, 0),
+    ] {
+        let refused = StandIn::build(&format!("stand-in-{case}"), mode, environment);
+        assert!(
+            refused.result.contains(refusal),
+            "{case}: {}",
+            refused.result
+        );
+        assert!(refused.published().is_empty(), "{case}");
+        assert_eq!(refused.cargo_runs().len(), runs, "{case}");
+    }
 }

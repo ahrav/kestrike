@@ -21,7 +21,7 @@ pub(crate) const UNKNOWN: u8 = 128;
 
 const MEASURE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
 
-const PASSED: [&str; 4] = [
+pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
     "CAMPAIGN_PERF_VOLUME",
     "CAMPAIGN_PERF_WC_MANIFEST",
@@ -107,38 +107,58 @@ impl Options {
 }
 
 pub(crate) fn verify(top: &Path, options: &Options) -> ExitCode {
-    let run = match Run::prepare(top, options) {
-        Ok(run) => run,
+    match Host::read().and_then(|host| verified(top, options, &host)) {
+        Ok(_) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("check verify: {reason}");
-            return ExitCode::from(UNKNOWN);
+            ExitCode::from(UNKNOWN)
         }
-    };
+    }
+}
+
+/// `verify` uses one `Host` for both run preparation and command construction.
+pub(crate) struct Host {
+    pub(crate) vars: Vec<(OsString, OsString)>,
+    pub(crate) sys: PathBuf,
+    pub(crate) boot: String,
+    pub(crate) room: u64,
+}
+
+impl Host {
+    pub(crate) fn read() -> Result<Self, String> {
+        Ok(Self {
+            vars: std::env::vars_os().collect(),
+            sys: PathBuf::from("/sys/block"),
+            boot: boot()?,
+            room: ROOM,
+        })
+    }
+
+    fn var(&self, name: &str) -> Option<&OsString> {
+        (self.vars.iter())
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value)
+    }
+}
+
+/// `verified` returns an error if preparation, command construction, or measurement startup fails,
+/// or if [`judged`] returns one. It panics where [`judged`] panics.
+pub(crate) fn verified(top: &Path, options: &Options, host: &Host) -> Result<Saturation, String> {
+    let run = Run::prepare(top, options, host)?;
     println!(
         "verify: run {}: KESTRIKE_CELL_COMMIT {} is {}",
         run.name,
         run.named.id(),
         run.named.said()
     );
-    let status = run.command().and_then(|mut command| {
-        command
-            .status()
-            .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))
-    });
-    let judged = status.and_then(|status| judged(&run.name, &run.state, status));
-    match judged {
-        Ok(counted) => {
-            println!(
-                "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
-                run.name, counted.gets, counted.hits
-            );
-            ExitCode::SUCCESS
-        }
-        Err(reason) => {
-            eprintln!("check verify: {reason}");
-            ExitCode::from(UNKNOWN)
-        }
-    }
+    let status = (run.command(host)?.status())
+        .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
+    let counted = judged(&run.name, &run.state, status)?;
+    println!(
+        "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
+        run.name, counted.gets, counted.hits
+    );
+    Ok(counted)
 }
 
 pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Saturation, String> {
@@ -254,9 +274,12 @@ struct Run {
 }
 
 impl Run {
-    fn prepare(top: &Path, options: &Options) -> Result<Self, String> {
-        let [device, volume, manifest, root] = PASSED
-            .map(|name| std::env::var(name).map_err(|_| format!("{name} is unset or not UTF-8")));
+    fn prepare(top: &Path, options: &Options, host: &Host) -> Result<Self, String> {
+        let [device, volume, manifest, root] = PASSED.map(|name| {
+            (host.var(name).and_then(|value| value.to_str()))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{name} is unset or not UTF-8"))
+        });
         let (device, volume, manifest, root) = (device?, volume?, manifest?, root?);
         for (name, value) in [
             (PASSED[0], &device),
@@ -275,16 +298,16 @@ impl Run {
         node(&device)?;
         let measure = regular(top.join(OUT).join(MEASURE_NAME))?;
         let tools = regular(top.join(OUT).join(TOOLS_NAME))?;
-        let contract = contract(top, std::env::var_os(BASE))?;
-        let boot = boot()?;
+        let contract = contract(top, host.var(BASE).cloned())?;
         let gate = admitted(&Gate {
             root: &root,
-            sys: Path::new("/sys/block"),
+            sys: &host.sys,
             device: &device,
             volume: &volume,
             wait: gate_wait(options.limit_s),
-            boot: &boot,
-            room: ROOM,
+            boot: &host.boot,
+            room: host.room,
+            user: custody::user()?,
         })?;
         let name = name()?;
         let state = root.join(&name);
@@ -304,7 +327,7 @@ impl Run {
         recorded(&state, &held, &contract.named)?;
         let allowed = ALLOWANCES
             .iter()
-            .filter_map(|name| Some(((*name).to_owned(), std::env::var_os(name)?)))
+            .filter_map(|name| Some(((*name).to_owned(), host.var(name)?.clone())))
             .collect();
         Ok(Self {
             name,
@@ -317,14 +340,14 @@ impl Run {
         })
     }
 
-    fn command(&self) -> Result<Command, String> {
+    fn command(&self, host: &Host) -> Result<Command, String> {
         let gate = (self.gate.descriptor())
             .map_err(|error| format!("{} cannot be held: {error}", self.gate.path.display()))?;
         Ok(measure_command(
             &self.measure,
             &self.cell,
             &self.allowed,
-            std::env::vars_os().map(|(name, _)| name),
+            host.vars.iter().map(|(name, _)| name.clone()),
             Stdio::from(gate),
         ))
     }
@@ -405,12 +428,13 @@ pub(crate) struct Gate<'a> {
     pub(crate) wait: Duration,
     pub(crate) boot: &'a str,
     pub(crate) room: u64,
+    pub(crate) user: u32,
 }
 
 /// `admitted` holds the gate lock across its checks and returns it to the caller on success.
 pub(crate) fn admitted(gate: &Gate<'_>) -> Result<Lock, String> {
     let lock = Lock::take(&gate.root.join(GATE), gate.wait)?;
-    quarantined(gate.root, gate.boot)?;
+    quarantined(gate.root, gate.boot, gate.user)?;
     pinned(gate.sys, gate.device, gate.volume)?;
     room(gate.root, gate.room)?;
     Ok(lock)
@@ -457,10 +481,9 @@ pub(crate) fn pinned(sys: &Path, device: &str, volume: &str) -> Result<(), Strin
 }
 
 /// `quarantined` permits an optional regular file named [`GATE`] alongside run directories.
-pub(crate) fn quarantined(root: &Path, boot: &str) -> Result<(), String> {
+pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), String> {
     let failed =
         |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
-    let user = custody::user()?;
     for entry in fs::read_dir(root).map_err(|error| failed(root, error))? {
         let entry = entry.map_err(|error| failed(root, error))?;
         let path = entry.path();

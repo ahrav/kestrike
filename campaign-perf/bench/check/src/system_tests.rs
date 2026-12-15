@@ -54,3 +54,35 @@ fn the_scratch_file_system_holds_free_bytes() {
     assert!(available(&scratch.0).expect("read") > 0);
     assert!(available(Path::new("/no/such/place")).is_err());
 }
+
+fn stated(path: &Path) -> u64 {
+    let output = Command::new("stat")
+        .args(["-f", "-c", "%a %S"])
+        .arg(path)
+        .output()
+        .expect("stat starts");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    let numbers: Vec<u64> = text
+        .split_whitespace()
+        .map(|number| number.parse().expect("a whole number"))
+        .collect();
+    let [blocks, size] = numbers.as_slice() else {
+        panic!("stat prints {text:?}, not two numbers");
+    };
+    blocks * size
+}
+
+#[test]
+fn the_free_bytes_are_the_blocks_an_unprivileged_writer_may_take() {
+    let scratch = Scratch::new("bavail");
+    let slack = 64 << 20;
+    let before = stated(&scratch.0);
+    let read = available(&scratch.0).expect("read");
+    let after = stated(&scratch.0);
+    let (low, high) = (before.min(after), before.max(after));
+    assert!(
+        low.saturating_sub(slack) <= read && read <= high.saturating_add(slack),
+        "available reads {read} bytes where stat reads {before} before it and {after} behind it"
+    );
+}
