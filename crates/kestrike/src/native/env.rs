@@ -264,17 +264,28 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
 
 unsafe extern "C" {
+    static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
     fn funlockfile(stream: *mut libc::FILE);
+    fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
 
-/// Points DPDK's log back at standard error when dropped, unwinding included.
+/// In test builds, `held_stream` returns null before the shim opens its DPDK log stream and returns that stream afterward. The stream stays open for the rest of the process. Other builds return null unconditionally.
+fn held_stream() -> *mut sys::FILE {
+    #[cfg(test)]
+    // SAFETY: the call reads the shim's own state under the shim's lock.
+    return unsafe { sys::spdk_sys_log_stream() };
+    #[cfg(not(test))]
+    std::ptr::null_mut()
+}
+
+/// `RestoreLog`'s drop makes the shim's stream DPDK's log stream again, or standard error where the shim has opened none, unwinding included.
 struct RestoreLog;
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: a null stream selects standard error.
-        unsafe { sys::rte_openlog_stream(std::ptr::null_mut()) };
+        // SAFETY: A null stream selects standard error. The shim's stream stays open for the rest of the process.
+        unsafe { sys::rte_openlog_stream(held_stream()) };
     }
 }
 
@@ -381,13 +392,36 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// Writes a captured native `log` to standard error. The caller keeps the
-/// log and acts on the native call's result, so a standard error that
-/// cannot be written loses only this copy: the write's error is dropped
-/// where `eprint!` would panic and unwind out of the native step.
+/// `echo` writes each line of `log` to the shim's stream under the stream's lock. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails. Other threads using that lock write before or after the entire sequence.
 pub(crate) fn echo(log: &str) {
-    use std::io::Write;
-    let _ = std::io::stderr().write_all(log.as_bytes());
+    let stream = held_stream().cast::<libc::FILE>();
+    if stream.is_null() {
+        use std::io::Write;
+        let mut error = std::io::stderr().lock();
+        // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
+        unsafe { flockfile(stderr) };
+        for part in log.as_bytes().chunks(libc::PIPE_BUF) {
+            if error.write_all(part).is_err() {
+                break;
+            }
+        }
+        // SAFETY: This thread holds the `stderr` lock that `flockfile` took above.
+        unsafe { funlockfile(stderr) };
+        return;
+    }
+    // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    unsafe {
+        flockfile(stream);
+        // The added newline separates pending output from the echo's first line.
+        if __fpending(stream) != 0 {
+            libc::fputc(libc::c_int::from(b'\n'), stream);
+        }
+        for line in log.split_inclusive('\n') {
+            libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
+        }
+        libc::fflush(stream);
+        funlockfile(stream);
+    }
 }
 
 /// The initialized environment, owned by the thread that initialized it.
