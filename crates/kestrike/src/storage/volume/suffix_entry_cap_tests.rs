@@ -1734,22 +1734,21 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let block = position >> 32;
     let before = free_units();
     serve(&storage);
-    let waiting = (storage.service(&mut WorkBudget::new(1 << 10)))
-        .map(|pass| pass.awaiting_journal)
-        .ok();
-    let (prefix_open, free_open) = (durable(&dev), free_units());
+    let waiting =
+        (storage.service(&mut WorkBudget::new(1 << 10))).map(|pass| pass.awaiting_journal);
+    let (prefix_served, free_served) = (durable(&dev), free_units());
     assert!(
         placing.placed() == 0
             && removed == Ok(RetireOutcome::Recorded)
             && position.checked_add(1) == Some(tail)
-            && prefix_open <= block
-            && waiting == Some(1)
-            && free_open == before,
+            && prefix_served <= block
+            && waiting == Ok(1)
+            && free_served == before,
         "premise: the promise placed nothing, the removal is recorded, the log's tail is past the entry's REMOVE \
          record and the durable prefix is not, and slot service under open admission leaves one retired slot \
          with no right waiting for the journal and frees no unit: placed {}, removed {removed:?}, position \
-         {position:#x}, tail {tail:#x}, prefix {prefix_open}, waiting {waiting:?}, free units {before} then \
-         {free_open}",
+         {position:#x}, tail {tail:#x}, prefix {prefix_served}, waiting {waiting:?}, free units {before} then \
+         {free_served}",
         placing.placed()
     );
 
@@ -1781,8 +1780,8 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         .reserve_storage(TRIES, &mut budget())
         .map(|fill| fill.abort());
 
-    // Step 7. The plant is a valid one-extent record of the promised key under the entry's own allocation, so its
-    // key alone tells it from the entry's record.
+    // Step 7. The plant is a valid one-extent record of the promised key under the entry's own allocation, so in
+    // the header's identity the key alone differs from the entry's record.
     if plant {
         let promised = key(PROMISED);
         let record = record_bytes(
@@ -1825,18 +1824,12 @@ fn placement_behind_a_close(plant: bool) -> Placement {
 }
 
 /// Judges one placement history in the order of its steps 4 to 8. The history gives the volume no turn behind
-/// the suffix's landing, so the two readings of the device's count judge the history's own calls, the placement
-/// and the hold among them: none submitted a command, and the REMOVE's block reached no device.
+/// the suffix's landing, so the device's count cannot move whatever the storage does: its two comparisons pin
+/// that schedule and show that the REMOVE's block reached no device.
 fn judge_placement(seen: &Placement) {
     let (start, units) = seen.extent;
     let [free_before, free_after] = seen.free;
     let [at_open, at_close, at_return, at_crash] = seen.writes;
-    let Tenure {
-        outcome,
-        installed,
-        lost,
-        ..
-    } = &seen.successor;
     assert_eq!(
         (
             free_after,
@@ -1862,16 +1855,16 @@ fn judge_placement(seen: &Placement) {
         "the device accepts no write command from the close to the crash: {seen:?}"
     );
     assert_eq!(
-        (*outcome, *installed),
+        (seen.successor.outcome, seen.successor.installed),
         (MetadataOutcome::Open, 2),
         "the successor's load ends open with the entry and the bystander installed: {seen:?}"
     );
     assert!(
-        !lost.contains(&ENTRY),
+        !seen.successor.lost.contains(&ENTRY),
         "the successor's load serves the removed entry's exact published bytes: {seen:?}"
     );
     assert!(
-        !lost.contains(&BYSTANDER),
+        !seen.successor.lost.contains(&BYSTANDER),
         "the successor's load serves the bystander's exact published bytes: {seen:?}"
     );
 }
