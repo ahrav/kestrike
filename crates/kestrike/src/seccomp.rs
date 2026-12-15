@@ -234,7 +234,10 @@ impl Drop for Status {
     }
 }
 
-fn closed(status: File) {
+/// `into_raw_fd` bypasses `File`'s drop-time descriptor check. When enabled,
+/// the check aborts the process if the thread's filter returns `EBADF` for
+/// `fcntl(F_GETFD)`.
+pub(crate) fn closed(status: File) {
     let number = status.into_raw_fd();
     // SAFETY: `into_raw_fd` gave up the one owner of `number`, so this
     // `close` releases it once.

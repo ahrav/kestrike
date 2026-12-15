@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::bind::STATUS_BYTES;
 use crate::exact_child::{self, ExactChild, Outcome};
-use crate::seccomp::{added, filter_count, install, link_of, status_bytes};
+use crate::seccomp::{added, closed, filter_count, install, link_of, status_bytes};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const EXIT_DEADLINE: Duration = Duration::from_secs(15);
@@ -53,9 +53,35 @@ fn opens_return_0() -> Vec<libc::sock_filter> {
     ])
 }
 
+/// The empty panic hook suppresses backtrace symbolization during
+/// `install`. When `RUST_BACKTRACE` enables backtraces, the default hook
+/// opens files to name its frames; behind [`opens_return_0`] each such open
+/// returns descriptor 0 to the symbolizer, which closes it. While `install`
+/// runs, the empty hook suppresses panic output on every thread in the
+/// process, so callers must run alone in a child process.
+fn refusal() -> String {
+    let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let refused = panic::catch_unwind(|| install(&allow, 0));
+    panic::set_hook(hook);
+    let refused = refused.expect_err("the install refuses");
+    refused
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Returns the calling thread's seccomp filter count. [`closed`] lets
+/// `filters` return when the standard library checks the descriptor on drop
+/// and the seccomp filter returns `EBADF` for `fcntl(F_GETFD)`.
 fn filters() -> u64 {
-    let status = fs::read("/proc/thread-self/status").expect("the status reads");
-    filter_count(&status).expect("the status counts the thread's seccomp filters")
+    let mut status = fs::File::open("/proc/thread-self/status").expect("the status opens");
+    let mut bytes = Vec::new();
+    let read = io::Read::read_to_end(&mut status, &mut bytes);
+    closed(status);
+    read.expect("the status reads");
+    filter_count(&bytes).expect("the status counts the thread's seccomp filters")
 }
 
 /// A listener with no report waiting answers the check of a report's ID
@@ -426,13 +452,7 @@ fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves
             let returns_0 = opens_return_0();
             install(&returns_0, 0);
             let before = counted();
-            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
-            let refused = panic::catch_unwind(|| install(&allow, 0))
-                .expect_err("the install refuses a status that names no procfs file");
-            let text = refused
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
+            let text = refusal();
             let premise = "premise: this thread reads its filter count ahead of the install";
             let unowned = "the status open returned 0, which names no regular file of procfs";
             assert!(
@@ -503,13 +523,7 @@ fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_i
             let returns_0 = opens_return_0();
             install(&returns_0, 0);
             let before = counted();
-            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
-            let refused = panic::catch_unwind(|| install(&allow, 0))
-                .expect_err("the install refuses two opens that return one number");
-            let text = refused
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
+            let text = refusal();
             let premise = "premise: this thread reads its filter count ahead of the install: both status opens returned 0";
             assert_eq!(text, premise);
             let identity = |number: libc::c_int| {
@@ -559,19 +573,13 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
             let returns_0 = opens_return_0();
             install(&returns_0, 0);
             let before = counted();
-            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
             let kinds = [
                 (&outside, "a regular file outside procfs"),
                 (&directory, "a procfs directory"),
             ];
             for (held, kind) in kinds {
                 placed_at_0(held);
-                let refused = panic::catch_unwind(|| install(&allow, 0))
-                    .expect_err("the install refuses a status that names no regular procfs file");
-                let text = refused
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .unwrap_or_default();
+                let text = refusal();
                 let premise = "premise: this thread reads its filter count ahead of the install";
                 let unowned = "the status open returned 0, which names no regular file of procfs";
                 assert!(

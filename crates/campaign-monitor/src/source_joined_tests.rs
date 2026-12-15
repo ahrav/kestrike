@@ -678,8 +678,16 @@ fn a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descrip
             answer_with_0(libc::SYS_openat);
             #[cfg(target_arch = "x86_64")]
             answer_with_0(libc::SYS_open);
-            let refused = panic::catch_unwind(watched)
-                .expect_err("the watch refuses a status that names no procfs file");
+            // The empty panic hook suppresses backtrace symbolization during
+            // the watch. When `RUST_BACKTRACE` enables backtraces, the
+            // default hook opens files to name its frames, and each such
+            // open returns descriptor 0 to the symbolizer, which closes it.
+            let hook = panic::take_hook();
+            panic::set_hook(Box::new(|_| {}));
+            let refused = panic::catch_unwind(watched);
+            panic::set_hook(hook);
+            let refused =
+                refused.expect_err("the watch refuses a status that names no procfs file");
             let text = refused
                 .downcast_ref::<String>()
                 .cloned()

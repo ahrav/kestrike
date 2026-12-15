@@ -242,8 +242,10 @@ fn create(
     // the four rules of `called` for a `clone3` that creates a process:
     // `CREATION` keeps `CLONE_VM` and `CLONE_SETTLS` clear and
     // `creation.stack` is 0; `masked` blocked every blockable signal across
-    // the call, and `executes` gives each handled signal its default action
-    // before the child restores the mask; the child's path through
+    // the call, and before the child restores the mask `executes` replaces
+    // each handler of the parent: `defaults` gives each signal in
+    // `RESERVED` the action `SIG_IGN` and each other handled signal its
+    // default action; the child's path through
     // `executes` makes async-signal-safe calls alone and ends in `execve` or
     // `_exit`; and among what the two processes share, the child writes the
     // report pipe alone.
