@@ -79,16 +79,9 @@ fn kani_toolchain(lane: &Lane) -> Vec<(&'static str, OsString)> {
     ]
 }
 
-fn kani_lane(
-    lane: &Lane,
-    cwd: &Path,
-    words: &[&str],
-    env: &[(&str, &OsStr)],
-    removed: &[&str],
-) -> Run {
+fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
     let mut command = lane.lane(cwd, Path::new(SCRIPT), words);
-    command.env_remove("KANI_TOTAL");
-    for name in removed {
+    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL"] {
         command.env_remove(name);
     }
     command
@@ -153,13 +146,7 @@ fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
         let run = run_file(&lane, "installed\n");
         let mut env = borrowed(&env);
         env.push(("STUB_RUN", run.as_os_str()));
-        let step = kani_lane(
-            &lane,
-            &top,
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &top, &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{broken}: {}", step.stderr);
         assert!(
             read_file(&log).lines().any(|line| line == "setup"),
@@ -200,13 +187,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     );
     env.push(("STUB_RUN", run.as_os_str()));
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let received = env_dump(&dump);
     let survived: Vec<&String> = received
@@ -330,7 +311,6 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_LISTING", listing.as_os_str()),
     ]);
-    let removed = ["CARGO_BUILD_JOBS", "KANI_JOBS"];
     let rows: [Row<'_>; 14] = [
         ("pr", &[("CARGO_BUILD_JOBS", "4")], "2"),
         ("pr", &[], "2"),
@@ -373,7 +353,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         let mut env = base.clone();
         env.extend(set.iter().map(|(name, value)| (*name, OsStr::new(*value))));
         env.push(("STUB_ENV_DUMP", dump.as_os_str()));
-        let step = kani_lane(&lane, &fixture, &["kani", profile], &env, &removed);
+        let step = kani_lane(&lane, &fixture, &["kani", profile], &env);
         assert_eq!(step.code, Some(1), "{row}: {}{}", step.stdout, step.stderr);
         assert_eq!(
             read_file(&evidence.join("kani.txt")),
@@ -430,7 +410,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     for (set, reason) in refusals {
         let mut env = base.clone();
         env.extend(set.iter().map(|(name, value)| (*name, OsStr::new(*value))));
-        let step = kani_lane(&lane, &fixture, &["kani", "pr"], &env, &removed);
+        let step = kani_lane(&lane, &fixture, &["kani", "pr"], &env);
         assert_eq!(
             step.code,
             Some(1),
@@ -469,13 +449,12 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
         ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("STUB_RUN", run.as_os_str()),
     ]);
-    let removed = ["CARGO_BUILD_JOBS", "KANI_JOBS"];
     let mut words = vec!["kani-compare"];
     words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
     let root = tools_in(private_top(&lane));
-    let step = kani_lane(&lane, &root, &words, &first, &removed);
+    let step = kani_lane(&lane, &root, &words, &first);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
     let head: Vec<String> = [
@@ -530,7 +509,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     assert!(failure.contains("the comparison refused"), "{failure}");
     assert!(failure.contains("compare-without.json"), "{failure}");
     fs::remove_file(evidence.join("failure.txt")).expect("the failure is removed");
-    let step = kani_lane(&lane, &root, &["kani-compare"], &env, &removed);
+    let step = kani_lane(&lane, &root, &["kani-compare"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         read_file(&evidence.join("failure.txt"))
@@ -601,13 +580,7 @@ fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
     ]);
     let root = tools_in(private_top(&lane));
     let words = ["kani-compare", harness.as_str()];
-    let step = kani_lane(
-        &lane,
-        &root,
-        &words,
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &root, &words, &env);
     (lane, evidence, step)
 }
 
@@ -615,7 +588,9 @@ fn assert_refused_by_the_first_arm(evidence: &Path, code: &str) {
     let failure = read_file(&evidence.join("failure.txt"));
     assert!(
         failure.contains("the comparison refused: ")
-            && failure.contains(&format!("the run without the cbmc arguments exited {code}")),
+            && failure.contains(&format!(
+                "the run without the cbmc arguments exited {code};"
+            )),
         "{code}: {failure}"
     );
 }
@@ -663,13 +638,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV_DUMP", dump.as_os_str()),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         !step.stderr.contains("survived clearing") && !step.stdout.contains("survived clearing"),
@@ -719,13 +688,7 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_ev
         ("STUB_CARGO_CONFIG", OsStr::new(&config)),
         ("STUB_CARGO_NOTE", OsStr::new(&note)),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
@@ -746,13 +709,7 @@ fn the_kani_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step(
     archive_kept(&lane, "kani", |evidence| {
         let mut env = borrowed(&env);
         env.extend([("STUB_RUN", run.as_os_str()), ("EVIDENCE", evidence)]);
-        kani_lane(
-            &lane,
-            &top,
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        )
+        kani_lane(&lane, &top, &["kani", "pr"], &env)
     });
 }
 
@@ -807,13 +764,7 @@ fn the_kani_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_th
             ("STUB_RUN", run.as_os_str()),
             ("STUB_ENV", calls.as_os_str()),
         ]);
-        let step = kani_lane(
-            &lane,
-            &tools_in(private_top(&lane)),
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{name}: {}", step.stderr);
         assert_eq!(
             lane.read("evidence/failure.txt"),
@@ -844,13 +795,7 @@ fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV", calls.as_os_str()),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
@@ -880,13 +825,7 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
             ("STUB_ENV", calls.as_os_str()),
             ("STUB_CARGO_CONFIG", OsStr::new(config)),
         ]);
-        let step = kani_lane(
-            &lane,
-            &tools_in(private_top(&lane)),
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{config}: {}", step.stderr);
         let started = read_file(&calls);
         assert!(started.contains(" config get "), "{config}: {started}");

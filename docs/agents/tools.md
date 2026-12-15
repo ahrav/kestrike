@@ -2696,10 +2696,15 @@ The ends:
   directory. Behind a 125 a member of the group that was not cleared can still run, and behind a 137
   the command of a tool that SIGKILL ended can still run; the lane cannot tell that 137 from a
   command that SIGKILL ended. The tool returns 129, 130 and 143 for a command it stopped at SIGHUP,
-  SIGINT or SIGTERM and for one that the signal ended. The batch loop, whose `--drain` clears the
-  group ahead of those codes, stops on them as on an interrupt of the run; in `kani-compare`, whose
-  arms run without `--drain`, the other members of the group of an arm that the signal ended get no
-  signal and can still run.
+  SIGINT or SIGTERM, behind its clear of the command's group, and for one that the signal ended. The
+  batch loop, whose `--drain` clears the group ahead of those codes as well, ends the run at them as at
+  the signal's stop. In `kani-compare`, whose arms run without `--drain`, the other members of the
+  group of an arm that the signal ended get no signal from a tool that recorded none itself, and they
+  can still run. The Kani judge refuses a run that stopped at 130 or 143 as an interrupted run, with
+  judgment code 3. A run that stopped at 125, 129 or 137 ahead of its last planned batch leaves a run
+  record that is not marked complete, which the judge refuses with judgment code 2; a last or only
+  planned batch that exits one of those codes is refused at the first check of `judge_batch` that its
+  output misses, its exit code the last of them.
   The TLC and Verus lanes fail at 125 ahead of their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the

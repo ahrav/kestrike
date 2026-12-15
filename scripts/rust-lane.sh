@@ -1643,7 +1643,7 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started recorded
+  local index count stem remaining begun left listed=1 opened started recorded stopped=''
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
@@ -1728,8 +1728,8 @@ kani() {
   # is judged with the rest, so the run goes on to the next. The run stops when
   # the total runs out or a batch exits 125, 129, 130, 137 or 143. The lane
   # writes each batch's `$stem.argv` from the argument array that launches the
-  # batch, and `expected_command` of `crates/kestrike-tools/src/kani/run.rs`
-  # checks `argv` against `expected` and `names`. kani-run.json records
+  # batch. The judge requires each batch's recorded `$stem.argv` to match the
+  # declared command for that batch's harnesses. kani-run.json records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
   # its limit, and behind the last one the line `kani-run`, the seconds since
@@ -1770,7 +1770,8 @@ kani() {
     fi
     case $code in
       125 | 129 | 130 | 137 | 143)
-        echo "$stem exited $code; the run stops at this batch"
+        stopped="$stem exited $code; the run stops at this batch"
+        echo "$stopped"
         break
         ;;
     esac
@@ -1783,7 +1784,7 @@ kani() {
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
 # Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
