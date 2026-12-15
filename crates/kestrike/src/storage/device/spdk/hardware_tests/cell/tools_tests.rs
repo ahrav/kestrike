@@ -193,11 +193,29 @@ const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 const OUTSTAYS: &str = "KESTRIKE_CELL_CASE_OUTSTAYS";
 
-/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable. The default `SIGCHLD` disposition lets the parent collect the child's exit status even if the parent inherited `SIG_IGN`.
-pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+/// Restoring the default `SIGCHLD` disposition lets a process that inherited `SIG_IGN` collect its children's exit statuses.
+fn this_process_reaps() {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
+}
+
+/// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
+pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+    this_process_reaps();
     crate::exact_child::run(id, Duration::from_secs(60), body);
+}
+
+/// Returns the lines that case `id` reported from a one-case child started with `env` added to its command. The child must report its entry into `id` and pass that case inside 60 seconds.
+pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
+    this_process_reaps();
+    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let credited = crate::exact_child::credited(id, &outcome);
+    assert!(credited, "{id} in a fresh child: {outcome:?}");
+    let crate::exact_child::Outcome::Completed { reports } = outcome else {
+        unreachable!("a credited outcome is a completed run");
+    };
+    reports
 }
 
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
