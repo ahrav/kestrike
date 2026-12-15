@@ -1,17 +1,18 @@
 //! Each case plants the envelope, the guest record or the console a rule refuses beside the honest
 //! one, so a rule that stopped refusing fails here.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::envelope::{
-    Calls, console_gaps, evidence_text, lineage_gaps, lineage_gaps_with, namespace_ids,
-    qualification_gaps, required_controls,
+    Calls, console_gaps, console_gaps_with, evidence_text, lineage_gaps, lineage_gaps_with,
+    namespace_ids, qualification_gaps, required_controls,
 };
 use super::fault::Fault;
-use crate::guest_binder::CONSOLE_BYTES;
+use crate::guest_binder::{CONSOLE_BYTES, console_lines};
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::{Scratch, in_directory};
 use crate::python;
@@ -1057,6 +1058,40 @@ fn a_console_other_than_the_guest_record_leaves_gaps() {
             "the guest's test summary [] is not one passing test",
         ]
     );
+}
+
+#[test]
+fn a_console_of_line_feeds_past_its_bound_is_refused_by_the_bound_alone() {
+    let flooded = format!("{HEADER}{}", "\n".repeat(CONSOLE_BYTES + 1));
+    assert_eq!(
+        console_of(Some(&flooded), &[]),
+        ["the log reached its bound of 67108864 characters"]
+    );
+}
+
+#[test]
+fn a_console_at_its_bound_is_refused_with_no_line_table_built() {
+    let receipt = planted(QEMU, &[]);
+    let ids = namespace_ids(&parsed(INVENTORY)).expect("the inventory names its members");
+    let built = Cell::new(0_usize);
+    let gaps = |console: &str| -> Vec<String> {
+        let table = |log| {
+            built.set(built.get() + 1);
+            console_lines(log)
+        };
+        let gaps = console_gaps_with(&receipt, console, &ids, table);
+        let gaps = gaps.expect("the console is judged");
+        gaps.iter().map(ToString::to_string).collect()
+    };
+    let flooded = format!("{HEADER}{}", "\n".repeat(CONSOLE_BYTES + 1));
+    assert_eq!(
+        gaps(&flooded),
+        ["the log reached its bound of 67108864 characters"]
+    );
+    assert_eq!(built.get(), 0);
+    let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
+    assert_eq!(gaps(&honest), [""; 0]);
+    assert_eq!(built.get(), 1);
 }
 
 #[test]

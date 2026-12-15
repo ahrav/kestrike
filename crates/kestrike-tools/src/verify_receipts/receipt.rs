@@ -586,12 +586,18 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
             let Some(name) = name.to_str() else {
                 continue;
             };
+            let recorded = held.digests.get(name).is_some();
             if inputs.get(name).is_none()
-                && ownership::is_file(&named(held.evidence, name))?
+                && (recorded || ownership::is_file(&named(held.evidence, name))?)
                 && let Some(digest) = held.digest(name)?
             {
                 inputs.insert(name, digest);
             }
+        }
+    }
+    for (name, digest) in held.digests.iter() {
+        if !matches!(digest, Value::Null) && inputs.get_text(name).is_none() {
+            inputs.insert(name.clone(), digest.clone());
         }
     }
     for name in COMMITTED {

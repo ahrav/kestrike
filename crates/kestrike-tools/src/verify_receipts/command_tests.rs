@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use super::{Checkout, Rejudges};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
 use crate::verify_receipts::starts::Starts;
@@ -19,7 +20,7 @@ fn record(id: &str, job: &str, tests: &str) -> String {
     )
 }
 
-fn second(records: &str) -> Vec<String> {
+fn again(records: &str) -> Vec<Refused> {
     let top = checkout();
     let evidence = Scratch::new("verify-receipts-rejudges");
     let inventory = json::parse(r#"{"qualified": {"fuzz": {"rows": []}}}"#).unwrap();
@@ -45,8 +46,11 @@ fn second(records: &str) -> Vec<String> {
     let Value::Object(saved) = json::parse(r#"{"job": "fuzz", "module": null}"#).unwrap() else {
         panic!("no receipt");
     };
-    recredit(&judges, &expected, &saved, &evidence.0)
-        .expect("the lane is judged again")
+    recredit(&judges, &expected, &saved, &evidence.0).expect("the lane is judged again")
+}
+
+fn second(records: &str) -> Vec<String> {
+    again(records)
         .iter()
         .map(|refused| format!("{} {}", refused.code, json::line(&refused.record)))
         .collect()
@@ -86,4 +90,34 @@ fn the_second_judgment_holds_each_catalog_record_to_the_shape_rule_ahead_of_ever
     );
     // A `records` member that is no list, object or text cannot be read.
     assert_eq!(second("null"), ["unbound-input null"]);
+}
+
+#[test]
+fn the_second_judgment_lists_a_hundred_malformed_records_and_counts_the_rest_in_one_refusal() {
+    let places = |count: usize| -> Vec<String> {
+        let listed = (0..count.min(100)).map(|place| format!("malformed-record {place}"));
+        let rest = (count > 100).then(|| "malformed-record null".to_owned());
+        listed.chain(rest).collect()
+    };
+    let rest = |refusals: &[Refused]| refusals.last().map(|last| json::line(&last.reason));
+    let counted = |more: usize| {
+        let words = "100 malformed records are listed; the catalog's shape rule fails";
+        Some(format!(r#""{words} {more} more""#))
+    };
+
+    let refusals = again(&format!(r#""{}""#, "é".repeat(100_000)));
+    assert_eq!(refusals.len(), 101);
+    assert_eq!(
+        second(&format!(r#""{}""#, "é".repeat(100_000))),
+        places(100_000)
+    );
+    assert_eq!(rest(&refusals), counted(99_900));
+
+    let items = |count: usize| format!("[{}]", vec![r#""an item""#; count].join(", "));
+    let refusals = again(&items(101));
+    assert_eq!(second(&items(101)), places(101));
+    assert_eq!(rest(&refusals), counted(1));
+    let refusals = again(&items(100));
+    assert_eq!(second(&items(100)), places(100));
+    assert_ne!(rest(&refusals), counted(0));
 }

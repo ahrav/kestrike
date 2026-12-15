@@ -740,9 +740,25 @@ pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Resu
 ///
 /// `console_gaps` propagates faults from `members(receipt)`.
 pub fn console_gaps(receipt: &Value, console: &str, ids: &[Text]) -> Result<Vec<Text>, Fault> {
+    console_gaps_with(receipt, console, ids, console_lines)
+}
+
+pub(super) fn console_gaps_with<'a>(
+    receipt: &Value,
+    console: &'a str,
+    ids: &[Text],
+    table: impl FnOnce(&'a str) -> Vec<&'a str>,
+) -> Result<Vec<Text>, Fault> {
     let receipt = members(receipt)?;
     let log = console.split_once('\n').map_or("", |(_, log)| log);
-    let lines = console_lines(log);
+    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
+        return Ok(vec![text!(
+            "the log reached its bound of ",
+            CONSOLE_BYTES,
+            " characters"
+        )]);
+    }
+    let lines = table(log);
     let guest = dict_of(get(receipt, "guest"));
     let reports: Vec<&str> = console_entries(&lines)
         .into_iter()
@@ -756,13 +772,6 @@ pub fn console_gaps(receipt: &Value, console: &str, ids: &[Text]) -> Result<Vec<
         gaps.push(text!(
             "the report count exceeded its bound of ",
             REPORT_BOUND
-        ));
-    }
-    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
-        gaps.push(text!(
-            "the log reached its bound of ",
-            CONSOLE_BYTES,
-            " characters"
         ));
     }
     let mut kept = console_reports(&lines);

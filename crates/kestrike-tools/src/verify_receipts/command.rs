@@ -18,7 +18,7 @@ use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
-use super::records::{keyed, malformed, records_of};
+use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
@@ -35,6 +35,8 @@ use crate::text::text;
 use crate::{hit_gate, python};
 
 const UNHELD: &str = "unheld.txt";
+
+const MALFORMED_LISTED: usize = 100;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -600,10 +602,27 @@ fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
 fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
     let records = records_of(catalog)?.iter().enumerate();
     let listed = records.filter_map(|(index, record)| malformed(index, record, fuzz));
-    Ok(keyed(catalog, fuzz)
-        .chain(listed)
+    let mut failing = keyed(catalog, fuzz).chain(listed);
+    let mut refusals: Vec<Refused> = failing
+        .by_ref()
+        .take(MALFORMED_LISTED)
         .map(lane_refusal)
-        .collect())
+        .collect();
+    let more = failing.count();
+    if more > 0 {
+        let reason = text!(
+            MALFORMED_LISTED,
+            " malformed records are listed; the catalog's shape rule fails ",
+            more,
+            " more"
+        );
+        refusals.push(Refused {
+            code: MALFORMED,
+            record: Value::Null,
+            reason: Value::String(reason),
+        });
+    }
+    Ok(refusals)
 }
 
 /// `lane_command` runs the `receipt` or `credit` command `values` selects. `credit --read-only`

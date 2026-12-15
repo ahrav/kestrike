@@ -13,7 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, declared_lanes, selection_args,
+    COMMITTED, FuzzLogs, Held, LaneRun, build_receipt, ci_of, declared_lanes, digests,
+    selection_args,
 };
 use crate::json::{self, Text, Value};
 use crate::measurement_frame::test_support::Opens;
@@ -671,6 +672,81 @@ fn a_completed_fuzz_lane_opens_each_raw_log_once_for_its_completion_its_selectio
         once(&receipt, evidence, &opens, &FUZZ_LOGS);
         once(&receipt, evidence, &opens, judged);
     }
+}
+
+fn bound(inputs: &Value, names: &[&str]) -> Vec<Option<String>> {
+    let Value::Object(inputs) = inputs else {
+        panic!("{inputs:?} is no object");
+    };
+    names
+        .iter()
+        .map(|name| inputs.get(name).map(json::line))
+        .collect()
+}
+
+#[test]
+fn a_completed_fuzz_lane_binds_each_raw_log_its_completion_judged_under_every_job_s_name() {
+    let top = checkout();
+    let lane = FuzzLane::honest();
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    let read: Vec<Option<String>> = FUZZ_LOGS
+        .iter()
+        .map(|name| python::hexdigest(&fs::read(evidence.join(name)).unwrap()))
+        .map(|digest| Some(format!("{digest:?}")))
+        .collect();
+    for job in ["fuzz", "sweep", "miri", "qemu", "asan"] {
+        let declared = format!(
+            r#"{{"qualified": {{"{job}": {{"rows": {FUZZ_ROWS}}}}}, "miri": {{"controls": []}}}}"#
+        );
+        let inventory = json::parse(&declared).unwrap();
+        let receipt = built(&top, &inventory, job, None, evidence).unwrap();
+        assert_eq!(line(&receipt, &["completion"]), r#""completed""#, "{job}");
+        assert_eq!(bound(at(&receipt, &["inputs"]), &FUZZ_LOGS), read, "{job}");
+    }
+}
+
+#[test]
+fn a_log_read_through_held_is_bound_by_its_record_whatever_stands_at_its_name_afterwards() {
+    let logs = [
+        ("campaign.txt", "fuzz: campaign\n"),
+        ("wire.txt", "fuzz: wire\n"),
+        ("record.txt", "fuzz: record\n"),
+    ];
+    let planted = Planted::new(&logs);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    for (name, text) in logs {
+        assert_eq!(held.bytes(name).unwrap().as_deref(), Some(text.as_bytes()));
+    }
+    assert_eq!(held.bytes("campaign-control.txt").unwrap(), None);
+    fs::remove_file(evidence.join("campaign.txt")).unwrap();
+    fs::remove_file(evidence.join("wire.txt")).unwrap();
+    fs::create_dir(evidence.join("wire.txt")).unwrap();
+    fs::write(evidence.join("record.txt"), "fuzz: another record\n").unwrap();
+    fs::write(
+        evidence.join("campaign-control.txt"),
+        "fuzz: a late control\n",
+    )
+    .unwrap();
+    let (job, revision, ci) = (Text::from("fuzz"), Text::from("r1"), ci_of(|_| None));
+    let lane = LaneRun {
+        top: &planted.scratch.0,
+        inventory: &planted.inventory,
+        job: &job,
+        module: None,
+        revision: &revision,
+        ci: &ci,
+    };
+    let inputs = Value::Object(digests(&lane, &mut held, true).unwrap());
+    let names = [
+        "campaign.txt",
+        "wire.txt",
+        "record.txt",
+        "campaign-control.txt",
+    ];
+    let read = logs.map(|(_, text)| Some(format!("{:?}", python::hexdigest(text.as_bytes()))));
+    assert_eq!(bound(&inputs, &names), [&read[..], &[None]].concat());
 }
 
 #[test]
