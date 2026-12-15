@@ -1,9 +1,5 @@
 //! If a loss query unwinds under the arm, the volume loses readiness. The arm leaves the volume lost in that case and when the driver's quiesce unwinds in `close`. If a pick unwinds after pushing its terminal, the volume retains that terminal.
 
-macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
-}
-
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::super::device::sim::{QuiesceMode, Unwind};
