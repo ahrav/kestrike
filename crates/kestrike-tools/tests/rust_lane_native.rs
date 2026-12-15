@@ -205,12 +205,7 @@ fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
 /// prints it bare.
 fn stand_in_pkg_config(lane: &Lane) {
     let install = lane.path("install");
-    let shown = install.display().to_string();
-    assert_eq!(
-        shell_word(&install),
-        shown,
-        "the stand-in pkg-config prints this install path unquoted, and both scripts split its flags on whitespace"
-    );
+    shown(&install);
     let root = install.join("include");
     let lib = install.join("lib");
     let stub = format!(
@@ -900,13 +895,13 @@ fn build_config(prefix: &str, rest: &str) -> String {
 }
 
 /// `shown` is `install` as text. It panics unless that path is a shell word that needs no
-/// quoting, since the relocatable `pkg-config` prints it bare.
+/// quoting, since each stand-in `pkg-config` prints it bare.
 fn shown(install: &Path) -> String {
     let shown = install.display().to_string();
     assert_eq!(
         shell_word(install),
         shown,
-        "the relocatable pkg-config prints this install path unquoted, and the install script splits its flags on whitespace"
+        "a stand-in pkg-config prints this install path unquoted, and the scripts split its flags on whitespace"
     );
     shown
 }
@@ -968,9 +963,8 @@ fn digest_crate(lane: &Lane) -> PathBuf {
 /// stands as `native/raw-digest.sh`, and `native/header-digest.sh` drops the option `--prefixes`
 /// with its two prefixes and hands every other word to it, so each digest is of the raw bytes.
 fn raw_digest_crate(lane: &Lane) -> PathBuf {
-    let krate = bare_crate(lane);
+    let krate = digest_crate(lane);
     copied(&top().join(DIGEST), &krate.join("native/raw-digest.sh"));
-    written(&krate.join("native/bindings.h"), BINDINGS);
     let planted = concat!(
         "#!/usr/bin/env bash\n[ \"$1\" != --prefixes ] || shift 3\n",
         "exec \"$(dirname \"$0\")/raw-digest.sh\" \"$@\"\n",
@@ -1105,6 +1099,7 @@ impl Relocated {
 fn two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record() {
     let lane = Lane::new();
     let pair = relocated(&lane, digest_crate(&lane));
+    assert_eq!(pair.digest, summed(&pair.first, None));
     let raw = digest(&lane, &pair.krate, None, &pair.second);
     assert_ne!(
         raw, pair.digest,
@@ -1154,7 +1149,8 @@ fn summed(install: &Path, prefixes: Option<[&str; 2]>) -> String {
 /// prints the SHA-256 of the name records and the raw bytes, computed here from the files, and
 /// the call that names the install's prefix as both prefixes prints the same value. A second
 /// header that names the prefix holds a NUL byte and ends without a line feed, so a filter that
-/// drops the one or adds the other changes the digest of the call that replaces the prefix.
+/// drops the one or adds the other changes the digest of the call that replaces the prefix. A
+/// call that names as the install's a prefix no header holds prints the raw digest too.
 #[test]
 fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
     let lane = Lane::new();
@@ -1171,6 +1167,16 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
     let moved = digest(&lane, &krate, Some([&prefix, "/usr/local"]), &install);
     assert_eq!(moved, summed(&install, Some([&prefix, "/usr/local"])));
     assert_ne!(moved, raw, "the header names the install's prefix");
+    let absent = digest(
+        &lane,
+        &krate,
+        Some(["/no/such/prefix", "/usr/local"]),
+        &install,
+    );
+    assert_eq!(
+        absent, raw,
+        "a header names a prefix that is not the install's"
+    );
 }
 
 /// A prefix is replaced as the bytes it holds, and only behind a double quote and ahead of a
@@ -1270,6 +1276,41 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     assert_eq!(kept, pair.head, "the refusal changed the record");
 }
 
+/// The replacement rewrites every quoted path under the install's prefix, a fixed one too, so an
+/// install whose prefix is also the lead of a path that its headers hold as a fixed literal is
+/// refused against a record taken at another prefix. Both installs of the pair hold one fixed
+/// path under the second's prefix, byte for byte, as the installed `rte_vfio.h` holds
+/// `"/dev/vfio/vfio"` at every prefix, so the two differ in their prefix alone. The second's
+/// digest with its prefix replaced by the first's is the one computed here, in which the fixed
+/// path stands under the first's prefix, and is not the record's; `install.sh record` refuses the
+/// second, names both digests and leaves the record's bytes.
+#[test]
+fn a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    let fixed = format!("#define VFIO_CONTAINER_PATH \"{second}/vfio/vfio\"\n");
+    for (install, prefix) in [(&pair.first, &first), (&pair.second, &second)] {
+        let config = install.join("include/rte_build_config.h");
+        written(&config, build_config(prefix, &fixed));
+    }
+    let record = digest(&lane, &pair.krate, None, &pair.first);
+    assert_eq!(record, summed(&pair.first, None));
+    let taken = digest(&lane, &pair.krate, Some([&second, &first]), &pair.second);
+    assert_eq!(taken, summed(&pair.second, Some([&second, &first])));
+    assert_ne!(
+        taken, record,
+        "the fixed path stayed under the second's prefix"
+    );
+    let head = relocatable_head(&machine(), &format!("{first}/include"), &record);
+    written(&pair.record, &head);
+    let step = recorded(&lane, &pair.krate, &pair.second, None);
+    let reason =
+        format!("records headers with digest {record}, and this install's headers digest {taken};");
+    refused(&step, &reason);
+    assert_eq!(read(&pair.record), head, "the refusal changed the record");
+}
+
 /// `install.sh record` takes the digest with the install's prefix replaced by the record's where
 /// each of the two include roots is its prefix and `/include`, and of the raw bytes otherwise.
 /// Each row names a record's include root and the prefix the install's DPDK metadata names, `None`
@@ -1316,6 +1357,7 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
             build_config(named, "#define RTE_CACHE_LINE_SIZE 64\n"),
         );
         let raw = digest(&lane, &pair.krate, None, &pair.second);
+        assert_eq!(raw, summed(&pair.second, None), "{row}");
         assert_ne!(raw, pair.digest, "{row}: the header names no prefix");
         let replaced = digest(&lane, &pair.krate, Some([named, &first]), &pair.second);
         assert_eq!(

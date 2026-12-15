@@ -1457,7 +1457,8 @@ Prepare the host once, as root unless a step says otherwise:
    `--prefix=/usr/local`. The installed `rte_build_config.h` holds the
    prefix, and the build takes the digest with the install's prefix
    replaced by the record's. An install of the same headers under
-   another prefix therefore has the record's digest and is accepted. An
+   another prefix therefore has the record's digest and passes that
+   check. An
    install whose headers differ in anything else has another digest, and
    step 3's archive build then fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent

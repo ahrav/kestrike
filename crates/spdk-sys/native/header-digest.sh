@@ -8,9 +8,12 @@
 # replaced by the same lead at the record's prefix, `"<record prefix>/`. An
 # install whose headers differ from a record's in their prefix alone then has
 # the record's digest. The two prefixes are literal bytes and hold no line
-# feed. Without the option, and with two equal prefixes, the raw bytes are
-# hashed. regenerate.sh takes a record's digest without the option, so a
-# record holds the raw digest of the install it was taken from.
+# feed. A path that a header holds as a fixed literal under the install's
+# prefix is rewritten as well, so an install at such a prefix digests
+# otherwise than a record taken at another. Without the option, and with two
+# equal prefixes, the raw bytes are hashed. regenerate.sh takes a record's
+# digest without the option, so a record holds the raw digest of the install
+# it was taken from.
 #
 # Each header's name record is a file in a scratch directory, so one cat
 # process streams every record and its header in order.

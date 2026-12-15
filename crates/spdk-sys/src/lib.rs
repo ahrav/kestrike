@@ -45,19 +45,27 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The prefix is the installer's choice. `/usr/local` above is the default
-//! the build reads and the prefix three of the six install records were taken
-//! at; an install under another prefix is selected through
-//! `SPDK_PKG_CONFIG_PATH`. The installed `rte_build_config.h` names the
-//! prefix on one line, `RTE_EAL_PMD_PATH`, so the build takes the header
-//! digest with each quoted path at the install's prefix, the `prefix`
-//! variable of its libdpdk metadata, read at the prefix of the record the
-//! install selects. An install whose headers differ from that record's in
-//! their prefix alone is accepted, and one whose headers differ in anything
-//! else is refused. The record's prefix is its include root without the
-//! final `/include`; where the install's include root is another path than
-//! its prefix and `/include`, or the record's does not end in `/include`,
-//! the build compares the digest of the raw bytes.
+//! The prefix is the installer's choice, apart from one whose include root
+//! `pkg-config` leaves out of the flags, as it does `/usr/include`: the build
+//! refuses an install whose flags do not open with its include root.
+//! `/usr/local` above is the default the build reads and the prefix three of
+//! the six install records were taken at; an install under another prefix is
+//! selected through `SPDK_PKG_CONFIG_PATH`. The installed
+//! `rte_build_config.h` names the prefix on one line, `RTE_EAL_PMD_PATH`, so
+//! the build takes the header digest with each quoted path at the install's
+//! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
+//! of the record the install selects. An install whose headers differ from
+//! that record's in their prefix alone has the record's digest and passes the
+//! header check, and one whose headers differ in anything else is refused.
+//! The record's prefix is its include root without the final `/include`;
+//! where the install's include root is another path than its prefix and
+//! `/include`, or the record's does not end in `/include`, the build compares
+//! the digest of the raw bytes. An install whose prefix
+//! is also the lead of a path that a header holds as a fixed literal is not
+//! supported, since that path is read at the record's prefix too: at the
+//! pinned release a prefix of `/dev` or `/dev/vfio`, which `rte_vfio.h`
+//! names in four fixed strings, and an empty prefix, an install at the root.
+//! Such an install is refused against a record taken at another prefix.
 //!
 //! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
 //! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
@@ -162,8 +170,8 @@ pub use bindings::*;
 /// against the selected output's bindings. The header digest is taken with
 /// the install's prefix replaced by the record's: for an install under
 /// another prefix it is the record's digest, which differs from the digest
-/// of the install's raw bytes. A bindings-only build names the record it
-/// read in their place.
+/// of the install's raw bytes where a header names that prefix. A
+/// bindings-only build names the record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]
