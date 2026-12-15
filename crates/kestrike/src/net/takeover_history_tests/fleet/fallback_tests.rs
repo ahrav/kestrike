@@ -993,6 +993,39 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         None,
         "a second conforming drop of the seeded generation"
     );
+    let clearing = versions(&legal)[2];
+    let (g, epoch) = (clearing.generation.get(), u64::from(clearing.attempts) * 2);
+    assert_eq!((seed.session >> 32, seed.session as u32 % 2), (g, 0));
+    assert!((2..epoch).contains(&u64::from(seed.session as u32)));
+    let resessioned = |session: u64| {
+        rule(&|report| {
+            let renamed = crate::failover::records::NamedCheckpoint { session, ..seed };
+            for named in &mut report.evidence.histories[FAULTED].1[..2] {
+                named.checkpoint = Some(renamed);
+            }
+            report.evidence.drops[0].checkpoint = renamed;
+        })
+    };
+    assert_eq!(
+        resessioned(seed.session - 2),
+        None,
+        "a cleared checkpoint of an earlier activated epoch of the clearing generation"
+    );
+    let sessions = [
+        ("the clearing attempt's own session", (g << 32) | epoch),
+        ("a session of a later attempt", (g << 32) | (epoch + 2)),
+        (
+            "a session of another generation",
+            ((g + 1) << 32) | u64::from(seed.session as u32),
+        ),
+        ("a value no session activates", seed.session + 1),
+    ];
+    let mut admitted = Vec::new();
+    for (name, session) in sessions {
+        let judged = resessioned(session);
+        admitted.extend(Some((name, judged)).filter(|(_, judged)| *judged != failed));
+    }
+    assert!(admitted.is_empty(), "a cleared checkpoint of {admitted:#?}");
     let replaced = |report: &mut Report| {
         flip(report);
         drop_again(report, saved);
