@@ -1288,9 +1288,10 @@ fn confirmed(
 /// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
-/// its staging name. After any other `line` error, `published` removes the entry at `name` only if its bytes match
-/// `line`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true exactly when the
-/// recovery makes that link.
+/// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
+/// exactly when the recovery makes that link, and `Unpublished::foreign` is true exactly when the spare's install
+/// returns `Ok(false)` or an error matching `state::replaced`.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1304,6 +1305,7 @@ pub(crate) fn published(
     let kept = |error| Unpublished {
         error,
         spared: false,
+        foreign: false,
     };
     if state::replaced(&error) {
         notes.push(format!("{name} holds another writer's entry, which stays"));
@@ -1318,24 +1320,31 @@ pub(crate) fn published(
     let own = |bytes: &[u8]| bytes == line.as_bytes();
     let spared = state::remove_read(dir, name, state::TEXT_LIMIT, own)
         .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
-    match spared {
-        Ok(true) => {}
-        Ok(false) => notes.push(format!(
+    let foreign = match &spared {
+        Ok(spared) => !spared,
+        Err(error) => state::replaced(error),
+    };
+    if foreign {
+        notes.push(format!(
             "{name} holds an entry of no confirmed publication, which stays"
-        )),
-        Err(ref kept) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
+        ));
+    } else if let Err(kept) = &spared {
+        notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(Unpublished {
         error,
         spared: matches!(spared, Ok(true)),
+        foreign,
     })
 }
 
-/// `Unpublished` preserves the original `publish` error and records whether the recovery linked `spare` at `name`.
+/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
+/// `name`, and `foreign` whether the spare's install returned `Ok(false)` or an error matching `state::replaced`.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
     pub(crate) spared: bool,
+    pub(crate) foreign: bool,
 }
 
 /// The diagnostics of `open_published` wait in the owner's `said` scope, which `owned` opens, and are written

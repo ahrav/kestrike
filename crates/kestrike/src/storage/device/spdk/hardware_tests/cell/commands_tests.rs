@@ -1627,6 +1627,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Row {
         FirstReplaced,
+        LineBytesAtTheFirstLinkBehindFailedSync,
         OtherBytesBehindPlainError,
         OwnLineBehindPlainError,
         OverLimitBehindPlainError,
@@ -1643,6 +1644,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let rows = [
         Row::FirstReplaced,
+        Row::LineBytesAtTheFirstLinkBehindFailedSync,
         Row::OtherBytesBehindPlainError,
         Row::OwnLineBehindPlainError,
         Row::OverLimitBehindPlainError,
@@ -1686,7 +1688,17 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             match row {
                 Row::FirstReplaced => {
                     arrival(dir.join(name))();
-                    Err(state::another(dir, name))
+                    put(dir, name, bytes, form)
+                }
+                Row::LineBytesAtTheFirstLinkBehindFailedSync => {
+                    let side = dir.join("side");
+                    super::owner_tests::put(&side, bytes).unwrap();
+                    std::fs::rename(&side, dir.join(name)).unwrap();
+                    planted.set(Some(identity(&dir.join(name))));
+                    let sync = super::binding::RecordStep::DirectorySync;
+                    let failed = (sync, super::binding::Scripted::Errno(libc::EIO));
+                    let act = || put(dir, name, bytes, form);
+                    super::owner_tests::scripted(vec![failed], Box::new(|_| {}), act).0
                 }
                 Row::OtherBytesBehindPlainError => {
                     arrival(dir.join(name))();
@@ -1748,11 +1760,22 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                 | Row::StagedBehindFailedSync
         );
         assert_eq!(failed.spared, linked, "{row:?}: the spare's link");
+        let foreign = matches!(
+            row,
+            Row::OtherBytesBehindPlainError
+                | Row::OverLimitBehindPlainError
+                | Row::SpareBytesBehindPlainError
+                | Row::ArrivalAtNameInsideRecovery
+        );
+        assert_eq!(failed.foreign, foreign, "{row:?}: the spare's collision");
         let error = failed.error;
-        let first = matches!(row, Row::FirstReplaced);
+        let first = matches!(
+            row,
+            Row::FirstReplaced | Row::LineBytesAtTheFirstLinkBehindFailedSync
+        );
         assert_eq!(state::replaced(&error), first, "{row:?}: {error}");
         match row {
-            Row::FirstReplaced => {}
+            Row::FirstReplaced | Row::LineBytesAtTheFirstLinkBehindFailedSync => {}
             Row::StagedBehindFailedSync => {
                 let returned = (error.raw_os_error(), state::foreign_staging(&error));
                 assert_eq!(returned, (Some(libc::EIO), false), "{row:?}: {error}");
@@ -1778,6 +1801,15 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         match row {
             Row::FirstReplaced => {
                 stands(&dir.join(&name));
+                let stays = " holds another writer's entry, which stays";
+                assert_eq!(notes, note(stays), "{row:?}");
+            }
+            Row::LineBytesAtTheFirstLinkBehindFailedSync => {
+                let path = dir.join(&name);
+                let planted = planted.get().expect("the premise: the entry was planted");
+                let bytes = std::fs::read(&path).unwrap();
+                assert_eq!(bytes, line.as_bytes(), "{row:?}: its bytes");
+                assert_eq!(identity(&path), planted, "{row:?}: the entry by its inode");
                 let stays = " holds another writer's entry, which stays";
                 assert_eq!(notes, note(stays), "{row:?}");
             }

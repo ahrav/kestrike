@@ -402,8 +402,8 @@ struct Scope<'d> {
     publish: &'d Publisher<'d>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
-    /// `accepted` sets `foreign` when either `state::replaced` or `state::foreign_staging` matches the publication
-    /// error.
+    /// `accepted` sets `foreign` when `state::replaced` or `state::foreign_staging` matches the publication error, or
+    /// when `failed.foreign` is true.
     foreign: AtomicBool,
     /// `accepted` sets `spared` where `commands::published` linked the spare at the record name.
     spared: AtomicBool,
@@ -509,7 +509,7 @@ impl Scope<'_> {
             |failed| {
                 self.spared.store(failed.spared, Ordering::Release);
                 let error = failed.error;
-                if state::replaced(&error) || state::foreign_staging(&error) {
+                if failed.foreign || state::replaced(&error) || state::foreign_staging(&error) {
                     self.foreign.store(true, Ordering::Release);
                 }
                 let why = self.failure(&name, &error);

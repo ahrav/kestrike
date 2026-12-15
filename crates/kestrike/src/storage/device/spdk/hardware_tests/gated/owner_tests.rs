@@ -2064,9 +2064,12 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
     enum Arrives {
         ReplacedAtTheFirstPublish,
         SpareBytesAtTheFirstPublish,
+        AcceptedBytesAtTheFirstLinkBehindAFailedSync,
+        AcceptedBytesReplaceTheLinkAtAFailedSync,
         SpareBytesBehindAPlainFirstError,
         BehindAPlainFirstError,
         InsideTheSpareInstall,
+        AcceptedBytesInsideTheSpareInstall,
         AtTheStop,
         InsideTheRefusalInstall,
         OverLimitBehindAPlainFirstError,
@@ -2074,9 +2077,12 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
     let rows = [
         Arrives::ReplacedAtTheFirstPublish,
         Arrives::SpareBytesAtTheFirstPublish,
+        Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync,
+        Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync,
         Arrives::SpareBytesBehindAPlainFirstError,
         Arrives::BehindAPlainFirstError,
         Arrives::InsideTheSpareInstall,
+        Arrives::AcceptedBytesInsideTheSpareInstall,
         Arrives::AtTheStop,
         Arrives::InsideTheRefusalInstall,
         Arrives::OverLimitBehindAPlainFirstError,
@@ -2123,11 +2129,34 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             match row {
                 Arrives::ReplacedAtTheFirstPublish => {
                     arrival(dir, OTHER, &planted)();
-                    Err(state::another(dir, name))
+                    put(dir, name, bytes, form)
                 }
                 Arrives::SpareBytesAtTheFirstPublish => {
                     arrival(dir, &own, &planted)();
-                    Err(state::another(dir, name))
+                    put(dir, name, bytes, form)
+                }
+                Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync => {
+                    arrival(dir, bytes, &planted)();
+                    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                    script(vec![sync], Box::new(|_| {}));
+                    let linked = put(dir, name, bytes, form);
+                    unscripted();
+                    linked
+                }
+                Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync => {
+                    let mut arrive = Some(arrival(dir, bytes, &planted));
+                    let observe = move |step| {
+                        if step == RecordStep::DirectorySync
+                            && let Some(arrive) = arrive.take()
+                        {
+                            arrive();
+                        }
+                    };
+                    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                    script(vec![sync], Box::new(observe));
+                    let linked = put(dir, name, bytes, form);
+                    unscripted();
+                    linked
                 }
                 Arrives::SpareBytesBehindAPlainFirstError => {
                     arrival(dir, &own, &planted)();
@@ -2139,6 +2168,10 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                 }
                 Arrives::InsideTheSpareInstall => {
                     state::PLACING.set(Some(Box::new(arrival(dir, OTHER, &planted))));
+                    Err(io::Error::other("ahead of the rename"))
+                }
+                Arrives::AcceptedBytesInsideTheSpareInstall => {
+                    state::PLACING.set(Some(Box::new(arrival(dir, bytes, &planted))));
                     Err(io::Error::other("ahead of the rename"))
                 }
                 Arrives::AtTheStop | Arrives::InsideTheRefusalInstall => {
@@ -2172,6 +2205,9 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             Arrives::SpareBytesAtTheFirstPublish | Arrives::SpareBytesBehindAPlainFirstError => {
                 spare.as_slice()
             }
+            Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync
+            | Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync
+            | Arrives::AcceptedBytesInsideTheSpareInstall => first.as_slice(),
             Arrives::OverLimitBehindAPlainFirstError => {
                 assert_eq!(
                     first.len(),
