@@ -69,11 +69,10 @@ impl fmt::Display for Failure {
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 ///
-/// On Linux, a nonempty bare Quint name of at most `NAME_MAX` bytes fails with `InvalidInput` before Quint starts where a
-/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
+/// On Linux, for a nonempty bare Quint name of at most `NAME_MAX` bytes, `run_with_limit` returns `InvalidInput` if any nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
 /// On Linux, an empty Quint name fails with `ENOENT`, whatever `PATH` holds.
 /// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every `PATH`.
-/// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
+/// On Linux, when searching `PATH` for a nonempty bare Quint name, `run` skips entries of at least `PATH_MAX` bytes. If every entry reaches that limit, `run` fails with `ENAMETOOLONG` before calling `stdout_factory`.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.

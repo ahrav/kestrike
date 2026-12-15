@@ -9,6 +9,9 @@
 //! `chaos-receipt-replay`, `suite-with-selection` and `quint-check` install these handlers, and
 //! `red-green` installs handlers of its own that record into the same value. Each of these tools
 //! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
+//! While a child runs, `tla-check` checks the record on each pass through `Java::observe` of `tla_check::run`, and `lane-supervise` passes its poll `polled` a predicate that reads the record.
+//! While its child runs, `chaos-run-scenario` waits in `Stopper::followed`, which reads [`Interrupt::deliveries`] before each pause.
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -505,8 +508,8 @@ pub(crate) enum Overlong {
 /// Python try `program` alone: the kernel reads both against the child's working directory, as
 /// it reads every relative candidate, and they name one file. Every candidate of a searched
 /// program so holds a `/`, and a start that names its file by the candidate searches nothing
-/// more. An entry of `PATH_MAX` bytes or more ahead of the last is refused, where glibc tries
-/// `program` alone in the working directory; such an entry ends the list where it is the last,
+/// more. Under [`Overlong::Refused`], `candidates` refuses nonfinal entries of at least `PATH_MAX` bytes.
+/// For such an entry, glibc 2.34 tries `program` alone in the working directory. An overlong final entry ends the list,
 /// as in glibc. The list includes paths regardless of whether they exist.
 ///
 /// [`Overlong::Refused`] rejects a nonfinal `PATH` entry of `PATH_MAX` bytes or more. A final
@@ -528,6 +531,7 @@ pub(crate) enum Overlong {
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`]. The [`OVERLONG`] error applies under
 /// [`Overlong::Refused`].
+/// Under [`Overlong::Skipped`], `candidates` returns `ENAMETOOLONG` if every search path entry is at least `PATH_MAX` bytes long.
 pub(crate) fn candidates(
     program: &OsStr,
     path: Option<&OsStr>,
@@ -735,7 +739,7 @@ impl Image {
 /// 2.34's `execvp` continues, the search passes on to the next candidate. Any other error ends
 /// the search at its candidate. A search that runs out of candidates fails with `EACCES` if any
 /// attempt returned `EACCES`, and with the last candidate's error otherwise; a search with an
-/// empty candidate list, which a sole overlong entry gives, fails with `ENOENT`. The rule is the
+/// empty candidate list fails with `ENOENT`. Under [`Overlong::Refused`], a sole overlong entry gives an empty list. The rule is the
 /// same on every C library: musl's `execvp` continues after `ENOENT`, `ENOTDIR` and `EACCES`
 /// alone, so under musl a search passes on after `ESTALE`, `ENODEV` and `ETIMEDOUT` where that
 /// library's own search ends.
@@ -829,6 +833,8 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// [`candidates`] applies `overlong` to the list for both the per-candidate search and the hook
 /// path. The `ENOENT` of a search path whose one entry is overlong is the result under
 /// [`Overlong::Refused`].
+/// Under [`Overlong::Skipped`], if every search path entry is overlong, [`candidates`] returns `ENAMETOOLONG` before either backend calls `set`.
+/// The hook path uses the caller's `overlong` policy; [`exec_last`] uses [`Overlong::Refused`].
 ///
 /// `spawned` calls `set` once on each candidate's command, ahead of its start. On a host where
 /// `spawnable` returns `false` for a command with a working directory, it first calls `set` once

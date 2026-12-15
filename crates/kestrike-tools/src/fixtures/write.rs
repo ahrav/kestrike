@@ -6,6 +6,7 @@
 //! state count, the `#meta` rules or the rewrite leaves Quint's bytes there. A directory or an entry the
 //! writer cannot remove at a trace's path ends the run before Quint starts, and the entry stays.
 
+use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -478,8 +479,9 @@ pub(super) fn read_model(
     source: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Vec<u8>, String> {
-    File::open(source)
-        .and_then(|opened| drained(opened, close))
+    opened(source)
+        .and_then(|opened| bounded(opened, close))
+        .map(|(bytes, _)| bytes)
         .map_err(at(source))
 }
 
@@ -668,6 +670,7 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `drained` calls `close` even if reading fails and returns the read error if both operations fail.
+#[cfg(target_os = "linux")]
 pub(crate) fn drained(
     mut opened: File,
     close: impl FnOnce(File) -> io::Result<()>,
@@ -678,7 +681,74 @@ pub(crate) fn drained(
     read.and(closed).map(|()| bytes)
 }
 
+/// The largest model or trace the writer reads, in bytes; `quint_check::traces` reads committed traces and models under the same 64 MiB bound.
+pub(super) const LIMIT: u64 = 64 << 20;
+
+/// `opened` opens `file` for reading with `O_NONBLOCK`, so the open of a FIFO returns at once, and with `O_NOFOLLOW`, so a symbolic link at the last component fails the open with `ELOOP`.
+fn opened(file: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(file)
+}
+
+/// `bounded` returns the file bytes and the low nine permission bits from the pre-read metadata.
+/// `bounded` reads only regular files whose reported size is at most [`LIMIT`] bytes.
+/// `bounded` requires the byte count to match the pre-read file size.
+/// `bounded` calls `close` once whatever the read gives, and returns the read's error where both fail.
+fn bounded(opened: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {
+    let read = opened.metadata().and_then(|status| {
+        if !status.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the entry is no regular file",
+            ));
+        }
+        if status.len() > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("the file holds more than {LIMIT} bytes"),
+            ));
+        }
+        let bytes = sized(&opened, status.len())?;
+        Ok((bytes, status.permissions().mode() & 0o777))
+    });
+    let closed = close(opened);
+    read.and_then(|read| closed.map(|()| read))
+}
+
+/// `sized` probes for an extra byte to distinguish an exact match from a `size`-byte prefix of a longer stream.
+pub(super) fn sized(reader: impl Read, size: u64) -> io::Result<Vec<u8>> {
+    let wanted = size.saturating_add(1);
+    let mut bytes = Vec::new();
+    usize::try_from(wanted)
+        .ok()
+        .and_then(|room| bytes.try_reserve_exact(room).ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!("{wanted} bytes do not fit in memory"),
+            )
+        })?;
+    reader.take(wanted).read_to_end(&mut bytes)?;
+    match u64::try_from(bytes.len()).map_or(Ordering::Greater, |read| read.cmp(&size)) {
+        Ordering::Equal => Ok(bytes),
+        Ordering::Greater => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file grew while it was read",
+        )),
+        Ordering::Less => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file shrank while it was read",
+        )),
+    }
+}
+
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
+/// `read_trace` parses the trace only from a regular file of at most [`LIMIT`] bytes whose read returns its size at the open.
+/// Opening a FIFO returns immediately, even without a writer.
+/// A symbolic link at `file` fails the open with `ELOOP`, and an absent path fails it with `ENOENT`.
+/// `read_trace` prefixes I/O errors with `trace.name` for `Style::RecipeWithTraceCount`, `Style::Kept { .. }`, or `trace.unreadable`; otherwise it prefixes them with `file.display()`.
 pub(crate) fn read_trace(
     file: &Path,
     trace: &Trace,
@@ -702,15 +772,9 @@ pub(crate) fn read_trace(
             unreadable(&error)
         }
     };
-    let opened = File::open(file).map_err(io_failure)?;
-    let mode = match opened.metadata() {
-        Ok(status) => status.permissions().mode() & 0o777,
-        Err(error) => {
-            drop(close(opened));
-            return Err(io_failure(error));
-        }
-    };
-    let bytes = drained(opened, close).map_err(io_failure)?;
+    let (bytes, mode) = opened(file)
+        .and_then(|opened| bounded(opened, close))
+        .map_err(io_failure)?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));

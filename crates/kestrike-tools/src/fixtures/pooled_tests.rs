@@ -448,6 +448,8 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
     }
 }
 
+/// The pool lookup skips each `PATH` entry of `PATH_MAX` bytes or more and returns the first runnable program among the remaining entries.
+/// If all entries are overlong, the lookup fails with `ENAMETOOLONG`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_pool_lookup_passes_over_overlong_path_entries() {

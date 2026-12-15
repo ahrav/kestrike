@@ -827,9 +827,8 @@ fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
     assert_eq!(
         outcome,
         Err(format!(
-            "{}: {}",
-            top.join("quint/put.qnt").display(),
-            std::io::Error::from_raw_os_error(libc::EISDIR)
+            "{}: the entry is no regular file",
+            top.join("quint/put.qnt").display()
         )),
         "the read's error comes ahead of the close's"
     );
@@ -1306,4 +1305,163 @@ fn a_sequential_rewrite_cannot_change_the_trace_length() {
         fs::read_to_string(output.join("first.itf.json")).unwrap(),
         ONE_STATE
     );
+}
+
+/// If a reader blocks opening the FIFO, the helper's open releases it and the helper's close lets it read EOF, so the refusal assertion can report the failure.
+#[cfg(target_os = "linux")]
+fn released<T>(file: &Path, read: impl FnOnce() -> T) -> T {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let name = std::ffi::CString::new(file.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    let done = Arc::new(AtomicBool::new(false));
+    let helper = {
+        let (done, file) = (Arc::clone(&done), file.to_owned());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let writer = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&file);
+                drop(writer);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let read = read();
+    done.store(true, Ordering::SeqCst);
+    helper.join().expect("the helper ends");
+    read
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
+    let scratch = Scratch::new("read-fifo");
+    let file = scratch.0.join("t.itf.json");
+    let read = released(&file, || {
+        read_trace(
+            &file,
+            &seeded("t", 0),
+            Style::Record,
+            &mut crate::fixtures::close,
+        )
+    });
+    let refusal = format!("{}: the entry is no regular file", file.display());
+    assert_eq!(read, Err(refusal));
+    let model = scratch.0.join("m.qnt");
+    let read = released(&model, || {
+        super::write::read_model(&model, crate::fixtures::close)
+    });
+    let refusal = format!("{}: the entry is no regular file", model.display());
+    assert_eq!(read, Err(refusal));
+}
+
+#[test]
+fn a_trace_or_model_past_the_bound_is_refused_before_its_read() {
+    use super::write::{LIMIT, read_model};
+
+    let scratch = Scratch::new("read-bound");
+    let file = scratch.0.join("t.itf.json");
+    let sparse = fs::File::create(&file).expect("the trace is made");
+    sparse.set_len(LIMIT).expect("the trace takes its length");
+    drop(sparse);
+    let at_bound = read_trace(
+        &file,
+        &seeded("t", 0),
+        Style::Record,
+        &mut crate::fixtures::close,
+    );
+    let parsed = at_bound.expect_err("zero bytes are no JSON");
+    assert!(
+        !parsed.contains("more than") && !parsed.contains("while it was read"),
+        "{parsed}"
+    );
+    assert_eq!(
+        read_model(&file, crate::fixtures::close).map(|bytes| bytes.len() as u64),
+        Ok(LIMIT)
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .and_then(|past| past.set_len(LIMIT + 1))
+        .expect("the trace grows past the bound");
+    let refusal = format!("{}: the file holds more than {LIMIT} bytes", file.display());
+    assert_eq!(
+        read_trace(
+            &file,
+            &seeded("t", 0),
+            Style::Record,
+            &mut crate::fixtures::close
+        ),
+        Err(refusal.clone())
+    );
+    assert_eq!(read_model(&file, crate::fixtures::close), Err(refusal));
+}
+
+/// A shared byte limit keeps the writer and the Quint judges in agreement on fixture size.
+#[test]
+fn the_writers_bound_is_the_judges_bound() {
+    assert_eq!(super::write::LIMIT, crate::quint_check::FIXTURE_LIMIT);
+}
+
+#[test]
+fn a_link_at_a_trace_or_model_path_fails_the_open() {
+    let scratch = Scratch::new("read-link");
+    let target = scratch.0.join("target.itf.json");
+    fs::write(&target, "{}").expect("the target is written");
+    let file = scratch.0.join("t.itf.json");
+    std::os::unix::fs::symlink(&target, &file).expect("the link is made");
+    let refusal = format!(
+        "{}: {}",
+        file.display(),
+        std::io::Error::from_raw_os_error(libc::ELOOP)
+    );
+    assert_eq!(
+        read_trace(
+            &file,
+            &seeded("t", 0),
+            Style::Record,
+            &mut crate::fixtures::close
+        ),
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        super::write::read_model(&file, crate::fixtures::close),
+        Err(refusal)
+    );
+    let missing = scratch.0.join("missing.itf.json");
+    let absent = format!(
+        "{}: {}",
+        missing.display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(
+        read_trace(
+            &missing,
+            &seeded("t", 0),
+            Style::Record,
+            &mut crate::fixtures::close
+        ),
+        Err(absent)
+    );
+}
+
+#[test]
+fn a_read_past_or_short_of_the_size_at_the_open_is_refused() {
+    use super::write::sized;
+
+    assert_eq!(sized(&b"abc"[..], 3).expect("three bytes read"), b"abc");
+    assert_eq!(sized(&b""[..], 0).expect("no byte read"), b"");
+    let grew = sized(&b"abcd"[..], 3).expect_err("a fourth byte grew the file");
+    assert_eq!(grew.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(grew.to_string(), "the file grew while it was read");
+    let shrank = sized(&b"ab"[..], 3).expect_err("a third byte is missing");
+    assert_eq!(shrank.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(shrank.to_string(), "the file shrank while it was read");
 }
