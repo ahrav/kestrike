@@ -89,13 +89,18 @@ recorded as unread.
   gives no key: the alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its
   own through step C1, which says that the entry gives no key. The `load-refused` and `load-refused-clock` alarms
   whose firing entries give one key are one execution of step C1, whose precondition joins them. An alarm that step
-  G1 recorded as uncorrelated takes no route and no key from a later report: its label and its cause are unread and
-  rule out no clock refusal, so it goes to step C1's branch for an uncorrelated alarm, joined to no C1 record.
+  G1 recorded as uncorrelated takes no route and no key from a later report. Read the label of its row first, the
+  one label such an alarm gives: the row `load-refused-clock` fires on the cause `clock` alone, so a
+  `load-refused-clock` alarm names that cause, and the row `load-refused` fires on each of its labels, so a
+  `load-refused` alarm names none. The firing entry's own label and cause stay unread and rule out no clock
+  refusal, so either alarm goes to step C1's branch for an uncorrelated alarm, joined to no C1 record, with the
+  row's label recorded.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and
   the route taken, to step C1 or to the escalation; for a `load-refused` or `load-refused-clock` alarm, the key its
-  firing entry gave, the words that the entry gives no key, or the word uncorrelated.
+  firing entry gave, the words that the entry gives no key, or the word uncorrelated with the label of the alarm's
+  row.
 
 ## Reading `owner-attach-ended` beside `need-fresh`
 
