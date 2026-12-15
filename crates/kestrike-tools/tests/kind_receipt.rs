@@ -283,8 +283,8 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
     assert_eq!(seeding.len(), 1, "the recipe's one form of a seeding");
     assert_eq!(
         checks.len(),
-        2,
-        "a publishing block's form of a check and the reader's: {checks:?}"
+        3,
+        "a seeding's form of a check, the form that names the held files' digests and the reader's: {checks:?}"
     );
     let scratch = Scratch::new();
     let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
@@ -294,7 +294,7 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
     let kind = scratch.0.join("kind");
     let started = |line: &str| {
         let named = "root=\"$ROOT\" kind=\"$KIND\" held=\"$KIND\" head=\"$HEAD\"\n";
-        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\"\n";
+        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\" locksum=\"$LOCK  -\" listsum=\"$LISTING  -\"\n";
         let output = Command::new("bash")
             .args(["-c", &["set -e\n", named, summed, line, "\n"].concat()])
             .env("BUILT_TOOLS", BINARY)
@@ -332,4 +332,324 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
     for check in &checks {
         assert_eq!(started(check), refused(&refusal), "{check}");
     }
+}
+
+fn publishing_blocks(recipe: &str) -> [&str; 2] {
+    let mut fenced = (recipe.split("\n```bash\n").skip(1))
+        .map(|rest| rest.split_once("\n```\n").expect("a block's end").0);
+    [(); 2].map(|()| fenced.next().expect("two publishing blocks"))
+}
+
+fn functions(block: &str) -> String {
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let opens = |line: &str| {
+        let name = line.strip_suffix("() {");
+        name.is_some_and(|name| !name.is_empty() && name.bytes().all(named))
+    };
+    let mut inside = false;
+    let mut text = String::new();
+    for line in block.lines() {
+        inside |= opens(line);
+        if inside {
+            text += line;
+            text.push('\n');
+        }
+        inside &= line != "}";
+    }
+    text
+}
+
+fn lines_between<'a>(block: &'a str, from: &str, to: &str) -> &'a str {
+    let start = block.rfind(from).expect("the opening line") + from.len();
+    let end = block[start..].find(to).expect("the closing line");
+    &block[start..start + end]
+}
+
+const EXCHANGING: &str = concat!(
+    "#!/bin/bash\n",
+    "if test -e \"$0.ahead\"; then bash \"$0.ahead\" || exit 70; fi\n",
+    "\"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\" || exit\n",
+    "if test -e \"$0.behind\"; then bash \"$0.behind\" || exit 70; fi\n",
+);
+const EXCHANGE: &str =
+    "mv -T \"$KIND/$NAME\" \"$ASIDE\" && printf '%s' \"$OTHER\" > \"$KIND/$NAME\"\n";
+const TAKEN_BACK: &str = "mv -f -T \"$ASIDE\" \"$KIND/$NAME\"\n";
+
+/// `Exchange` names the kind's file that a test replaces and whether the replacement happens before or after the tool's check.
+#[derive(Clone, Copy)]
+enum Exchange {
+    None,
+    /// The exchange begins after the tool's check and ends after the block's lines finish.
+    BehindCheck(&'static str),
+    /// The exchange begins before the block's lines run and ends before the tool's check starts.
+    AheadOfCheck(&'static str),
+}
+
+#[test]
+fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let [first, later] = publishing_blocks(&recipe);
+    let (lock, listing) = ("adapted-lock\n", "a v1\nb v1\n");
+    let (other_lock, other_listing) = ("other-lock\n", "a v1\nc v2\n");
+    let other_of = |name: &str| match name {
+        "start-form.lock" => other_lock,
+        _ => other_listing,
+    };
+    let stand_ins =
+        "overlaid() { :; }\nconfigured() { :; }\nlisting() { printf '%s' \"$LISTING\"; }\n";
+    let further = lines_between(
+        first,
+        "if test -e \"$kind/start-form.lock\"; then\n",
+        "else\n",
+    );
+    let compared = {
+        let from = later.rfind("\ndepends ").expect("the last depends line") + 1;
+        let from = from + later[from..].find('\n').expect("that line's end") + 1;
+        let to = later.find("\nlane=").expect("the lane build");
+        &later[from..to]
+    };
+    let second = |block: &str| {
+        let both = "\nregular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
+        let read = lines_between(
+            block,
+            both,
+            "if regular \"$copy\" \"$kept\" \"$pair\"; then\n",
+        );
+        format!("{read}printf '%s\\n' \"$sums\"\n")
+    };
+    let ran = |block: &str, lines: &str, tree_listing: &str, exchange: Exchange| {
+        let scratch = Scratch::new();
+        let [lock_sum, listing_sum] = scratch.kind(lock, listing);
+        let kind = scratch.0.join("kind");
+        let tree = scratch.0.join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::create_dir(scratch.0.join("scripts")).unwrap();
+        let launcher = scratch.0.join("scripts/tool.sh");
+        fs::write(&launcher, EXCHANGING).unwrap();
+        let aside = scratch.0.join("aside");
+        let tool = |args: &[&str]| ran(&scratch.0, "022", args);
+        let seeded = tool(&["seed", "kind", COMMIT, &lock_sum, &listing_sum]);
+        assert_eq!(seeded, passed(), "the seeding");
+        let copies = lines.contains("> Cargo.lock");
+        if !copies {
+            fs::write(tree.join("Cargo.lock"), lock).unwrap();
+        }
+        let exchanged = match exchange {
+            Exchange::None => None,
+            Exchange::BehindCheck(name) => {
+                fs::write(scratch.0.join("scripts/tool.sh.behind"), EXCHANGE).unwrap();
+                Some(name)
+            }
+            Exchange::AheadOfCheck(name) => {
+                fs::rename(kind.join(name), &aside).unwrap();
+                fs::write(kind.join(name), other_of(name)).unwrap();
+                fs::write(scratch.0.join("scripts/tool.sh.ahead"), TAKEN_BACK).unwrap();
+                Some(name)
+            }
+        };
+        let named = "set -e -o pipefail\nroot=\"$ROOT\" kind=\"$KIND\" head=\"$HEAD\" listed=\"${LISTING%$'\\n'}\"\n";
+        let script = [named, &functions(block), stand_ins, lines].concat();
+        let output = Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .env("BUILT_TOOLS", BINARY)
+            .env("TOP_LEVEL", &top)
+            .env("ROOT", &scratch.0)
+            .env("KIND", &kind)
+            .env("HEAD", COMMIT)
+            .env("LISTING", tree_listing)
+            .env("NAME", exchanged.unwrap_or(""))
+            .env("OTHER", exchanged.map_or("", other_of))
+            .env("ASIDE", &aside)
+            .current_dir(&tree)
+            .output()
+            .expect("bash starts");
+        let unchecked = match exchange {
+            Exchange::None => false,
+            Exchange::BehindCheck(name) => {
+                assert!(
+                    aside.is_file(),
+                    "the exchange of {name} ran behind the check"
+                );
+                fs::rename(&aside, kind.join(name)).unwrap();
+                false
+            }
+            Exchange::AheadOfCheck(name) => {
+                let standing = aside.exists();
+                if standing {
+                    fs::rename(&aside, kind.join(name)).unwrap();
+                }
+                standing
+            }
+        };
+        for hook in ["ahead", "behind"] {
+            let _ = fs::remove_file(scratch.0.join(format!("scripts/tool.sh.{hook}")));
+        }
+        assert_eq!(tool(&["check", "kind"]), passed(), "the kind as seeded");
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        let copied = fs::read_to_string(tree.join("Cargo.lock")).ok();
+        let sums = format!(
+            "{lock_sum}  {}\n{lock_sum}  Cargo.lock\n{listing_sum}  {}\n",
+            kind.join("start-form.lock").display(),
+            kind.join("closure.txt").display()
+        );
+        let refusal = |name: &str| {
+            format!(
+                "kind-receipt: {} does not hold the digest given for it\n",
+                kind.join(name).display()
+            )
+        };
+        let (out, err) = (text(output.stdout), text(output.stderr));
+        let mut read = vec![format!("exit {:?}", output.status.code())];
+        if unchecked {
+            read.push("the lines ended ahead of the check".to_owned());
+        }
+        match copied.as_deref() {
+            Some(copy) if copies && copy == lock => {
+                read.push("the working copy is the seeded lock".to_owned());
+            }
+            Some(copy) if copies => read.push(format!("the working copy is {copy:?}")),
+            _ => {}
+        }
+        if out.contains(" differ: ") {
+            read.push("the compare ends the block".to_owned());
+        } else if out == sums {
+            read.push("the three digests of the seeded files".to_owned());
+        } else if !out.is_empty() {
+            read.push(format!("printed {out:?}"));
+        }
+        for name in ["start-form.lock", "closure.txt"] {
+            if err == refusal(name) {
+                read.push(format!("the tool refuses the digest given for {name}"));
+            }
+        }
+        read.join(", ")
+    };
+
+    let (kept_lock, kept_listing) = ("start-form.lock", "closure.txt");
+    let copied = "exit Some(0), the working copy is the seeded lock";
+    let ended = "exit Some(1), the working copy is the seeded lock, the compare ends the block";
+    let refused =
+        |name: &str| format!("exit Some(1), the tool refuses the digest given for {name}");
+    let summed = "exit Some(0), the three digests of the seeded files";
+    let behind = Exchange::BehindCheck;
+    let ahead = Exchange::AheadOfCheck;
+    let mut found = Vec::new();
+    let mut wanted = Vec::new();
+    let mut row = |name: String, read: String, want: String| {
+        found.push(format!("{name}: {read}"));
+        wanted.push(format!("{name}: {want}"));
+    };
+    for (name, tree, exchange, want) in [
+        (
+            "the kind's listing, no exchange",
+            listing,
+            Exchange::None,
+            copied.to_owned(),
+        ),
+        (
+            "another listing, no exchange",
+            other_listing,
+            Exchange::None,
+            ended.to_owned(),
+        ),
+        (
+            "the lock exchanged behind the check",
+            listing,
+            behind(kept_lock),
+            copied.to_owned(),
+        ),
+        (
+            "another listing, the kind's exchanged for it behind the check",
+            other_listing,
+            behind(kept_listing),
+            ended.to_owned(),
+        ),
+        (
+            "the lock exchanged ahead of the open",
+            listing,
+            ahead(kept_lock),
+            refused(kept_lock),
+        ),
+        (
+            "the listing exchanged ahead of the open",
+            listing,
+            ahead(kept_listing),
+            refused(kept_listing),
+        ),
+    ] {
+        let read = ran(first, further, tree, exchange);
+        row(format!("a further tree's first read, {name}"), read, want);
+    }
+    for (name, tree, exchange, want) in [
+        (
+            "the kind's listing, no exchange",
+            listing,
+            Exchange::None,
+            "exit Some(0)".to_owned(),
+        ),
+        (
+            "another listing, no exchange",
+            other_listing,
+            Exchange::None,
+            "exit Some(1), the compare ends the block".to_owned(),
+        ),
+        (
+            "another listing, the kind's exchanged for it behind the check",
+            other_listing,
+            behind(kept_listing),
+            "exit Some(1), the compare ends the block".to_owned(),
+        ),
+        (
+            "the lock exchanged ahead of the open",
+            listing,
+            ahead(kept_lock),
+            refused(kept_lock),
+        ),
+        (
+            "the listing exchanged ahead of the open",
+            listing,
+            ahead(kept_listing),
+            refused(kept_listing),
+        ),
+    ] {
+        let read = ran(later, compared, tree, exchange);
+        row(format!("a later build's first read, {name}"), read, want);
+    }
+    for (at, block) in [(1, first), (2, later)] {
+        let lines = second(block);
+        for (name, exchange, want) in [
+            ("no exchange", Exchange::None, summed.to_owned()),
+            (
+                "the lock exchanged ahead of the digests",
+                ahead(kept_lock),
+                refused(kept_lock),
+            ),
+            (
+                "the listing exchanged ahead of the digests",
+                ahead(kept_listing),
+                refused(kept_listing),
+            ),
+            (
+                "the lock exchanged behind the check",
+                behind(kept_lock),
+                summed.to_owned(),
+            ),
+            (
+                "the listing exchanged behind the check",
+                behind(kept_listing),
+                summed.to_owned(),
+            ),
+        ] {
+            let read = ran(block, &lines, listing, exchange);
+            row(format!("block {at}'s second read, {name}"), read, want);
+        }
+    }
+    assert_eq!(
+        found, wanted,
+        "each read behind the check takes the file the check read: an exchange made behind the \
+         check reaches no copy, compare or printed digest, and a file exchanged ahead of the \
+         block's open and taken back ahead of the check ends the block at the tool's refusal"
+    );
 }
