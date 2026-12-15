@@ -119,7 +119,7 @@ fn corpus(document: &str) -> Object {
     );
     let options = array(field(&data, "options"));
     assert_eq!(options.len(), 18);
-    assert_eq!(array(field(&data, "binaries")).len(), 8);
+    assert_eq!(array(field(&data, "binaries")).len(), 9);
     data
 }
 
@@ -396,7 +396,7 @@ fn replay(document: &Object) -> Result<(), String> {
 }
 
 #[test]
-fn pooled_option_and_executable_refusals_match_the_recording() {
+fn pooled_option_refusals_and_resolved_quint_paths_match_the_recording() {
     let data = corpus(DOCUMENT);
     for row in array(field(&data, "options")).iter().map(object) {
         let tool = word(row, "family");
@@ -421,68 +421,298 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
         assert_eq!(word(row, "stdout"), "");
     }
     let scratch = Scratch::new("pooled-which");
-    for dir in ["one", "two", "two/directory"] {
-        fs::create_dir(scratch.0.join(dir)).unwrap();
-    }
-    super::super::tests::script(&scratch.0.join("one/q"), "#!/bin/sh\nexit 0\n");
-    std::os::unix::fs::symlink(scratch.0.join("one/q"), scratch.0.join("two/q")).unwrap();
-    fs::write(scratch.0.join("two/denied"), "").unwrap();
+    layout(&scratch.0);
+    let mut resolved = 0;
     for row in array(field(&data, "binaries")).iter().map(object) {
         let given = word(row, "given");
-        let named = if given.contains('/') {
-            scratch.0.join(given).into_os_string()
-        } else {
-            given.into()
-        };
+        if !given.contains('/') {
+            assert_eq!(program(OsStr::new(given)).unwrap(), given);
+            continue;
+        }
+        resolved += 1;
+        let named = scratch.0.join(given).into_os_string();
+        assert_eq!(
+            program(&named).unwrap(),
+            scratch.0.join(word(row, "found")).into_os_string()
+        );
+    }
+    assert_eq!(resolved, 2);
+}
+
+/// `layout` makes the files the `binaries` rows name under `root`. Each stand-in writes its
+/// label, so a row names the file that runs apart from the path the kernel started it by:
+/// `two/q` is a link to `one/q`, and `link/..` is `parent` for the kernel and `root` for a
+/// lexical reading.
+fn layout(root: &Path) {
+    for directory in ["one", "two", "two/directory", "parent", "parent/child"] {
+        fs::create_dir(root.join(directory)).unwrap();
+    }
+    standing(&root.join("one/q"), "one");
+    standing(&root.join("parent/q"), "parent");
+    standing(&root.join("q"), "lexical");
+    std::os::unix::fs::symlink(root.join("one/q"), root.join("two/q")).unwrap();
+    std::os::unix::fs::symlink(root.join("parent/child"), root.join("link")).unwrap();
+    fs::write(root.join("two/denied"), "").unwrap();
+}
+
+/// A trace of one state, which a trace of 0 steps accepts.
+const ONE_STATE: &str = r##"{"#meta":{"format":"ITF"},"states":[{}]}"##;
+
+/// `standing` writes at `path` a stand-in Quint. It appends `label` and the path the kernel
+/// started it by to `ran`, two directories above its working directory, and writes
+/// [`ONE_STATE`] as its job's trace.
+fn standing(path: &Path, label: &str) {
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"{label} $0\" >> ../../ran\nprintf '%s' '{ONE_STATE}' > quint.itf.json\n"
+    );
+    super::super::tests::script(path, &body);
+}
+
+#[cfg(target_os = "linux")]
+const SEARCH_START: &str = "KESTRIKE_POOL_SEARCH_START";
+/// The variables that carry a search case to its role: the `--quint` value, and either the line
+/// the started stand-in writes or the error number both starts fail with.
+#[cfg(target_os = "linux")]
+const SEARCH_GIVEN: &str = "KESTRIKE_POOL_SEARCH_GIVEN";
+#[cfg(target_os = "linux")]
+const SEARCH_RAN: &str = "KESTRIKE_POOL_SEARCH_RAN";
+#[cfg(target_os = "linux")]
+const SEARCH_ERROR: &str = "KESTRIKE_POOL_SEARCH_ERROR";
+/// The bare Quint name of the cases with two `PATH` entries.
+#[cfg(target_os = "linux")]
+const PROBE: &str = "quint-pool-probe";
+
+/// What one `PATH` gives a bare Quint name: the line of the stand-in that starts, or the error
+/// number the start fails with.
+#[cfg(target_os = "linux")]
+enum Found {
+    Ran(String),
+    Error(i32),
+}
+
+/// `searched` runs the case `name` again with `root` as its working directory and `path` as its
+/// `PATH`. That role is [`search_role`], which holds a pooled writer and a serial start of
+/// `given` to `found`.
+#[cfg(target_os = "linux")]
+fn searched(name: &str, root: &Path, path: &OsStr, given: &str, found: &Found) {
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .current_dir(root)
+        .env("PATH", path)
+        .env(SEARCH_GIVEN, given);
+    match found {
+        Found::Ran(line) => command.env(SEARCH_RAN, line).env_remove(SEARCH_ERROR),
+        Found::Error(code) => command
+            .env(SEARCH_ERROR, code.to_string())
+            .env_remove(SEARCH_RAN),
+    };
+    crate::restart::rerun(command, module_path!(), name, SEARCH_START);
+}
+
+/// `search_role` runs a pooled writer of one trace, whose job starts in `directory/out/job`, and
+/// then one serial start in `directory/serial/job`, both for the Quint name of [`SEARCH_GIVEN`]
+/// under the role's `PATH`. For [`SEARCH_RAN`], both start the stand-in that writes that line and
+/// the pooled writer publishes its trace. For [`SEARCH_ERROR`], both fail at the start with that
+/// error number and no stand-in runs.
+#[cfg(target_os = "linux")]
+fn search_role(directory: &Path) {
+    use super::super::quint::{Failure, run};
+
+    let given = std::env::var_os(SEARCH_GIVEN).expect("the case gives the Quint name");
+    let ran = std::env::var(SEARCH_RAN).ok();
+    let error = std::env::var(SEARCH_ERROR)
+        .ok()
+        .map(|code| code.parse::<i32>().expect("the case gives an error number"));
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let out = directory.join("out");
+    let limit = Some(Duration::from_secs(120));
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let options = PooledOptions {
+        paths: super::super::args::Options {
+            quint: given.clone(),
+            output: out.clone().into_os_string(),
+        },
+        jobs: 1,
+        limit,
+    };
+    let traces = vec![Trace::new(
+        "job".into(),
+        0,
+        None,
+        0,
+        |_, _| String::new(),
+        Vec::new(),
+    )];
+    let pooled = generate(&pool, directory, &options, || Ok(traces), accept);
+    let beside = directory.join("serial/job");
+    fs::create_dir_all(&beside).unwrap();
+    let serial = run(&given, &[], &beside, Stdio::null, limit);
+    let marker = directory.join("ran");
+    match (ran, error) {
+        (Some(line), None) => {
+            assert_eq!(pooled, Ok(()), "the pooled writer starts Quint");
+            serial.expect("the serial writer starts Quint");
+            assert_eq!(
+                fs::read_to_string(&marker).expect("a stand-in started"),
+                format!("{line}\n{line}\n"),
+                "the pooled job and the serial start run one file by one path"
+            );
+            assert!(out.join("job.itf.json").is_file());
+        }
+        (None, Some(code)) => {
+            let refusal = io::Error::from_raw_os_error(code);
+            assert_eq!(
+                pooled,
+                Err(format!("job: Quint did not start: {refusal}")),
+                "the pooled job's start fails"
+            );
+            assert!(
+                matches!(&serial, Err(Failure::Start(error)) if error.raw_os_error() == Some(code)),
+                "the serial start fails with the same error: {serial:?}"
+            );
+            assert!(!marker.try_exists().unwrap(), "a stand-in started");
+        }
+        expectation => panic!("the case gives one expectation: {expectation:?}"),
+    }
+}
+
+/// Each `binaries` row with a bare name gives a `PATH` under the files of [`layout`]. A pooled
+/// writer's job and a serial start run the file the row names by the path the row names, or both
+/// fail with the row's error. The role's working directory holds a `q`, which the row of the
+/// empty `PATH` leaves unstarted: an empty entry names the trace directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_binaries_rows_hold_for_a_pooled_job_and_a_serial_start() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
+    }
+    let data = corpus(DOCUMENT);
+    let scratch = Scratch::new("pooled-search");
+    layout(&scratch.0);
+    let mut searches = 0;
+    for row in array(field(&data, "binaries")).iter().map(object) {
+        let given = word(row, "given");
+        if given.contains('/') {
+            continue;
+        }
+        searches += 1;
         let search = word(row, "search");
-        let search = if search.is_empty() {
+        let path = if search.is_empty() {
             OsString::new()
         } else {
             std::env::join_paths(search.split(':').map(|part| scratch.0.join(part))).unwrap()
         };
-        let got = executable(&named, Some(&search));
-        match row.get("found") {
-            Some(found) => assert_eq!(got.unwrap(), scratch.0.join(text(found))),
-            None => assert_eq!(got.unwrap_err(), word(row, "refusal")),
-        }
+        let found = match row.get("started") {
+            Some(started) => Found::Ran(format!(
+                "{} {}",
+                word(row, "file"),
+                scratch.0.join(text(started)).display()
+            )),
+            None => Found::Error(match word(row, "error") {
+                "ENOENT" => libc::ENOENT,
+                "EACCES" => libc::EACCES,
+                other => panic!("a row names an error outside the table: {other}"),
+            }),
+        };
+        searched(
+            "the_binaries_rows_hold_for_a_pooled_job_and_a_serial_start",
+            &scratch.0,
+            &path,
+            given,
+            &found,
+        );
     }
+    assert_eq!(searches, 7);
 }
 
+/// `entries` makes the two `PATH` entries of a search case, `first` and `second`, and the
+/// stand-in of `second`. It returns them with the line that stand-in writes.
+#[cfg(target_os = "linux")]
+fn entries(label: &str) -> (Scratch, PathBuf, PathBuf, Found) {
+    let scratch = Scratch::new(label);
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    for entry in [&first, &second] {
+        fs::create_dir(entry).unwrap();
+    }
+    standing(&second.join(PROBE), "second");
+    let line = format!("second {}", second.join(PROBE).display());
+    (scratch, first, second, Found::Ran(line))
+}
+
+/// `first` holds an executable script whose interpreter is missing, which `execve` refuses with
+/// `ENOENT`. The search passes on, and both writers start the Quint of `second`.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_pool_lookup_passes_over_overlong_path_entries() {
-    let scratch = Scratch::new("pooled-overlong");
-    for directory in ["one", "two"] {
-        fs::create_dir(scratch.0.join(directory)).unwrap();
-        let program = scratch.0.join(directory).join("q");
-        super::super::tests::script(&program, "#!/bin/sh\nexit 0\n");
+fn a_pooled_job_passes_over_a_quint_whose_interpreter_is_missing() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
-    let one = scratch.0.join("one").into_os_string();
-    let two = scratch.0.join("two").into_os_string();
-    let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
-    let other = scratch.0.join("missing").into_os_string();
-    let looked = |entries: &[&OsString]| {
-        let entries: Vec<&OsStr> = entries.iter().map(|entry| entry.as_os_str()).collect();
-        executable(OsStr::new("q"), Some(&entries.join(OsStr::new(":"))))
-    };
-    let rows: [(&str, &[&OsString], &str); 5] = [
-        ("behind", &[&one, &long, &other], "one/q"),
-        ("ahead", &[&long, &one, &two], "one/q"),
-        ("between", &[&two, &long, &one], "two/q"),
-        ("both ends", &[&long, &other, &two, &long], "two/q"),
-        ("last", &[&one, &other, &long], "one/q"),
-    ];
-    for (row, entries, found) in rows {
-        assert_eq!(looked(entries), Ok(scratch.0.join(found)), "{row}");
+    let (scratch, first, second, found) = entries("pool-search-interpreter");
+    super::super::tests::script(&first.join(PROBE), "#!/nonexistent/interpreter\n");
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    searched(
+        "a_pooled_job_passes_over_a_quint_whose_interpreter_is_missing",
+        &scratch.0,
+        &path,
+        PROBE,
+        &found,
+    );
+}
+
+/// `first` holds a link to itself, which `execve` refuses with `ELOOP`. The search ends there:
+/// both writers fail with `ELOOP` and the Quint of `second` stays unstarted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pooled_job_ends_its_search_at_a_quint_that_links_to_itself() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
-    for alone in [&[&long][..], &[&long, &long]] {
-        let refused = looked(alone);
-        let words = format!(
-            "q: {}",
-            std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)
-        );
-        assert_eq!(refused, Err(words), "{} entries", alone.len());
+    let (scratch, first, second, _) = entries("pool-search-loop");
+    std::os::unix::fs::symlink(PROBE, first.join(PROBE)).unwrap();
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    searched(
+        "a_pooled_job_ends_its_search_at_a_quint_that_links_to_itself",
+        &scratch.0,
+        &path,
+        PROBE,
+        &Found::Error(libc::ELOOP),
+    );
+}
+
+/// The `PATH` opens with the relative entry `first`, and the writer's working directory holds a
+/// Quint at `first`. A job's trace directory holds no `first`, so both writers pass on and start
+/// the Quint of `second`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pooled_job_reads_a_relative_path_entry_from_its_trace_directory() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
+    let (scratch, first, second, found) = entries("pool-search-relative");
+    standing(&first.join(PROBE), "first");
+    let mut path = OsString::from("first:");
+    path.push(&second);
+    searched(
+        "a_pooled_job_reads_a_relative_path_entry_from_its_trace_directory",
+        &scratch.0,
+        &path,
+        PROBE,
+        &found,
+    );
 }
 
 #[test]
@@ -533,20 +763,6 @@ fn accepted_pool_options_keep_seconds_and_explicit_width() {
 }
 
 #[test]
-fn a_path_parent_component_uses_the_kernel_destination() {
-    let scratch = Scratch::new("pool-which-parent");
-    fs::create_dir_all(scratch.0.join("parent/child")).unwrap();
-    std::os::unix::fs::symlink(scratch.0.join("parent/child"), scratch.0.join("link")).unwrap();
-    super::super::tests::script(&scratch.0.join("q"), "#!/bin/sh\necho lexical\n");
-    super::super::tests::script(&scratch.0.join("parent/q"), "#!/bin/sh\necho resolved\n");
-    let path = scratch.0.join("link/..");
-    let program = executable(OsStr::new("q"), Some(path.as_os_str())).unwrap();
-    let ran = std::process::Command::new(program).output().unwrap();
-    assert!(ran.status.success());
-    assert_eq!(ran.stdout, b"resolved\n");
-}
-
-#[test]
 fn the_model_read_and_output_size_use_the_binding_limit() {
     let scratch = Scratch::new("pooled-size");
     let model = scratch.0.join("model.qnt");
@@ -583,6 +799,248 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
     assert!(
         matches!(result, Err(super::super::quint::Failure::Exit(status)) if status.code() == Some(9))
     );
+}
+
+/// `ended` reads whether the process `pid` has ended: its `/proc` record is gone, or holds the
+/// state `Z` or `X` of a process that waits for its reaper.
+#[cfg(target_os = "linux")]
+fn ended(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, state)| state.starts_with(['Z', 'X'])),
+        Err(error) => {
+            let gone = matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
+            assert!(gone, "/proc/{pid}/stat: {error}");
+            true
+        }
+    }
+}
+
+/// `outlived` polls [`ended`] for ten seconds and holds for a process that still runs then, which
+/// it sends SIGKILL.
+#[cfg(target_os = "linux")]
+fn outlived(pid: u32) -> bool {
+    let at = std::time::Instant::now();
+    while !ended(pid) {
+        if at.elapsed() >= Duration::from_secs(10) {
+            let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
+            // SAFETY: `kill` takes two integers and touches no memory of the caller.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// `recorded_pid` reads the process id a stand-in wrote to `file`.
+#[cfg(target_os = "linux")]
+fn recorded_pid(file: &Path) -> u32 {
+    let text = fs::read_to_string(file).expect("the stand-in recorded its sleep");
+    text.trim()
+        .parse()
+        .expect("the stand-in recorded a process id")
+}
+
+/// The stand-in starts `sleep 30` in the background, records its pid and waits, so at the limit
+/// the job's process group holds the shell and the `sleep`. The stop of the group ends both
+/// before the job's start returns.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_limit_stops_the_process_group_of_a_pooled_job() {
+    let scratch = Scratch::new("pool-limit-group");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\nsleep 30 &\necho $! > pid\nwait\n");
+    let limit = Duration::from_millis(500);
+    let at = std::time::Instant::now();
+    let outcome = super::super::quint::run_with_limit(
+        quint.as_os_str(),
+        &[],
+        &scratch.0,
+        Stdio::null,
+        Some(limit),
+    );
+    let elapsed = at.elapsed();
+    let pid = recorded_pid(&scratch.0.join("pid"));
+    assert!(
+        !outlived(pid),
+        "the sleep {pid} outlived the stop of its job's process group"
+    );
+    let failure = outcome.expect_err("the job ran past its limit");
+    assert_eq!(
+        failure.to_string(),
+        "Quint ran past 0.5 seconds; its process group was stopped"
+    );
+    assert!(
+        elapsed >= limit && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+}
+
+/// The role is a writer of two traces whose jobs have a limit. Its stand-in starts `sleep 30`,
+/// records the pid, sends the writer SIGTERM and waits. The writer records the signal, stops the
+/// job's process group within the bound of the case, well ahead of the end of the `sleep`,
+/// claims no second job, publishes no trace and returns 128 plus SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_POOL_SIGNAL_START";
+    let Some(directory) = started_again(START) else {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(
+            command,
+            module_path!(),
+            "a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code",
+            START,
+        );
+    };
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let quint = directory.join("stand-in");
+    super::super::tests::script(
+        &quint,
+        "#!/bin/sh\nsleep 30 &\necho $! > ../../pid\nkill -TERM $PPID\nwait\n",
+    );
+    let out = directory.join("out");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let args = [
+        OsStr::new("--quint"),
+        quint.as_os_str(),
+        OsStr::new("--output"),
+        out.as_os_str(),
+        OsStr::new("--jobs"),
+        OsStr::new("1"),
+    ]
+    .map(OsString::from);
+    let traces = || {
+        Ok(["first", "second"]
+            .map(|name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
+            .into())
+    };
+    let at = std::time::Instant::now();
+    let code = write_pooled(&pool, &directory, &args, traces, accept);
+    let elapsed = at.elapsed();
+    let pid = recorded_pid(&directory.join("pid"));
+    assert!(
+        !outlived(pid),
+        "the sleep {pid} outlived the stop of its job's process group"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the writer waited {elapsed:?}, as long as the job's own end takes"
+    );
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    assert!(out.join("first").is_dir(), "the first job started");
+    assert!(
+        !out.join("second").exists(),
+        "the pool started a job behind the recorded signal"
+    );
+    assert!(!out.join("first.itf.json").exists());
+}
+
+/// `signalled_writer` runs a writer of the traces `names`, one job at a time under the model's
+/// limit, in `directory`. The writer's check of each job's trace sends the writer SIGTERM, so the
+/// signal is recorded behind the first job's end. It returns the writer's exit code.
+#[cfg(target_os = "linux")]
+fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
+    fn signalled(_: &Object, _: &Trace) -> Result<(), String> {
+        // SAFETY: `raise` takes one integer and touches no memory of the caller.
+        let raised = unsafe { libc::raise(libc::SIGTERM) };
+        assert_eq!(raised, 0, "the role signals itself");
+        Ok(())
+    }
+
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let quint = directory.join("stand-in");
+    standing(&quint, "stand-in");
+    let out = directory.join("out");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let args = [
+        OsStr::new("--quint"),
+        quint.as_os_str(),
+        OsStr::new("--output"),
+        out.as_os_str(),
+        OsStr::new("--jobs"),
+        OsStr::new("1"),
+    ]
+    .map(OsString::from);
+    let traces = || {
+        Ok(names
+            .iter()
+            .map(|&name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
+            .collect())
+    };
+    write_pooled(&pool, directory, &args, traces, signalled)
+}
+
+/// `signalled_role` starts the case `name` again, and gives that role its start directory.
+#[cfg(target_os = "linux")]
+fn signalled_role(name: &str, start: &str) -> Option<PathBuf> {
+    use crate::restart::{rerun, started_again};
+
+    let directory = started_again(start);
+    if directory.is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        rerun(command, module_path!(), name, start);
+    }
+    directory
+}
+
+/// The role's writer has one trace, so the signal is recorded behind its last job and ahead of
+/// publication. The writer publishes no trace, removes the staged one and returns 128 plus
+/// SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_behind_the_last_job_leaves_its_trace_unpublished() {
+    let Some(directory) = signalled_role(
+        "a_signal_recorded_behind_the_last_job_leaves_its_trace_unpublished",
+        "KESTRIKE_POOL_PUBLISH_START",
+    ) else {
+        return;
+    };
+    let code = signalled_writer(&directory, &["job"]);
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    let out = directory.join("out");
+    assert!(
+        out.join("job/quint.itf.json").is_file(),
+        "the job's Quint wrote its trace"
+    );
+    assert!(!out.join("job.itf.json").exists(), "the writer published");
+    assert!(!out.join("job/job.itf.json.new").exists());
+}
+
+/// The role's writer has two traces, so the signal is recorded between its jobs. The writer
+/// starts no Quint for the second trace, makes no directory for it and returns 128 plus SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_between_two_jobs_starts_no_second_job() {
+    let Some(directory) = signalled_role(
+        "a_signal_recorded_between_two_jobs_starts_no_second_job",
+        "KESTRIKE_POOL_BETWEEN_START",
+    ) else {
+        return;
+    };
+    let code = signalled_writer(&directory, &["first", "second"]);
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    let ran = fs::read_to_string(directory.join("ran")).expect("the first job's Quint ran");
+    assert_eq!(ran.lines().count(), 1, "a second Quint started: {ran}");
+    let out = directory.join("out");
+    assert!(!out.join("second").exists(), "the second job began");
+    assert!(!out.join("first.itf.json").exists(), "the writer published");
 }
 
 #[cfg(target_os = "linux")]

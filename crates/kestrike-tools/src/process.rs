@@ -60,6 +60,11 @@
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
 //!
+//! The pooled start of `fixtures::quint` supplies the child's environment and registers a
+//! `pre_exec` hook, so it uses [`spawned_hooked`]. The forked child of [`spawned_hooked`] runs
+//! the hook of [`exec_last`], which tries the candidates from [`candidates`] in order under the
+//! caller's rule for an overlong entry.
+//!
 //! The starts of the following programs go through the standard library's own start with the
 //! inherited environment, so the standard library searches this process's `PATH` for a bare program
 //! name: the first word of the FIS controller's AWS command, the program `--qemu` names for the
@@ -853,6 +858,32 @@ pub(crate) fn spawned(
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
     started_by(program, environ, overlong, set, &host_spawns)
+}
+
+/// `spawned_hooked` starts `program` for a `set` that registers `pre_exec` hooks. On every host,
+/// `spawned_hooked` calls `set` once on the command named by `program` and then registers the
+/// hook of [`exec_last`] with the candidates built under `overlong`. The forked child reaches
+/// that hook only after all hooks registered by `set` succeed. The search tries the candidates
+/// of [`candidates`] in order by `execve` under the rule of [`tried`], in the working directory
+/// `set` gives the child. A file the kernel refuses with `ENOEXEC` ends the search with that
+/// error.
+///
+/// The child's environment, the settings `set` may change and the refusal of a changed `PATH`
+/// are those of [`spawned`].
+///
+/// # Errors
+///
+/// `spawned_hooked` returns `ENOENT` for an empty program, the errors of [`candidates`] ahead of
+/// the settings, the error of `set`, `InvalidInput` for a variable name that holds `=` behind its
+/// first byte and for a changed `PATH` of a searched program, an error of kind `Other` with
+/// [`SIGCHLD_IGNORED`], the errors of [`exec_last`], and the error the child's search ends on.
+pub(crate) fn spawned_hooked(
+    program: &OsStr,
+    environ: &Environ,
+    overlong: Overlong,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    started_by(program, environ, overlong, set, &|_| false)
 }
 
 fn host_spawns(command: &Command) -> bool {

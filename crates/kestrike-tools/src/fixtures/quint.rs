@@ -27,6 +27,22 @@ pub enum Failure {
         limit: Duration,
         status: Option<ExitStatus>,
     },
+    /// `cause` triggered an attempt to stop a pooled job's process group. `end` records the
+    /// result: `Ok(Some(status))` for a reaped leader, `Ok(None)` if the leader remains unreaped
+    /// [`REAP_LIMIT`] after SIGKILL, or `Err` if the stop failed.
+    Group {
+        cause: Cause,
+        end: io::Result<Option<ExitStatus>>,
+    },
+}
+
+/// The event that triggers the pool's attempt to stop a job's process group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The job exceeded the given duration.
+    Limit(Duration),
+    /// The writer recorded this signal while the job ran.
+    Signal(i32),
 }
 
 impl fmt::Display for Failure {
@@ -56,6 +72,26 @@ impl fmt::Display for Failure {
                 "Quint ran past {} seconds and was sent SIGKILL",
                 limit.as_secs_f64()
             ),
+            Self::Group { cause, end } => {
+                match cause {
+                    Cause::Limit(limit) => {
+                        write!(f, "Quint ran past {} seconds", limit.as_secs_f64())?;
+                    }
+                    Cause::Signal(signal) => {
+                        write!(f, "the writer took signal {signal} while Quint ran")?;
+                    }
+                }
+                match end {
+                    Ok(Some(_)) => f.write_str("; its process group was stopped"),
+                    Ok(None) => write!(
+                        f,
+                        "; its process group was sent SIGKILL and its leader is unreaped after {} \
+                         seconds",
+                        REAP_LIMIT.as_secs()
+                    ),
+                    Err(error) => write!(f, "; stopping its process group failed: {error}"),
+                }
+            }
         }
     }
 }
@@ -69,11 +105,20 @@ impl fmt::Display for Failure {
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 ///
-/// On Linux, a nonempty bare Quint name of at most `NAME_MAX` bytes fails with `InvalidInput` before Quint starts where a
-/// nonfinal `PATH` entry is at least `PATH_MAX` bytes long, even if an earlier entry contains the program.
+/// On Linux, `run` and the pool's job start search the `PATH` of the process environment, or the
+/// C library's default search path where the environment holds none, for a bare Quint name by
+/// one rule. Each entry shorter than `PATH_MAX` bytes gives one candidate, in the order of the
+/// entries; an empty entry gives `./` and the name. The search skips each entry of
+/// at least `PATH_MAX` bytes. The kernel reads a relative candidate against `directory`. Quint is
+/// the first candidate the kernel starts. The search passes on to the next candidate after
+/// `ENOENT`, `ENOTDIR`, `EACCES`, `ESTALE`, `ENODEV` and `ETIMEDOUT`, and every other error ends
+/// it at its candidate: `ELOOP` for a link to itself, `ENOEXEC` for an executable text file
+/// without a `#!` line. A search that runs out of candidates fails with `EACCES` where a
+/// candidate returned it, else with the last candidate's error.
 /// On Linux, an empty Quint name fails with `ENOENT`, whatever `PATH` holds.
-/// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every `PATH`.
-/// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
+/// On Linux, a bare Quint name of more than `NAME_MAX` bytes fails with `ENAMETOOLONG` for every
+/// `PATH`, and a `PATH` whose entries all hold at least `PATH_MAX` bytes fails a bare name with
+/// `ENAMETOOLONG`.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
@@ -93,17 +138,33 @@ pub fn run(
     stdout_factory: impl Fn() -> Stdio,
     limit: impl Into<Option<Duration>>,
 ) -> Result<(), Failure> {
-    start(
-        program,
-        args,
-        directory,
-        stdout_factory,
-        limit.into(),
-        false,
-    )
+    start(program, args, directory, stdout_factory, limit.into(), None)
 }
 
-/// `program` is the executable path already resolved by the pool.
+/// A read of the signal the writer recorded: `None` until a signal is recorded.
+type Recorded<'a> = &'a dyn Fn() -> Option<i32>;
+
+/// `recorded` returns the first signal the writer's handlers recorded in `process::INTERRUPT`.
+pub(super) fn recorded() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    let signal = crate::process::INTERRUPT.recorded();
+    #[cfg(not(target_os = "linux"))]
+    let signal = None;
+    signal
+}
+
+/// `run_with_limit` starts one job of the pool and waits for it as [`run`] does. On Linux it
+/// searches `PATH` for a bare `program` by the rule of [`run`], and the child starts with
+/// descriptors 0, 1 and 2 alone.
+///
+/// On Linux, a job with a `limit` leads a process group of its own. When `limit` passes or
+/// [`recorded`] returns a signal while the job runs, `run_with_limit` sends SIGTERM and then
+/// SIGKILL to that group, reaps the leader for up to [`REAP_LIMIT`] and returns
+/// [`Failure::Group`]. A job without a `limit` runs in the writer's process group, and
+/// `run_with_limit` waits for its exit.
+///
+/// The caller is the child's only waiter, with the SIGCHLD conditions of [`run`], and may signal
+/// each member of the job's process group.
 pub(super) fn run_with_limit(
     program: &OsStr,
     args: &[OsString],
@@ -111,56 +172,37 @@ pub(super) fn run_with_limit(
     stdout_factory: impl Fn() -> Stdio,
     limit: Option<Duration>,
 ) -> Result<(), Failure> {
-    start(program, args, directory, stdout_factory, limit, true)
+    start(
+        program,
+        args,
+        directory,
+        stdout_factory,
+        limit,
+        Some(&recorded),
+    )
 }
 
+/// `pooled` is the read of the writer's recorded signal for a job of the pool, and `None` for
+/// every other start.
 fn start(
     program: &OsStr,
     args: &[OsString],
     directory: &Path,
     stdout_factory: impl Fn() -> Stdio,
     limit: Option<Duration>,
-    _sealed: bool,
+    pooled: Option<Recorded<'_>>,
 ) -> Result<(), Failure> {
+    let grouped = pooled.filter(|_| cfg!(target_os = "linux") && limit.is_some());
     let configure = |command: &mut Command| {
         command
             .args(args)
             .current_dir(directory)
             .stdout(stdout_factory());
+        if grouped.is_some() {
+            std::os::unix::process::CommandExt::process_group(command, 0);
+        }
     };
-    #[cfg(target_os = "linux")]
-    let child = crate::process::refuse_ignored_sigchld()
-        .map_err(io::Error::other)
-        .and_then(|()| {
-            let environ: crate::environ::Environ = std::env::vars_os().collect();
-            if _sealed {
-                crate::environ::check(&environ)?;
-                let mut command = Command::new(program);
-                command.env_clear();
-                crate::environ::give(&mut command, &environ);
-                configure(&mut command);
-                crate::bounded_start::closed_above_2(&mut command);
-                crate::process::exec_last(&mut command, crate::process::Environment::Cleared)?;
-                command.spawn()
-            } else {
-                crate::process::spawned(
-                    program,
-                    &environ,
-                    crate::process::Overlong::Skipped,
-                    &mut |command| {
-                        configure(command);
-                        Ok(())
-                    },
-                )
-            }
-        });
-    #[cfg(not(target_os = "linux"))]
-    let child = {
-        let mut command = Command::new(program);
-        configure(&mut command);
-        command.spawn()
-    };
-    let mut child = child.map_err(Failure::Start)?;
+    let mut child = spawned(program, pooled.is_some(), configure).map_err(Failure::Start)?;
     let Some(limit) = limit else {
         let status = child.wait().map_err(Failure::Wait)?;
         return if status.success() {
@@ -169,11 +211,88 @@ fn start(
             Err(Failure::Exit(status))
         };
     };
+    #[cfg(target_os = "linux")]
+    if let Some(recorded) = grouped {
+        return led(&mut child, limit, recorded);
+    }
     match observed(limit, || child.try_wait()).map_err(Failure::Wait)? {
         Some(status) if status.success() => Ok(()),
         Some(status) => Err(Failure::Exit(status)),
         None => Err(expired(&mut child, limit, std::process::Child::kill)),
     }
+}
+
+/// `spawned` starts `program` with the settings of `configure`. A `pooled` start also marks the
+/// child's descriptors above 2 close-on-exec, in a `pre_exec` hook, and so goes through
+/// `process::spawned_hooked`; every other start goes through `process::spawned`. Both search
+/// under `Overlong::Skipped` with a snapshot of the process environment.
+#[cfg(target_os = "linux")]
+fn spawned(
+    program: &OsStr,
+    pooled: bool,
+    configure: impl Fn(&mut Command),
+) -> io::Result<std::process::Child> {
+    use crate::process::{self, Overlong};
+    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
+    let environ: crate::environ::Environ = std::env::vars_os().collect();
+    if pooled {
+        process::spawned_hooked(program, &environ, Overlong::Skipped, &mut |command| {
+            configure(command);
+            crate::bounded_start::closed_above_2(command);
+            Ok(())
+        })
+    } else {
+        process::spawned(program, &environ, Overlong::Skipped, &mut |command| {
+            configure(command);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawned(
+    program: &OsStr,
+    _pooled: bool,
+    configure: impl Fn(&mut Command),
+) -> io::Result<std::process::Child> {
+    let mut command = Command::new(program);
+    configure(&mut command);
+    command.spawn()
+}
+
+/// `led` waits for the group leader `child` to exit. If `limit` expires or `recorded` returns a
+/// signal while the job runs, `led` attempts to stop the group through `process::stop_group`
+/// with a grace of zero. After SIGKILL, `led` waits up to [`REAP_LIMIT`] to reap the leader.
+#[cfg(target_os = "linux")]
+fn led(
+    child: &mut std::process::Child,
+    limit: Duration,
+    recorded: Recorded<'_>,
+) -> Result<(), Failure> {
+    use crate::process::{self, GroupStopped};
+    let signalled = || recorded().is_some();
+    let exited = process::polled(limit, POLL, &signalled, || child.try_wait());
+    match exited.map_err(Failure::Wait)? {
+        Some(status) if status.success() => return Ok(()),
+        Some(status) => return Err(Failure::Exit(status)),
+        None => {}
+    }
+    let cause = recorded().map_or(Cause::Limit(limit), Cause::Signal);
+    let end = match process::stop_group(child, &job_stop()) {
+        Ok(GroupStopped::Reaped(status)) => Ok(Some(status)),
+        Ok(GroupStopped::Running) => Ok(None),
+        Ok(GroupStopped::ReapedElsewhere) => {
+            Err(io::Error::other("another waiter reaped the job's leader"))
+        }
+        Err(error) => Err(error),
+    };
+    Err(Failure::Group { cause, end })
+}
+
+#[cfg(target_os = "linux")]
+fn job_stop() -> crate::process::GroupStop<'static> {
+    use crate::process::{GroupStop, POLL};
+    GroupStop::new(Duration::ZERO, None, Some(REAP_LIMIT), POLL).with_leader_kill()
 }
 
 fn observed(
@@ -231,5 +350,37 @@ mod tests {
         assert!(status.unwrap().is_none());
         assert!(at.elapsed() >= limit);
         assert!(reads >= 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_job_stop_bounds_the_reap_and_signals_the_leader_itself() {
+        let stop = job_stop();
+        assert_eq!(stop.reap(), Some(REAP_LIMIT));
+        assert!(stop.kills_leader());
+    }
+
+    #[test]
+    fn a_stopped_group_names_its_cause_and_where_the_stop_left_the_leader() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let shown = |cause, end| Failure::Group { cause, end }.to_string();
+        let limit = Cause::Limit(Duration::from_millis(1500));
+        assert_eq!(
+            shown(limit, Ok(Some(ExitStatus::from_raw(libc::SIGKILL)))),
+            "Quint ran past 1.5 seconds; its process group was stopped"
+        );
+        assert_eq!(
+            shown(limit, Ok(None)),
+            "Quint ran past 1.5 seconds; its process group was sent SIGKILL and its leader is \
+             unreaped after 10 seconds"
+        );
+        assert_eq!(
+            shown(
+                Cause::Signal(libc::SIGHUP),
+                Err(io::Error::other("refused"))
+            ),
+            "the writer took signal 1 while Quint ran; stopping its process group failed: refused"
+        );
     }
 }

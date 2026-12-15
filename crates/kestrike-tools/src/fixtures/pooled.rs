@@ -1,10 +1,19 @@
 //! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+//!
+//! Each job starts Quint in its trace directory through `quint::run_with_limit`. On Linux,
+//! `quint::run_with_limit` and `quint::run` use the same `PATH` search for a bare `--quint` name.
+//! The pool resolves a `--quint` value that holds a `/` once, against the writer's working
+//! directory.
+//!
+//! On Linux, each job with a `limit` leads its own process group, which
+//! `quint::run_with_limit` stops when the limit passes or when `quint::recorded` returns a
+//! signal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -58,10 +67,29 @@ pub fn write_pooled(
         Ok(options) => options,
         Err(code) => return code,
     };
+    if let Err(error) = record_signals(opts.limit) {
+        return write::fail(model.tool, &format!("the signal handlers: {error}"), 1);
+    }
     match generate(pool, top, &opts, build, validate) {
         Ok(()) => 0,
-        Err(error) => write::fail(model.tool, &error, 1),
+        Err(error) => write::fail(model.tool, &error, signal_code().unwrap_or(1)),
     }
+}
+
+/// On Linux, each job with a `limit` leads its own process group, and a signal sent to the
+/// writer's process group targets that group's members.
+fn record_signals(limit: Option<Duration>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if limit.is_some() {
+        return crate::process::install_handlers();
+    }
+    let _ = limit;
+    Ok(())
+}
+
+fn signal_code() -> Option<u8> {
+    let signal = u8::try_from(super::quint::recorded()?).ok()?;
+    signal.checked_add(128)
 }
 
 fn empty(path: &Path, resolved: bool) -> Result<(), String> {
@@ -89,50 +117,15 @@ fn output(policy: OutputPolicy, path: &Path) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
+/// The pool resolves a `quint` that holds a `/` against the writer's working directory before
+/// starting jobs.
+fn program(quint: &OsStr) -> Result<OsString, String> {
     if quint.as_bytes().contains(&b'/') {
-        return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
+        return paths::resolve(Path::new(quint))
+            .map(PathBuf::into_os_string)
+            .map_err(at(Path::new(quint)));
     }
-    let missing = || {
-        format!(
-            "{}: no executable of that name on PATH",
-            Path::new(quint).display()
-        )
-    };
-    if path.is_some_and(OsStr::is_empty) {
-        return Err(missing());
-    }
-    #[cfg(target_os = "linux")]
-    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Skipped)
-        .map_err(at(Path::new(quint)))?
-        .into_iter()
-        .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));
-    #[cfg(not(target_os = "linux"))]
-    let path = path.unwrap_or_else(|| OsStr::new("/bin:/usr/bin"));
-    #[cfg(not(target_os = "linux"))]
-    let candidates = std::env::split_paths(path).map(|entry| entry.join(quint));
-    let found = if quint.is_empty() {
-        None
-    } else {
-        candidates.into_iter().find(|p| paths::executable(p))
-    };
-    let found = found.ok_or_else(missing)?;
-    let absolute = std::path::absolute(&found).map_err(at(&found))?;
-    if absolute
-        .components()
-        .any(|part| part == std::path::Component::ParentDir)
-    {
-        let parent = absolute.parent().expect("a PATH hit has a parent");
-        let leaf = absolute
-            .file_name()
-            .expect("an executable PATH hit names a file");
-        return fs::canonicalize(parent)
-            .map(|directory| directory.join(leaf))
-            .map_err(at(parent));
-    }
-    Ok(PathBuf::from(OsString::from_vec(paths::normalize(
-        absolute.as_os_str().as_bytes(),
-    ))))
+    Ok(quint.to_owned())
 }
 
 fn generate(
@@ -146,7 +139,7 @@ fn generate(
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
         empty(&out, true)?;
     }
-    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
+    let quint = program(&options.paths.quint)?;
     let traces = build()?;
     if traces.is_empty() {
         return Err("the writer declares no traces".into());
@@ -192,6 +185,11 @@ fn generate(
         .create(&out)
         .map_err(at(&out))?;
     let staged = scheduled(&traces, options.jobs, |trace| job.one(trace))?;
+    if let Some(signal) = super::quint::recorded() {
+        return Err(format!(
+            "the writer took signal {signal} ahead of publication"
+        ));
+    }
     publish(pool.output, &out, &traces, staged)
 }
 
@@ -304,7 +302,7 @@ fn leaf(trace: &Trace) -> String {
 struct Job<'a> {
     pool: &'a Pooled<'a>,
     out: &'a Path,
-    quint: &'a Path,
+    quint: &'a OsStr,
     limit: Option<Duration>,
     text: &'a str,
     digest: String,
@@ -326,6 +324,9 @@ impl Drop for Staged {
 
 impl Job<'_> {
     fn one(&self, trace: &Trace) -> Result<Staged, String> {
+        if let Some(signal) = super::quint::recorded() {
+            return Err(format!("{}: the writer took signal {signal}", trace.name()));
+        }
         let model = self.pool.model;
         let directory = self.out.join(trace.name());
         DirBuilder::new()
@@ -339,14 +340,8 @@ impl Job<'_> {
         };
         let raw = Path::new("quint.itf.json");
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
-        super::quint::run_with_limit(
-            self.quint.as_os_str(),
-            &argv,
-            &directory,
-            Stdio::null,
-            self.limit,
-        )
-        .map_err(|error| format!("{}: {error}", trace.name()))?;
+        super::quint::run_with_limit(self.quint, &argv, &directory, Stdio::null, self.limit)
+            .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
         let Some(Value::Array(states)) = data.get("states") else {

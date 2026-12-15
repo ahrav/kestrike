@@ -492,6 +492,18 @@ publication after all traces pass and their state sequences are distinct. In exi
 publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
 name created during generation and preserves the file already at that name.
 
+A pooled writer and a serial writer find a bare `--quint` name by one rule on Linux: each job starts
+Quint through the crate's shared search in its trace directory, under the `PATH` of the writer's
+environment with each entry of `PATH_MAX` bytes or more left out, and the kernel reads a relative entry
+against that directory. A pooled writer resolves a `--quint` value that holds a `/` once, against its own
+working directory. With a per-run limit (`--timeout` above 0, or the writer's default), each job of a
+pooled writer leads a process group of its own on Linux: at the limit the writer sends that group SIGTERM
+and then SIGKILL and reaps its leader within ten seconds. Such a writer records SIGINT, SIGTERM and
+SIGHUP. At a signal recorded ahead of publication it stops each running job's group, starts no further
+job, publishes no trace and exits with 128 plus the signal's number. With `--timeout 0` each job stays in
+the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
+deadline stops the jobs with a signal to the writer's group.
+
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
 to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves thirteen words. `trees`,
