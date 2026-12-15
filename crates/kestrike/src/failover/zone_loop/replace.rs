@@ -906,14 +906,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
+        let queued = !self.displaced.contains_key(&(shard, displaced));
+        self.displaced.entry((shard, displaced)).or_insert(None);
         let flipped = match self.reconciler.flip_to(gate, shard, target, spare) {
             Err(error @ ReconcileError::ForeignVolume) => {
+                if queued {
+                    self.displaced.remove(&(shard, displaced));
+                }
                 budget.return_write();
                 return (self.failed(error), None);
             }
             flipped => flipped,
         };
-        self.displaced.entry((shard, displaced)).or_insert(None);
         match flipped {
             Ok(Flip::Flipped(_)) => {}
             Ok(Flip::Past) => return (Verdict::Wait(Reason::Moved), None),
