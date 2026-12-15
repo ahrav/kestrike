@@ -37,8 +37,9 @@ use crate::bind::{
 /// # Errors
 ///
 /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
-/// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, and if the state directory's path names
-/// a different directory. A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
+/// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
+/// a different directory, and if the soak store's name resolves to a directory other than the alias scan listed.
+/// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
 /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
 /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
 /// state-directory read errors and appends cleanup failures to the original error.
