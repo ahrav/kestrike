@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::run::{Form, Request, Run, Stage, in_flight, object};
+use super::run::{Form, Run, Stage, in_flight, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -127,7 +127,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         ("sizes".to_owned(), object(sizes)),
         (
             "lag_us".to_owned(),
-            number(gets.map(|get: &Request| get.lag_us).max()),
+            number(gets.map(|get| get.lag_us).max()),
         ),
         ("rates".to_owned(), object(rates)),
         (
