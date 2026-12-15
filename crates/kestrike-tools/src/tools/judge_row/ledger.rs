@@ -1,13 +1,16 @@
-//! The row of `verification/ledger.json` a run judges: its statement file and its mutant.
+//! The row of a verification ledger a run judges: its statement file and its mutant.
 
 use crate::json::{self, Object, Value};
 
 /// The one-line change of a row: `old` stands once in the file at `path`, and `new` takes its
-/// place in the copy.
+/// place in the copy. `expect` is the text the row's own check prints when the change breaks it.
+/// The judge compares it with nothing: the grader looks for it in the `detail` of the mutant
+/// run's receipt, so a row without one names no check that its mutant must fail.
 pub struct Mutant {
     pub path: String,
     pub old: String,
     pub new: String,
+    pub expect: String,
 }
 
 /// What a run reads of a row. Both paths are relative to the tree's top.
@@ -35,8 +38,8 @@ fn string(held: &Object, key: &str) -> Option<String> {
 /// # Errors
 ///
 /// The reason of a text that is no JSON object with a `rows` list, of a ledger that holds no row
-/// `id` or several, and of a row without a `statement.path` or without a `mutant` of the three
-/// strings `path`, `old` and `new`.
+/// `id` or several, and of a row without a `statement.path` or without a `mutant` of the four
+/// strings `path`, `old`, `new` and `expect`, the last of them not empty.
 pub fn row(ledger: &str, id: &str) -> Result<Row, String> {
     let parsed = json::parse(ledger).map_err(|error| format!("the ledger is no JSON: {error}"))?;
     let rows = match &parsed {
@@ -59,13 +62,14 @@ pub fn row(ledger: &str, id: &str) -> Result<Row, String> {
             path: string(mutant, "path")?,
             old: string(mutant, "old")?,
             new: string(mutant, "new")?,
+            expect: string(mutant, "expect").filter(|expect| !expect.is_empty())?,
         })
     });
     match (statement, mutant) {
         (Some(statement), Some(mutant)) => Ok(Row { statement, mutant }),
         (None, _) => Err(format!("the row {id} names no statement path")),
         (_, None) => Err(format!(
-            "the row {id} holds no mutant of a path, an old and a new text"
+            "the row {id} holds no mutant of a path, an old, a new and an expected text"
         )),
     }
 }

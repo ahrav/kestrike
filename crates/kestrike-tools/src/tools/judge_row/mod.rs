@@ -1,8 +1,9 @@
-//! The tool `judge-row` judges one row of `verification/ledger.json`.
+//! The tool `judge-row` judges one row of a verification statement ledger, which its command
+//! line names by the ledger's path in the tree.
 //!
 //! ```sh
-//! bash scripts/tool.sh judge-row ROW --lane workspace [--target TARGET] --test ID [--test ID]... \
-//!     --receipt FILE [--mutant]
+//! bash scripts/tool.sh judge-row ROW --ledger PATH --lane workspace [--target TARGET] \
+//!     --test ID [--test ID]... --receipt FILE [--mutant]
 //! ```
 //!
 //! The modules hold the words of a command line, the reading of a row, the decision over what a
