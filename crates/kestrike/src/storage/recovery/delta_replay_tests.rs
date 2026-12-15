@@ -1032,22 +1032,48 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
         "a decoded entry with overlapping extents is a hole"
     );
     // A crc-valid INSERT of a slot past the pool's is a content hole that applies nothing, so it supersedes no valid
-    // entry and excludes none.
+    // entry.
     let x = owner(0, &[(2, 1)]);
     let mut past_slot = owner(64, &[(2, 1)]);
     past_slot.key[9] = 1;
     let mut medium = Medium::default();
     medium.write(0, packed(0, &[Record::Insert(past_slot)]));
     let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
+    assert_eq!(load.entries, vec![x.clone()]);
+    assert!(load.report.superseded.is_empty());
+    let content_hole = vec![Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    }];
+    assert_eq!(load.report.damage, content_hole);
+    // A REPLACE whose body fails its decode, its new entry's two extents made one, is no whole record: it is a content
+    // hole that applies neither half, so it excludes nothing and the old entry stays.
+    let replace = Record::Replace {
+        old: identity_of(&x),
+        cause: Cause::Evict,
+        new: wide(2, 16, 2),
+    };
+    let (kind, mut body) = replace.body().unwrap();
+    // The REMOVE half is the body's first 57 bytes, and the new entry's extents follow its 72 fixed bytes.
+    let extents = 57 + 72;
+    let second = body[extents + 8..extents + 16].to_vec();
+    body[extents..extents + 8].copy_from_slice(&second);
+    assert_eq!(Record::decode(kind, &body), None, "premise: no decode");
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (kind, &body));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let mut medium = Medium::default();
+    medium
+        .units
+        .insert(0, seal(Crc32c::detect(), block(0), &payload));
+    let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
     assert_eq!(load.entries, vec![x]);
-    assert!(load.report.excluded.is_empty() && load.report.superseded.is_empty());
-    assert_eq!(
-        load.report.damage,
-        vec![Hole {
-            lsn: 0,
-            cause: BlockHole::Content
-        }]
+    assert!(
+        load.report.excluded.is_empty(),
+        "a REPLACE whose body fails its decode excludes nothing"
     );
+    assert_eq!(load.report.damage, content_hole);
     // A base entry whose own extents overlap is withheld, so it claims no unit another entry owns.
     let overlapping = owner(2, &[(10, 3), (11, 1)]);
     let mut neighbour = owner(3, &[(12, 1)]);
