@@ -20,10 +20,12 @@ use super::spend::foreign_instance;
 use super::turns::replace_of;
 use super::world::Event;
 
-fn step_of(cell: &mut Cell, number: u32) -> (Verdict, Option<Replaced>) {
+type Stepped = Option<(Verdict, Option<Replaced>)>;
+
+/// One tick's verdict and effect of the shard's `Replace` step, `None` on a tick whose plan holds no such step.
+fn step_of(cell: &mut Cell, number: u32) -> Stepped {
     let (_, outcomes) = cell.tick();
-    let step = replace_of(&outcomes, number).unwrap();
-    (step.verdict, step.replaced)
+    replace_of(&outcomes, number).map(|step| (step.verdict, step.replaced))
 }
 
 fn versions(cell: &Cell, key: Key) -> usize {
@@ -41,8 +43,8 @@ fn writes(cell: &Cell, from: usize) -> Vec<Key> {
     sent.collect()
 }
 
-const UNKNOWN: (Verdict, Option<Replaced>) = (Verdict::Wait(Reason::Unknown), None);
-const ABANDONED: (Verdict, Option<Replaced>) = (Verdict::Advance, Some(Replaced::Abandoned));
+const UNKNOWN: Stepped = Some((Verdict::Wait(Reason::Unknown), None));
+const ABANDONED: Stepped = Some((Verdict::Advance, Some(Replaced::Abandoned)));
 
 /// Shard 1's abandon committed the replacement's retirement, and the receipt write returned unknown and
 /// preserved attempt 1. The receipt holds `Phase::Created(replacement)`, and its key stays in `unwritten`.
@@ -114,13 +116,12 @@ fn a_restarted_loop_reads_the_receipt_over_a_retired_volume_as_a_rejection() {
     cell.restart();
     assert!(cell.zone.owed.is_empty());
     let before = standing(&cell, replacement);
-    let foreign = (Verdict::Alarm(Reason::Foreign), None);
+    let foreign = Some((Verdict::Alarm(Reason::Foreign), None));
     let mut alarms = 0;
     for tick in 0..40 {
         let from = cell.fixture.world.events().len();
-        let (_, outcomes) = cell.tick();
-        let step = replace_of(&outcomes, 1).map(|step| (step.verdict, step.replaced));
-        alarms += usize::from(step == Some(foreign));
+        let step = step_of(&mut cell, 1);
+        alarms += usize::from(step == foreign);
         assert_eq!(writes(&cell, from), [], "tick {tick}: {step:?}");
     }
     assert!(alarms >= 20, "{alarms} alarms");
@@ -169,7 +170,7 @@ fn at_the_bound_an_abandon_refuses_ahead_of_its_writes_and_keeps_every_witness()
         assert!(cell.zone.owed.insert(key, owing).is_none());
     }
     cell.fixture.world.volume(second, error());
-    let refused = (Verdict::Alarm(Reason::Owed), None);
+    let refused = Some((Verdict::Alarm(Reason::Owed), None));
     let mut refusal = None;
     for _ in 0..40 {
         let from = cell.fixture.world.events().len();
