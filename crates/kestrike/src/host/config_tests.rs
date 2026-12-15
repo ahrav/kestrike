@@ -621,7 +621,7 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert_eq!(load(&fifo), refused(FileError::Kind));
-    // An open of a socket fails, so `Kind` for one shows the refusal ahead of any open of the name.
+    // A socket cannot be opened at all, so `Kind` for one is read from the name and from no opened file.
     let socket = scratch.path("socket.conf");
     let name = named(&socket);
     // SAFETY: `name` is a NUL-terminated path that outlives the call.

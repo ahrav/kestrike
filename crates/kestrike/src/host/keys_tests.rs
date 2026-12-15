@@ -2,8 +2,9 @@
 //! principal or the line the row names and no key text, and leaves the file's directory as it stood. The loader
 //! under test is a parameter of the table, so the control runs the same rows over a planted loader.
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::{KeysError, PrincipalKeys};
@@ -198,14 +199,22 @@ fn each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing
 }
 
 /// Control for `each_refusal_names_its_principal_or_line_holds_no_key_text_and_writes_nothing`. The planted
-/// loader closes the file to group and others before it reads it, as a loader that never looks at the mode
-/// would read it, and the table fails at its first row, the key file with group access.
+/// loader never looks at the mode: it reads the file's bytes whatever access the file grants and loads them from
+/// a private copy, so it reads a key file with group access, and the table fails at its first row, the key file
+/// with group access.
 #[test]
 #[should_panic(expected = "a key file with group access: loaded Ok")]
 fn negative_control_a_loader_that_reads_a_key_file_with_group_access_fails_the_table() {
     refuses_each_row(|path, peers, put| {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-        PrincipalKeys::load(path, peers, put)
+        let copy = path.with_extension("copy");
+        let mut private = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&copy)
+            .unwrap();
+        private.write_all(&fs::read(path).unwrap()).unwrap();
+        PrincipalKeys::load(&copy, peers, put)
     });
 }
 

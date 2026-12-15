@@ -13,10 +13,11 @@
 //!   presence, repetition and each value's type.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
@@ -60,37 +61,44 @@ pub enum FileError {
 }
 
 /// The text of the file at the absolute `path`: a regular file of root or of the process's user, closed to group
-/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. A path that names no
-/// regular file is refused unopened, so no refusal opens a device node or another special file. The rules cover
-/// the file and its own name; who may write the directories above it is the operator's to hold.
+/// and others, of at most [`FILE_BYTES`] bytes, opened without following a final link. The loader names the file
+/// with an open that opens nothing of it, judges its kind there and reads through that descriptor, so neither a
+/// refusal nor a load opens a device node or another special file, whatever the path names by then. The rules
+/// cover the file and its own name; who may write the directories above it is the operator's to hold.
 pub(super) fn read(path: &Path) -> Result<String, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    // The look opens nothing. Where the name is given to another file between the look and the open, the checks
-    // on the opened file below hold the same rules.
-    let named = fs::symlink_metadata(path)
-        .map_err(|_| FileError::Open)?
-        .file_type();
-    if named.is_symlink() {
+    // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
+    // link it holds the link itself.
+    let named = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| FileError::Open)?;
+    let kind = named.metadata().map_err(|_| FileError::Open)?.file_type();
+    if kind.is_symlink() {
         return Err(FileError::Link);
     }
-    if !named.is_file() {
+    if !kind.is_file() {
         return Err(FileError::Kind);
     }
     let user = fs::metadata("/proc/self")
         .map_err(|_| FileError::Owner)?
         .uid();
-    // `read_bytes` asks `accept` about a regular file it opened and no other, so `Kind` stands until it asks.
+    // The held descriptor's entry under `/proc/self/fd` opens the regular file the look judged and no other.
+    let held = PathBuf::from(format!("/proc/self/fd/{}", named.as_raw_fd()));
+    // `read_opened` asks `accept` about a regular file and no other, so `Kind` stands until it asks.
     let mut admitted = Err(FileError::Kind);
-    let read = Mappings::read_bytes(path, FILE_BYTES, |meta| {
-        admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
-        admitted.is_ok()
+    let read = File::open(held).and_then(|file| {
+        Mappings::read_opened(file, FILE_BYTES, |meta| {
+            admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
+            admitted.is_ok()
+        })
     });
     let bytes = read.map_err(|error| match admitted {
         Ok(()) => FileError::Read,
         Err(refusal) if error.kind() == io::ErrorKind::InvalidData => refusal,
-        Err(_) if error.raw_os_error() == Some(libc::ELOOP) => FileError::Link,
         Err(_) => FileError::Open,
     })?;
     String::from_utf8(bytes).map_err(|_| FileError::Text)
