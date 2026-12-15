@@ -351,15 +351,27 @@ fn launched(
                     killed = Some(Instant::now());
                 }
                 let bound = killed.map_or(REAP, |at| REAP.saturating_sub(at.elapsed()));
+                let unreaped = || {
+                    say(&format!(
+                        "reach-measure: {name} ({pid}) stays unreaped {} seconds after its SIGKILL",
+                        REAP.as_secs()
+                    ));
+                };
+                if group {
+                    if ended_within(pid, bound) != Some(true) {
+                        unreaped();
+                        return Launch::Cut(UNREAD);
+                    }
+                    if !swept(pid, name) {
+                        let _ = reaped_within(&mut child, REAP);
+                        return Launch::Cut(UNREAD);
+                    }
+                }
                 if let Some(status) = reaped_within(&mut child, bound) {
                     let ours = killed.is_some() && status.signal() == Some(libc::SIGKILL);
                     return Launch::Cut(if ours { cut } else { code(status) });
                 }
-                say(&format!(
-                    "reach-measure: {name} ({}) stays unreaped {} seconds after its SIGKILL",
-                    child.id(),
-                    REAP.as_secs()
-                ));
+                unreaped();
                 return Launch::Cut(UNREAD);
             }
             Some(Err(_)) => return Launch::Cut(cut),
@@ -555,6 +567,10 @@ fn drained(pid: u32, signal: libc::c_int, name: &str) -> bool {
         "reach-measure: a member of the group of {name} ({pid}) ran {} seconds after the group's stop; the group got SIGKILL",
         ESCALATE.as_secs()
     ));
+    swept(pid, name)
+}
+
+fn swept(pid: u32, name: &str) -> bool {
     let behind = format!("{} seconds after the group's SIGKILL", REAP.as_secs());
     match emptied(pid, REAP) {
         Ok(()) => true,

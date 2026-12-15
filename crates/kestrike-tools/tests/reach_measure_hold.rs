@@ -697,3 +697,152 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125));
 }
+
+fn children(pid: u32) -> Vec<u32> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten();
+    let lists =
+        tasks.filter_map(|task| fs::read_to_string(task.ok()?.path().join("children")).ok());
+    lists
+        .flat_map(|list| {
+            let ids = list.split_whitespace().filter_map(|id| id.parse().ok());
+            ids.collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
+fn only_child(pid: u32, what: &str) -> u32 {
+    let mut found = Vec::new();
+    let listed = within(PROMPT, || {
+        found = children(pid);
+        found.len() == 1
+    });
+    assert!(listed, "premise: {what} ({pid}) has one child: {found:?}");
+    found[0]
+}
+
+struct Spawned(Child);
+
+impl Spawned {
+    fn signal(&mut self, signal: libc::c_int) {
+        let running = self.0.try_wait().expect("the process is polled").is_none();
+        assert!(
+            running,
+            "premise: {} ran until its signal {signal}",
+            self.0.id()
+        );
+        let pid = libc::pid_t::try_from(self.0.id()).expect("a process id fits pid_t");
+        // SAFETY: `kill` takes the PID and signal number by value, and the poll above found the
+        // process unreaped.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = within(REAP, || !matches!(self.0.try_wait(), Ok(None)));
+    }
+}
+
+#[test]
+fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_status_line() {
+    own_proc();
+    let unshared = ["--user", "--map-root-user", "--pid", "--fork"];
+    let probe = Command::new("unshare")
+        .args(unshared)
+        .arg("true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+        let refusal = match &probe {
+            Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
+            Err(error) => error.to_string(),
+        };
+        eprintln!(
+            "not run: `unshare {}` makes no namespace on this host: {refusal}",
+            unshared.join(" ")
+        );
+        return;
+    }
+    let case = Case::new();
+    let leased = case.path("leased");
+    fs::copy(program("sleep"), &leased).expect("a copy of sleep");
+    let lease = Lease::taken(&leased);
+    let err = File::create(case.path("err")).expect("the log");
+    let words = ["--group", "3", "4", text(&leased), "30"];
+    let mut hold = Hold::started(&case, &words, false, err.into());
+    assert!(
+        within(PROMPT, || lease.breaking()),
+        "premise: the launch waits in execve on the lease"
+    );
+    let leader = only_child(hold.tool.id(), "the tool");
+    let group = libc::pid_t::try_from(leader).expect("a process id fits pid_t");
+    let mut joiner = Command::new("unshare");
+    joiner
+        .args(unshared)
+        .args(["sleep", "120"])
+        .env("RUNNER_TRACKING_ID", &case.0)
+        .stdin(Stdio::null());
+    // SAFETY: Between `fork` and `exec`, the hook calls the async-signal-safe `setpgid` and
+    // reads `errno` through `io::Error::last_os_error()` on failure.
+    unsafe {
+        joiner.pre_exec(move || {
+            if libc::setpgid(0, group) == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    let joiner = Spawned(
+        joiner
+            .spawn()
+            .expect("premise: unshare joins the leader's group"),
+    );
+    let init = only_child(joiner.0.id(), "unshare");
+    let mut holder = Command::new("nsenter");
+    holder
+        .args(["--target", &init.to_string(), "--user", "--pid"])
+        .args(["--preserve-credentials", "--", "sleep", "120"])
+        .env("RUNNER_TRACKING_ID", &case.0)
+        .stdin(Stdio::null());
+    let mut holder = Spawned(holder.spawn().expect("premise: nsenter starts"));
+    only_child(holder.0.id(), "nsenter");
+    holder.signal(libc::SIGSTOP);
+    let stopped = within(PROMPT, || state(holder.0.id()) == Some(b'T'));
+    assert!(stopped, "premise: nsenter stops");
+    hold.stop();
+    thread::sleep(Duration::from_secs(1));
+    let held = state(init).is_some_and(|state| state != b'Z');
+    let mut polled = libc::pollfd {
+        fd: hold.status.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call.
+    let early = unsafe { libc::poll(&raw mut polled, 1, 0) } != 0;
+    holder.signal(libc::SIGCONT);
+    let line = hold.line_within(REAP + PROMPT);
+    drop(lease);
+    let gone = state(init).is_none_or(|state| state == b'Z');
+    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    assert!(
+        held,
+        "premise: the namespace's init {init} outlives the group's SIGKILL"
+    );
+    assert!(
+        !early,
+        "the status line came while the member {init} ran: {log}"
+    );
+    assert_eq!(line.as_deref(), Some("143\n"), "{log}");
+    assert!(gone, "the member {init} runs at the status line");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143), "{log}");
+    drop(joiner);
+}
