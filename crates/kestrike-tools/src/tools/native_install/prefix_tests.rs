@@ -3,9 +3,9 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use super::{LISTED, empty, judged, resolved};
+use super::{LISTED, empty, judged, resolved, resolved_by};
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 
@@ -55,9 +55,14 @@ fn in_list(path: &Path) -> bool {
 /// PREFIX for that byte, and `judge` asserts that refusal in place of `answer`.
 #[track_caller]
 fn judge(root: &Path, name: &str, answer: &Answer) {
+    let got = resolved(root.join(name).as_os_str());
+    answered(root, name, got, answer);
+}
+
+#[track_caller]
+fn answered(root: &Path, name: &str, got: Result<PathBuf, String>, answer: &Answer) {
     let prefix = root.join(name);
     let shown = prefix.as_os_str().as_bytes().escape_ascii().to_string();
-    let got = resolved(prefix.as_os_str());
     if !in_list(root) {
         let reason = got.expect_err("a PREFIX under a root outside the byte list is refused");
         let tail = format!("stand in `{LISTED}`");
@@ -136,6 +141,9 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
     let ahead = |head: &str| Answer::RefusedAhead(head.to_owned());
     let whole = |tail: &str| Answer::Refused(tail.to_owned());
     let long = "n".repeat(256);
+    let over_the_path_limit = format!("empty{}", "/.".repeat(2048));
+    let not_a_directory = io::Error::from_raw_os_error(libc::ENOTDIR);
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
     for (name, answer) in [
         ("hidden-entry", whole(OCCUPIED)),
         ("line-feed-name", whole(OCCUPIED)),
@@ -151,7 +159,15 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
         ("link-to-itself", ahead("cannot be resolved: ")),
         ("link-to-itself/under", ahead("cannot be resolved: ")),
         ("file/under", ahead("cannot be resolved: ")),
+        (
+            "file/../empty",
+            whole(&format!("cannot be resolved: {not_a_directory}")),
+        ),
         (long.as_str(), ahead("cannot be resolved: ")),
+        (
+            over_the_path_limit.as_str(),
+            whole(&format!("cannot be resolved: {too_long}")),
+        ),
         (
             "absent-parent/under",
             ahead(&format!(
@@ -188,6 +204,49 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
         judge(root, &format!("link-{at}/absent"), &Answer::Refused(tail));
         let directory = root.join(format!("a{byte}b"));
         assert!(fs::read_dir(directory).unwrap().next().is_none(), "{byte}");
+    }
+}
+
+/// `lexical` models canonicalization based solely on path components.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the stand-in has the signature of `fs::canonicalize`"
+)]
+fn lexical(path: &Path) -> io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => resolved.push(other),
+        }
+    }
+    Ok(resolved)
+}
+
+#[test]
+fn a_prefix_through_a_file_is_refused_by_its_lookup_where_the_resolver_drops_the_file() {
+    let scratch = Scratch::new("prefix-lookup");
+    let root = &scratch.0;
+    fixture(root);
+    assert_eq!(
+        lexical(&root.join("file/../empty")).unwrap(),
+        root.join("empty")
+    );
+    let not_a_directory = io::Error::from_raw_os_error(libc::ENOTDIR);
+    // The unchanged link name distinguishes `lexical` from `fs::canonicalize`.
+    for (name, answer) in [
+        ("link-to-empty", Answer::Resolves("link-to-empty")),
+        ("hidden-entry/../empty", Answer::Resolves("empty")),
+        (
+            "file/../empty",
+            Answer::Refused(format!("cannot be resolved: {not_a_directory}")),
+        ),
+    ] {
+        let got = resolved_by(root.join(name).as_os_str(), lexical);
+        answered(root, name, got, &answer);
     }
 }
 
