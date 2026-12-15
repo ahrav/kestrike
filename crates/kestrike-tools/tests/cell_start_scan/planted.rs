@@ -1,12 +1,12 @@
 use super::planted_trees;
 use super::rows::{FUNCTIONS, KINDS, REFUSED};
-use super::scan::starts;
+use super::scan::{Start, parsed, starts};
 
 #[test]
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 123] = [
+    let planted: [(&str, Read); 124] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -564,6 +564,10 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
                 (5, ".status()", false),
             ],
         ),
+        (
+            "#![doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+            none,
+        ),
     ];
 
     let mut failed = Vec::new();
@@ -583,9 +587,11 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         );
     }
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
-        let read = starts(text).map(|read| {
-            read.into_iter().map(|start| {
-                let guard = start.credit.map(|credit| format!("|{credit}"));
+        let row = row + 1;
+        let bare = starts(text);
+        let read = bare.as_ref().map_err(String::clone).map(|read| {
+            read.iter().map(|start| {
+                let guard = start.credit.as_ref().map(|credit| format!("|{credit}"));
                 format!(
                     "{}|{}{}",
                     start.line,
@@ -597,18 +603,26 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         let expected = expected.split_terminator(", ").map(str::to_owned);
         differ(
             &mut failed,
-            format!("kind row {}", row + 1),
+            format!("kind row {row}"),
             read,
             expected.collect(),
         );
-        // `starts` must report the same starts inside `head_form!`, with each line number
-        // increased by one.
         let whole = text.trim_start_matches('\u{feff}');
-        let wrapped = moved(&format!("head_form! {{\n{whole}}}\n"), 0);
-        if wrapped.is_err() || wrapped != moved(whole, 1) {
-            let row = row + 1;
-            failed.push(format!("kind row {row} in a wrapper: read {wrapped:?}"));
-        }
+        let wrapped = starts(&format!("head_form! {{\n{whole}}}\n"));
+        let inner = parsed(whole).is_ok_and(|(_, file)| !file.attrs.is_empty());
+        let report = "1  head_form! with an inner attribute None";
+        let (kept, expected) = match bare.as_deref() {
+            Ok(_) if inner => (1, vec![report.to_owned()]),
+            Ok(bare) => (usize::MAX, placed(bare, 1)),
+            Err(_) => (usize::MAX, Vec::new()),
+        };
+        let wrapped = wrapped.map(|read| placed(&read, 0).into_iter().take(kept));
+        differ(
+            &mut failed,
+            format!("kind row {row} in a wrapper"),
+            wrapped,
+            expected,
+        );
     }
     let (text, expected) = FUNCTIONS;
     let read = starts(text).map(|read| read.into_iter().map(|start| (start.line, start.function)));
@@ -629,14 +643,13 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     assert_eq!(failed, Vec::<String>::new());
 }
 
-fn moved(text: &str, by: usize) -> Result<Vec<String>, String> {
-    let read = starts(text)?.into_iter();
-    let moved = read.map(|start| {
-        let credit = start.credit.map(|credit| credit.to_string());
+fn placed(read: &[Start], by: usize) -> Vec<String> {
+    let placed = read.iter().map(|start| {
+        let credit = start.credit.as_ref().map(|credit| credit.to_string());
         let line = start.line + by;
         format!("{line} {} {} {credit:?}", start.function, start.token)
     });
-    Ok(moved.collect())
+    placed.collect()
 }
 
 fn differ<T: PartialEq + std::fmt::Debug>(

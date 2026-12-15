@@ -31,11 +31,6 @@ fn cell() -> PathBuf {
         .join("../kestrike/src/storage/device/spdk/hardware_tests/cell")
 }
 
-/// `source` requires `lstat` to identify `path` as a regular file, then reads the file through one
-/// descriptor. `O_NOFOLLOW` rejects a final symbolic link during the open, and `O_NONBLOCK` lets the
-/// open of a FIFO return without a writer, so `source` can reject a replacement FIFO by checking the
-/// descriptor's type. `source` requires valid UTF-8 input of at most [`LIMIT`] bytes. Each error
-/// names `path`.
 fn source(path: &Path) -> Result<String, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let refused = |why: &str| format!("{}: {why}", path.display());

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, LineColumn, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
@@ -31,6 +31,7 @@ const ENTRY: &str = "run";
 const HEAD_FORM: &str = "head_form";
 const INNER: &str = "head_form! with an inner attribute";
 const NAMED: &str = "head_form! with a name";
+const SHEBANG: &str = "the text opens with `#!` and not `#![`, which rustc can drop as a shebang";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
@@ -84,8 +85,13 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     Ok(scan.found.into_values().collect())
 }
 
-/// `parsed` passes a leading shebang line's tokens to `syn::parse2`, which fails on them.
+/// `parsed` refuses a text that, after one optional byte-order mark, opens with `#!` and not
+/// `#![`, because rustc can discard such a first line as a shebang.
 pub fn parsed(text: &str) -> syn::Result<(TokenStream, syn::File)> {
+    let opening = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if opening.starts_with("#!") && !opening.starts_with("#![") {
+        return Err(syn::Error::new(Span::call_site(), SHEBANG));
+    }
     let tokens: TokenStream = text.parse().map_err(syn::Error::from)?;
     let file = syn::parse2(tokens.clone())?;
     Ok((tokens, file))

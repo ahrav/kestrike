@@ -2823,8 +2823,9 @@ written `as head_form` counts as a match, and so does either sequence that a
 macro's body or a call's tokens write, as `make!(as head_form)`; a call that
 passes the bare name to a macro whose expansion defines a macro of that name,
 as `make!(head_form)`, writes neither sequence and counts as none. The
-scan and both cases parse a source's tokens as a file,
-so each refuses a source that opens with a shebang line. A `head_form!` call
+scan and both cases refuse a source whose text, after one optional byte-order
+mark, opens with `#!` and not with `#![`, since rustc can drop such a first
+line as a shebang. A `head_form!` call
 in any other place, under an outer attribute or with
 tokens that fail to parse as a file's items, reads as any macro's tokens. The
 spawner takes the spawn

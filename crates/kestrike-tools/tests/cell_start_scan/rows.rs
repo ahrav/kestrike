@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 119] = [
+pub const KINDS: [(&str, &str); 120] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -838,6 +838,10 @@ pub const KINDS: [(&str, &str); 119] = [
         "super::binding::\nhead_form! name {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
         "2|head_form! with a name",
     ),
+    (
+        "#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+        "4|.status()|g",
+    ),
 ];
 
 /// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
@@ -849,7 +853,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 16] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 18] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -899,7 +903,7 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 16] = [
     (
         "macro_rules! head_form {\n",
         "#!/usr/bin/env rust-script\nmacro_rules! head_form {\n",
-        Err("expected square brackets"),
+        Err("the text opens with `#!` and not `#![`, which rustc can drop as a shebang"),
     ),
     (
         "pub(crate) use head_form;\n",
@@ -926,11 +930,19 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 16] = [
         "r#macro_rules! head_form {\n",
         Err("0 definitions of head_form"),
     ),
+    (
+        "macro_rules! head_form {\n",
+        "#!\u{a0}[allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\nmacro_rules! head_form {\n",
+        Err("the text opens with `#!` and not `#![`, which rustc can drop as a shebang"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#![allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
+    ),
 ];
 
-/// Each row gives a source's relative path, its text, and whether `defining` lists it. The rows
-/// stand in path order. `Path::extension` returns `None` for the file named `.rs`.
-pub const DEFINING: [(&str, &str, bool); 10] = [
+pub const DEFINING: [(&str, &str, bool); 12] = [
     ("inner/.rs", "macro_rules! head_form {}\n", true),
     (
         "inner/aliased.rs",
@@ -938,10 +950,16 @@ pub const DEFINING: [(&str, &str, bool); 10] = [
         true,
     ),
     (
+        "inner/attributed.rs",
+        "#![allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\n",
+        false,
+    ),
+    (
         "inner/body.rs",
         "macro_rules! make {\n    () => {\n        macro_rules! head_form {\n            () => {};\n        }\n    };\n}\n",
         true,
     ),
+    ("inner/bracketed.rs", "make![as head_form];\n", true),
     (
         "inner/called.rs",
         "macro_rules! make {\n    (as $name:ident) => {\n        macro_rules! $name {\n            () => {};\n        }\n    };\n}\nmake!(as head_form);\n",
@@ -972,7 +990,7 @@ pub const DEFINING: [(&str, &str, bool); 10] = [
 ];
 
 /// `defining` returns an error for a source with an unmatched opening brace or a leading shebang.
-pub const UNREAD: [(&str, &str, &str); 4] = [
+pub const UNREAD: [(&str, &str, &str); 5] = [
     (
         "inner/broken.rs",
         "fn a() {\n",
@@ -981,7 +999,12 @@ pub const UNREAD: [(&str, &str, &str); 4] = [
     (
         "inner/shebang.rs",
         "#!/usr/bin/env rust-script\nmacro_rules! head_form {}\n",
-        "expected square brackets",
+        "the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "inner/spaced.rs",
+        "#!\u{a0}[allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\n",
+        "the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
     ),
     (
         "inner/unparsed.rs",
@@ -1197,7 +1220,7 @@ pub const FUNCTIONS: (&str, &[(usize, &str)]) = (
     ],
 );
 
-pub const REFUSED: [(&str, &str); 4] = [
+pub const REFUSED: [(&str, &str); 6] = [
     (
         "fn case() {\n    let = 1;\n}\n",
         "2:9: expected one of: identifier, `::`",
@@ -1212,6 +1235,14 @@ pub const REFUSED: [(&str, &str); 4] = [
     ),
     (
         "#!/usr/bin/env rust-script\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
-        "1:3: expected square brackets",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "#!\u{a0}[doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "\u{feff}#!\u{a0}[doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
     ),
 ];
