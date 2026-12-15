@@ -1488,7 +1488,10 @@ fn a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sig
     };
     drop(kept);
     let (child, error) = forked;
-    assert!(child > 0, "the case forks: {error}");
+    assert!(
+        child > 0,
+        "the case places the pipe on descriptor 2 and forks: {error}"
+    );
     let child = Owned::forked(child);
     assert!(restored, "the role's standard error is put back");
     let status = ExitStatus::from_raw(child.until(begun, BOUND, "the child of a full pipe"));
@@ -1504,7 +1507,8 @@ fn terminal() -> io::Result<[OwnedFd; 2]> {
     let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
     let mut name = [0 as libc::c_char; 64];
     // SAFETY: `controller` keeps `raw` valid for `grantpt`, `unlockpt`, and `ptsname_r`, which
-    // writes at most `name.len()` bytes into `name`.
+    // writes at most `name.len()` bytes into `name` and ends the name with a NUL where it returns
+    // 0. Each `OwnedFd` takes a descriptor that `posix_openpt` or `open` has just returned.
     unsafe {
         let controller = libc::posix_openpt(flags);
         if controller < 0 {
@@ -1561,9 +1565,16 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     let null = File::options().write(true).open("/dev/null");
     let null = null.expect("the null device opens");
     assert!(told(null.as_raw_fd(), UNHANDED), "the null device");
-    let [_controller, end] = terminal().expect("a pseudo-terminal opens");
+    let [controller, end] = terminal().expect("a pseudo-terminal opens");
     assert!(!told(end.as_raw_fd(), UNHANDED), "a terminal");
-    assert!(!told(-1, UNHANDED), "a closed descriptor");
+    assert!(
+        !readable_within(&controller, 0),
+        "the terminal holds no line"
+    );
+    let closed = File::open("/dev/null")
+        .expect("the null device opens")
+        .as_raw_fd();
+    assert!(!told(closed, UNHANDED), "a closed descriptor");
 }
 
 #[test]

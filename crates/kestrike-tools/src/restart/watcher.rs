@@ -428,6 +428,7 @@ fn told(descriptor: RawFd, line: &[u8]) -> bool {
     };
     wrote.is_ok_and(|wrote| wrote == line.len())
 }
+
 /// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
 /// `RWF_NOWAIT`. An `EAGAIN` error indicates that the requested write would block. On success,
 /// `unwaited` returns the byte count; on error, `libc::syscall` sets `errno` and returns -1.
