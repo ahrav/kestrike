@@ -1186,18 +1186,6 @@ impl Member<'_> {
     fn ahead_of_fill(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
         let key = self.entry.key();
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let ends = |fill: &Row, row: &Row| match row.kind {
-            ActionKind::Publish | ActionKind::Replace => {
-                row.op == fill.op && row.label == fill.label
-            }
-            ActionKind::Invalidate => {
-                row.key() == key
-                    && row.covers.is_none_or(|cover| cover == Cover::All)
-                    && self.effects(row).contains(&tenure)
-                    && !ordered(row, fill)
-            }
-            _ => false,
-        };
         eviction.is_logical_eviction()
             && self.live.iter().any(|fill| {
                 fill.kind == ActionKind::Fill
@@ -1205,8 +1193,28 @@ impl Member<'_> {
                     && fill.key() == key
                     && self.log.tag(fill) == tenure
                     && ordered(fill, capture)
-                    && (self.live.iter()).all(|row| !ends(fill, row) || ordered(eviction, row))
+                    && (self.live.iter())
+                        .all(|row| !self.ends(fill, row, tenure) || ordered(eviction, row))
             })
+    }
+
+    /// The key model holds a fill current until its first publication
+    /// attempt or until an unversioned invalidation of its key takes effect.
+    /// An invalidation counts in `tenure` when it may take effect there
+    /// ([`Member::effects`]), unless [`precedes`] orders it before `fill`.
+    fn ends(&self, fill: &Row, row: &Row, tenure: Tenure) -> bool {
+        match row.kind {
+            ActionKind::Publish | ActionKind::Replace => {
+                row.op == fill.op && row.label == fill.label
+            }
+            ActionKind::Invalidate => {
+                row.key() == self.entry.key()
+                    && row.covers.is_none_or(|cover| cover == Cover::All)
+                    && self.effects(row).contains(&tenure)
+                    && !precedes(self.live, row, fill, tenure, self.log)
+            }
+            _ => false,
+        }
     }
 
     /// Whether some legal order of the member's restores and removals in
@@ -1215,7 +1223,7 @@ impl Member<'_> {
     /// [`precedes`] orders before the capture is a step of the order: it
     /// needs the member resident and preserves residency. Each order
     /// places every such lookup that precedes `hold`. A removal waits for
-    /// a row when [`precedes`] orders the row before every attempt in at
+    /// a row when [`precedes`] orders the row before every end in at
     /// least one list of [`Member::awaited`]. Lookups that [`precedes`]
     /// orders alike against each restore and each removal, and that the
     /// same removals wait for, share one step of the order. A restore that
@@ -1260,8 +1268,7 @@ impl Member<'_> {
             .map(|removal| self.awaited(removal, tenure))
             .collect();
         let waits_for = |removal: usize, row: &Row| {
-            (awaited[removal].iter())
-                .any(|attempts| attempts.iter().all(|attempt| ordered(row, attempt)))
+            (awaited[removal].iter()).any(|ends| ends.iter().all(|end| ordered(row, end)))
         };
         let alike = |lookup: &Row| {
             (
@@ -1361,34 +1368,22 @@ impl Member<'_> {
         }
         let key = self.entry.key();
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let cleared = |fill: &Row| {
-            self.live.iter().any(|invalidation| {
-                invalidation.kind == ActionKind::Invalidate
-                    && invalidation.key() == key
-                    && invalidation.covers.is_none_or(|cover| cover == Cover::All)
-                    && self.effects(invalidation).contains(&tenure)
-                    && !ordered(invalidation, fill)
-                    && !ordered(eviction, invalidation)
-            })
-        };
         let current = self.live.iter().filter(|fill| {
             fill.kind == ActionKind::Fill
                 && fill.outcome == Some(Outcome::Acknowledged)
                 && fill.key() == key
                 && self.log.tag(fill) == tenure
                 && ordered(fill, eviction)
-                && !cleared(fill)
         });
-        let attempts = current.map(|fill| -> Vec<&Row> {
+        let ends = current.map(|fill| -> Vec<&Row> {
             (self.live.iter().copied())
-                .filter(|attempt| {
-                    matches!(attempt.kind, ActionKind::Publish | ActionKind::Replace)
-                        && attempt.op == fill.op
-                        && attempt.label == fill.label
+                .filter(|end| {
+                    self.ends(fill, end, tenure)
+                        && !(end.kind == ActionKind::Invalidate && ordered(eviction, end))
                 })
                 .collect()
         });
-        attempts.filter(|attempts| !attempts.is_empty()).collect()
+        ends.filter(|ends| !ends.is_empty()).collect()
     }
 }
 

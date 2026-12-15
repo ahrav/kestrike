@@ -4790,6 +4790,123 @@ fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_a
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    Never,
+    BehindTheRestore,
+    AheadOfTheRestore,
+}
+
+fn restored_inside_a_removal_beside_an_invalidation(cleared: Cleared) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script| {
+        let pending = s.begin_invalidate(K);
+        s.close_custody(pending, timed_out);
+    };
+    let legal = cleared == Cleared::AheadOfTheRestore;
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if !legal {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let fill = s.fill(K, B, BODY);
+    if legal {
+        invalidate(&mut s);
+        s.publish(K, A, BODY);
+    }
+    let eviction = s.begin_evict(K, A);
+    s.restore(K, A, OTHER_CUT);
+    let publication = s.open(fill, ActionKind::Publish, K, Some(B));
+    s.close(publication, Some(if legal { REFUSED } else { ACK }));
+    if cleared == Cleared::BehindTheRestore {
+        invalidate(&mut s);
+    }
+    s.close(eviction, None);
+    if !legal {
+        let retry = s.begin_publish(K, A, BODY, None);
+        s.close_custody(retry, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_invalidation_behind_the_restore_leaves_the_eviction_waiting_for_the_keys_current_fill() {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let beside = |cleared: Cleared| {
+        let (served, hit) = restored_inside_a_removal_beside_an_invalidation(cleared);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let restore = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .expect("the restore inside the eviction");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.label == Some(B))
+            .expect("the fill of the other label");
+        let publication = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the fill's publication attempt");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+        assert_eq!(fill.op, publication.op, "{cleared:?}");
+        assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{cleared:?}");
+        let tags = [fill, publication, eviction, restore, capture].map(|row| log.tag(row));
+        assert_eq!(tags, [T1_SECOND; 5], "{cleared:?}");
+        assert!(fill.responded < eviction.invoked, "{cleared:?}");
+        assert!(eviction.invoked < restore.responded && restore.responded < publication.invoked);
+        assert!(publication.responded < eviction.responded, "{cleared:?}");
+        assert!(eviction.responded < capture.responded, "{cleared:?}");
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        assert_eq!(invalidation.is_some(), cleared != Cleared::Never);
+        if let Some(invalidation) = invalidation {
+            assert_eq!((invalidation.key(), invalidation.covers), (Some(K), None));
+            assert_eq!(invalidation.outcome, Some(timed_out), "{cleared:?}");
+            assert_eq!(log.tag(invalidation), T1_SECOND, "{cleared:?}");
+            assert!(fill.responded < invalidation.invoked, "{cleared:?}");
+            assert!(invalidation.responded < eviction.responded, "{cleared:?}");
+            assert_eq!(
+                restore.responded < invalidation.invoked,
+                cleared == Cleared::BehindTheRestore,
+                "{cleared:?}"
+            );
+            assert_eq!(
+                invalidation.responded < eviction.invoked,
+                cleared == Cleared::AheadOfTheRestore,
+                "{cleared:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for waited in [Cleared::Never, Cleared::BehindTheRestore] {
+        let (served, hit) = beside(waited);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{waited:?}: {:?}", check(&served)));
+        }
+    }
+    let held = check(&beside(Cleared::AheadOfTheRestore).0);
+    if !matches!(held, Verdict::Pass(_)) {
+        unexpected.push(format!("AheadOfTheRestore: {held:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Waiting {
     FilledAheadOfTheCapture,
     PublishedInsideTheEviction,
