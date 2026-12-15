@@ -5349,14 +5349,21 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
     );
     assert_eq!(tree(dir), before, "the owner wrote no record");
 
+    const PRIVATE: &str = "the state directory is no private directory";
     let read = |_: &dyn Reads, _: &str, _: &Recorded| -> Option<String> { None };
     let unread = |_: &dyn Reads, _: &str| -> Option<String> { None };
     let stop = |state: &Path| {
         let at = Binder::new(bound.binder().host().clone(), state.to_owned());
         let binder = Told(at, Ok(None), Default::default(), Seams::default());
+        let seen = std::cell::RefCell::new(None);
         let release = |serial: &str, limit| {
             let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut stepping(20_000_000), limit);
             let (settled, held) = settled_on(&binder, serial, None, node, (read, unread));
+            let refused = settled.1.clone().err();
+            *seen.borrow_mut() = Some((
+                refused.is_some_and(|why| why.starts_with(PRIVATE)),
+                held.is_some(),
+            ));
             (released_by(settled, &mut Vec::new()), held)
         };
         let mut units = Fake {
@@ -5367,13 +5374,18 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
         let custody = (Some(BOOT), false);
         let exit = stop_run(&base(state), &mut units, &mut counting(), release, custody);
         let steps = binder.2.borrow().clone();
-        (exit, steps)
+        (exit, steps, seen.into_inner())
     };
     let (stood, unrestored) = (
         bound.record(),
         (UNRESTORED.to_owned(), UNRESTORED.to_owned()),
     );
-    assert_eq!(stop(&link), (1, vec!["state_dir"]), "stop asked no release");
+    let refused = Some((true, false));
+    assert_eq!(
+        stop(&link),
+        (1, vec!["state_dir"], refused),
+        "stop asked no release: held_dir refused and admitted no directory"
+    );
     assert_eq!(bound.record(), stood, "the record stands");
     assert_eq!(bound.overrides(), unrestored);
     std::fs::set_permissions(dir, Permissions::from_mode(0o750)).unwrap();
@@ -5381,16 +5393,17 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
     std::fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         widened,
-        (1, vec!["state_dir"]),
-        "stop, the directory widened"
+        (1, vec!["state_dir"], refused),
+        "stop, the directory widened: held_dir refused and admitted no directory"
     );
     assert_eq!(bound.record(), stood, "the record stands");
     assert_eq!(bound.overrides(), unrestored);
 
     let released = vec!["state_dir", "held", "release_under whole"];
+    let (exit, steps, seen) = stop(dir);
     assert_eq!(
-        stop(dir),
-        (1, released),
+        (exit, steps, seen.map(|(_, held)| held)),
+        (1, released, Some(true)),
         "stop by the directory's own path releases"
     );
     assert_eq!(bound.record(), None, "the release removed the record");
@@ -5413,7 +5426,7 @@ struct TwoDirectories {
 
 impl TwoDirectories {
     fn under(parents: Scratch) -> Self {
-        let bound = Bound::on("nvme");
+        let bound = Bound::under(Scratch::under(parents.path()), "nvme");
         let other = parents.path().join("other");
         super::owner_tests::private(&other);
         let second = other.join("state");
@@ -5543,7 +5556,13 @@ fn stop_reads_its_end_record_and_its_custody_in_the_directory_its_settle_step_re
             Some("ok".to_owned())
         };
         let read = |_: &dyn Reads, _: &str, _: &Recorded| moving();
-        let unread = |_: &dyn Reads, _: &str| moving();
+        let unread = |_: &dyn Reads, _: &str| {
+            let free = OwnerLock::acquire(two.first())
+                .map(drop)
+                .map_err(|error| error.kind());
+            assert_eq!(free, Ok(()), "{row}: the owner lock at the node read");
+            moving()
+        };
         let mut out = Vec::new();
         let release = |serial: &str, limit| {
             let node: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut counting(), limit);
@@ -5630,14 +5649,7 @@ fn stop_with_an_unread_serial_runs_no_settle_step_and_reads_its_custody_through_
                 two.moved();
             }
         };
-        let mut units = Moving(
-            Fake {
-                live: Vec::new(),
-                stopped: Vec::new(),
-                lingering: 0,
-            },
-            &moving,
-        );
+        let mut units = Moving(&moving);
         let custody = (Some(boot.as_str()), false);
         let exit = stop_run(
             &base(&two.given),
@@ -5655,16 +5667,16 @@ fn stop_with_an_unread_serial_runs_no_settle_step_and_reads_its_custody_through_
     }
 }
 
-struct Moving<'m>(Fake, &'m dyn Fn());
+struct Moving<'m>(&'m dyn Fn());
 
 impl Units for Moving<'_> {
-    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
-        (self.1)();
-        self.0.active(prefix, limit_us)
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        (self.0)();
+        Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
-        self.0.stop(unit, limit_us)
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        panic!("no unit is listed, so none is stopped: {unit}")
     }
 }
 
@@ -13494,14 +13506,7 @@ impl super::measure::Steps for Told<'_> {
             Some(_) => "release whole",
             None => "release by serial",
         });
-        let released = super::measure::Steps::release(&self.0, serial, whole, left);
-        if released
-            .as_ref()
-            .is_err_and(|why| why.ends_with("the mappings file: mappings-volume"))
-        {
-            self.2.borrow_mut().push("refused mappings-volume");
-        }
-        released
+        super::measure::Steps::release(&self.0, serial, whole, left)
     }
 }
 

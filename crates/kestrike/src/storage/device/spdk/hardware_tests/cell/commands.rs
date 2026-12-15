@@ -459,17 +459,16 @@ pub(crate) fn settle_held(
     (step, read)
 }
 
-/// `Taken` pairs an owner lock with the directory [`held_dir`] admitted under that lock.
-pub(crate) type Taken = (OwnerLock, std::path::PathBuf);
+/// `LockedDir` pairs an owner lock with the directory [`held_dir`] admitted under that lock.
+pub(crate) type LockedDir = (OwnerLock, std::path::PathBuf);
 
-/// `settle_under` admits the directory and reads the mappings record under the same owner lock, which it returns,
-/// so `release_under` frees the record the step read.
+/// `settle_under` admits the directory and reads the mappings record under one owner lock.
 pub(crate) fn settle_under(
     dir: &Path,
     serial: &str,
     pair: Option<(String, String)>,
     kind: &dyn Reads,
-) -> (Settle, Option<Recorded>, Option<Taken>) {
+) -> (Settle, Option<Recorded>, Option<LockedDir>) {
     let taken = OwnerLock::acquire(dir)
         .map_err(|error| format!("the owner lock: {:?}", error.kind()))
         .and_then(|lock| {
@@ -614,7 +613,13 @@ pub(crate) fn settled_on(
     let (step, read, taken) = settle_under(dir, serial, binder.host().instance_and_boot(), binder);
     let whole = caller.or(read.as_ref());
     let (lock, held) = taken.unzip();
-    let lock = lock.filter(|_| step == Settle::Release);
+    let lock = match &step {
+        Settle::Release => lock,
+        Settle::Read | Settle::Refuse(_) => {
+            drop(lock);
+            None
+        }
+    };
     let clock = std::cell::RefCell::new(clock);
     let tick = || {
         let mut clock = clock.borrow_mut();
