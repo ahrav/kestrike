@@ -115,6 +115,7 @@ impl Planted {
         Local { binder, stated }
     }
 
+    /// Each filesystem lookup through the returned path resolves `state` under the fixture's held root.
     fn held(&self) -> PathBuf {
         self._scratch.held_at(&self.state)
     }
@@ -1042,7 +1043,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
                 _ => (Record::st1(), VOLUME_SERIAL, EBS),
             };
             let cell = Planted::new(&record, serial, identity);
-            record.write(&cell.state);
+            record.write(&cell.held());
             let identity = |path: &Path| {
                 let meta = std::fs::symlink_metadata(path);
                 meta.map(|meta| (meta.file_type(), meta.dev(), meta.ino()))
@@ -1382,6 +1383,7 @@ impl Cycle {
         Binder::new(self.host.clone(), self.state.clone())
     }
 
+    /// Each filesystem lookup through the returned path resolves `state` under the fixture's held root.
     fn held(&self) -> PathBuf {
         self._scratch.held_at(&self.state)
     }

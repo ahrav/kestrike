@@ -42,6 +42,7 @@ use crate::storage::{BufferArena, CpuSet, ServingAuthority};
 /// `held` admits only empty directories with UID `owner` whose nine permission bits read 0700, so cleanup removes only entries added after `held` opened the directory.
 pub(crate) struct BuildScratch {
     path: PathBuf,
+    canonical: PathBuf,
     root: std::fs::File,
     device: u64,
     inode: u64,
@@ -95,8 +96,10 @@ impl BuildScratch {
             Some(Err(error)) => return Err(failed(error)),
         }
         let (device, inode) = (meta.dev(), meta.ino());
+        let canonical = std::fs::canonicalize(within(&root)).map_err(failed)?;
         let scratch = Self {
             path,
+            canonical,
             root,
             device,
             inode,
@@ -115,6 +118,7 @@ impl BuildScratch {
         within(&self.root)
     }
 
+    /// `renewed` removes the tree at `path`. It creates a directory at `path` when `made` is true and removal reports no errors. It returns one diagnostic per blocked path, including the fixture root, mount points and device boundaries, and paths where removal or creation fails.
     pub(crate) fn renewed(&self, path: &Path, made: bool) -> Vec<String> {
         self.renewed_under(path, made, &super::owner::mount_root)
     }
@@ -124,6 +128,7 @@ impl BuildScratch {
             Ok(reached) => reached,
             Err(why) => return vec![why],
         };
+        let named = rest.iter().count() == 1;
         let (held, at) = (within(&parent).join(rest), path);
         let mut walk = Walk::new(self.device, mounted);
         let removed = match std::fs::symlink_metadata(&held) {
@@ -136,7 +141,7 @@ impl BuildScratch {
         walk.left
             .extend(removed.err().map(|why| format!("{at_name}: {why}")));
         if made && walk.left.is_empty() {
-            let created = std::fs::create_dir_all(&held).map_err(|error| error.to_string());
+            let created = Self::made_anew(&held, named).map_err(|error| error.to_string());
             walk.left
                 .extend(created.err().map(|why| format!("{at_name}: {why}")));
         }
@@ -175,11 +180,19 @@ impl BuildScratch {
         Ok((dir, PathBuf::from(names[parents])))
     }
 
+    fn made_anew(held: &Path, named: bool) -> std::io::Result<()> {
+        match named {
+            true => std::fs::create_dir(held),
+            false => std::fs::create_dir_all(held),
+        }
+    }
+
     fn below(&self, path: &Path) -> PathBuf {
-        let below = (path.strip_prefix(&self.path).map(Path::to_owned).ok()).or_else(|| {
-            let canonical = std::fs::canonicalize(&self.path).ok()?;
-            path.strip_prefix(canonical).map(Path::to_owned).ok()
-        });
+        let below = (path
+            .strip_prefix(&self.path)
+            .or_else(|_| path.strip_prefix(&self.canonical)))
+        .map(Path::to_owned)
+        .ok();
         let named =
             |part: std::path::Component<'_>| matches!(part, std::path::Component::Normal(_));
         let Some(below) = below.filter(|below| below.components().all(named)) else {
@@ -192,6 +205,11 @@ impl BuildScratch {
         below
     }
 
+    /// `held_at` returns `path`, a path at or below the fixture's root, spelled through the held root descriptor. Each use of the returned path resolves the names below the root at that time.
+    ///
+    /// # Panics
+    ///
+    /// `held_at` requires `path` to be at or below the fixture root and each component below the root to be a plain name. A violation of either requirement causes a panic.
     pub(crate) fn held_at(&self, path: &Path) -> PathBuf {
         let below = self.below(path);
         if below.as_os_str().is_empty() {
@@ -203,6 +221,11 @@ impl BuildScratch {
     /// During `write`, the supplied path resolves to the held `state` directory on threads that share the caller's descriptor table, even if another directory replaces the root path.
     /// `with_state` compares the device and inode of the opened `state`'s parent with the root's, so a calling thread whose table holds another directory at the root's number gets an error and `write` does not run.
     pub(crate) fn with_state<T>(&self, write: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
+        let state = self.state_held()?;
+        Ok(write(&within(&state)))
+    }
+
+    pub(crate) fn state_held(&self) -> std::io::Result<std::fs::File> {
         let state = Self::directory(&within(&self.root).join("state"))?;
         let parent = std::fs::metadata(within(&state).join(".."))?;
         let found = (parent.dev(), parent.ino());
@@ -213,7 +236,7 @@ impl BuildScratch {
                 found.0, found.1, own.0, own.1
             )));
         }
-        Ok(write(&within(&state)))
+        Ok(state)
     }
 
     /// `cleared` returns one line for each path where the walk stops, among them a directory deeper than `Walk::LEVELS` and a directory whose listing exceeds the remaining `Walk::ENTRIES` budget. The entry budget applies to the root too. The walk leaves an over-budget listing intact.
@@ -450,6 +473,7 @@ impl Drop for Substituted<'_> {
     }
 }
 
+/// `beside_a_substitute` moves `root` aside and runs `write` with a substitute at `root` containing `below/sentinel`. It restores the original `root` and returns the listing of `below` from that directory.
 pub(crate) fn beside_a_substitute(
     root: &Path,
     below: &Path,
@@ -2934,7 +2958,7 @@ fn a_zeroing_removes_the_marker_of_the_held_directory_when_another_takes_the_loc
     let scratch = BuildScratch::made(aside.path(), "cell-store");
     let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
     let (mut lock, _) = stored(&scratch);
-    state::publish(other.path(), RETIRING, b"7 11\n").unwrap();
+    state::publish(&other.anchored(), RETIRING, b"7 11\n").unwrap();
     let substitute = entries(other.path());
     let names = (root.clone(), moved.clone(), other.path().to_owned());
     let mut pending = Some(move || {
@@ -3328,7 +3352,7 @@ fn a_marker_that_holds_one_field_of_the_live_store_s_identity_leaves_the_store_d
             "the inode number" => format!("{inode} {}\n", born + 1),
             _ => format!("{} {born}\n", inode + 1),
         };
-        state::publish(dir, RETIRING, partial.as_bytes()).unwrap();
+        state::publish(&scratch.anchored(), RETIRING, partial.as_bytes()).unwrap();
         let marker = || state::read(dir, RETIRING).unwrap();
 
         assert_eq!(condemned_at_draw(dir), Ok(false), "{shared}");
@@ -5531,4 +5555,18 @@ fn a_reset_refuses_a_mount_or_a_link_between_its_root_and_its_directory_and_leav
     let fresh = scratch.path().join("absent/below");
     assert_eq!(scratch.renewed(&fresh, true), Vec::<String>::new());
     assert!(fresh.is_dir(), "a directory made with its absent parent");
+}
+
+#[test]
+fn a_reset_makes_no_directory_at_a_name_that_holds_an_entry() {
+    let scratch = BuildScratch::new();
+    let taken = scratch.path().join("taken");
+    std::fs::create_dir(&taken).unwrap();
+    let made = BuildScratch::made_anew(&scratch.held_at(&taken), true);
+    let exists = Err(std::io::ErrorKind::AlreadyExists);
+    assert_eq!(made.map_err(|error| error.kind()), exists);
+    let below = scratch.path().join("absent/below");
+    let made = BuildScratch::made_anew(&scratch.held_at(&below), false);
+    assert_eq!(made.map_err(|error| error.kind()), Ok(()));
+    assert!(below.is_dir(), "a directory made with its absent parent");
 }

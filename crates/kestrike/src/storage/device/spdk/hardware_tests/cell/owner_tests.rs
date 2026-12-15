@@ -59,6 +59,10 @@ impl Scratch {
     ) -> std::io::Result<T> {
         self.0.with_state(write)
     }
+
+    pub(crate) fn state_held(&self) -> std::io::Result<std::fs::File> {
+        self.0.state_held()
+    }
 }
 
 const SEED: u64 = 6;
@@ -6416,7 +6420,7 @@ fn a_recovery_cut_while_it_retires_a_superseded_kept_store_is_ended_by_the_next_
         kept_at(dir, b"the earlier kept store");
         store_at(&store, b"the live store");
         let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
-        state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+        state::publish(&scratch.anchored(), owner::KEEPING, keeping.as_bytes()).unwrap();
         assert_eq!(owner::remove_store(dir), Ok(()), "premise: {passed}");
         let recover = || owner::recover_store(dir);
         let (recovered, reached) = store_cut_behind(dir, Some(passed), recover);
@@ -6449,7 +6453,7 @@ fn a_recovery_with_the_keep_marker_s_store_at_neither_name_keeps_the_staged_stor
         let removed = dir.join("soak-store.removed");
         kept_at(dir, b"the kept store");
         store_at(&removed, b"the replaced store");
-        retiring(dir, &removed);
+        retiring(&scratch.anchored(), &removed);
         std::fs::rename(dir.join(owner::KEPT), dir.join("moved-store")).unwrap();
         if substitute {
             store_at(&dir.join(crate::soak::STORE_DIR), b"another directory");
@@ -7121,7 +7125,7 @@ fn a_recovery_retires_a_kept_store_the_retirement_marker_names_though_a_substitu
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
     kept_at(dir, b"the condemned kept store");
     store_at(&store, &drawn);
-    retiring(dir, &kept);
+    retiring(&scratch.anchored(), &kept);
     store_at(&dir.join("other-store"), b"another directory");
     let substitute = held_at(dir, "other-store");
     let checks = std::cell::Cell::new(0);
@@ -7155,9 +7159,9 @@ fn a_live_store_the_retirement_marker_names_reads_condemned_though_a_substitute_
         store_at(&store, b"the condemned store");
         if recovery {
             let keeping = format!("{}{}", identity_of(&store), identity_of(&kept));
-            state::publish(dir, owner::KEEPING, keeping.as_bytes()).unwrap();
+            state::publish(&scratch.anchored(), owner::KEEPING, keeping.as_bytes()).unwrap();
         }
-        retiring(dir, &store);
+        retiring(&scratch.anchored(), &store);
         let (marked, keeping) = (held_at(dir, live), keep_marker(dir));
         let earlier = held_at(dir, owner::KEPT);
         store_at(&dir.join("other-store"), b"another directory");
@@ -7192,10 +7196,15 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_of_the_admitted_li
         let dir = scratch.path();
         let store = dir.join(live);
         store_at(&store, b"the installed store");
-        state::publish(dir, owner::KEEPING, identity_of(&store).as_bytes()).unwrap();
+        state::publish(
+            &scratch.anchored(),
+            owner::KEEPING,
+            identity_of(&store).as_bytes(),
+        )
+        .unwrap();
         match condemned {
-            true => retiring(dir, &store),
-            false => state::publish(dir, RETIRING, b"7 11\n").unwrap(),
+            true => retiring(&scratch.anchored(), &store),
+            false => state::publish(&scratch.anchored(), RETIRING, b"7 11\n").unwrap(),
         }
         store_at(&dir.join("other-store"), b"another directory");
         let admitted = held_at(dir, live).expect("the live store's records");
@@ -7239,7 +7248,7 @@ fn a_removal_beside_a_store_the_retirement_marker_names_is_refused_though_a_subs
         let dir = scratch.path();
         kept_at(dir, b"the kept store");
         store_at(&dir.join(live), b"the live store");
-        retiring(dir, &dir.join(marked));
+        retiring(&scratch.anchored(), &dir.join(marked));
         store_at(&dir.join("other-store"), b"another directory");
         let stores = (held_at(dir, live), held_at(dir, kept));
         let (line, keeping) = (identity_of(&dir.join(marked)), keep_marker(dir));
@@ -7289,7 +7298,7 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
         ("a removal", owner::remove_kept_store),
     ];
     for (row, marker) in &markers {
-        state::publish(dir, owner::KEEPING, marker.as_bytes()).unwrap();
+        state::publish(&scratch.anchored(), owner::KEEPING, marker.as_bytes()).unwrap();
         let before = standing(dir);
         for (taker, take) in takers {
             assert_eq!(take(dir), Err(refused.clone()), "{row}: {taker}");
@@ -7297,12 +7306,22 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
         }
     }
     std::fs::remove_dir_all(&kept).unwrap();
-    state::publish(dir, owner::KEEPING, format!("x\n{line}").as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        owner::KEEPING,
+        format!("x\n{line}").as_bytes(),
+    )
+    .unwrap();
     let before = standing(dir);
     assert_eq!(owner::recover_store(dir), Err(refused), "no kept store");
     assert_eq!(standing(dir), before, "no kept store");
 
-    state::publish(dir, owner::KEEPING, format!("{line}1 2\n").as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        owner::KEEPING,
+        format!("{line}1 2\n").as_bytes(),
+    )
+    .unwrap();
     assert_eq!(owner::recover_store(dir), Ok(()), "two identity lines");
     assert_eq!(keep_marker(dir), None);
 }

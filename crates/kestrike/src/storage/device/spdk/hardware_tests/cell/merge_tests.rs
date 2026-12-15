@@ -104,7 +104,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         provenance,
     );
     assert_eq!(end.exit, 0);
-    let end = sealed(&inputs, end, true);
+    let end = sealed(&super::measure_tests::inputs(&unit.anchored()), end, true);
     end.record
 }
 
@@ -6563,12 +6563,11 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
 {
     let mut pair = Pair::rows();
     let root = pair.units[1].path().to_owned();
+    for name in [RECORD, CELL_SAMPLES] {
+        std::fs::remove_file(pair.units[1].anchored().join(name)).unwrap();
+    }
     let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
         let (dir, record) = pair.unit(1);
-        for name in [RECORD, CELL_SAMPLES] {
-            std::fs::remove_file(dir.join(name)).unwrap();
-        }
-        rewritten(dir, record);
         resampled(dir, record, SAMPLES);
     });
     for name in [RECORD, CELL_SAMPLES] {

@@ -4524,7 +4524,11 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     for dir in &stocked {
         let mut stocked = held.clone();
         stocked.state.clone_from(dir);
-        readied(&stocked, 2, &loaded_digest()).unwrap();
+        let ready = super::inputs::Base {
+            state: scratch.held_at(dir),
+            ..stocked.clone()
+        };
+        readied(&ready, 2, &loaded_digest()).unwrap();
         state::publish(
             &scratch.held_at(dir),
             super::record::IDENTITY,
@@ -5608,7 +5612,8 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
             );
             continue;
         }
-        let restate = || super::binding_tests::restated(&path, field, value);
+        let held = mappings_path(&bound.held());
+        let restate = || super::binding_tests::restated(&held, field, value);
         let seams = Seams {
             hook: Some(&restate),
             ..Seams::default()
@@ -5697,7 +5702,7 @@ fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
 #[test]
 fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1() {
     let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let base = base(scratch.path());
     let namespace = base
         .device
         .file_name()
@@ -5712,7 +5717,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         line.as_bytes(),
     )
     .unwrap();
-    std::fs::write(dir.join("mappings"), b"{").unwrap();
+    std::fs::write(scratch.anchored().join("mappings"), b"{").unwrap();
     let mut units = Fake {
         live: vec!["made-run-1-4-1".to_owned()],
         stopped: Vec::new(),
@@ -7121,7 +7126,11 @@ impl Cell {
         )
         .unwrap();
         if open != Opened::Refused {
-            readied(&base, 1, &loaded_digest()).unwrap();
+            let ready = super::inputs::Base {
+                state: scratch.held_at(&dir),
+                ..base.clone()
+            };
+            readied(&ready, 1, &loaded_digest()).unwrap();
         }
         let open = open_record(&base, 1, &opened(open));
         state::publish(
@@ -7153,6 +7162,7 @@ impl Cell {
         &self.exercise.base.state
     }
 
+    /// Each filesystem lookup through the returned path resolves `state` under the fixture's held root.
     fn held(&self) -> std::path::PathBuf {
         self._scratch.held_at(self.dir())
     }
@@ -12673,7 +12683,11 @@ fn owner_confirmed_on(
 ) -> (i32, usize, Vec<String>) {
     let planted = || {
         let base = base(&bound.state);
-        readied(&base, 1, loaded)?;
+        let ready = super::inputs::Base {
+            state: bound.held(),
+            ..base.clone()
+        };
+        readied(&ready, 1, loaded)?;
         let open = open_record(&base, 1, &opened(Opened::Warm));
         state::publish(&bound.held(), &record_name("open", 1), open.as_bytes())
     };
@@ -13222,9 +13236,9 @@ fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
                 ..base(&bound.state)
             };
             let open = open_record(&at_path, 1, &opened(Opened::Warm));
-            state::publish(&bound.held(), &record_name("open", 1), open.as_bytes()).unwrap();
+            state::publish(&bound.state, &record_name("open", 1), open.as_bytes()).unwrap();
             let ready = ready_record(&at_path, 1, &loaded_digest());
-            state::publish(&bound.held(), &record_name("ready", 1), ready.as_bytes()).unwrap();
+            state::publish(&bound.state, &record_name("ready", 1), ready.as_bytes()).unwrap();
             Ok(())
         };
         let now = std::cell::Cell::new(0);

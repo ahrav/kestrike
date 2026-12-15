@@ -1088,7 +1088,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         ..owner_records(&setup)
     };
     assert_eq!(direct().binds(&rig, &local), Ok(()));
-    let mappings = other.0.state_dir().join("mappings");
+    let mappings = other.0.directory().anchored().join("mappings");
     let mut elsewhere = crate::bind::mappings_tests::sample(None);
     (elsewhere.nvme.as_mut().unwrap()).volume = "vol-0fedcba9876543210".to_owned();
     std::fs::remove_file(&mappings).unwrap();

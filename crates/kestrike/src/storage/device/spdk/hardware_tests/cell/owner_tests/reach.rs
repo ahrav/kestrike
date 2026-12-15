@@ -602,7 +602,7 @@ fn the_device_rig_refuses_a_single_reach_mapping_at_its_admission_ahead_of_the_s
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (ebs, _) = mappings.standing(Check::Current).unwrap();
-    let path = super::super::binding::mappings_path(&state);
+    let path = super::super::binding::mappings_path(&scratch.held_at(&state));
     let mut single = crate::bind::Mappings::read_regular(&path).unwrap();
     single.nvme = single.nvme.map(|nvme| crate::bind::NvmeBinding {
         kind: crate::bind::DeviceKind::Nvme,

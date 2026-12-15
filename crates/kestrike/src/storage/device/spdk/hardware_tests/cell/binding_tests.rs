@@ -7318,8 +7318,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
     assert_eq!(code, Some(1), "{output}");
     assert!(!held.join("kind/elsewhere").exists());
     renew(&scratch, &held.join("kind"), false);
-    std::fs::create_dir(held.join("real")).unwrap();
-    symlink("real", held.join("kind")).unwrap();
+    std::fs::create_dir(scratch.held_at(&held.join("real"))).unwrap();
+    symlink("real", scratch.held_at(&held.join("kind"))).unwrap();
     let (code, output) = ran(&held, &lock, &[]);
     assert_eq!(code, Some(1), "{output}");
     assert!(!held.join("real/.publish.lock").exists());
@@ -8514,6 +8514,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
 pub(crate) struct Bound {
     scratch: Scratch,
     pub(crate) state: PathBuf,
+    state_dir: std::fs::File,
     host: Host,
     pub(crate) mappings: Record,
     pub(crate) recorded: Recorded,
@@ -8541,7 +8542,8 @@ impl Bound {
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
         let mappings = sample.approved_on(&host);
-        scratch.with_state(|dir| mappings.write(dir)).unwrap();
+        let state_dir = scratch.state_held().unwrap();
+        mappings.write(&super::commands::within(&state_dir));
         let lock = locked(&state);
         let (recorded, current) = held(&lock, pair).unwrap().unwrap();
         assert!(current && recorded.serial() == SERIAL);
@@ -8553,6 +8555,7 @@ impl Bound {
         Self {
             scratch,
             state,
+            state_dir,
             host,
             mappings,
             recorded,
@@ -8566,11 +8569,16 @@ impl Bound {
     }
 
     pub(crate) fn held(&self) -> PathBuf {
-        self.scratch.held_at(&self.state)
+        super::commands::within(&self.state_dir)
     }
 
     pub(crate) fn held_at(&self, path: &std::path::Path) -> PathBuf {
-        self.scratch.held_at(path)
+        let rooted = self.scratch.held_at(path);
+        match path.strip_prefix(&self.state) {
+            Ok(below) if below.as_os_str().is_empty() => self.held(),
+            Ok(below) => self.held().join(below),
+            Err(_) => rooted,
+        }
     }
 
     /// The bytes of a record of the other volume, written at `dir`'s mappings name.
@@ -9868,10 +9876,10 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         let aside = bound.scratch.path().join("aside");
         let staged = mappings_path(&aside);
         if let Swap::Fields(fields) = swap {
-            std::fs::create_dir(&aside).unwrap();
+            std::fs::create_dir(bound.held_at(&aside)).unwrap();
             bound.mappings.write(&bound.held_at(&aside));
             for (field, value) in fields {
-                restated(&staged, field, value);
+                restated(&mappings_path(&bound.held_at(&aside)), field, value);
             }
         }
         let links = [&bound.restored, &bound.untouched].map(|path| path.with_file_name("driver"));
@@ -10140,7 +10148,7 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
     let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
     restated(
-        &mappings_path(&bound.state),
+        &mappings_path(&bound.held()),
         "nvme.original_override",
         "pci-stub",
     );
@@ -13187,6 +13195,14 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
         super::state::publish(&bound.held(), "made", b"made\n").unwrap();
     });
     for name in ["aside", "made"] {
+        assert!(held.contains(&name.into()), "{name}: {held:?}");
+    }
+    let whole = std::path::Path::new("");
+    let held = super::device_tests::beside_a_substitute(&bound.state, whole, || {
+        bound.other_at(&bound.state.join("beside"));
+        super::state::publish(&bound.held(), "kept", b"kept\n").unwrap();
+    });
+    for name in ["beside", "kept"] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
 }
