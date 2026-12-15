@@ -2869,12 +2869,13 @@ refusal.
 
 ```sh
 bash scripts/tool.sh measure-raw-pair plan --workload FILE
+bash scripts/tool.sh measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
 ```
 
 The tool serves a device kind's ceiling run: three ignored cases of the cache crate's test build time the
-workload's objects on the host pair with no cache code between.
-`storage::device::spdk::hardware_tests::raw_volume::the_raw_volume_is_timed` reads and writes the objects
-on the bound volume through the SPDK driver;
+workload's objects on the host pair with no cache code between, and the tool turns their two files into
+the kind's seven `MEASURE` lines. `storage::device::spdk::hardware_tests::raw_volume::the_raw_volume_is_timed`
+reads and writes the objects on the bound volume through the SPDK driver;
 `net::host_pair_tests::raw_wire::the_owner_answers_prepared_datagrams` and
 `net::host_pair_tests::raw_wire::the_client_times_prepared_datagrams` send each object's datagrams between
 the pair's dataplane ports from prepared buffers. Each module's text states its inputs and its rules. The
@@ -2883,23 +2884,51 @@ measurement cell starts the cases by their exact names from a release test build
 `plan` prints the figures of the workload file that the cases run by, which a case reads from the file
 `KESTRIKE_RAW_PLAN` names: one line each for `object_bytes`, `metadata_bytes`, `population_objects`,
 `volume_gib`, `concurrency`, `steady_s`, `saturation_s` and `raw_flush`, the name and its values separated
-by single spaces. The word exits 0 once the plan is written whole, 1 for a workload file that is unread
-or refused, with standard output empty, 2 for a usage fault, and 3 where the write returns an error.
+by single spaces.
 
-The tool's directory also holds the reader of the two raw samples files the cases write, in `raw.rs`,
-with the tape it reads them against, in `schedule.rs`: it builds the tape of a file's seed again from the
-workload file, with the tape writer `measure-tape tape` prints by, and refuses a file unless:
+`lines` reads the raw samples file of the volume and of the wire. It builds the tape of their seed again
+from the workload file, with the tape writer `measure-tape tape` prints by, and refuses a file unless:
 
 - its header names the workload's kind, its digest, one of its seeds and a commit of 40 hexadecimal
-  digits, and its `facts` follow the derivation: the device's block is a power of two from 512 to 4,096
-  bytes, the longest command is a multiple of 4,096 bytes of at most 256 KiB, and the commands of the
-  longest object or the DATA datagrams of each class are what the sizes give;
+  digits, both headers name one seed, and its `facts` follow the derivation: the device's block is a
+  power of two from 512 to 4,096 bytes, the longest command is a multiple of 4,096 bytes of at most
+  256 KiB, and the commands of the longest object or the DATA datagrams of each class are what the sizes
+  give;
 - its `open` part holds the open section's first `rate * steady_s` rows with their offsets, operations
   and classes, a key of the population as a read or a hit and a key above it as a write or a fill;
 - its rate parts hold the depths 1 and `concurrency`, span `saturation_s` or longer, and hold their
   section's classes in order, the saturation section's for reads and hits and the load section's for
   writes and fills.
 
-A refusal names the line. The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::`
-make both files from the tape of a small workload and refuse a file that differs from the tape in one
-offset, one operation, one class or one count, or that lacks a part.
+A refusal names the file and the line. `lines` then prints one line for each of the seven rows:
+
+- `hit-latency-p50`, `-p90` and `-p99`: the volume's nearest-rank quantile of its reads in the `open` part
+  plus the wire's median of its hits there; `hit-latency-large-p99` the same over the rows of the large
+  object; `fill-latency-p99` the volume's p99 of its writes plus the wire's median of its fills. A latency
+  runs from a row's intended send to its end. `low` and `high` are the volume's values at the ranks of the
+  95 percent interval plus that median.
+- `hit-throughput` and `fill-throughput`: the smaller of the volume's and the wire's body bytes a second
+  in the rate part at depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts
+  of that part. A rate part holds its depth for its first `saturation_s` and then starts no row, so a rate
+  is taken over that span and a row that ends behind it counts for no rate.
+
+A row whose outcome is not `ok` counts for no line, and one sentence for each file on standard error
+counts such rows by part. A row with too few counting rows for a value with both ranks prints no line and
+one sentence. `--record FILE` creates FILE, which holds no entry, with one JSON object: both headers and,
+for each part and operation, the counts by outcome, the median, p90 and p99 in microseconds and the rate
+of a rate part.
+
+The tool exits 0 once its output is written whole, 1 for an input that is unread or refused and for a
+record path that holds an entry, with standard output empty, 2 for a usage fault, and 3 where a write of
+the lines or of the record returns an error.
+
+The lines show that the two files follow the workload's tape and what the derivation gives for their
+rows. The tool reads no device and no clock: that the cases ran on the pair, from the commit a header
+names, is the cell's record. The measure rests on `raw_volume.rs`, `raw_wire.rs` and each file of
+`crates/kestrike-tools/src/tools/measure_raw_pair/` whose name does not end in `_tests.rs`; a workload
+file that lists them under `inputs` seals them, and a change to one of them behind that seal breaks it.
+
+The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::` make both files from the
+tape of a small workload whose p99 rows each count 368 rows or more, compare each of the seven lines with
+the figure computed by hand from the fixture's layout, and refuse a file that differs from the tape in
+one offset, one operation, one class or one count, or that lacks a part.

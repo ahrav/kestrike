@@ -1,64 +1,197 @@
-//! The command's cases: the word's arguments, what a run writes for the fixture workload, and each exit status
+//! The command's cases: the two words' arguments, what a run writes for the fixture files, and each exit status
 //! with its sentence.
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Word, arguments, decided};
+use super::{Word, arguments, decided, judged, recorded};
 use crate::paths::tests::Scratch;
-use crate::tools::measure_raw_pair::raw::tests::WORKLOAD;
+use crate::tools::measure_raw_pair::raw::Which;
+use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, samples, workload};
 
 fn words(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// The word takes its flag once, and a missing word or flag, another word and another flag are usage faults, as
-/// is another target, ahead of the arguments.
+/// A scratch directory with the fixture workload and both fixture files of seed 3.
+fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
+    let scratch = Scratch::new(label);
+    let paths =
+        ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
+    fs::write(&paths[0], WORKLOAD).unwrap();
+    fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
+    fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
+    (scratch, paths)
+}
+
+fn lines(paths: &[PathBuf; 3], record: Option<&Path>) -> Vec<OsString> {
+    let mut args = words(&["lines", "--workload"]);
+    args.push(paths[0].clone().into());
+    args.push("--volume".into());
+    args.push(paths[1].clone().into());
+    args.push("--wire".into());
+    args.push(paths[2].clone().into());
+    if let Some(record) = record {
+        args.push("--record".into());
+        args.push(record.into());
+    }
+    args
+}
+
+/// Each word takes its flags once, in any order, and a missing word or flag, another word and another flag are
+/// usage faults.
 #[test]
-fn the_word_takes_its_flag_and_another_form_is_a_usage_fault() {
+fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     let plan = arguments(&words(&["plan", "--workload", "w.json"]));
     assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
-    let faults: [(&[&str], &str); 4] = [
+    let given = ["lines", "--wire", "b", "--volume", "a", "--workload", "w"];
+    let word = Word::Lines {
+        volume: PathBuf::from("a"),
+        wire: PathBuf::from("b"),
+        record: None,
+    };
+    assert_eq!(arguments(&words(&given)), Ok((word, PathBuf::from("w"))));
+    let recorded = [&given[..], &["--record", "r.json"]].concat();
+    let Ok((Word::Lines { record, .. }, _)) = arguments(&words(&recorded)) else {
+        panic!("the record's flag is taken");
+    };
+    assert_eq!(record, Some(PathBuf::from("r.json")));
+    let faults: [(&[&str], &str); 7] = [
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
         (&["plan"], "--workload is missing"),
+        (
+            &["lines", "--workload", "w", "--wire", "b"],
+            "--volume is missing",
+        ),
+        (
+            &["lines", "--workload", "w", "--volume", "a"],
+            "--wire is missing",
+        ),
+        (
+            &["lines", "--volume", "a", "--wire", "b"],
+            "--workload is missing",
+        ),
         (&["plan", "--workload", "w", "--seed", "3"], ""),
     ];
     for (args, reason) in faults {
         let fault = arguments(&words(args)).expect_err("a usage fault");
         assert!(fault.contains(reason), "{args:?}: {fault}");
-        let status = decided("linux", "aarch64", &words(args)).unwrap_err().0;
-        assert_eq!(status, 2, "{args:?}");
+        assert_eq!(
+            decided("linux", "aarch64", &words(args)).unwrap_err().0,
+            2,
+            "{args:?}"
+        );
     }
     let other = decided("macos", "aarch64", &words(&["plan", "--workload", "w"]));
-    let alone = "the tool runs on 64-bit Linux for x86-64 and aarch64 alone";
-    assert_eq!(other.unwrap_err(), (2, alone.to_owned()));
+    assert_eq!(
+        other.unwrap_err(),
+        (
+            2,
+            "the tool runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned()
+        ),
+        "ahead of the arguments"
+    );
 }
 
-/// `plan` writes the workload's plan, and a workload file that is missing or reads as no workload ends the run
-/// at status 1 with a sentence that names its path.
+/// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
+/// file's rows that count for no measure and, with `--record`, the record for the path it names.
 #[test]
-fn a_run_writes_the_plan_and_an_unread_or_refused_workload_exits_1() {
-    let scratch = Scratch::new("raw-pair-plan");
-    let plan = |name: &str, text: Option<&str>| {
-        let path = scratch.0.join(name);
-        if let Some(text) = text {
-            fs::write(&path, text).unwrap();
-        }
-        let mut args = words(&["plan", "--workload"]);
-        args.push(path.clone().into());
-        (path, decided("linux", "x86_64", &args))
-    };
-    let (_, written) = plan("workload.json", Some(WORKLOAD));
-    let text = written.unwrap();
-    assert!(text.starts_with("object_bytes 8192 15743 241011 8076\n"));
-    assert!(text.ends_with("saturation_s 1\nraw_flush false\n"));
-    assert_eq!(text.lines().count(), 8);
-    for (name, text) in [("absent.json", None), ("empty.json", Some("{}"))] {
-        let (path, refused) = plan(name, text);
-        let (status, reason) = refused.unwrap_err();
+fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
+    let (scratch, paths) = planted("raw-pair-written");
+    let mut plan = words(&["plan", "--workload"]);
+    plan.push(paths[0].clone().into());
+    let (text, notes, record) = decided("linux", "x86_64", &plan).unwrap();
+    assert!(
+        text.starts_with("object_bytes 8192 15743 241011 8076\n")
+            && text.ends_with("raw_flush false\n")
+    );
+    assert_eq!((text.lines().count(), notes.len(), record), (8, 0, None));
+    let (text, notes, record) = decided("linux", "aarch64", &lines(&paths, None)).unwrap();
+    let targets: Vec<&str> = text
+        .lines()
+        .map(|line| &line[..line.find(", ").unwrap()])
+        .collect();
+    let expected = [
+        r#"MEASURE {"target": "io2.hit-latency-p50""#,
+        r#"MEASURE {"target": "io2.hit-latency-p90""#,
+        r#"MEASURE {"target": "io2.hit-latency-p99""#,
+        r#"MEASURE {"target": "io2.hit-latency-large-p99""#,
+        r#"MEASURE {"target": "io2.fill-latency-p99""#,
+        r#"MEASURE {"target": "io2.hit-throughput""#,
+        r#"MEASURE {"target": "io2.fill-throughput""#,
+    ];
+    assert_eq!(targets, expected);
+    assert_eq!((notes.len(), record), (2, None));
+    let output = judged(&workload(), &paths[1], &paths[2]).unwrap();
+    assert_eq!((&output.lines, &output.notes), (&text, &notes));
+    let path = scratch.0.join("record.json");
+    let (_, _, record) = decided("linux", "aarch64", &lines(&paths, Some(&path))).unwrap();
+    assert_eq!(record, Some((path.clone(), output.record.clone())));
+    assert_eq!(recorded(&path, &output.record), Ok(()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), output.record);
+    let (status, reason) = recorded(&path, "{}\n").unwrap_err();
+    assert!(
+        status == 1 && reason.contains("the record is not created"),
+        "{reason}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        output.record,
+        "the record keeps its bytes"
+    );
+}
+
+/// An input that is unread or refused ends the run at status 1 with a sentence that names its path: a workload
+/// file that is missing or reads as no workload, a samples file that is missing, that stands at the other
+/// file's flag or that differs from the tape, and two files of two seeds.
+#[test]
+fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
+    let (scratch, paths) = planted("raw-pair-refused");
+    let refusal = |paths: &[PathBuf; 3]| {
+        let (status, reason) = decided("linux", "aarch64", &lines(paths, None)).unwrap_err();
         assert_eq!(status, 1, "{reason}");
-        assert!(reason.starts_with(&format!("{path:?}: ")), "{reason}");
-    }
+        reason
+    };
+    let with = |at: usize, name: &str, text: Option<&str>| {
+        let mut changed = paths.clone();
+        changed[at] = scratch.0.join(name);
+        if let Some(text) = text {
+            fs::write(&changed[at], text).unwrap();
+        }
+        changed
+    };
+    let named = |path: &Path, rest: &str| format!("{path:?}: {rest}");
+    let missing = with(0, "no-workload.json", None);
+    assert!(refusal(&missing).starts_with(&named(&missing[0], "")));
+    let empty = with(0, "empty.json", Some("{}"));
+    assert!(refusal(&empty).starts_with(&named(&empty[0], "")));
+    let unread = with(2, "no-wire.samples", None);
+    assert!(refusal(&unread).starts_with(&named(&unread[2], "")));
+    let swapped = [paths[0].clone(), paths[2].clone(), paths[1].clone()];
+    assert_eq!(
+        refusal(&swapped),
+        named(&swapped[1], "line 1: is no header of the volume's samples")
+    );
+    let moved = samples(Which::Wire, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+    let differs = with(2, "moved.samples", Some(&moved));
+    assert_eq!(
+        refusal(&differs),
+        named(
+            &differs[2],
+            "line 3: is intended at 1001, and the tape gives 1000"
+        )
+    );
+    let other = with(2, "seed-5.samples", Some(&samples(Which::Wire, 5)));
+    assert_eq!(
+        refusal(&other),
+        format!(
+            "{:?} names the seed 3 and {:?} the seed 5",
+            other[1], other[2]
+        )
+    );
+    let mut plan = words(&["plan", "--workload"]);
+    plan.push(missing[0].clone().into());
+    assert_eq!(decided("linux", "aarch64", &plan).unwrap_err().0, 1);
 }
