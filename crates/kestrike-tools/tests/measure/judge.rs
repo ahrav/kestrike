@@ -803,7 +803,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     nothing else uses it until fio exits, and keeps the directories of --job, --output and \
     --receipt, and every directory that the resolution of those names passes through, writable \
     by the operator alone during the run: fio opens --job and --output by name, and fio-run \
-    makes, checks, links, syncs and removes these names and their directories by name, so \
+    makes, checks, links and removes these names and syncs their directories by name, so \
     another account that can rename or replace a directory on those paths can make one of those \
     steps act on a file of the same name in another directory. A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
