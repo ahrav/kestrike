@@ -80,8 +80,12 @@ absolute() {
 }
 
 patches() {
-  (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
-    | sha256sum | cut -c1-64
+  local listing
+  listing=$(shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do
+    sha256sum -- "$patch" || exit 1
+  done) || die "hashing the patches under native/patches"
+  [ -z "$listing" ] || listing+=$'\n'
+  printf '%s' "$listing" | sha256sum | cut -c1-64
 }
 
 build_inputs() {
@@ -97,16 +101,17 @@ build_inputs() {
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines
+  local spdk=() rte=() lines patchset inputs configure
   scratch=$(mktemp -d)
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
         && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
       > "$dir/native-configure.txt" || die "the install records no configure settings"
-    echo "Patches: $(patches)"
-    echo "Build inputs: $(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt")"
-    echo "Configure: $(sha256sum < "$dir/native-configure.txt" | cut -c1-64)"
+    patchset=$(patches) || exit 1
+    inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") || die "hashing the install's build inputs"
+    configure=$(sha256sum < "$dir/native-configure.txt" | cut -c1-64) || die "hashing the configure settings"
+    printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Configure: $configure"
   ) > "$scratch/digests" &
   digests=$!
   (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) > "$scratch/archives"

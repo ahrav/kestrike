@@ -16,7 +16,7 @@ use std::string::{String, ToString};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
-use crate::metadata::{LinkPlan, SPDK_VERSION, check_spdk_version, link_plan};
+use crate::metadata::{LinkPlan, SPDK_VERSION, check_env_init_log, check_spdk_version, link_plan};
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
 /// then the same libraries offered dynamically and the system libraries.
@@ -537,4 +537,27 @@ fn an_spdk_or_dpdk_archive_named_by_path_links_whole_or_is_refused() {
     assert_eq!(plan.archives, archives);
     assert_eq!(plan.bundled, names(&["isal"]));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
+#[test]
+fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_env_dpdk.a");
+    let patched = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_cb U         \n\
+                   openssl_error_logged t 1210 68\nspdk_env_init T 1278 540\n";
+    assert_eq!(check_env_init_log(archive, patched), Ok(()));
+    let unpatched = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_fp U         \n\
+                     spdk_env_init T 1210 540\n";
+    let named = "/opt/spdk/lib/libspdk_env_dpdk.a names ERR_print_errors_fp, so its init writes \
+                 OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh";
+    assert_eq!(
+        check_env_init_log(archive, unpatched),
+        Err(named.to_string())
+    );
+    let undefined = "libspdk_env_dpdk.a[init.o]:\nERR_print_errors_cb U         \n\
+                     spdk_env_init U         \n";
+    assert_eq!(
+        check_env_init_log(archive, undefined),
+        Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
+    );
 }

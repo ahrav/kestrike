@@ -1,5 +1,7 @@
-//! The install's static pkg-config link metadata and release header, read
-//! into the final link's plan or refused.
+//! The build derives the link plan from the install's static pkg-config
+//! metadata, checks the SPDK release against the installed header, and checks
+//! the environment archive's symbols for evidence that initialization bypasses
+//! SPDK's log.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -213,6 +215,40 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
         return Err(std::format!(
             "{} declares SPDK {found:?}, expected {SPDK_VERSION:?}",
             header.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Checks `symbols`, the `nm --format=posix` listing of the install's
+/// `libspdk_env_dpdk.a` at `archive`: the check requires a `T` record for
+/// `spdk_env_init` and rejects `ERR_print_errors_fp` records with a type
+/// field. The symbol flags a possible write of OpenSSL's error queue to
+/// standard error, past SPDK's log.
+///
+/// # Errors
+///
+/// Each error names `archive` and the rejected or missing symbol.
+pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
+    let mut init = false;
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("spdk_env_init"), Some("T")) => init = true,
+            (Some("ERR_print_errors_fp"), Some(_)) => {
+                return Err(std::format!(
+                    "{} names ERR_print_errors_fp, so its init writes OpenSSL's errors past SPDK's log; \
+                     rebuild with crates/spdk-sys/native/install.sh",
+                    archive.display()
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !init {
+        return Err(std::format!(
+            "{} defines no spdk_env_init",
+            archive.display()
         ));
     }
     Ok(())

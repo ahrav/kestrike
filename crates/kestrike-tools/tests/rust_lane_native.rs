@@ -823,3 +823,35 @@ fn measure_digests_build_inputs_naming_every_input_and_marks_others_stale() {
         "the untrapped measure left no tree in the lane's tmp"
     );
 }
+
+/// For a readable patch set, `measure` prints `Patches: ` followed by the digest of the `sha256sum`
+/// listing. On a patch hash error, `measure` exits 1 with empty stdout, for a patch sorted ahead of
+/// or behind the readable patch.
+#[test]
+fn measure_refuses_a_patch_set_with_a_patch_that_fails_to_hash() {
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let patches = krate.join("native/patches");
+    made(&patches);
+    written(&patches.join("0002-readable.patch"), PATCH);
+    let script = krate.join("native/install.sh");
+    let step = measured(&lane, &script, &[]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listing = format!(
+        "{}  patches/0002-readable.patch\n",
+        hexdigest(PATCH.as_bytes())
+    );
+    let line = format!("Patches: {}\n", hexdigest(listing.as_bytes()));
+    assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+    for name in ["0001-directory.patch", "0003-directory.patch"] {
+        let entry = patches.join(name);
+        made(&entry);
+        let step = measured(&lane, &script, &[]);
+        assert_eq!(step.code, Some(1), "{name}: {}", step.stdout);
+        assert_eq!(step.stdout, "", "{name}");
+        let reason = "install.sh: hashing the patches under native/patches";
+        assert!(step.stderr.contains(reason), "{name}: {}", step.stderr);
+        fs::remove_dir(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+    }
+}

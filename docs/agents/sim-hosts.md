@@ -1461,7 +1461,8 @@ Prepare the host once, as root unless a step says otherwise:
    or empty, which `/usr/local` is not, so build from the SPDK tree with
    the `configure`, `make` and `make install` commands under
    "Prerequisite install" in `crates/spdk-sys/src/lib.rs`, at the SPDK
-   and DPDK commits that section names. Step 3 sets no
+   and DPDK commits that section names and with the native patches it
+   names applied. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,
