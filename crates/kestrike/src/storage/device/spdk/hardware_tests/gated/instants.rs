@@ -532,17 +532,20 @@ impl Lost {
     ///
     /// # Errors
     ///
-    /// `read` returns [`recorded`]'s error, and an error for a record whose word is another than `loss` or that
-    /// states one of `journal` and `owed` and not the other.
+    /// `read` returns [`recorded`]'s error, an error for a record whose word is another than `loss`, and an
+    /// error for one that states one of `journal` and `owed` and not the other.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "loss", ordinal, base)?;
-        let whole = |record: &Self| {
-            record.instant == Instant::Loss && record.journal.is_some() == record.owed.is_some()
-        };
+        let name = || record_name("loss", ordinal);
         match record {
-            Some(record) if !whole(&record) => Err(format!(
-                "{} names no loss, or states one of its journal and its owed acts alone",
-                record_name("loss", ordinal)
+            Some(record) if record.instant != Instant::Loss => Err(format!(
+                "{} names {} and no loss",
+                name(),
+                record.instant.word()
+            )),
+            Some(record) if record.journal.is_some() != record.owed.is_some() => Err(format!(
+                "{} states one of its journal and its owed acts alone",
+                name()
             )),
             record => Ok(record),
         }

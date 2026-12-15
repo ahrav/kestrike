@@ -1129,11 +1129,11 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 ///
 /// It exits 2 where the last start was not armed with `loss`, where the start history or the armed record is
 /// refused and where the stop exits 2; 1 with no line where no loss record stands inside the limit or the record
-/// is refused; 0 where the last listing shows no live unit and the stop reached its release, so that the three
-/// lines stand; and 1 otherwise, with each reason told: a unit that stays live, a stop that ended ahead of its
-/// release, or a line that stayed unprinted. Neither a mark that stands nor a release that fails changes the
-/// exit: behind a device that is gone the driver's stop is unproven, so the owner parts with its mark standing
-/// and the release is refused.
+/// is refused; 0 where its own two lines, `LOSS` and `MARK`, are printed, the last listing shows no live unit and
+/// the stop reached its release, which prints `RELEASE`; and 1 otherwise, with each reason told: a unit that
+/// stays live, a stop that ended ahead of its release, or one of its own two lines unprinted. Neither a mark that
+/// stands nor what the release answers changes the exit: behind a device that is gone the driver's stop is
+/// unproven, so the owner parts with its mark standing and the release is refused.
 pub(crate) fn loss_run<U: Units>(
     base: &Base,
     units: U,
@@ -1184,7 +1184,7 @@ pub(crate) fn loss_run<U: Units>(
     let cuts = [
         (live.get() != Some(0)).then_some("a unit stayed live behind the loss"),
         (marking.get().is_none()).then_some("the stop ended ahead of its release"),
-        (!lined || marking.get() == Some(false)).then_some("a line stayed unprinted"),
+        (!lined || marking.get() == Some(false)).then_some("a line of loss stayed unprinted"),
     ];
     let cuts: Vec<&str> = cuts.into_iter().flatten().collect();
     for why in &cuts {

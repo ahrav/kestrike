@@ -1539,15 +1539,27 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
     state::publish(dir, name, line(record).as_bytes()).unwrap();
     let identity = super::super::cell::record::IDENTITY;
     let held = std::fs::read(dir.join(identity)).unwrap();
-    let unidentified = |exit: i32, why: &str| {
+    // `loss` over a stop that cannot name the device: the unit is live for `live` listings and ends by itself.
+    let unidentified = |live: u32, exit: i32, why: &str| {
         std::fs::remove_file(dir.join(identity)).unwrap();
-        let ran = lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT);
+        let leaving = Leaving {
+            unit: unit.clone(),
+            left: live,
+            ended: &|| (),
+        };
+        let ran = lost(base, leaving, (&mut clock_us, 60), FIRST_BOOT);
         state::publish(dir, identity, &held).unwrap();
         assert_eq!(ran, (exit, vec![relayed.clone()]), "{why}");
     };
     unidentified(
+        0,
         2,
         "a stop that refuses its inputs ahead of its release exits 2",
+    );
+    unidentified(
+        2,
+        2,
+        "a unit that loss waited for is no unit that the stop ended: the exit stays 2",
     );
     let leaving = Leaving {
         unit: unit.clone(),
@@ -1561,6 +1573,7 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         "a unit that is live at the record and ends by itself, with the mark its owner wrote as it ended"
     );
     unidentified(
+        0,
         1,
         "a stop that ends ahead of its release under a standing mark prints no further line and exits 1",
     );

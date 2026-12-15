@@ -470,6 +470,10 @@ fn a_loss_with_a_journal_block_s_write_outstanding_records_that_write_and_owes_n
         (true, &Stopped::Unproven(record.stop.cut.clone().unwrap())),
         "an owner that keeps a command it cannot end parts with an unproven stop: {record:?}"
     );
+    assert!(
+        record.stop.cut.unwrap().ends_with("shutdown"),
+        "the stop's cut is the owner's own refusal to shut down over the command it keeps"
+    );
 }
 
 /// One turn of a tenure with no act, at which the owner answers `lost` where it is asked for its device's loss.
@@ -615,20 +619,23 @@ fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once
     });
     let source = include_str!("owner.rs");
     let served = source.find("let served = crate::host::serve(").unwrap();
+    let returned = source.find("drop(submit);").unwrap();
     let tenured = source
         .find("match opened(rig, inside, gated, &scope)")
         .unwrap();
-    let placed = [
-        ("super::instants::exited(", served),
-        ("super::instants::stopped(", tenured),
-    ];
-    for (call, ahead) in placed {
+    let (exited, stopped) = ("super::instants::exited(", "super::instants::stopped(");
+    for call in [exited, stopped] {
         assert_eq!(source.matches(call).count(), 1, "{call}: one call");
-        assert!(
-            source.find(call).unwrap() > ahead,
-            "{call}: behind the serving loop's return, or behind the tenure it ran in"
-        );
     }
+    assert!(
+        served < returned && returned < source.find(exited).unwrap(),
+        "the exit is handed over behind the serving loop's return, on no turn"
+    );
+    let stopped = source.find(stopped).unwrap();
+    assert!(
+        tenured < stopped && stopped < served,
+        "the stop's outcome is handed over at the tenure's end, outside the function that serves"
+    );
     for path in [include_str!("ops.rs"), include_str!("relay.rs")] {
         assert!(
             !path.contains("instants"),
