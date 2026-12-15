@@ -143,3 +143,36 @@ fn a_linked_package_splices_a_sibling_under_its_resolved_directory() {
         .unwrap();
     assert_eq!(crate_roots(&alias).unwrap(), [("lib.rs", "body".into())]);
 }
+
+#[test]
+fn a_source_of_the_limit_reads_and_one_byte_more_is_refused_with_its_path() {
+    let scratch = Scratch::new("source-limit");
+    let path = scratch.0.join("module.rs");
+    let limit: u64 = 8 << 20;
+    let mut file = File::create_new(&path).unwrap();
+    file.write_all(&vec![b'a'; limit as usize]).unwrap();
+    let whole = read_source(&path).unwrap().unwrap();
+    assert_eq!(whole.len() as u64, limit);
+    file.write_all("é".as_bytes()).unwrap();
+    for read in [
+        read_source(&path),
+        source_text(open_source(&path).unwrap().unwrap(), &path).map(Some),
+    ] {
+        let error = read.unwrap_err();
+        assert_eq!(error.path(), path);
+        assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
+    }
+    let package = scratch.0.join("package");
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::rename(&path, package.join("src/lib.rs")).unwrap();
+    let error = crate_roots(&package).unwrap_err();
+    assert_eq!(error.path(), package.join("src/lib.rs"));
+    assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
+    fs::write(&path, [b'a', 0xff]).unwrap();
+    let error = read_source(&path).unwrap_err();
+    assert_eq!(error.error().kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        error.error().to_string(),
+        "stream did not contain valid UTF-8"
+    );
+}

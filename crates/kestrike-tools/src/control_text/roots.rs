@@ -1,7 +1,7 @@
 //! A crate's roots share a module directory. Only a root expands sibling includes.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -92,12 +92,26 @@ pub(super) fn open_source_with(
     Ok(regular.then_some(file))
 }
 
-/// `source_text` attempts to close `file` even if the read fails. If both operations fail, the
-/// close error takes precedence.
+/// `source_text` reads at most [`LIMIT`] + 1 bytes from `file`, so a root or module file costs a
+/// bounded allocation. A close error takes precedence over a read error.
+///
+/// # Errors
+///
+/// `source_text` returns `FileTooLarge` before decoding if the read exceeds [`LIMIT`] bytes. It
+/// returns `InvalidData` if UTF-8 decoding fails.
 pub(super) fn source_text(mut file: File, path: &Path) -> Result<String, PathError> {
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
+    let mut bytes = Vec::new();
+    let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
+    if bytes.len() as u64 > LIMIT {
+        let words = format!("the file holds more than {LIMIT} bytes");
+        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+        return Err(PathError::new(path, error));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        let words = "stream did not contain valid UTF-8";
+        PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
+    })?;
     Ok(newlines(text))
 }
 

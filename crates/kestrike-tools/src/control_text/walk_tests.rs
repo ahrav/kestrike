@@ -53,6 +53,35 @@ fn a_module_file_swapped_behind_its_open_gives_the_text_of_the_file_the_open_fou
 }
 
 #[test]
+fn a_module_file_over_the_source_limit_is_a_fault_that_names_it() {
+    let scratch = Scratch::new("module-limit");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let limit: u64 = 8 << 20;
+    let over = |path: &Path, input: Input| {
+        let file = File::create_new(path).unwrap();
+        file.set_len(limit).unwrap();
+        let found = walk(input, &[], &mut Declared::default()).unwrap();
+        assert_eq!(found[0].len() as u64, limit);
+        file.set_len(limit + 1).unwrap();
+        let conventional = Input::Conventional {
+            flat: flat.clone(),
+            directory: directory.clone(),
+        };
+        for input in [conventional, Input::Override(path.to_owned())] {
+            let error = walk(input, &[], &mut Declared::default()).unwrap_err();
+            assert_eq!(error.path(), path);
+            assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+        }
+        fs::remove_file(path).unwrap();
+    };
+    over(&flat, Input::Override(flat.clone()));
+    over(&nested, Input::Override(nested.clone()));
+}
+
+#[test]
 fn selectors_distinguish_invalid_names_from_absent_packages() {
     let scratch = Scratch::new("selectors");
     let top = &scratch.0;

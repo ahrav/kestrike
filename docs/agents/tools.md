@@ -2053,11 +2053,13 @@ controls from `verification/obligations.json`.
   2 with one line `select-tests: <words>`; `judged` exits 0 for every report it prints.
 
 Every command that loads the inventory, the registry and the catalog reads them by a walk from the top
-level, which refuses a symbolic link at each directory of a document's name and at the file: the refusal
-is exit 2 with `unreadable input <path>: <link> is a symbolic link`. The top level's own path is
-resolved with its links followed. `--catalog FILE` is walked from the top level where FILE lies below
-it, and otherwise from the root directory or the working directory, and a FILE with a `..` component
-behind that start is refused.
+level, which refuses a symbolic link at each directory of a document's name and at the file. The refusal
+carries the code 2 and the reason `unreadable input <path>: <link> is a symbolic link`: a command exits 2
+with it, and `judged` writes it into its report and exits 0. The top level's own path is resolved with
+its links followed. `inventory --catalog FILE` reads FILE in the place of `verification/obligations.json`
+and walks the directories of FILE's path alone: from the top level where FILE's written leading
+components are the top level's, and otherwise from the root directory for an absolute FILE or the working
+directory for a relative one. A FILE with a `..` component behind that start is refused.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 
