@@ -1844,7 +1844,10 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_or_drop
         });
         let after = shard_now(&store);
         let dropped = match (reason.as_str(), &fallen) {
-            ("LoadRefusal::Unrestorable cause=Clock", Fallback::Held(Held::Cause)) => {
+            (
+                "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=BackwardStep",
+                Fallback::Held(Held::Cause),
+            ) => {
                 let bumped = ShardRecord {
                     attempts: before.attempts + 1,
                     ..before
@@ -1956,7 +1959,10 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
             }),
         )
     });
-    assert_eq!(reason, "LoadRefusal::Unrestorable cause=Clock");
+    assert_eq!(
+        reason,
+        "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
+    );
     assert_eq!(fallen, Fallback::Held(Held::Cause));
     assert_eq!(
         shard_now(&store),
@@ -2298,7 +2304,7 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             "an untrusted recovery clock",
             true,
             &[],
-            "LoadRefusal::Unrestorable cause=Clock",
+            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot",
             2,
             Some(Held::Cause),
         ),
