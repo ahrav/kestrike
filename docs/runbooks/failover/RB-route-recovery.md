@@ -307,13 +307,14 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   `entries.tenure` reads null, cannot be read or names an epoch no session activated gives no key: keep the fields
   read from it, look for no C1 record and attach it to none, run this step for it and send an escalation of its
   own, which says that the entry gives no key.
-  Where a C1 record of the entry stands and names the escalation it sent, verify that reference before it holds back
-  an escalation: it is
-  verified where `{escalation_owner}` acknowledges the escalation it names, for the same entry. Behind a verified
-  reference, attach the new alarm's or handoff's record to the C1 record and to that escalation, classify the new
-  record's fields under the Action's inconsistency rule, and run the host reads no second time. A reference that
+  Where a C1 record of the entry stands, attach the new alarm's or handoff's record to it and classify the new
+  record's fields against it under the Action's inconsistency rule first, on every branch below and ahead of the
+  choice of how the escalation is delivered. Where the C1 record names the escalation it sent, verify that reference
+  before it holds back an escalation: it is verified where `{escalation_owner}` acknowledges the escalation it
+  names, for the same entry. Behind a verified reference, attach the new record with its classification to that
+  escalation and run the host reads no second time. A reference that
   `{escalation_owner}` does not acknowledge, or acknowledges for another entry, holds back nothing: complete that
-  record's reads and send an escalation that names the unverified reference. Where one stands and names no
+  record's reads and send an escalation that names the unverified reference. Where the C1 record names no
   escalation, the record shows that no reference was written and leaves unknown whether an escalation was sent: ask
   `{escalation_owner}` for an escalation of the same entry. Where one is acknowledged, write its reference into the
   record and go on as behind a verified reference; where none is, or no answer comes, complete that record's reads
@@ -343,13 +344,17 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   `suffix_unread`. Under the cause `clock` the refusal reads `unrestorable` and each of the three counts reads 0,
   since a load with a slot unit or a suffix block unread, and one whose slot decode withheld an entry, is refused
   ahead of the clock's verdict with another cause or none. A cause `clock` beside another refusal, or beside one of
-  the three counts above 0, is an inconsistent report, and so is a later record of the same entry, attached behind
-  an escalation already sent, whose refusal, cause or account differs from the C1 record's. The record names an
-  inconsistent report as such with the fields that differ, the escalation carries it, as an addition to the
-  escalation already sent where one stands, and the record keeps its cause unconfirmed: the clock's candidates and
-  the label's other causes all stand. Under a cause that is absent or cannot be read, a `slot_withheld` above 0 shows
+  the three counts above 0, is an inconsistent report, and so is a later record of the same entry that reads a
+  refusal, a cause or a count of the account with another value than the C1 record read for it. That comparison
+  holds for the values both records read: a field that one record reads and the other holds as absent or unread is
+  no difference, and the value newly read is added to the C1 record as evidence, with the record that read it. The
+  record names an inconsistent report as such with the fields that differ, the escalation carries it, as an addition
+  to the escalation already sent where one stands, and the record keeps its cause unconfirmed: the clock's candidates
+  and the label's other causes all stand. Under a cause that is absent or cannot be read, a `slot_withheld` above 0 shows
   the slot decode selected the refusal; a zero rules out an entry the slot decode withheld and leaves the other
-  candidates standing; and an absent account leaves every candidate standing. For an alarm that step G1 recorded as
+  candidates standing; and an absent account leaves every candidate standing. An inconsistent report overrides that
+  narrowing: beside one, no count shows or rules out a cause, a `slot_withheld` of 0 included, and every candidate
+  stands. For an alarm that step G1 recorded as
   uncorrelated, the host's architecture and the three reads are taken on the writer host the alarm's series names
   and nothing else is read: the entry, its `entries.tenure`, its `entries.load_cause` and its account,
   `slot_withheld` included, are recorded as unread, no field is taken from a later report's entry, and every
@@ -400,9 +405,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
     So the escalation names the checkpoint's writer, that lineage and each writer of the retained suffixes as the
     deployment's records give them, or carries the words that they hold none or cannot be read;
   - under a cause that is absent or cannot be read, or beside an inconsistent report, the label's other causes as
-    well: an entry the suffix withheld, an entry the slot decode withheld where the account is absent or its
-    `slot_withheld` reads above 0, and an entry the warm install cannot restore, each refused with the cause `saved`
-    or `limit`, which no host read shows or rules out.
+    well: an entry the suffix withheld, an entry the slot decode withheld where the account is absent, its
+    `slot_withheld` reads above 0 or the report is inconsistent, and an entry the warm install cannot restore, each
+    refused with the cause `saved` or `limit`, which no host read shows or rules out.
 
   These reads show the host as it stands now and nothing of the reading the refused process took, so a read that
   passes rules out no clock cause: the clock's causes stay candidates, and so does a monotonic sample missing ahead of
