@@ -586,7 +586,7 @@ fn a_candidate_whose_byte_offset_passes_32_bits_reads_no_root_over_a_first_block
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     let first = recording(8192);
     for block in [1 << 20, (1 << 20) + 2, 1 << 52, (1 << 52) + 2, u64::MAX] {
-        let fed = Wide::candidate(block).feed(crc, &sealed, &first);
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &first);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "a candidate at block {block} takes a header of 8,192 bytes: {fed:?}"
@@ -599,13 +599,13 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     for block in 2..=64u64 {
         let own = u32::try_from(block * 4096).unwrap();
-        let fed = Wide::candidate(block).feed(crc, &sealed, &recording(own));
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &recording(own));
         let Probe::Read(wide) = fed else {
             panic!("block {block}: a header of {own} bytes begins no fold: {fed:?}");
         };
         assert_eq!((wide.unit(), wide.block()), (Some(own), block + 1));
         let other = if block == 2 { 12_288 } else { 8192 };
-        let fed = Wide::candidate(block).feed(crc, &sealed, &recording(other));
+        let fed = Wide::candidate(&sealed, block).feed(crc, &sealed, &recording(other));
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "block {block} takes a header of {other} bytes: {fed:?}"
@@ -625,7 +625,7 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         first[..16].copy_from_slice(&recording(16_384)[..16]);
         first
     };
-    let begun = || match Wide::candidate(2).feed(crc, &wider, &first(8192)) {
+    let begun = || match Wide::candidate(&wider, 2).feed(crc, &wider, &first(8192)) {
         Probe::Read(wide) => wide,
         fed => panic!("the candidate at block 2 begins no fold under its area: {fed:?}"),
     };
@@ -658,7 +658,7 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             "premise: block {block} under a unit of {unit} lies past 32 bits at the low bits of 16,384"
         );
         let bytes = first(under.layout().unit as usize);
-        let fed = Wide::candidate(block).feed(crc, under, &bytes);
+        let fed = Wide::candidate(under, block).feed(crc, under, &bytes);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "an offset past 32 bits under a unit of {}: {fed:?}",
@@ -674,7 +674,7 @@ fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
         Probe::Read(wide) => wide,
         other => panic!("slot A's header of 12,288 bytes begins no fold: {other:?}"),
     };
-    let slot_b = || match Wide::candidate(3).feed(crc, &sealed, &recording(12_288)) {
+    let slot_b = || match Wide::candidate(&sealed, 3).feed(crc, &sealed, &recording(12_288)) {
         Probe::Read(wide) => wide,
         other => panic!("the candidate at block 3 begins no fold: {other:?}"),
     };
@@ -762,7 +762,7 @@ fn a_fold_begins_over_no_first_piece_of_another_length_than_the_layout_unit() {
 fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_invalid() {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
     let first = recording(8192);
-    let fed = Wide::candidate(2).feed(crc, &sealed, &first);
+    let fed = Wide::candidate(&sealed, 2).feed(crc, &sealed, &first);
     let Probe::Read(wide) = fed else {
         panic!("a first block of one unit begins no fold: {fed:?}");
     };
@@ -772,7 +772,7 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_reads_inva
     let mut double = first.clone();
     double.resize(8192, 0);
     for other in [&first[..4095], &longer[..], &double[..]] {
-        let fed = Wide::candidate(2).feed(crc, &sealed, other);
+        let fed = Wide::candidate(&sealed, 2).feed(crc, &sealed, other);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "a first block of {} bytes: {fed:?}",
