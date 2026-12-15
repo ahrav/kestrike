@@ -237,7 +237,7 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// The caller supplies `area.layout().unit` bytes from [`block`](Self::block) in `area`. A candidate's first block must record its byte offset (`block * area.layout().unit`) as its unit. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if that offset exceeds `u32::MAX`, if [`Fold::begin`] returns `None` because the magic or the recorded unit differs, or if the crc over the whole root fails.
+    /// The caller supplies `area.layout().unit` bytes from [`block`](Self::block) in `area`. A candidate's first block must record its byte offset (`block * area.layout().unit`) as its unit. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if that offset exceeds `u32::MAX`, if [`Fold::begin`] returns `None` for the block, or if the crc over the whole root fails.
     ///
     /// # Panics
     ///
