@@ -514,14 +514,17 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 }
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
-/// name `cell-<kind>.<ordinal>.tmp` and each regular file at a `ready` removal name `cell-ready.<ordinal>.<pid>.aside`. On success it has
-/// visited every entry of `dir`.
+/// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// the budget.
 ///
 /// # Errors
 ///
-/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
-/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
-/// with `QuotaExceeded`, whose text names the budget.
+/// `ordinals` returns `InvalidData` for any other name under the prefix, and for an entry named
+/// `cell-<kind>.<ordinal>` that is not a regular file.
+/// An entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`,
+/// whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -560,7 +563,12 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    if matches!(kind, "ready" | "took") && taken_aside(rest) && entry.file_type()?.is_file() {
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -578,6 +586,8 @@ fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io:
     ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
 }
 
+/// `rest` is the filename suffix after the record prefix. A removal name's pid must fit `u32`, the return type of
+/// `std::process::id`.
 fn taken_aside(rest: &[u8]) -> bool {
     let Some(taken) = rest.strip_suffix(b".aside") else {
         return false;
