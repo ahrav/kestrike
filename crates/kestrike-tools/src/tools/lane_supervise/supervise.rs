@@ -542,17 +542,16 @@ pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-/// `pinned` reads the process ID that a launch reported and opens a process descriptor on it.
-/// It keeps the descriptor where a state reading through it answers for a child of this process,
-/// so the descriptor names the launch's child whatever process the ID names later. `None` covers
-/// a report that has not arrived, an ID the start has reaped, and a refused open or reading.
-pub(crate) fn pinned(mut report: &File) -> Option<OwnedFd> {
-    let mut id = [0; size_of::<libc::pid_t>()];
-    if report.read(&mut id).ok()? != id.len() {
-        return None;
+/// `id` retains the reported ID for retry when `process::pidfd` fails.
+pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd> {
+    if id.is_none() {
+        let mut bytes = [0; size_of::<libc::pid_t>()];
+        if report.read(&mut bytes).ok()? != bytes.len() {
+            return None;
+        }
+        *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let pid = u32::try_from(libc::pid_t::from_ne_bytes(id)).ok()?;
-    let descriptor = process::pidfd(pid).ok()?;
+    let descriptor = process::pidfd((*id)?).ok()?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
         Ok(Held::Gone) | Err(_) => None,
@@ -629,10 +628,10 @@ fn launched(
     if let Err(error) = starter {
         return Launch::Failed(error);
     }
-    let mut pin = None;
+    let (mut id, mut pin) = (None, None);
     let interrupted = || interrupt.recorded().is_some();
     let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| pinned(&report, &mut id));
         Ok(returned(&taken))
     });
     let signal = interrupt.recorded();
@@ -654,7 +653,7 @@ fn launched(
     }
     let mut killed = false;
     let handed_back = polled(REAP, POLL, &|| false, &unbroken(kernel), || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| pinned(&report, &mut id));
         if let Some(child) = pin.as_ref().filter(|_| !killed) {
             killed = process::killed_through(child).is_ok();
         }

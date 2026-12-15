@@ -115,6 +115,18 @@ impl Hold {
         err: Stdio,
         prepare: impl FnOnce(&mut Command),
     ) -> Self {
+        let mut hold = Self::ungranted(case, words, full, err, prepare);
+        hold.grant();
+        hold
+    }
+
+    fn ungranted(
+        case: &Case,
+        words: &[&str],
+        full: bool,
+        err: Stdio,
+        prepare: impl FnOnce(&mut Command),
+    ) -> Self {
         let (stop_read, stop_write) = pipe();
         let (status_read, status_write) = pipe();
         if full {
@@ -144,6 +156,11 @@ impl Hold {
 
     fn stop(&mut self) {
         self.stop = None;
+    }
+
+    fn grant(&mut self) {
+        let stop = self.stop.as_mut().expect("the stop end");
+        stop.write_all(b"g").expect("the grant on the stop end");
     }
 
     fn signal(&mut self, signal: libc::c_int) {
@@ -219,9 +236,14 @@ impl Drop for Hold {
 
 fn placed(command: &mut Command, ends: [RawFd; 2]) {
     // SAFETY: the hook runs in the forked child before `exec` and calls only the
-    // async-signal-safe `fcntl` and `dup2`.
+    // async-signal-safe `signal`, `fcntl` and `dup2`.
     unsafe {
         command.pre_exec(move || {
+            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             let mut copies = [0; 2];
             for (copy, end) in copies.iter_mut().zip(ends) {
                 *copy = libc::fcntl(end, libc::F_DUPFD_CLOEXEC, 10_i64);
@@ -542,4 +564,87 @@ fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
         );
         assert!(err.starts_with("reach-measure: descriptor"), "{leg}: {err}");
     }
+}
+
+fn catches(pid: u32, signal: libc::c_int) -> bool {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+    mask.is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+}
+
+#[test]
+fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
+    for leg in ["close", "signal"] {
+        let case = Case::new();
+        let pid = case.path("pid");
+        let words = [
+            "3",
+            "4",
+            "sh",
+            "-c",
+            "echo $$ > \"$1\"; exec sleep 30",
+            "sh",
+            text(&pid),
+        ];
+        let mut hold = Hold::ungranted(&case, &words, false, Stdio::null(), |_| {});
+        let tool = hold.tool.id();
+        assert!(
+            within(PROMPT, || catches(tool, libc::SIGTERM)),
+            "{leg}: premise: the tool handles SIGTERM"
+        );
+        thread::sleep(Duration::from_millis(500));
+        assert!(!pid.exists(), "{leg}: the command started with no grant");
+        if leg == "signal" {
+            hold.signal(libc::SIGTERM);
+        } else {
+            hold.stop();
+        }
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line.as_deref(), Some("143\n"), "{leg}");
+        hold.stop();
+        let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(code, Some(143), "{leg}");
+        assert!(!pid.exists(), "{leg}: the command started after the stop");
+    }
+}
+
+#[test]
+fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
+    own_proc();
+    let case = Case::new();
+    let (pid, member) = (case.path("pid"), case.path("member"));
+    let lines = "(trap '' HUP INT TERM; exec sleep 120) & echo $! > \"$2\"; echo $$ > \"$1\"; wait";
+    let words = [
+        "--group",
+        "3",
+        "4",
+        "sh",
+        "-c",
+        lines,
+        "sh",
+        text(&pid),
+        text(&member),
+    ];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    case.written("pid");
+    let member = case.written("member");
+    let began = Instant::now();
+    hold.stop();
+    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let took = began.elapsed();
+    let gone = state(member).is_none_or(|state| state == b'Z');
+    assert_eq!(line.as_deref(), Some("143\n"), "{took:?}");
+    assert!(
+        gone,
+        "the member {member} runs at the status line, {took:?} after the stop"
+    );
+    assert!(
+        took >= ESCALATE - LOOK,
+        "the member's SIGKILL came {took:?} after the stop"
+    );
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143));
 }

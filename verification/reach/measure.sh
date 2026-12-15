@@ -145,6 +145,13 @@ release() {
   stop=
   if [[ -n $end ]]; then exec {end}>&-; fi
 }
+# `grant` writes one byte from a subshell, so the subshell receives SIGPIPE
+# if the holder exits and closes the pipe's last read end before the write.
+# `reach-measure hold` reads that byte before starting the command.
+grant() {
+  local end=$stop
+  if [[ -n $end ]]; then (printf g >&"$end") 2> /dev/null || :; fi
+}
 signalled() {
   if [[ -z $running ]]; then leave "$1"; fi
   caught=${caught:-$1}
@@ -164,7 +171,7 @@ held() {
       3<&0 4>&1 0<&"$in" 1>&"$out" {in}<&- {out}>&-
   }
   exec {stop}>&"${holder[1]}"- {report}<&"${holder[0]}"- {in}<&- {out}>&-
-  if [[ -n $caught ]]; then release; fi
+  if [[ -n $caught ]]; then release; else grant; fi
   while :; do
     got=0
     IFS= builtin read -r -t 0.1 -u "$report" part || got=$?

@@ -1,6 +1,7 @@
 //! `verification/reach/measure.sh` uses `reach-measure hold [--group] STOP STATUS COMMAND
 //! [ARGUMENT ...]` to supervise one invocation of `COMMAND`. `STOP` and `STATUS` identify the
 //! read and write ends of separate pipes, respectively. The script holds the opposite ends.
+//! The tool starts the command after reading the script's one-byte grant.
 //!
 //! Closing the script's end of `STOP`, writing a byte to that end, or sending SIGHUP, SIGINT or
 //! SIGTERM to the tool requests a stop. The tool blocks the three signals outside its waits. A
@@ -26,14 +27,17 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::USAGE;
-use crate::process::{self, Environment, INTERRUPT};
-use crate::tools::lane_supervise::{pinned, reporting};
+use super::{NAME, USAGE};
+use crate::process::{self, Environment, Held, INTERRUPT};
+use crate::tools::lane_supervise::{live, pinned, reporting};
 
 /// The tool reports `UNREAD` when it cannot read the child's termination status.
 const UNREAD: u8 = 125;
@@ -52,7 +56,14 @@ const REAP: Duration = Duration::from_secs(10);
 /// `LOOK` bounds each pause between two reads of the launch's report after a stop request.
 const LOOK: Duration = Duration::from_millis(20);
 
+/// `SCAN` sets the pause between `/proc` scans for live members while the tool drains a process
+/// group.
+const SCAN: Duration = Duration::from_millis(100);
+
 const ZERO: libc::c_long = 0;
+
+/// `ADOPTED` limits descriptor adoption to one attempt per process.
+static ADOPTED: AtomicBool = AtomicBool::new(false);
 
 /// The caller passes the arguments after `hold` and uses the return value as the exit code.
 pub fn hold(args: &[OsString]) -> u8 {
@@ -81,8 +92,19 @@ pub fn hold(args: &[OsString]) -> u8 {
         say(&format!("reach-measure: {reason}"));
         return 2;
     }
-    // SAFETY: `end` verified that `status` is open. The tool transfers sole ownership of the
-    // descriptor to the returned value.
+    if !commanded(args) || ADOPTED.swap(true, Ordering::SeqCst) {
+        say(&format!(
+            "reach-measure: hold takes descriptors {stop} and {status} once, from the command line of its own process"
+        ));
+        return 2;
+    }
+    if let Err(reason) = closing(stop).and_then(|()| closing(status)) {
+        say(&format!("reach-measure: {reason}"));
+        return 2;
+    }
+    // SAFETY: The launcher must pass sole ownership of `status` to the tool. `commanded` checks
+    // the invocation, `ADOPTED` limits adoption to one attempt per process, and `end` verified
+    // that `status` is open. The returned value takes that ownership.
     let status = unsafe { OwnedFd::from_raw_fd(status) };
     let code = held(group, stop, program, arguments);
     let delivered = reported(status, code);
@@ -99,9 +121,16 @@ fn number(text: &OsString) -> Option<RawFd> {
     (number >= 3).then_some(number)
 }
 
-/// `end` checks that `number` is a pipe end opened for `access` and sets its close-on-exec flag,
-/// so a successful `exec` closes `number`. `end` returns the pipe's device and inode numbers. It
-/// refuses an `O_PATH` descriptor.
+/// `commanded` checks whether `args` match the arguments after `TOP reach-measure hold` on this
+/// process's command line.
+fn commanded(args: &[OsString]) -> bool {
+    let line: Vec<OsString> = std::env::args_os().collect();
+    matches!(line.get(2..4), Some([tool, word]) if tool == NAME && word == "hold")
+        && line.get(4..) == Some(args)
+}
+
+/// `end` checks that `number` is a pipe end opened for `access` and returns the pipe's device and
+/// inode numbers. It refuses an `O_PATH` descriptor.
 fn end(number: RawFd, access: libc::c_int) -> Result<(u64, u64), String> {
     let side = if access == libc::O_RDONLY {
         "read"
@@ -128,13 +157,20 @@ fn end(number: RawFd, access: libc::c_int) -> Result<(u64, u64), String> {
     if status.st_mode & libc::S_IFMT != libc::S_IFIFO || flags & libc::O_ACCMODE != access || path {
         return Err(refused(&format!("is no {side} end of a pipe")));
     }
+    Ok((status.st_dev, status.st_ino))
+}
+
+/// `closing` sets the close-on-exec flag of `number`, so a successful `exec` closes it.
+fn closing(number: RawFd) -> Result<(), String> {
     let close = libc::c_long::from(libc::FD_CLOEXEC);
     // SAFETY: `F_SETFD` takes the descriptor number and the flag word by value.
     if unsafe { libc::fcntl(number, libc::F_SETFD, close) } == -1 {
         let error = io::Error::last_os_error();
-        return Err(refused(&format!("takes no close-on-exec flag: {error}")));
+        return Err(format!(
+            "descriptor {number} takes no close-on-exec flag: {error}"
+        ));
     }
-    Ok((status.st_dev, status.st_ino))
+    Ok(())
 }
 
 fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) -> u8 {
@@ -153,20 +189,10 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
     if let Err(sentence) = process::refuse_ignored_sigchld() {
         return refused(&name, &sentence);
     }
-    let now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    match ready(&[stop], &open, Some(&now)) {
-        Ok(events) if events.iter().any(|&event| event != 0) => {
-            return by_signal(INTERRUPT.recorded().unwrap_or(signal));
-        }
-        Ok(_) => {}
-        Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+    match granted(stop, &open) {
+        Ok(true) => {}
+        Ok(false) => return by_signal(INTERRUPT.recorded().unwrap_or(signal)),
         Err(error) => return refused(&name, &format!("the stop end cannot be read: {error}")),
-    }
-    if let Some(recorded) = INTERRUPT.recorded() {
-        return by_signal(recorded);
     }
     let mut command = Command::new(program);
     command.args(arguments);
@@ -240,8 +266,18 @@ fn launched(
     };
     let (handed, taken) = mpsc::channel();
     let (alive, ended) = mpsc::channel::<()>();
+    let called = Arc::new(AtomicBool::new(false));
+    let off = Arc::clone(&called);
     let starter = thread::Builder::new().spawn(move || {
-        let _ = handed.send(command.spawn());
+        let started = if off.load(Ordering::SeqCst) {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "a stop came before the fork",
+            ))
+        } else {
+            command.spawn()
+        };
+        let _ = handed.send(started);
         drop(finished);
         let _ = ended.recv();
     });
@@ -268,21 +304,24 @@ fn launched(
             }
         }
     }
+    called.store(true, Ordering::SeqCst);
     let signal = INTERRUPT.recorded().unwrap_or(signal);
     let began = Instant::now();
-    let mut pin = None;
+    let (mut id, mut pin) = (None, None);
     let mut killed = false;
     loop {
-        pin = pin.take().or_else(|| pinned(report));
+        pin = pin.take().or_else(|| pinned(report, &mut id));
         if let Some(child) = pin.as_ref().filter(|_| !killed) {
-            killed = process::killed_through(child).is_ok();
+            killed = !ready_now(child.as_raw_fd(), open) && process::killed_through(child).is_ok();
         }
         match returned(&taken) {
             Some(Ok(mut child)) => {
+                let pid = child.id();
+                let early = !killed && matches!(process::held(pid), Ok(Held::Ended(_)));
                 if group {
-                    let _ = by_id(child.id(), true, libc::SIGKILL);
+                    let _ = by_id(pid, true, libc::SIGKILL);
                 }
-                if !killed {
+                if !killed && !early {
                     killed = child.kill().is_ok();
                 }
                 if let Some(status) = reaped_within(&mut child, REAP) {
@@ -325,6 +364,15 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
 }
 
+/// `ready_now` treats any event on `fd` in a single zero-timeout poll as ready: the exit of the
+/// process a process descriptor names, or a byte or EOF on a pipe end. A failed poll reads as
+/// no event.
+fn ready_now(fd: RawFd, open: &libc::sigset_t) -> bool {
+    let now = timespec(Duration::ZERO);
+    ready(&[fd], open, Some(&now))
+        .is_ok_and(|events| events.first().is_some_and(|&event| event != 0))
+}
+
 fn timespec(time: Duration) -> libc::timespec {
     libc::timespec {
         tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
@@ -364,13 +412,16 @@ fn stopped(
                     "reach-measure: the stop of {name} ({pid}) failed: {error}"
                 ));
             }
-            if reaped_within(&mut child, ESCALATE).is_none() {
+            if !ended_within(pid, ESCALATE) {
                 if group {
                     let _ = by_id(pid, true, libc::SIGKILL);
                 }
                 let _ = child.kill();
-                let _ = reaped_within(&mut child, REAP);
             }
+            if group && ended_within(pid, REAP) {
+                let _ = drained(pid, signal, name);
+            }
+            let _ = reaped_within(&mut child, REAP);
             return UNREAD;
         }
     };
@@ -399,18 +450,22 @@ fn stopped(
             say(&format!(
                 "reach-measure: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
-            if reaped_within(&mut child, ESCALATE).is_none() {
+            if !ended_within(pid, ESCALATE) {
                 if group {
                     let _ = by_id(pid, true, libc::SIGKILL);
                 }
                 let _ = process::killed_through(&descriptor);
-                let _ = reaped_within(&mut child, REAP);
             }
+            if group && ended_within(pid, REAP) {
+                let _ = drained(pid, signal, name);
+            }
+            let _ = reaped_within(&mut child, REAP);
             return UNREAD;
         }
     }
-    if group {
-        let _ = by_id(pid, true, signal).and_then(|()| by_id(pid, true, libc::SIGCONT));
+    if group && !drained(pid, signal, name) {
+        let _ = child.wait();
+        return UNREAD;
     }
     match child.wait() {
         Ok(status) => code(status),
@@ -420,6 +475,68 @@ fn stopped(
             ));
             UNREAD
         }
+    }
+}
+
+/// `ended_within` leaves `pid` unreaped. It returns `true` on `Held::Ended`, even if the final
+/// poll occurs after `bound`.
+fn ended_within(pid: u32, bound: Duration) -> bool {
+    let began = Instant::now();
+    loop {
+        match process::held(pid) {
+            Ok(Held::Ended(_)) => return true,
+            Ok(Held::Running) if began.elapsed() < bound => thread::sleep(LOOK),
+            _ => return false,
+        }
+    }
+}
+
+/// `drained` runs while the ended leader `pid` stays unreaped, which keeps the group's ID its own.
+/// `drained` attempts `signal`, then `SIGCONT` if `signal` succeeds. It attempts `SIGKILL` if
+/// `emptied(pid, ESCALATE)` reports a running member or a scan error, and returns `true` once a
+/// scan finds the group free of running members. Either `emptied` call can succeed even if its
+/// final scan finishes after its bound.
+fn drained(pid: u32, signal: libc::c_int, name: &str) -> bool {
+    let _ = by_id(pid, true, signal).and_then(|()| by_id(pid, true, libc::SIGCONT));
+    if emptied(pid, ESCALATE).is_ok() {
+        return true;
+    }
+    let _ = by_id(pid, true, libc::SIGKILL);
+    say(&format!(
+        "reach-measure: a member of the group of {name} ({pid}) ran {} seconds after the group's stop; the group got SIGKILL",
+        ESCALATE.as_secs()
+    ));
+    let behind = format!("{} seconds after the group's SIGKILL", REAP.as_secs());
+    match emptied(pid, REAP) {
+        Ok(()) => true,
+        Err(None) => {
+            say(&format!(
+                "reach-measure: a member of the group of {name} ({pid}) runs {behind}; its end is unknown"
+            ));
+            false
+        }
+        Err(Some(error)) => {
+            say(&format!(
+                "reach-measure: the members of the group of {name} ({pid}) stay unread {behind}: {error}"
+            ));
+            false
+        }
+    }
+}
+
+/// `emptied` scans `/proc` for a running member of the group `pid` leads until a scan finds none
+/// or `bound` passes. Its error holds the last scan's error, or `None` for a running member.
+fn emptied(pid: u32, bound: Duration) -> Result<(), Option<io::Error>> {
+    let (own, began) = (std::process::id(), Instant::now());
+    loop {
+        let read = live(Path::new("/proc"), own, pid);
+        if matches!(read, Ok(false)) {
+            return Ok(());
+        }
+        if began.elapsed() >= bound {
+            return Err(read.err());
+        }
+        thread::sleep(SCAN);
     }
 }
 
@@ -571,6 +688,37 @@ fn ready(
         return Err(io::Error::last_os_error());
     }
     Ok(polled.iter().map(|entry| entry.revents).collect())
+}
+
+/// `granted` waits for the script's grant, the first byte on `stop`, and returns `Ok(true)` when
+/// it reads that byte with no signal recorded. It returns `Ok(false)` for EOF on `stop` or for a
+/// signal that `INTERRUPT.recorded()` reports at the loop guard or at the check after the read.
+fn granted(stop: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
+    let mut byte = 0_u8;
+    while INTERRUPT.recorded().is_none() {
+        match ready(&[stop], open, None) {
+            Ok(events) if events.iter().any(|&event| event != 0) => {
+                // SAFETY: `read` writes at most one byte into `byte`, which outlives the call.
+                let count = unsafe { libc::read(stop, (&raw mut byte).cast(), 1) };
+                match count {
+                    1 => return Ok(INTERRUPT.recorded().is_none() && !ready_now(stop, open)),
+                    0 => return Ok(false),
+                    _ => {
+                        let error = io::Error::last_os_error();
+                        let again =
+                            matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN));
+                        if !again {
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 /// `closed` waits for the close of the script's end of `stop` and drops each byte it reads first.

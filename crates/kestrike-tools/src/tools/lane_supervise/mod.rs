@@ -18,6 +18,8 @@ mod supervise;
 #[cfg(target_os = "linux")]
 pub use limit::limit;
 #[cfg(target_os = "linux")]
+pub(crate) use members::live;
+#[cfg(target_os = "linux")]
 pub use supervise::{GRACE, LAUNCH, REAP, TIMED_OUT, UNREAD, USAGE, run};
 #[cfg(target_os = "linux")]
 pub(crate) use supervise::{pinned, reporting, say};

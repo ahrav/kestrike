@@ -2639,10 +2639,10 @@ fn a_function_named_kill_leaves_the_stop_of_a_start_whole() {
     stopped_behind("kill() { :; }", "kill-function");
 }
 
-/// `set -T` makes Bash functions inherit the `DEBUG` trap. The trap waits up to 60 seconds for
-/// two held batch workers and sends SIGTERM before the first `exec {stop}` during `xargs` startup.
+/// `set -T` makes Bash functions inherit the `DEBUG` trap so it can match `IFS= builtin read`
+/// before the command runs.
 const AT_THE_POOL: &str = "set -T\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"exec {stop}\"* && ${1-} == */xargs ]]; then\n  \
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"IFS= builtin read\"* && ${1-} == */xargs ]]; then\n  \
     reach_until=$((SECONDS + 60))\n  \
     until [[ $(ls \"$REACH_FIXTURE/held\" | wc -l) -ge 2 || $SECONDS -ge $reach_until ]]; do sleep 0.05; done\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
