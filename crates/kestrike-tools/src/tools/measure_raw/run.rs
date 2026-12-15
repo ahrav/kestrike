@@ -235,7 +235,8 @@ which leaves that run's record 4 seconds; and the limit's last second for the pu
 for the lines. A write of the lines that would start in that last second, or behind a recorded
 signal, is refused with no byte written. A call that has not returned at its bound stays
 behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a
-rename) such a call reads whether the command has left it or its bound has passed, and starts
+rename, a change of a mode and a reading of a file's or a name's status) such a call reads
+whether the command has left it or its bound has passed, and starts
 no step from then on; the removal of a file the call itself made is the one step it still
 starts. A call that waits where a signal ends the wait, such as a write to a pipe that takes
 no byte, ends with the command. A call held in a wait of the kernel that takes no signal, such

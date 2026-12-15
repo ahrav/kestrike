@@ -185,7 +185,7 @@ fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
     );
     assert_eq!(
         calls.get(),
-        1,
+        2,
         "a file above its limit is refused ahead of the step that opens it for a read"
     );
 
@@ -193,7 +193,7 @@ fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
     let grown = || {
         calls.set(calls.get() + 1);
         match calls.get() {
-            2 => fs::write(&samples, b"0123456789ab"),
+            3 => fs::write(&samples, b"0123456789ab"),
             _ => Ok(()),
         }
     };
@@ -206,7 +206,7 @@ fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
     let cut = || {
         calls.set(calls.get() + 1);
         match calls.get() {
-            2 => fs::write(&samples, b"0123"),
+            3 => fs::write(&samples, b"0123"),
             _ => Ok(()),
         }
     };
@@ -411,7 +411,7 @@ fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_agai
     let installed = || {
         calls.set(calls.get() + 1);
         match calls.get() {
-            4 => fs::rename(&staging, &record),
+            7 => fs::rename(&staging, &record),
             _ => Ok(()),
         }
     };
@@ -429,7 +429,7 @@ fn a_rename_that_reports_an_error_behind_installing_the_record_is_withdrawn_agai
     let closed = || {
         calls.set(calls.get() + 1);
         match calls.get() {
-            4 => fs::rename(&staging, &record)
+            7 => fs::rename(&staging, &record)
                 .and_then(|()| fs::set_permissions(&path, Permissions::from_mode(0o600))),
             _ => Ok(()),
         }
@@ -542,7 +542,7 @@ fn a_staging_name_that_holds_another_writer_s_entry_is_left_as_it_is() {
 #[test]
 fn a_publication_refused_ahead_of_a_step_starts_none_from_there_and_installs_no_record() {
     let scratch = Scratch::new("measure-raw-state-left");
-    for allowed in 0..=5_u32 {
+    for allowed in 0..=11_u32 {
         let path = directory(&scratch, &format!("state-{allowed}"), 0o700);
         let state = State::admitted(&path).expect("the directory is admitted");
         let calls = std::cell::Cell::new(0_u32);
@@ -554,7 +554,7 @@ fn a_publication_refused_ahead_of_a_step_starts_none_from_there_and_installs_no_
             }
         };
         let published = state.publish(RECORD, b"own\n", &go);
-        if allowed == 5 {
+        if allowed == 11 {
             assert_eq!(published, Ok(()));
             assert_eq!(names(&path), [RECORD]);
             continue;
@@ -577,6 +577,56 @@ fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
     fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
     let read = state.read(SAMPLES, 10, &left);
     assert_eq!(read, Err("cell-samples: left at its bound".to_owned()));
+}
+
+#[test]
+fn a_read_or_a_copy_refused_ahead_of_any_of_its_steps_starts_none_from_there() {
+    let scratch = Scratch::new("measure-raw-state-left-step");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let calls = std::cell::Cell::new(0_u32);
+    let allowed = std::cell::Cell::new(0_u32);
+    let go = || {
+        calls.set(calls.get() + 1);
+        match calls.get() > allowed.get() {
+            true => Err(io::Error::other("left at its bound")),
+            false => Ok(()),
+        }
+    };
+    fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
+    for steps in 0..=6_u32 {
+        (calls.set(0), allowed.set(steps));
+        let read = state.read(SAMPLES, 10, &go);
+        if steps == 6 {
+            assert_eq!(read, Ok(b"0123456789".to_vec()));
+            assert_eq!(
+                calls.get(),
+                6,
+                "one reading of the watch ahead of each step"
+            );
+            continue;
+        }
+        let reason = read.expect_err("the read is refused at a step");
+        assert!(reason.contains("left at its bound"), "{steps}: {reason}");
+        assert_eq!(
+            calls.get(),
+            steps + 1,
+            "{steps}: a step ran behind the refusal"
+        );
+    }
+    fs::remove_file(path.join(SAMPLES)).expect("the samples go");
+    for steps in 0..=11_u32 {
+        (calls.set(0), allowed.set(steps));
+        let copied = state.copy(WORKLOAD, b"bytes\n", &go);
+        if steps == 11 {
+            assert_eq!(copied, Ok(sha256::hex(b"bytes\n")));
+            assert_eq!(names(&path), [WORKLOAD]);
+            continue;
+        }
+        let reason = copied.expect_err("the copy is refused at a step");
+        assert!(reason.contains("left at its bound"), "{steps}: {reason}");
+        assert!(names(&path).is_empty(), "{steps}: {:?}", names(&path));
+    }
 }
 
 #[test]

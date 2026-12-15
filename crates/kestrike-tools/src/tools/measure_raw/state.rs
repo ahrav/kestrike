@@ -57,6 +57,7 @@ fn read_through(
     go: Go<'_>,
 ) -> Result<(File, Vec<u8>), String> {
     let unread = |error: io::Error| format!("{subject}: {error}");
+    go().map_err(unread)?;
     let meta = pinned.metadata().map_err(unread)?;
     if !meta.is_file() {
         return Err(format!("{subject} is no regular file"));
@@ -71,12 +72,14 @@ fn read_through(
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(procfs_name(pinned))
         .map_err(unread)?;
+    go().map_err(unread)?;
     let read = file.metadata().map_err(unread)?;
     if !read.is_file() || (read.dev(), read.ino()) != (meta.dev(), meta.ino()) {
         return Err(format!(
             "{subject} opens as another file than the one checked"
         ));
     }
+    go().map_err(unread)?;
     let mut bytes = Vec::new();
     let read = (&file)
         .take(length.saturating_add(1))
@@ -245,7 +248,8 @@ impl State {
         go()?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         let file = opened(&self.held, name, flags, mode)?;
-        let Err(error) = file.set_permissions(Permissions::from_mode(mode)) else {
+        let moded = go().and_then(|()| file.set_permissions(Permissions::from_mode(mode)));
+        let Err(error) = moded else {
             return Ok(file);
         };
         Err(match self.retire(name, &file) {
@@ -286,7 +290,8 @@ impl State {
             .map_err(unmade)
             .and_then(|()| self.read(name, bytes.len() as u64, go))
             .and_then(|read| {
-                match own(&self.held, name, &file).map_err(unmade)? && read == bytes {
+                let own = go().and_then(|()| own(&self.held, name, &file));
+                match own.map_err(unmade)? && read == bytes {
                     true => Ok(sha256::hex(&read)),
                     false => Err(format!("{name} holds other bytes than the ones admitted")),
                 }
@@ -327,6 +332,7 @@ impl State {
         synced: Synced<'_>,
         go: Go<'_>,
     ) -> Result<(), String> {
+        go().map_err(|error| format!("{name}: {error}"))?;
         self.stands()?;
         let staging = format!("{name}.tmp");
         let file = self
@@ -341,6 +347,7 @@ impl State {
             .and_then(|()| (&file).write_all(bytes))
             .and_then(|()| go())
             .and_then(|()| file.sync_all())
+            .and_then(|()| go())
             .and_then(|()| own(held, &staging, &file));
         match written {
             Ok(true) => {}
@@ -356,10 +363,13 @@ impl State {
         let foreign = || {
             format!("{name} holds another file than the one written, and that entry stays as it is")
         };
-        let confirmed = match (renamed(held, &staging, name), own(held, name, &file)) {
+        let moved = renamed(held, &staging, name);
+        let confirmed = match (moved, go().and_then(|()| own(held, name, &file))) {
             (Ok(()), Ok(true)) => go()
                 .and_then(|()| synced(held))
+                .and_then(|()| go())
                 .and_then(|()| self.stands().map_err(io::Error::other))
+                .and_then(|()| go())
                 .and_then(|()| own(held, name, &file)),
             (Ok(()), Ok(false)) => return Err(foreign()),
             (Ok(()), Err(error)) | (Err(error), Ok(true)) => Err(error),
