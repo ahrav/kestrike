@@ -3162,7 +3162,12 @@ fn a_lookup_that_fails_behind_a_successful_link_leaves_the_identity_and_ends_sta
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
 
     let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
-    let claim = |_: &Path, line: &str| {
+    let claim = |held: &Path, line: &str| {
+        let (held, fixture) = (
+            std::fs::metadata(held).unwrap(),
+            std::fs::metadata(&dir).unwrap(),
+        );
+        assert_eq!((held.dev(), held.ino()), (fixture.dev(), fixture.ino()));
         super::measure::claimed_by(&dir, line, unread, state::sync_directory)
     };
     let base = inputs.base();
@@ -3221,7 +3226,12 @@ fn a_lookup_that_fails_behind_a_successful_sync_leaves_the_identity_and_ends_sta
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
 
     let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
-    let claim = |_: &Path, line: &str| {
+    let claim = |held: &Path, line: &str| {
+        let (held, fixture) = (
+            std::fs::metadata(held).unwrap(),
+            std::fs::metadata(&dir).unwrap(),
+        );
+        assert_eq!((held.dev(), held.ino()), (fixture.dev(), fixture.ino()));
         super::measure::claimed_by(&dir, line, super::ledger::linked, unread)
     };
     let base = inputs.base();
