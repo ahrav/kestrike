@@ -18,7 +18,7 @@ use super::run::{
 use super::{Case, PROFILES, RunFailure, cases, member};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
-use crate::host_stop::calendar::civil_from_days;
+use crate::host_stop::civil_from_days;
 use crate::json::{self, Integer, Object, Value};
 use crate::stream::{Unbuffered, writable};
 use crate::{process, python, temp_dir};
@@ -72,7 +72,7 @@ fn profile(text: &crate::text::Text) -> Result<(), String> {
 }
 
 struct Selection<'a> {
-    jar: &'a Path,
+    jar: PathBuf,
     workers: Integer,
     selected: Vec<&'a Case>,
     output: Option<PathBuf>,
@@ -83,19 +83,18 @@ enum Unselected {
     Lookup(RunFailure),
 }
 
-fn jar<'a>(values: &'a Values, environ: &'a Environ) -> Result<&'a Path, Unselected> {
+fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
     let absent =
         || Unselected::Usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar".to_owned());
     let jar = values
         .get("--jar")
         .or_else(|| environ::get(environ, "TLA_TOOLS_JAR").map(OsString::as_os_str))
-        .map(Path::new)
+        .map(pure)
         .ok_or_else(absent)?;
-    match fs::metadata(jar) {
-        Ok(found) if found.is_file() => Ok(jar),
-        Ok(_) => Err(absent()),
-        Err(error) if crate::ownership::ignored(&error) => Err(absent()),
-        Err(error) => Err(Unselected::Lookup(at(jar)(error))),
+    match crate::ownership::is_file(&jar) {
+        Ok(true) => Ok(jar),
+        Ok(false) => Err(absent()),
+        Err(error) => Err(Unselected::Lookup(at(&jar)(error.into_error()))),
     }
 }
 
@@ -157,20 +156,19 @@ fn select<'a>(
 
 fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure> {
     if let Some(path) = path {
-        let made = || DirBuilder::new().mode(0o700).create(path);
-        match made() {
+        let create = || DirBuilder::new().mode(0o700).create(path);
+        let created = match create() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-                    fs::create_dir_all(parent).map_err(at(parent))?;
-                }
-                made().map_err(at(path))?;
+                made_parents(path)?;
+                create()
             }
-            made => made.map_err(at(path))?,
-        }
+            first => first,
+        };
+        created.map_err(at(path))?;
         return path.canonicalize().map_err(at(path));
     }
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let made = ["TMPDIR", "TEMP", "TMP"]
+    let parents = ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
         .filter_map(|var| environ::get(environ, var))
         .filter(|value| !value.is_empty())
@@ -180,15 +178,53 @@ fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure>
             PathBuf::from("/var/tmp"),
             PathBuf::from("/usr/tmp"),
             here,
-        ])
-        .find_map(|parent| temp_dir::make_temp_dir("kestrike-tlc-", &parent).ok())
-        .ok_or_else(|| {
-            at(Path::new("temporary output"))(io::Error::new(
-                io::ErrorKind::NotFound,
-                "no usable temporary directory",
-            ))
-        })?;
-    made.canonicalize().map_err(at(&made))
+        ]);
+    let temporary = temporary(parents, |parent| {
+        temp_dir::make_temp_dir("kestrike-tlc-", parent)
+    })?;
+    temporary.canonicalize().map_err(at(&temporary))
+}
+
+fn made_parents(path: &Path) -> Result<(), RunFailure> {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    let created = match fs::create_dir(parent) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            made_parents(parent)?;
+            fs::create_dir(parent)
+        }
+        first => first,
+    };
+    match created {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
+        created => created.map_err(at(parent)),
+    }
+}
+
+fn temporary(
+    parents: impl IntoIterator<Item = PathBuf>,
+    mut make: impl FnMut(&Path) -> Result<PathBuf, temp_dir::TempDirError>,
+) -> Result<PathBuf, RunFailure> {
+    for parent in parents {
+        match make(&parent) {
+            Ok(made) => return Ok(made),
+            Err(temp_dir::TempDirError::Random(error)) => {
+                return Err(RunFailure::Step {
+                    step: "the draw of a temporary name".to_owned(),
+                    error,
+                });
+            }
+            Err(_) => {}
+        }
+    }
+    Err(at(Path::new("temporary output"))(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no usable temporary directory",
+    )))
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
@@ -262,7 +298,7 @@ fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
     if !file.metadata().map_err(at(jar))?.is_file() {
         return Err(RunFailure::Invalid("the jar is no regular file".to_owned()));
     }
-    let bytes = read_limited(file, facts.jar_bound, "the jar")?;
+    let bytes = read_limited(file, facts.jar_bound, "the jar", at(jar))?;
     let manifest = member(&bytes, "META-INF/MANIFEST.MF")
         .map_err(|error| RunFailure::Invalid(error.to_string()))?;
     let manifest = String::from_utf8(manifest).map_err(|error| RunFailure::Decode {
@@ -291,7 +327,7 @@ fn execute(
     let evidence = output(selection.output.as_deref(), facts.environ)?;
     let source = top.join("tla");
     let source = crate::paths::resolve(&source).map_err(at(&source))?;
-    let jar = crate::paths::resolve(selection.jar).map_err(at(selection.jar))?;
+    let jar = crate::paths::resolve(&selection.jar).map_err(at(&selection.jar))?;
     out.write_all(b"Evidence: ")
         .and_then(|()| out.write_all(evidence.as_os_str().as_encoded_bytes()))
         .map_err(RunFailure::Stream)?;
@@ -315,28 +351,31 @@ fn execute(
         results.push(Value::Object(result));
         Ok::<(), RunFailure>(())
     });
+    check_interrupt(facts.interrupt)?;
     let count = results.len();
     summary.insert("results", Value::Array(results));
     let mut bytes = json::indented_in_order(&Value::Object(summary));
     bytes.push('\n');
+    #[cfg(test)]
+    tests::encoded();
     check_interrupt(facts.interrupt)?;
     let published = write_with_close(
         &evidence.join("results.json"),
         bytes.as_bytes(),
         facts.close,
     );
-    if let Err(error) = published {
-        if matches!(ran, Err(RunFailure::Stream(_))) {
+    match (ran, published) {
+        (Err(stream @ RunFailure::Stream(_)), Err(error)) => {
             progress(err, &format!("tla-check: {error}"))?;
-            return ran;
+            Err(stream)
         }
-        if let Err(ref case) = ran {
+        (Err(case), Err(error)) => {
             progress(err, &format!("tla-check: {case}"))?;
+            Err(error)
         }
-        return Err(error);
+        (Ok(()), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Ok(()), Ok(())) => progress(out, &format!("All {count} expected outcomes verified.")),
     }
-    ran?;
-    progress(out, &format!("All {count} expected outcomes verified."))
 }
 
 fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {

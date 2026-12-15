@@ -1268,11 +1268,12 @@ a failed write.
 
 `bash scripts/tool.sh tla-check --jar <jar>` runs the finite TLC suite on Linux. The caller supplies
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
-The runner reads `--output` and each of `TMPDIR`, `TEMP` and `TMP` in its lexical form, with empty
-and `.` components dropped, so a trailing slash or a `.` component names the directory the other
-components name. It creates the `--output` directory with mode 0700 and, where its parent is
-missing, makes the parents and creates it again; each failure names the path whose step failed. A
-jar whose lookup fails with `ENOENT`, `ENOTDIR`, `EBADF` or `ELOOP`, and a jar path that names no
+The runner reads `--output`, the jar that `--jar` or `TLA_TOOLS_JAR` names, and each of `TMPDIR`,
+`TEMP` and `TMP` in its lexical form, with empty and `.` components dropped, so a trailing slash or
+a `.` component names what the other components name. It creates the `--output` directory with
+mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
+again; each failure names the path whose step failed. A jar whose lookup fails with `ENOENT`,
+`ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
 regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
 among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
 is positive and that each `--case` is known.
@@ -1289,13 +1290,15 @@ mutation edits or the jar's manifest.
 
 The runner library's error, `RunFailure` of `crates/kestrike-tools/src/tla_check/run.rs`, serves two
 callers: `run_case`, which a caller of the library starts for one case, and the command, which
-writes each error behind `tla-check: ` on standard error. Its variants:
+writes the error of each variant other than `Interrupted` and `Stream` behind `tla-check: ` on
+standard error and exits 1. Its variants:
 
 - `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
 - `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
   class `OSError`.
 - `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
-  `the read of <source>`, `the wait for <output>`, `the wait for java`, `the end of java`), written
+  `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
+  the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
   `<step>: <error>`; class `OSError`.
 - `Case`: a refusal of the case library, with the library's own class.
 - `Decode`: bytes that are not UTF-8, written `<source> is not UTF-8: <decoder error>`; class
@@ -1305,12 +1308,26 @@ writes each error behind `tla-check: ` on standard error. Its variants:
   `RuntimeError`.
 - `Limit`: a byte bound or a deadline that passed; class `Limit`.
 - `Sigchld`: SIGCHLD ignored or set with `SA_NOCLDWAIT` ahead of a Java start; class `Sigchld`.
-- `Interrupted`: a recorded signal, by its number; the command exits 128 plus the number.
-- `Stream`: a failed write or flush of a standard stream; the command exits 120.
+- `Interrupted`: a recorded signal, by its number, written `interrupted by signal <number>`; class
+  `Interrupted`. The command exits 128 plus the number. It offers the line
+  `tla-check: interrupted by signal <number>` to standard error, and the entry's stream writer,
+  which refuses each write once a signal is recorded, leaves that line unwritten.
+- `Stream`: a failed write or flush of a standard stream; class `OSError`. The command exits 120
+  and writes no line of the stream's own error; where the write or close of `results.json` also
+  fails, it writes that error behind `tla-check: ` ahead of the exit.
 
-The progress a run reports is the `Evidence:` line, a `RUN  <case>` line (two spaces) ahead of each case's TLC start
-and a `PASS <case> (<seconds>s)` line behind each case that passes, then `All <count> expected outcomes
-verified.`; each progress line is flushed when it is written.
+`run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
+and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
+`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. The record
+keeps the first signal after `run` returns, and a later `run` in the same process ends at that
+signal.
+
+`run_case` writes a `RUN  <case>` line (two spaces) ahead of each case's TLC start and a
+`PASS <case> (<seconds>s)` line behind each case that passes. The command writes the `Evidence:`
+line ahead of those lines and `All <count> expected outcomes verified.` behind them, the last only
+where every selected case passed and `results.json` was written and closed. Each progress line is
+flushed when it is written.
 
 SANY and TLC receive the jar path as native filename bytes. The evidence line
 also prints the directory's native bytes; the JSON record escapes undecodable
@@ -1340,7 +1357,10 @@ wait, polls for the reap by the process ID, and reports the kept error once the 
 and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
 behind a refused signal included, runs for five seconds from its start and then makes one more
 wait, and a reap that wait finds counts. On error, a
-direct-child reap and a bounded worker join can follow the deadline.
+direct-child reap and a bounded worker join can follow the deadline. Behind a failure, the
+supervisor ends the child and then checks for a recorded signal: a recorded signal replaces the
+failure and a failed end of the child, and a failed end of the child replaces the failure, so an
+exit of 129, 130 or 143 alone does not show that the child was reaped.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end

@@ -16,7 +16,7 @@ use regex::Regex;
 
 use crate::classes::compiled;
 use crate::genmc::refusal::{Code, Refusal};
-use crate::host_stop::calendar::{civil_from_days, days_from_civil, days_in};
+use crate::host_stop::{civil_from_days, days_from_civil, days_in};
 use crate::json::{Object, Value};
 use crate::paths;
 use crate::python;
@@ -44,8 +44,9 @@ static HOST_NAME: LazyLock<Regex> =
 
 const MICROS: i64 = 1_000_000;
 const DAY: i64 = 86_400;
-const FIRST_SECOND: i64 = days_from_civil(1, 1, 1) * DAY;
-const LAST_SECOND: i64 = days_from_civil(9999, 12, 31) * DAY + DAY - 1;
+const FIRST_SECOND: i64 = days_from_civil(1, 1, 1).expect("the year 1 fits i64") * DAY;
+const LAST_SECOND: i64 =
+    days_from_civil(9999, 12, 31).expect("the year 9999 fits i64") * DAY + DAY - 1;
 
 /// The run of a shard or a join. Its fields are private, so a `Run` comes from [`shard_run`] alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,8 +178,10 @@ fn calendar_second(
     minute: i64,
     second: i64,
 ) -> Option<i64> {
-    (civil(year, month, day) && hour <= 23 && minute <= 59 && second <= 59)
-        .then(|| days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second)
+    if !(civil(year, month, day) && hour <= 23 && minute <= 59 && second <= 59) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day)? * DAY + hour * 3600 + minute * 60 + second)
 }
 
 /// The earliest and the latest start, in seconds, that a host run whose name states `stated`
