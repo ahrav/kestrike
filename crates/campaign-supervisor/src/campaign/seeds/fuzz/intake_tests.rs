@@ -535,6 +535,52 @@ fn a_corpus_that_cannot_be_listed_holds_intake_with_the_workers_files_kept() {
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
 }
 
+#[test]
+fn a_corpus_entry_whose_status_query_reports_no_file_holds_intake() {
+    use crate::step::{Outcome, Step};
+    let case = Case::new();
+    let found = Evidence {
+        key: "a claim".to_owned(),
+        input: None,
+        claimed: true,
+        files: Vec::new(),
+    };
+    let discard = |leg: &str, at: Option<usize>| {
+        let (base, artifacts) = (case.root.join(leg), case.root.join(leg).join("artifacts"));
+        std::fs::create_dir_all(base.join("corpus")).unwrap();
+        std::fs::create_dir(&artifacts).unwrap();
+        std::fs::write(base.join("corpus/same"), "the input").unwrap();
+        let at = at.map(|at| (at, Outcome::Errno(libc::ENOENT)));
+        let (discarded, reached) = crate::store::fixture::scripted(at, || {
+            discarded(&base, &artifacts, &found, Some(b"the input"))
+        });
+        let kept = base.join("corpus/same").exists();
+        (discarded.expect("the discard returns"), reached, kept)
+    };
+    let (discarded, reached, kept) = discard("read", None);
+    discarded.expect("an entry with the input's bytes is discarded");
+    assert!(!kept, "the entry with the input's bytes stays");
+    let read = reached.iter().position(|step| *step == Step::Read);
+    let read = read.expect("the entry's bytes are read");
+    assert_eq!(
+        reached[read - 2..=read],
+        [Step::Open, Step::Stat, Step::Read]
+    );
+    let (opened, _, kept) = discard("open", Some(read - 2));
+    assert!(
+        opened.is_ok(),
+        "the open's ENOENT reads as no file: {opened:?}"
+    );
+    assert!(kept, "an entry that read as no file is removed");
+    let (status, _, kept) = discard("status", Some(read - 1));
+    assert!(
+        matches!(&status, Err(Error::Unreadable(Unreadable::Io(error)))
+            if error.raw_os_error() == Some(libc::ENOENT)),
+        "the status query's ENOENT holds intake: {status:?}"
+    );
+    assert!(kept, "an entry whose status query failed is removed");
+}
+
 /// A corpus entry that intake cannot read may be the failing input, so
 /// the intake is held with the worker's files kept. The entry here is a
 /// directory, which no worker puts in a corpus.

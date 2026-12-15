@@ -74,18 +74,26 @@ const REPLY_SHOWN: usize = 256;
 ///
 /// # Errors
 ///
-/// [`Error::Build`] when the checkout names no revision, a probe before the build or the
-/// build fails to run or exits nonzero, the reply of `cargo locate-project` breaks its
-/// required form (one JSON object whose `root` starts at `/` and ends in `/Cargo.toml`),
-/// the workspace root's `Cargo.lock` before the build is absent, a dangling link or
-/// unreadable, Cargo prints a message that fails to parse, or the build reports no single
-/// worker executable or native build identity, or compiles the supervisor;
+/// [`Error::Build`] when:
+///
+/// - the checkout names no revision;
+/// - a probe before the build fails to run or exits nonzero;
+/// - the reply of `cargo locate-project` breaks its required form (one JSON object whose
+///   `root` starts at `/` and ends in `/Cargo.toml`);
+/// - the workspace root's `Cargo.lock` before the build is absent, a dangling link or
+///   unreadable;
+/// - the build fails to run or exits nonzero;
+/// - Cargo prints a message that fails to parse;
+/// - the build reports no single worker executable or native build identity, or compiles
+///   the supervisor.
+///
 /// [`Error::Incomplete`] when, after a successful build, the lockfile, the revision or the
 /// checkout's status differs from before the build, a closing checkout probe fails, or the
-/// lockfile, the executable,
-/// the native install record or the link plan is unreadable after it. A nonzero build
-/// exit returns [`Error::Build`] before every check after the build, even where the build
-/// changed or removed `Cargo.lock`.
+/// lockfile, the executable, the native install record or the link plan is unreadable
+/// after it.
+///
+/// A nonzero build exit returns [`Error::Build`] before every check after the build, even
+/// where the build changed or removed `Cargo.lock`.
 pub fn build(cargo: &Path) -> Result<Built, Error> {
     build_with(cargo, std::env::vars_os().collect())
 }
@@ -135,22 +143,14 @@ pub(super) fn build_archiving(
                     .ends_with(b"/Cargo.toml")
         })
         .ok_or_else(|| {
-            let (printed, mark) = shown(&String::from_utf8_lossy(&location));
+            let (kept, mark) = shown(&String::from_utf8_lossy(&location));
             Error::Build(format!(
-                "cargo locate-project printed {printed:?}{mark}, and the archive build takes one \
+                "cargo locate-project printed {kept:?}{mark}, and the archive build takes one \
                  JSON object whose `root` starts at `/` and ends in `/Cargo.toml`"
             ))
         })?;
     let lockfile = manifest.with_file_name("Cargo.lock");
-    let before = lock(&lockfile)?.ok_or_else(|| {
-        let (path, mark) = shown(&lockfile.to_string_lossy());
-        Error::Build(format!(
-            "the workspace lockfile {path}{mark} is absent or a dangling link, and the archive \
-             build resolves none: where the tree's commit tracks `Cargo.lock`, as commits from \
-             c60699f84 on do, restore the tracked file; otherwise put in place the lockfile \
-             of the build this archive is compared with"
-        ))
-    })?;
+    let before = lock(&lockfile)?;
     let checkout = Checkout::read(context).map_err(Error::Build)?;
     let mut command = Command::new(cargo);
     command
@@ -314,17 +314,27 @@ fn messages(stdout: &[u8]) -> Result<Vec<Message>, Error> {
     Ok(messages)
 }
 
-fn lock(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    read_host(path, LOCK_BOUND).map_err(|why| {
-        let (path, mark) = shown(&path.to_string_lossy());
-        Error::Build(format!("the lockfile {path}{mark} is unreadable: {why}"))
-    })
+fn lock(lockfile: &Path) -> Result<Vec<u8>, Error> {
+    let refused = match read_host(lockfile, LOCK_BOUND) {
+        Ok(Some(bytes)) => return Ok(bytes),
+        refused => refused,
+    };
+    let (path, mark) = shown(&lockfile.to_string_lossy());
+    Err(Error::Build(match refused {
+        Err(why) => format!("the lockfile {path}{mark} is unreadable: {why}"),
+        Ok(_) => format!(
+            "the workspace lockfile {path}{mark} is absent or a dangling link, and the archive \
+             build resolves none: where the tree's commit tracks `Cargo.lock`, as commits from \
+             c60699f84 on do, restore the tracked file; otherwise put in place the lockfile \
+             of the build this archive is compared with"
+        ),
+    }))
 }
 
 fn shown(text: &str) -> (String, &'static str) {
-    let shown: String = text.chars().take(REPLY_SHOWN).collect();
-    let mark = if shown.len() < text.len() { "..." } else { "" };
-    (shown, mark)
+    let kept: String = text.chars().take(REPLY_SHOWN).collect();
+    let mark = if kept.len() < text.len() { "..." } else { "" };
+    (kept, mark)
 }
 
 /// The build-affecting variables among `vars`.

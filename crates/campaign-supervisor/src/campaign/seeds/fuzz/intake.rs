@@ -39,7 +39,9 @@ use super::{Ended, Job, Session, Slot, form, store, tail};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::typed_host as present;
-use crate::store::{Unreadable, names_host, open_host, remove_tree, rename_host, replace_host};
+use crate::store::{
+    Unreadable, names_host, open_host, opened_host, remove_tree, rename_host, replace_host,
+};
 
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
@@ -370,11 +372,8 @@ fn discarded(
         let Some(bytes) = bytes else {
             return Ok(false);
         };
-        let opened = match open_host(path) {
-            Err(Unreadable::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(false);
-            }
-            opened => opened?,
+        let Some(opened) = opened_host(path)? else {
+            return Ok(false);
         };
         if opened.len() != bytes.len() as u64 {
             return Ok(false);

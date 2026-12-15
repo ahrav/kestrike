@@ -15,7 +15,7 @@ use super::{Archive, Built, Error, Invalid, archive, build, publish};
 use crate::exit::{Exit, Sim};
 use crate::record::Digest;
 use crate::step::Step;
-use crate::store::fixture::{Case, processes};
+use crate::store::fixture::{Case, processes, scripted as stepped};
 use crate::store::{Refusal, Unreadable};
 use crate::sys;
 
@@ -131,9 +131,9 @@ fn started(dir: &Path) -> Vec<String> {
 /// The physical directory each call of the [`scripted`] Cargo of `dir`
 /// started in, in order.
 fn directories(dir: &Path) -> Vec<PathBuf> {
-    let started =
+    let logged =
         fs::read_to_string(dir.join(".git/directories")).expect("the directories are recorded");
-    started.lines().map(PathBuf::from).collect()
+    logged.lines().map(PathBuf::from).collect()
 }
 
 /// A link counts as an entry whether or not its target exists.
@@ -197,11 +197,7 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
     assert_eq!(built.lock, b"version = 4\n");
     assert_eq!(built.executable, dir.join("worker"));
     let command = provenance.command.as_str();
-    assert_eq!(
-        command,
-        "test -p kestrike --test sim_worker --no-run --locked \
-         --message-format=json-render-diagnostics --quiet"
-    );
+    assert_eq!(command, BUILT);
     assert_eq!(calls(&dir), [command]);
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     let ran = fs::read_to_string(dir.join(".git/rustc")).expect("the build recorded RUSTC");
@@ -309,17 +305,18 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
         ] {
             assert!(reason.contains(words), "{state}: {words:?} in {reason}");
         }
+        let named = format!(
+            "the workspace lockfile {} is absent or a dangling link, ",
+            lockfile.display()
+        );
+        assert!(reason.starts_with(&named), "{state}: {reason}");
         assert_eq!(Exit::Sim(error.exit()).code(), 3, "{state}: {error}");
         assert!(
             absent(&dir.join(".git/calls")),
             "{state}: the stand-in Cargo recorded a call: {:?}",
             calls(&dir)
         );
-        assert_eq!(
-            started(&dir),
-            ["-V", "locate-project --workspace --message-format json"],
-            "{state}"
-        );
+        assert_eq!(started(&dir), ["-V", LOCATED], "{state}");
         match link {
             None => assert!(absent(&lockfile), "{state}: an entry stands at the path"),
             Some(target) => {
@@ -393,11 +390,7 @@ fn a_malformed_workspace_location_refuses_the_build() {
             "{printed}: {failed}"
         );
         assert_eq!(failed.exit(), Sim::BuildFailure, "{printed}: {failed}");
-        assert_eq!(
-            started(&dir),
-            ["-V", "locate-project --workspace --message-format json"],
-            "{printed}"
-        );
+        assert_eq!(started(&dir), ["-V", LOCATED], "{printed}");
     }
 }
 
@@ -436,11 +429,6 @@ fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
             "{printed}: {failed}"
         );
         assert_eq!(started(&dir), ["-V", LOCATED], "{printed}");
-        assert!(
-            absent(&dir.join(".git/calls")),
-            "{printed}: {:?}",
-            calls(&dir)
-        );
         fs::remove_file(dir.join(".git/started")).expect("the call log is removed");
     }
 }
@@ -458,23 +446,21 @@ fn a_valid_location_reply_of_a_probe_that_exits_nonzero_refuses_the_build() {
         dir.as_os_str().as_bytes(),
     );
     fs::write(dir.join(".git/location"), reply).expect("the reply is written");
-    let opens = |reached: &[Step]| {
-        let lock = [Step::Open, Step::Stat, Step::Read];
-        reached.windows(3).any(|steps| steps == lock)
-    };
     let probe = |code: u8| {
         let tool = scripted(
             &dir,
             &format!("if [ \"$1\" = locate-project ]; then cat .git/location; exit {code}; fi"),
         );
-        let (built, reached) = in_checkout(&dir, || {
-            crate::store::fixture::scripted([], || build(&tool))
-        });
+        let (built, reached) = in_checkout(&dir, || stepped([], || build(&tool)));
         (tool, built.expect("the build returns"), reached)
     };
     let (_, built, reached) = probe(0);
     built.expect("a zero exit builds");
-    assert!(opens(&reached), "a zero exit reads the lock: {reached:?}");
+    assert_eq!(
+        reached[..3],
+        [Step::Open, Step::Stat, Step::Read],
+        "a zero exit's build reads the lock first: {reached:?}"
+    );
     assert_eq!(started(&dir), ["-V", LOCATED, BUILT]);
     for log in [".git/started", ".git/calls"] {
         fs::remove_file(dir.join(log)).expect("the log is removed");
@@ -489,11 +475,10 @@ fn a_valid_location_reply_of_a_probe_that_exits_nonzero_refuses_the_build() {
     );
     assert_eq!(failed.exit(), Sim::BuildFailure, "{failed}");
     assert!(
-        !opens(&reached),
-        "a nonzero exit reads the lock: {reached:?}"
+        reached.is_empty(),
+        "a nonzero exit's build reaches no step, the lock's read among them: {reached:?}"
     );
     assert_eq!(started(&dir), ["-V", LOCATED]);
-    assert!(absent(&dir.join(".git/calls")), "{:?}", calls(&dir));
 }
 
 /// `build` requires valid UTF-8 throughout the location reply, including
@@ -521,7 +506,6 @@ fn an_extra_member_s_bytes_alone_decide_a_location_reply_under_one_root() {
     );
     assert_eq!(failed.exit(), Sim::BuildFailure, "{failed}");
     assert_eq!(started(&dir), ["-V", LOCATED]);
-    assert!(absent(&dir.join(".git/calls")), "{:?}", calls(&dir));
     let tool = replying(&dir, &accepted);
     let built = in_checkout(&dir, || build(&tool)).expect("the reply is UTF-8");
     assert_eq!(built.lock, b"version = 4\n");
@@ -547,8 +531,15 @@ fn a_long_lockfile_path_is_shown_to_the_bound_of_a_located_reply() {
         let kept: String = path.chars().take(256).collect();
         (path, format!("{kept}..."))
     };
-    let deep = dir.join("a".repeat(200)).join("b".repeat(200));
-    let long = dir.join("c".repeat(300));
+    let deep = dir.join("\u{e9}".repeat(100)).join("\u{e8}".repeat(100));
+    let long = dir.join(format!("{}{}", "c".repeat(100), "\u{e9}".repeat(100)));
+    assert_eq!(
+        fs::File::open(long.join("Cargo.lock"))
+            .map_err(|error| error.raw_os_error())
+            .err(),
+        Some(Some(libc::ENAMETOOLONG)),
+        "premise: a name of 300 bytes fails its lookup"
+    );
     let unreadable = Unreadable::Io(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
     let (deep_path, deep_cut) = cut(&deep);
     let (long_path, long_cut) = cut(&long);
@@ -580,7 +571,6 @@ fn a_long_lockfile_path_is_shown_to_the_bound_of_a_located_reply() {
         );
         assert_eq!(failed.exit(), Sim::BuildFailure, "{failed}");
         assert_eq!(started(&dir), ["-V", LOCATED], "{reason}");
-        assert!(absent(&dir.join(".git/calls")), "{:?}", calls(&dir));
         fs::remove_file(dir.join(".git/started")).expect("the call log is removed");
     }
 }
@@ -665,7 +655,7 @@ fn a_lockfile_is_pinned_through_a_link_and_up_to_its_bound() {
                 assert_eq!(
                     fs::read(dir.join(".git/lockfile")).expect("the lock path is recorded"),
                     [lockfile.as_os_str().as_bytes(), b"\n"].concat(),
-                    "{state}: Cargo resolves from the workspace root's lockfile"
+                    "{state}: the build names the workspace root's lockfile to Cargo"
                 );
             }
             (None, Err(error)) => {
@@ -675,6 +665,8 @@ fn a_lockfile_is_pinned_through_a_link_and_up_to_its_bound() {
                         if why.contains(path) && why.contains("is unreadable")),
                     "{state}: {error}"
                 );
+                let named = format!("the lockfile {path} is unreadable: ");
+                assert!(error.to_string().contains(&named), "{state}: {error}");
                 assert_eq!(error.exit(), Sim::BuildFailure, "{state}: {error}");
                 assert!(
                     absent(&dir.join(".git/calls")),
@@ -720,15 +712,14 @@ fn a_build_in_a_member_directory_pins_the_lockfile_of_the_workspace_root() {
         matches!(&refused, Error::Build(why) if why.contains(path) && why.contains("resolves none")),
         "{refused}"
     );
-    let located = "locate-project --workspace --message-format json";
     assert_eq!(
         started(&dir),
         [
             "-V",
-            located,
+            LOCATED,
             built.provenance.command.as_str(),
             "-V",
-            located
+            LOCATED
         ],
         "the refused build starts the two probes alone"
     );
@@ -771,7 +762,7 @@ fn a_failed_build_that_removes_the_lockfile_is_a_build_failure() {
     fs::write(dir.join(".git/fail"), "").expect("the flag is set");
     let tool = scripted(&dir, "[ \"$1\" = test ] && rm Cargo.lock");
     let failed = in_checkout(&dir, || build(&tool)).expect_err("the build fails");
-    let exited = std::process::ExitStatus::from_raw(101 << 8);
+    let exited = ExitStatus::from_raw(101 << 8);
     assert!(
         matches!(&failed, Error::Build(why) if *why == format!("the build exited {exited}")),
         "{failed}"

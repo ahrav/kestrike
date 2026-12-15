@@ -95,9 +95,10 @@ which is outside the scope.
 A sweep is the way to explore: it runs seeds for as long as you let it and
 writes nothing for a run that passes.
 
-`--locked` builds from the committed `Cargo.lock` and fails where the
-manifests need more than it holds. The remedy is the commit's tracked lock
-(`git restore Cargo.lock`) or a change that updates it.
+`--locked` builds from the checkout's `Cargo.lock`, the committed one in a
+clean checkout, and fails where the manifests need more than it holds. The
+remedy is the commit's tracked lock (`git restore Cargo.lock`) or a change
+that updates it.
 
 ```sh
 cargo build --locked --release -p campaign-supervisor
@@ -1446,9 +1447,9 @@ it holds every finding and the missed control's `control/`.
 ## Run a supervised campaign
 
 Set up the paths once. As in the sweep's setup, `--locked` builds from the
-committed `Cargo.lock` and fails where the manifests need more than it
-holds; the remedy is the commit's tracked lock (`git restore Cargo.lock`)
-or a change that updates it.
+checkout's `Cargo.lock`, the committed one in a clean checkout, and fails
+where the manifests need more than it holds; the remedy is the commit's
+tracked lock (`git restore Cargo.lock`) or a change that updates it.
 
 ```sh
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor

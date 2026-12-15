@@ -6,6 +6,10 @@
 //! step with an errno, shorten a write, or kill the thread, before the
 //! call takes effect.
 //!
+//! The script can override the scan bound [`scan_bound`], the
+//! status-change time [`changed`], and a resource's soft and hard limits
+//! [`limit`].
+//!
 //! [`call`] and [`write`] retry a call that fails with `EINTR` and no other
 //! error. [`last`] never retries. It runs `close`, which on Linux releases
 //! the descriptor even when it reports `EINTR`, and `poll`, whose callers
@@ -119,12 +123,11 @@ pub(crate) fn changed(measured: (i64, i64)) -> (i64, i64) {
 pub(crate) fn limit(_resource: u64, measured: (u64, u64)) -> (u64, u64) {
     #[cfg(test)]
     if let Some(pair) = SCRIPT.with(|cell| {
-        let script = cell.borrow();
-        let pairs = script.as_ref().map_or(&[][..], |script| &script.limits[..]);
-        pairs
-            .iter()
-            .find(|&&(scripted, _)| scripted == _resource)
-            .map(|&(_, pair)| pair)
+        cell.borrow().as_ref().and_then(|script| {
+            let mut pairs = script.limits.iter();
+            let found = pairs.find(|&&(scripted, _)| scripted == _resource);
+            found.map(|&(_, pair)| pair)
+        })
     }) {
         return pair;
     }

@@ -259,6 +259,21 @@ pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
     Opened::new(host_file(path)?)
 }
 
+/// `opened_host` opens `path` like [`open_host`]; it returns `None` when
+/// the open returns `NotFound`.
+///
+/// # Errors
+///
+/// `opened_host` propagates every other error of the open and every error
+/// of `Opened::new`.
+pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
+    let file = match host_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    Opened::new(file).map(Some)
+}
+
 fn host_file(path: &Path) -> io::Result<fs::File> {
     step::call(Step::Open, || {
         OpenOptions::new()
@@ -273,8 +288,7 @@ fn host_file(path: &Path) -> io::Result<fs::File> {
 ///
 /// # Errors
 ///
-/// As [`open_host`], and [`Unreadable::Oversize`] past `bound`. A
-/// `NotFound` of the opened file's status query is [`Unreadable::Io`].
+/// As [`read_host_sized`].
 pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     read_host_sized(path, bound, 0)
 }
@@ -284,17 +298,15 @@ pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable>
 ///
 /// # Errors
 ///
-/// As [`read_host`].
+/// As [`opened_host`], and [`Unreadable::Oversize`] past `bound`.
 pub(super) fn read_host_sized(
     path: &Path,
     bound: u64,
     size: u64,
 ) -> Result<Option<Vec<u8>>, Unreadable> {
-    let file = match host_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        file => file?,
+    let Some(opened) = opened_host(path)? else {
+        return Ok(None);
     };
-    let opened = Opened::new(file)?;
     let bytes = capped(&opened.file, bound, size)?.ok_or(Unreadable::Oversize)?;
     Ok(Some(bytes))
 }

@@ -3085,13 +3085,8 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// A `suspects.jsonl` that cannot be read, a line past the bound, or a
 /// line after `from` that is no suspect.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
-    let file = match crate::store::open_host(&root.join("suspects.jsonl")) {
-        Err(crate::store::Unreadable::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok((Vec::new(), 0));
-        }
-        file => file?,
+    let Some(file) = crate::store::opened_host(&root.join("suspects.jsonl"))? else {
+        return Ok((Vec::new(), 0));
     };
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();
