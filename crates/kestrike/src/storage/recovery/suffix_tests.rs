@@ -1702,29 +1702,46 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
     refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
 }
 
+/// `polled` signals from reader to publisher. `attachment()` relies on its acquire load of `block_write` observing the publisher's release store to make the preceding relaxed stores to `attached_shard` and `attached_session` visible to the reader. A pass covers the 2,000 sampled native schedules.
 #[test]
 fn a_reader_that_finds_the_verdict_finds_the_pair_the_attach_stored_ahead_of_it() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+    const BOUND: Duration = Duration::from_secs(10);
     for session in 1..=2_000u64 {
         let words = JournalWords::default();
-        let start = std::sync::Barrier::new(2);
-        let found = std::thread::scope(|scope| {
+        let polled = AtomicBool::new(false);
+        let (found, early) = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
-                start.wait();
+                let deadline = Instant::now() + BOUND;
+                let mut early = 0u64;
                 loop {
                     if let Some(found) = words.attachment() {
-                        break found;
+                        break (Some(found), early);
+                    }
+                    early += 1;
+                    polled.store(true, Ordering::Release);
+                    if early.is_multiple_of(1024) && Instant::now() > deadline {
+                        break (None, early);
                     }
                     std::hint::spin_loop();
                 }
             });
-            start.wait();
+            let deadline = Instant::now() + BOUND;
+            while !polled.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
             words.set_attached((shard(), session));
             words.set_block_write(BlockWrite::Sealed);
             reader.join().expect("the reader ends")
         });
+        assert!(
+            early > 0,
+            "session {session}: premise: the reader polled ahead of the publication"
+        );
         assert_eq!(
             found,
-            (BlockWrite::Sealed, Some((shard(), session))),
+            Some((BlockWrite::Sealed, Some((shard(), session)))),
             "session {session}: the reader that finds the verdict finds the pair"
         );
     }
