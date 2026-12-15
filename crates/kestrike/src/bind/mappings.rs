@@ -30,22 +30,26 @@ pub(crate) const MAPPINGS_NAME: &str = "mappings";
 /// a record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
-/// `staged_record` maps a staging name to its record's name, each read as the name's ASCII bytes alone.
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
 /// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
 /// `staged_record` drops trailing periods before the match, as a FAT-family directory does: `record.tmp.` matches.
 /// A directory that equates names by a further rule can resolve another spelling to a staging entry.
-pub(crate) fn staged_record(name: &[u8]) -> Option<Vec<u8>> {
-    let mut ascii: Vec<u8> = name.iter().copied().filter(u8::is_ascii).collect();
-    let kept = ascii.iter().rposition(|&byte| byte != b'.');
-    ascii.truncate(kept.map_or(0, |last| last + 1));
-    let at = ascii.len().checked_sub(STAGING_SUFFIX.len())?;
-    if !ascii[at..].eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes()) {
-        return None;
-    }
-    ascii.truncate(at);
-    Some(ascii)
+pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    let mut tail = name
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, byte)| byte.is_ascii())
+        .skip_while(|(_, byte)| **byte == b'.');
+    let at = STAGING_SUFFIX
+        .bytes()
+        .rev()
+        .try_fold(name.len(), |_, expected| {
+            let (at, byte) = tail.next()?;
+            byte.eq_ignore_ascii_case(&expected).then_some(at)
+        })?;
+    Some(&name[..at])
 }
 
 /// `check_record_name` reserves names recognized by [`staged_record`] for staging entries.

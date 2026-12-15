@@ -445,8 +445,7 @@ fn digested(name: &[u8]) -> bool {
 /// A case-folding directory resolves every ASCII spelling of a record's name to that record, so the match ignores
 /// the case of ASCII letters. `STORE_DIR` is reserved because the soak store creates its directory under that name.
 fn reserved(name: &[u8]) -> bool {
-    let staged = staged_record(name);
-    let record = staged.as_deref().unwrap_or(name);
+    let record = staged_record(name).unwrap_or(name);
     FIXED
         .iter()
         .any(|fixed| record.eq_ignore_ascii_case(fixed.as_bytes()))
