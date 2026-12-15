@@ -2976,6 +2976,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         kind: &handed.local,
         bind: &unbound,
         steps: std::cell::RefCell::default(),
+        passed: None,
     };
     let now = std::cell::Cell::new(0u64);
     let mut clock = || {
@@ -2999,6 +3000,7 @@ fn a_stop_s_release_and_a_measure_s_release_are_asked_for_what_their_limit_leave
         kind: &handed.local,
         bind: &unbound,
         steps: std::cell::RefCell::default(),
+        passed: None,
     };
     const LIMIT_US: u64 = 500_000;
     let opened = clock_us().unwrap();
@@ -3393,6 +3395,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             kind: &handed.local,
             bind: &unbound,
             steps: std::cell::RefCell::default(),
+            passed: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -3456,6 +3459,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
             kind: &handed.local,
             bind: &unbound,
             steps: std::cell::RefCell::default(),
+            passed: None,
         };
         let now = std::cell::Cell::new(0u64);
         let clock = || {
@@ -4196,6 +4200,7 @@ struct Unbinding<'k> {
     kind: &'k dyn Owner,
     bind: &'k dyn Fn() -> Result<Option<Recorded>, super::super::Unbound>,
     steps: std::cell::RefCell<Vec<String>>,
+    passed: Option<Vec<(String, String)>>,
 }
 
 impl Reads for Unbinding<'_> {
@@ -4273,7 +4278,8 @@ impl Owner for Unbinding<'_> {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
-        self.kind.passed()
+        let passed = self.passed.clone();
+        passed.unwrap_or_else(|| self.kind.passed())
     }
 
     fn read_names(&self) -> Vec<String> {
@@ -4340,6 +4346,7 @@ fn unrecorded_start(
         kind,
         bind: &answer,
         steps: std::cell::RefCell::default(),
+        passed: None,
     };
     let taken = || OwnerLock::acquire(&base.state).map_err(|_| "the owner lock".to_owned());
     let lock = freed(taken).unwrap();
@@ -5238,6 +5245,133 @@ fn the_owner_selects_start_s_identity_row_over_a_kind_its_manager_holds() {
                 value.map(std::ffi::OsString::from)
             };
             assert_eq!(read_stated(&unit), Ok(stated.clone()), "row {at}: {held}");
+        }
+    }
+}
+
+/// On the `st1` row, `start` supplies the volume and kind; the unit built by `submitted` unsets the serial. When the launch supplies only the volume, the unit unsets serial and kind. In the modeled process environment, each unset masks both unit and manager values for that name, preserving `start`'s selection for the `st1` owner. On the `nvme` and direct disk rows, `start` supplies the stated serial, and the unit leaves all three `Local::read_names` entries unchanged.
+#[test]
+fn an_st1_owner_s_unit_unsets_each_read_name_its_launch_hands_no_value_of_and_the_owner_selects_start_s_row()
+ {
+    use super::super::super::commands::submitted;
+    use super::super::super::commands_tests::Recording;
+    use super::super::super::units::Unlaunched;
+    const SET: &str = "--setenv=";
+    const UNSET: &str = "--property=UnsetEnvironment=";
+    const UNSTARTED: &str = "the case starts no unit";
+    type Pairs<'p> = &'p [(&'p str, &'p str)];
+    type Device<'d> = (Record, &'d str, (&'d str, &'d str));
+    type Row<'r> = (
+        &'r str,
+        Pairs<'r>,
+        Device<'r>,
+        bool,
+        (Pairs<'r>, &'r [&'r str]),
+    );
+    let st1: Pairs<'_> = &[(VOLUME, VOLUME_ID)];
+    let nvme: Pairs<'_> = &[(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let volume = || (Record::st1(), VOLUME_SERIAL, EBS);
+    let disk = (Record::local(), LOCAL_SERIAL, INSTANCE_STORAGE);
+    let direct = (Record::direct(), DIRECT_SERIAL, DIRECT_DISK);
+    let rows: [Row<'_>; 4] = [
+        (
+            "st1",
+            st1,
+            volume(),
+            false,
+            (&[(VOLUME, VOLUME_ID), (KIND, "hdd")], &[SERIAL]),
+        ),
+        (
+            "st1 with the volume alone handed",
+            st1,
+            volume(),
+            true,
+            (st1, &[SERIAL, KIND]),
+        ),
+        (
+            "nvme",
+            nvme,
+            disk,
+            false,
+            (
+                &[(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")],
+                &[],
+            ),
+        ),
+        (
+            "a direct disk",
+            &DIRECT_PAIRS,
+            direct,
+            false,
+            (&DIRECT_PAIRS, &[]),
+        ),
+    ];
+    let full = |pairs: Pairs<'_>| -> Vec<(String, String)> {
+        let pair = |(short, value): &(&str, &str)| (Reader::name(short), (*value).to_owned());
+        pairs.iter().map(pair).collect()
+    };
+    let names = [VOLUME, SERIAL, KIND].map(Reader::name);
+    let [_, serial_name, kind_name] = &names;
+    for (row, pairs, (record, serial, identity), volume_alone, (set, unset)) in rows {
+        let cell = Planted::new(&record, serial, identity);
+        record.write(&cell.state);
+        let mut vars = variables(&cell.state);
+        vars.extend(full(pairs));
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let binder = || Binder::new(cell.host.clone(), cell.state.clone());
+        let start = Local::of(&var, binder()).unwrap();
+        let alone = Unbinding {
+            kind: &start,
+            bind: &|| Ok(None),
+            steps: std::cell::RefCell::default(),
+            passed: Some(full(st1)),
+        };
+        let launch: &dyn Owner = if volume_alone { &alone } else { &start };
+        let unstarted = || Err(Unlaunched::Unstarted(UNSTARTED.to_owned()));
+        let mut units = Recording::new(&unstarted);
+        let (base, digest) = (cell.inputs("nvme1n1").base(), "0".repeat(64));
+        let unopened = submitted(
+            &var,
+            launch,
+            (&base, 1, "/x", digest.as_str()),
+            &mut units,
+            &|| Some(0),
+            |opened| Err(opened.err()),
+            |_| true,
+        );
+        assert_eq!(unopened, Err(vec![UNSTARTED.to_owned()]), "{row}");
+        let [words] = units.ran.as_slice() else {
+            panic!("{row}: one unit: {:?}", units.ran)
+        };
+        let own = |name: &str| names.iter().any(|own| own == name);
+        let settings = (words.iter())
+            .filter_map(|word| word.strip_prefix(SET)?.split_once('='))
+            .filter(|(name, _)| own(name));
+        let settings: Vec<(&str, &str)> = settings.collect();
+        let unsets = words.iter().filter_map(|word| word.strip_prefix(UNSET));
+        let unsets: Vec<&str> = unsets.filter(|name| own(name)).collect();
+        let whole = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        let handed: Vec<(String, String)> = settings.iter().map(whole).collect();
+        assert_eq!(handed, full(set), "{row}: {words:?}");
+        let left: Vec<String> = unset.iter().map(|short| Reader::name(short)).collect();
+        assert_eq!(unsets, left, "{row}: {words:?}");
+        for held in [None, Some("nvme"), Some("hdd"), Some("ebs")] {
+            let manager = [
+                Some((serial_name.as_str(), SPARE_SERIAL)),
+                held.map(|held| (kind_name.as_str(), held)),
+            ];
+            // `unit` models the owner process's environment: an unset name masks both unit and manager values.
+            let unit = |name: &str| {
+                let mut stands = settings.iter().chain(manager.iter().flatten());
+                let given = stands.find(|(set, _)| *set == name);
+                let given = given.filter(|_| !unsets.contains(&name));
+                given.map(|(_, value)| std::ffi::OsString::from(value))
+            };
+            let owner = Local::of(&unit, binder());
+            let selected = owner.as_ref().map(|owner| &owner.stated);
+            assert_eq!(selected, Ok(&start.stated), "{row}: {held:?}");
+            let recorded = owner.and_then(|owner| owner.recorded_serial());
+            assert_eq!(recorded, Ok(Some(serial.to_owned())), "{row}: {held:?}");
         }
     }
 }
