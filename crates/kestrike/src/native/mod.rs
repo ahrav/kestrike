@@ -47,6 +47,11 @@
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
 //!   arena stays mapped. A process starts once.
+//! - [`run_client`] is the program `kestrike-client`: a start of a hosted
+//!   client's dataplane through that composition, held until the service
+//!   manager's stop, with the free hugepages read ahead of the start, with
+//!   everything held and behind the release, and the records a host
+//!   exercise reads.
 //! - Memory falls in three accounts:
 //!   - The engine budget holds the Rust heap state the transport retains:
 //!     each packet mempool's boxed ops state and a payload pool's
@@ -109,6 +114,9 @@ mod env;
 mod env_latch_tests;
 #[cfg(test)]
 mod env_tests;
+mod hosted;
+#[cfg(test)]
+mod hosted_tests;
 mod mempool;
 #[cfg(test)]
 mod mempool_forget_tests;
@@ -156,6 +164,7 @@ pub use ena::{ALLOWANCES, EnaConfig, EnaPort, Llq, MTU, PortError, PortReport};
 pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinished};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
+pub use hosted::run_client;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};

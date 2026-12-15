@@ -68,7 +68,7 @@ use crate::storage::{
 /// What one start is configured with, beside its arguments. The value is
 /// plain: [`BufferConfig::validate`] checks the arena's part, and every other
 /// field reaches the stage that uses it as given.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataplaneConfig<'a> {
     /// The arena's pools with their page size and nodes: the packet kinds,
     /// and the kinds the caller's role needs.
@@ -297,6 +297,11 @@ pub trait CallerStage<P: Platform> {
     ///
     /// The device stayed attached; the release ends there.
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), Self::Error>;
+
+    /// Up, behind each acquisition stage that completed, the stage's own
+    /// two included, in the start's order: a caller that records its start
+    /// reads its clock here. The default records nothing.
+    fn reached(&mut self, _stage: Stage) {}
 }
 
 /// No device beside the port: a client's stage.
@@ -771,7 +776,10 @@ where
         Err(error) => return unstarted(StartError::Config(error)),
     };
     let arena = match stages.arena(&validated, platform, budget) {
-        Ok(arena) => arena,
+        Ok(arena) => {
+            caller.reached(Stage::Arena);
+            arena
+        }
         Err(failure) => {
             // A rollback whose unmap the kernel refused keeps its mapping, which nothing retries.
             let release = match failure.retained {
@@ -803,6 +811,7 @@ where
     let (body, ended) = match start.stages.environment(&environment) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
+            caller.reached(Stage::Environment);
             let mut view = None;
             let (body, devices) = start.devices(budget, &env, &arena, &mut view, caller, body);
             let ended = devices.and_then(|watchdog| start.finish(env, view, watchdog));
@@ -845,12 +854,16 @@ struct Start<'s, P, S> {
 /// The pools that exist, in release order: receive, header, payload.
 type Pools<'r> = [Option<PacketMempool<'r>>; 3];
 
-/// Unwraps a stage's result inside the labeled block `$up`, or leaves the
-/// block with the stage's error.
+/// Unwraps a stage's result inside the labeled block `$up` and tells
+/// `$caller` that the stage is reached, or leaves the block with the stage's
+/// error.
 macro_rules! stage {
-    ($up:lifetime, $stage:ident, $result:expr) => {
+    ($up:lifetime, $caller:ident, $stage:ident, $result:expr) => {
         match $result {
-            Ok(acquired) => acquired,
+            Ok(acquired) => {
+                $caller.reached(Stage::$stage);
+                acquired
+            }
             Err(error) => break $up Err(StartError::$stage(error)),
         }
     };
@@ -890,10 +903,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             Ok(registration) => registration,
             Err(error) => return (Err(StartError::Registration(error)), Ok(None)),
         };
+        caller.reached(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
             let release = self.descend(caller, registration, false, None, [None, None, None]);
             return (Err(StartError::CallerAttach(error)), release.map(Some));
         }
+        caller.reached(Stage::CallerAttach);
         let supervisor = Arc::clone(&self.supervisor);
         let mappings = self.mappings;
         let mut port = match self.stages.attach_port(
@@ -909,33 +924,37 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
+        caller.reached(Stage::PortAttach);
         let (mut header, mut payload, mut receive) = (None, None, None);
         let peers;
         let stages = &mut *self.stages;
         let started = 'up: {
-            stage!('up, Map, stages.map(&mut registration));
-            stage!('up, Verify, stages.verify(&mut registration));
-            stage!('up, CallerCheck, caller.check(&registration, arena));
-            let view = &*view.insert(stage!('up, View, stages.view(arena, config.reserve)));
+            stage!('up, caller, Map, stages.map(&mut registration));
+            stage!('up, caller, Verify, stages.verify(&mut registration));
+            stage!('up, caller, CallerCheck, caller.check(&registration, arena));
+            let made = stages.view(arena, config.reserve);
+            let view = &*view.insert(stage!('up, caller, View, made));
             // An attached port holds its lease until its stop proof is taken.
-            let lease = port.device_lease().ok_or(MempoolError::Device);
-            let device = stage!('up, HeaderPool, lease);
+            let Some(device) = port.device_lease() else {
+                break 'up Err(StartError::HeaderPool(MempoolError::Device));
+            };
             let pool = stages.header_pool(arena, &registration, device, budget);
-            let header = &*header.insert(stage!('up, HeaderPool, pool));
+            let header = &*header.insert(stage!('up, caller, HeaderPool, pool));
             let pool =
                 stages.payload_pool(arena, &registration, device, config.descriptors, budget);
-            let payload = &*payload.insert(stage!('up, PayloadPool, pool));
+            let payload = &*payload.insert(stage!('up, caller, PayloadPool, pool));
             let pool = stages.receive_pool(view, &registration, device, budget);
-            let receive = &*receive.insert(stage!('up, ReceivePool, pool));
+            let receive = &*receive.insert(stage!('up, caller, ReceivePool, pool));
             let start = stages.start_port(&mut port, receive, &registration, mappings);
-            let startup = stage!('up, PortStart, start);
+            let startup = stage!('up, caller, PortStart, start);
             let local;
             (local, peers) = stage!(
                 'up,
+                caller,
                 Stations,
                 stages.stations(mappings, config.port, config.peers)
             );
-            let wire = stage!('up, Wire, stages.wire(local, &peers, budget));
+            let wire = stage!('up, caller, Wire, stages.wire(local, &peers, budget));
             Ok((view, [header, payload, receive], wire, startup))
         };
         // Every outcome behind the port's attach hands the port to the one release.
@@ -947,6 +966,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
                     Err(BurstRefusal { error, port, .. }) => (Err(StartError::Burst(error)), port),
                     Ok(burst) => {
+                        caller.reached(Stage::Burst);
                         let dataplane = Dataplane {
                             transport: burst,
                             view,

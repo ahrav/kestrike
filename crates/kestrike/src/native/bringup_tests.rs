@@ -47,7 +47,7 @@ use crate::storage::{
 };
 
 /// The acquisition order.
-const UP: [Stage; 16] = [
+pub(super) const UP: [Stage; 16] = [
     Stage::Arena,
     Stage::Environment,
     Stage::Registration,
@@ -92,7 +92,7 @@ enum Step {
 
 /// The one fault a script plants in a start's release, or ahead of its first stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plant {
+pub(super) enum Plant {
     /// The release stage refuses: the caller's stage and the port's close by
     /// their word, the port's stop by its driver, a pool by handing itself
     /// back, and the undo by the DMA port's SPDK unregistration.
@@ -137,11 +137,13 @@ const KEPT: RetainedMapping = RetainedMapping {
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     /// The acquisition stage that refuses.
-    fail: Cell<Option<Stage>>,
-    plant: Cell<Option<Plant>>,
+    pub(super) fail: Cell<Option<Stage>>,
+    pub(super) plant: Cell<Option<Plant>>,
     log: RefCell<Vec<Step>>,
+    /// The stages the caller's stage was told are reached, in order.
+    reached: RefCell<Vec<Stage>>,
 }
 
 impl Script {
@@ -163,7 +165,7 @@ impl Script {
 }
 
 /// The scripted stages of one process.
-struct Scripted {
+pub(super) struct Scripted {
     script: Rc<Script>,
     /// Set by the first environment stage, as the process's latch is.
     latched: bool,
@@ -624,6 +626,10 @@ impl CallerStage<TestPlatform> for Caller {
         }
         Ok(())
     }
+
+    fn reached(&mut self, stage: Stage) {
+        self.script.reached.borrow_mut().push(stage);
+    }
 }
 
 /// Source buffers, packet receive buffers and header buffers, eight of each.
@@ -648,7 +654,7 @@ const POOLS: [PoolSpec; 3] = [
 /// The peer the fixture's inventory records a next hop for.
 const PEERS: [(Ipv4Addr, u16); 1] = [(Ipv4Addr::new(10, 0, 2, 7), 9000)];
 
-fn config() -> DataplaneConfig<'static> {
+pub(super) fn config() -> DataplaneConfig<'static> {
     DataplaneConfig {
         arena: BufferConfig {
             hugepage: HugepageSize::TwoMiB,
@@ -674,11 +680,11 @@ fn config() -> DataplaneConfig<'static> {
 const BODY_CHARGE: usize = 7;
 
 /// One process's scripted stages, its caller's stage and its supervisor.
-struct Process {
-    script: Rc<Script>,
-    stages: Scripted,
+pub(super) struct Process {
+    pub(super) script: Rc<Script>,
+    pub(super) stages: Scripted,
     caller: Caller,
-    supervisor: Arc<Recorder>,
+    pub(super) supervisor: Arc<Recorder>,
     /// The platform log of the last start's arena.
     memory: Option<Log>,
     /// What the last start's budget holds: the stages' charges and the body's.
@@ -686,7 +692,7 @@ struct Process {
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let script = Rc::new(Script::default());
         Self {
             stages: Scripted {
@@ -730,6 +736,7 @@ impl Process {
         self.script.fail.set(fail);
         self.script.plant.set(plant);
         self.script.log.borrow_mut().clear();
+        self.script.reached.borrow_mut().clear();
         self.stages.armed = 0;
         let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
@@ -838,6 +845,12 @@ fn failed_start(stage: Stage, plant: Option<Plant>) {
     assert_eq!(error.stage(), Some(stage), "{error:?}");
     let at = UP.iter().position(|up| *up == stage).unwrap();
     assert_eq!(ups(&log), UP[..=at], "no stage behind {stage:?} ran");
+    let reached = process.script.reached.take();
+    assert_eq!(
+        reached,
+        UP[..at],
+        "the caller hears of each completed stage"
+    );
     let expected = release_of(&UP[..at]);
     let stages = released(ended.release);
     assert_eq!(stages, expected, "{stage:?}");
@@ -898,6 +911,8 @@ fn stop_in_order(plant: Option<Plant>) {
     let calls = UP.map(Step::Up).into_iter().chain(down.map(Step::Down));
     let calls: Vec<_> = calls.collect();
     assert_eq!(log, calls, "the stages ran out of the stop's order");
+    let reached = process.script.reached.take();
+    assert_eq!(reached, UP, "the caller hears of each stage, in order");
     assert_eq!(process.unmaps(), 1);
     let armed = process.stages.armed;
     assert_eq!(armed, 1, "one teardown watchdog covers the release");
