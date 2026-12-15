@@ -1,13 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
 
-pub use crate::scratch::Scratch;
-
-pub fn fresh() -> Scratch {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    crate::scratch::scratch(crate_dir).expect("a fresh scratch directory")
-}
+pub use crate::tests::{Scratch, fresh};
 
 fn stand_in(
     script: &str,
