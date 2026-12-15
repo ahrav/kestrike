@@ -565,8 +565,9 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// The build keeps of each answer of `pkg-config` what `native/install.sh
 /// record` keeps of it, and reports the failure of the first query that
 /// failed. [`QUERIES`] are the eight queries in their order, the prefix's the
-/// third. Of plain answers the build keeps the include root and the prefix
-/// without their final line feeds and reads the flags by their words, and
+/// third. Of plain answers the build keeps the include root without its
+/// final line feeds, the prefix as the bytes printed, which `digest_words`
+/// reads without their final line feeds, and the flags by their words, and
 /// the digest script's words name both prefixes. A prefix printed with a
 /// space behind it stays as printed, so the words ask for the raw digest, as
 /// `record` does for that install. An include root printed with a space
