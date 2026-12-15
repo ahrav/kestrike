@@ -2298,6 +2298,78 @@ fn a_byte_rated_split_takes_two_of_its_largest_blocks_of_slack_on_both_sides() {
     );
 }
 
+fn capped_split() -> (Workload, String) {
+    let workload = workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 241011",
+        ),
+        ("[4096, 1048576]", "[8192, 15743, 241011, 8076]"),
+        ("[64, 256]", "[48, 48, 48, 0]"),
+        ("[0, 1]", "[1, 1, 1, 1]"),
+        ("\"requests_per_second\": 3", "\"requests_per_second\": 200"),
+        ("\"miss_share\": 0.25", "\"miss_share\": 0.05"),
+        ("\"steady_s\": 2", "\"steady_s\": 30"),
+    ]);
+    assert_eq!(split(&workload), [(8192, 50), (16_384, 25), (241_664, 25)]);
+    let rates = [
+        ("read", "rate"),
+        ("read-large", "rate_iops"),
+        ("write", "rate"),
+    ];
+    let rates = rates.map(|(job, key)| option_of(&workload, job, key));
+    let stated = ["13721600", "50", "686080"].map(|rate| Some(rate.to_owned()));
+    assert_eq!(rates, stated, "200, 50 and 10 requests a second");
+    let mut output = output_of(&workload);
+    for (job, side, requests, bytes) in [
+        ("read", "read", 6000u128, 411_648_000u128),
+        ("read-large", "read", 1500, 362_496_000),
+        ("write", "write", 300, 20_582_400),
+    ] {
+        output = whole(&output, job, "job_runtime", 30_001);
+        output = member(&output, job, side, "runtime", 30_002);
+        output = moved(&output, job, side, requests, bytes);
+    }
+    output = moved(&output, "read-rate", "read", 1001, 1001 * 8192);
+    output = moved(&output, "write-rate", "write", 628, 628 * 8192);
+    (workload, output)
+}
+
+#[test]
+fn a_byte_paced_split_inside_its_byte_band_is_refused_for_requests_outside_their_band() {
+    let (workload, capped) = capped_split();
+    let judged = |job: &str, side: &str, requests: u128, bytes: u128| {
+        let output = moved(&capped, job, side, requests, bytes);
+        let judged = judge(&workload, output.as_bytes());
+        judged
+            .map(|verdict| verdict.lines().len())
+            .map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(
+        judged("read", "read", 6000, 411_648_000),
+        Ok(7),
+        "each rated section at its cap"
+    );
+    let inside = |bytes: u128, rate: u128| bytes.abs_diff(rate * 30) * 100 < rate * 30;
+    assert!(inside(411_701_248, 13_721_600) && inside(20_705_280, 686_080));
+    let refused = [
+        judged("read", "read", 5882, 411_701_248),
+        judged("write", "write", 313, 20_705_280),
+    ];
+    let reasons = [
+        "job read: 5882 requests in 30 s are below 5938, its request cap less 1 percent and its \
+         slack",
+        "job write: 313 requests in 30001 ms are above 305, its request cap plus 1 percent and \
+         its slack",
+    ];
+    assert_eq!(
+        refused,
+        reasons.map(|reason| Err(reason.to_owned())),
+        "196 reads a second where the cap is 200, and 10.4 writes a second where it is 10, each \
+         in bytes within 1 percent of its byte rate"
+    );
+}
+
 #[test]
 fn a_split_of_multiples_of_its_least_block_moves_whole_least_blocks() {
     let workload = weights("8192, 16384", "1, 1");
