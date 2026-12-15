@@ -1,6 +1,6 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room. A capture pass that starts while the log's open block holds a record seals that block short, so the caller of [`blocks`] adds one block for each such pass.
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;

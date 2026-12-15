@@ -65,7 +65,7 @@ fn read(records: u64, sealed: u64, written: u64) -> Logged {
     }
 }
 
-/// Steps `ops` until `reached` holds of the log's reading, 4096 steps at the most, and returns the reading it stopped at.
+/// Steps `ops` until `reached` holds of the log's reading, 4096 steps at the most, and returns the reading it stopped at. It panics where the log is not open.
 fn until<'a, R: Rig<'a>>(
     ops: &mut Journaled<'_, '_, 'a, R>,
     reached: impl Fn(Logged) -> bool,

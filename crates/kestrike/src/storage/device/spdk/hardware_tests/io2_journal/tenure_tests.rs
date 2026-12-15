@@ -272,9 +272,12 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let absent = dir.path().join("absent");
+    let storage = plan.storage().unwrap();
+    let (drawn, _) = open(&mut rig, &absent, &plan, &storage, &mut admitted);
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
     let ended = tenured(&mut rig, &absent, &plan, &mut admitted, |_, _| Ok(()));
-    let read = (ended.exit(), ended.ran, ended.session.is_some());
-    assert_eq!(read, (1, None, true));
+    assert!(drawn.is_some() && ended.session == drawn);
+    assert_eq!((ended.exit(), ended.ran), (1, None));
 
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let ended = tenured(&mut rig, dir.path(), &plan, &mut admitted, |_, _| {
