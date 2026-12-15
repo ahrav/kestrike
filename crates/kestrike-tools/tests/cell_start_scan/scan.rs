@@ -31,6 +31,7 @@ const ENTRY: &str = "run";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
+/// The skip applies while [`Scan::globbed`] is clear.
 const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
     libc : : CLOSE_RANGE_CLOEXEC as : : core : : primitive : : i64 , 0_i64 , 0_i64 , 0_i64";
 
@@ -81,12 +82,24 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
     Ok(scan.found.into_values().collect())
 }
 
+/// Each record pairs a guard's name with the flag that lets the guard credit a start, and a record
+/// with an empty name is a nameless hold; a body is held while it has a record or its own hold.
+/// The body's own hold stands apart from its records and lasts to the body's end. A call whose path
+/// ends in [`HELPER`] sets it for the innermost body, and a `let` that [`held`] accepts restores it.
+///
 /// Naming a guard ends its credit. A hold ends at the guard's scope or at its drop: a statement
 /// `PATH(NAME);` of the guard's own block with `PATH` ending in `drop`. A `let` of the guard's own
-/// block whose pattern binds its name again clears the name, so the hold lasts to the scope's end;
-/// a `let` that may bind it, under a `cfg` or `cfg_attr` attribute or in a macro pattern, keeps the
-/// name and adds a nameless hold to the scope's end. Where the tail of the guard's own block (its
-/// last expression, or a macro, with no semicolon) names the guard while it is held, the scan reads
+/// block whose pattern binds its name again replaces the record with a nameless hold that lasts to
+/// the scope's end, apart from a move into a binding of the same name (`let g = g;`), which keeps
+/// the record. Any other `let` that may bind the name keeps the record and adds the nameless hold:
+/// one whose attributes [`gated`] accepts (`cfg` or `cfg_attr`), and one whose pattern holds the
+/// name only in fields under such attributes or in macro or verbatim pattern parts. So does a
+/// macro statement of that block whose tokens name the guard, since its expansion may bind the
+/// name. A `let` that [`held`] accepts and [`guard`] rejects adds a record
+/// whose flag is `false`, unless a record of its
+/// own block holds its name. The tail of a block is its last statement and each statement before
+/// it that only [`removable`] statements follow. Where a tail that is an expression or a macro with
+/// no semicolon names a guard recorded in that block, the scan reads
 /// the innermost body (a function's, a closure's or an async block's) as held through its end.
 type Guards = Vec<(String, bool)>;
 fn at(ident: &Ident) -> LineColumn {
@@ -276,6 +289,8 @@ fn held(local: &Local) -> Option<String> {
 }
 
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
+/// The semicolon discards the call's value, and a block's tail call yields it, so the tail rule of
+/// [`Guards`] reads a tail `PATH(NAME)` as a tail that names the guard `NAME`.
 fn dropped(stmt: &Stmt) -> Option<String> {
     let Stmt::Expr(Expr::Call(call), Some(_)) = stmt else {
         return None;
@@ -334,25 +349,41 @@ macro_rules! attributes {
     };
 }
 
-/// A false `cfg` removes a statement under a `cfg` or `cfg_attr` attribute, so `removable` holds
-/// for such a statement. The parser keeps the outer attributes of an `Expr::Verbatim` or an
-/// `Item::Verbatim` among its tokens; `removable` parses those leading `#[...]` tokens and holds
-/// where they fail to parse.
+/// `removable` reads a statement's syntax alone. A false `cfg` removes a statement, so `removable`
+/// holds for a statement with an attribute named `cfg` or `cfg_attr`. An attribute macro can expand
+/// an item to an empty token stream. The parser keeps the outer attributes of an
+/// `Expr::Verbatim` or an `Item::Verbatim` among its tokens; `removable` parses those leading
+/// `#[...]` tokens and holds where they fail to parse.
+///
+/// A macro statement with no semicolon can expand to an empty statement list, so `removable` holds
+/// for it. The parser represents one in braces as `Stmt::Macro` with `semi_token` set to `None`,
+/// and one in parentheses or brackets as `Stmt::Expr` with an `Expr::Macro` and no semicolon. A
+/// macro statement with a semicolon takes the `cfg` rule.
 fn removable(stmt: &Stmt) -> bool {
     use syn::Item;
+    let leading = |tokens: &TokenStream| {
+        let leading = |input: syn::parse::ParseStream| {
+            let attrs = input.call(syn::Attribute::parse_outer)?;
+            input.parse::<TokenStream>().map(|_| attrs)
+        };
+        leading.parse2(tokens.clone())
+    };
     let attrs: &[syn::Attribute] = match stmt {
         Stmt::Local(local) => &local.attrs,
+        Stmt::Macro(mac) if mac.semi_token.is_none() => return true,
+        Stmt::Expr(Expr::Macro(_), None) => return true,
         Stmt::Macro(mac) => &mac.attrs,
-        Stmt::Item(Item::Verbatim(tokens)) | Stmt::Expr(Expr::Verbatim(tokens), _) => {
-            let leading = |input: syn::parse::ParseStream| {
-                let attrs = input.call(syn::Attribute::parse_outer)?;
-                input.parse::<TokenStream>().map(|_| attrs)
-            };
-            let attrs = leading.parse2(tokens.clone());
-            return attrs.is_err() || attrs.is_ok_and(|attrs| gated(&attrs));
+        Stmt::Item(Item::Verbatim(tokens)) => {
+            return leading(tokens).map_or(true, |attrs| !attrs.is_empty());
         }
-        Stmt::Item(item) => attributes!(item, Item: Const Enum ExternCrate Fn ForeignMod Impl
-            Macro Mod Static Struct Trait TraitAlias Type Union Use),
+        Stmt::Expr(Expr::Verbatim(tokens), _) => {
+            return leading(tokens).map_or(true, |attrs| gated(&attrs));
+        }
+        Stmt::Item(item) => {
+            let attrs: &[syn::Attribute] = attributes!(item, Item: Const Enum ExternCrate Fn
+                ForeignMod Impl Macro Mod Static Struct Trait TraitAlias Type Union Use);
+            return !attrs.is_empty();
+        }
         Stmt::Expr(expr, _) => attributes!(expr, Expr: Array Assign Async Await Binary Block
             Break Call Cast Closure Const Continue Field ForLoop Group If Index Infer Let Lit Loop
             Macro Match MethodCall Paren Path Range RawAddr Reference Repeat Return Struct Try
@@ -413,7 +444,9 @@ struct Scan {
     blocks: usize,
     value: bool,
     strict: bool,
-    /// A glob import among the file's tokens withholds the `syscall` number exemption.
+    /// A glob among the file's tokens withholds the `syscall` exemptions for an unlisted number and
+    /// for the [`MARK`] call: a `*` after `::`, or first or after a comma in a brace group that
+    /// follows `::` or stands first or after a comma in another such group.
     globbed: bool,
     /// The opening position of each [`attributed`] group.
     attributed: Vec<LineColumn>,
