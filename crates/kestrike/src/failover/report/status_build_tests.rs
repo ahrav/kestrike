@@ -107,6 +107,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         replacement: None,
         entries,
         held: false,
+        unsent: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
