@@ -973,3 +973,28 @@ fn a_sibling_block_whose_totals_show_a_test_run_is_refused() {
     let quiet = format!("{EMPTY}{}{EMPTY}", block_passed("body ran"));
     assert_eq!(judged(&quiet, 0).outcome, Outcome::Credited);
 }
+
+#[test]
+fn a_binary_whose_stem_extends_the_rows_is_another_binary() {
+    let tools =
+        "     Running unittests src/lib.rs (target/debug/deps/kestrike_tools-5a1b2c3d4e5f6a7b)\n";
+    let err = format!("{FINISHED}{tools}{KESTRIKE}");
+    let out = format!("{EMPTY}{}", block_passed("body ran"));
+    let verdict = libtest(&out, &err, 0, "kestrike", PATH);
+    assert_eq!(verdict.outcome, Outcome::Credited, "{}", verdict.detail);
+    let reversed = format!("{}{EMPTY}", block_passed("body ran"));
+    let verdict = libtest(&reversed, &err, 0, "kestrike", PATH);
+    expect(
+        &verdict,
+        Outcome::Mismatch,
+        "the test binary kestrike_tools ran test",
+        "the extended stem's block",
+    );
+    let skip = passed("  not run: an indented premise line");
+    expect(
+        &judged(&skip, 0),
+        Outcome::Mismatch,
+        "unmet witness: test",
+        "an indented skip line",
+    );
+}
