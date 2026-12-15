@@ -24,7 +24,9 @@ With an instant, the cycle's first tenure writes cell-writes in the state direct
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
 refused. The read of the first unit that each attach of the driver makes ahead of the cache has no line. A
-cell-writes of another run, cycle or instant, or one that opens with no header, exits 2.";
+cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
+start record or tenure record does not stand exit 2; so does, at the owner, one that states the owner's own
+start or a later one.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

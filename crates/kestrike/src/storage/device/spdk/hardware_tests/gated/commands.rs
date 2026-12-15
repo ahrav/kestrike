@@ -65,12 +65,18 @@ pub(super) fn armed(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<Arme
     hold::armed(named, dir, scope).map_err(|why| instant::refused(&why))
 }
 
-/// `worded` is [`ebs`] for a start: it refuses what [`armed`] refuses for the start's words and carries the
-/// instant they name.
+/// `worded` is [`ebs`] for a start: it refuses what [`armed`] and [`written`] refuse for the start's words and
+/// carries the instant they name. It reads the run and the cycle alone; the cell's readers of a start's and a
+/// tenure's record take a `Base` and read its run, cycle and state directory, so the other members stay empty.
 pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
-    let (run, cycle) = (reader.text("RUN")?, reader.number("CYCLE")?);
-    let armed = armed(var, binder.state_dir(), (&run, cycle))?;
+    let base = Base {
+        run: reader.text("RUN")?,
+        cycle: reader.number("CYCLE")?,
+        ..super::authority::based(binder.state_dir().to_path_buf())
+    };
+    let armed = armed(var, &base.state, (&base.run, base.cycle))?;
+    let armed = written(armed, &base)?;
     Ok(Box::new(Cased(binder, armed.instant())))
 }
 

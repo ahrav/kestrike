@@ -99,8 +99,11 @@ runs with the recording wrapper inside the cap of its driver. The record is one 
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal. A later tenure of the cycle finds the record, says so in one line and runs unrecorded. Under an
 instant, a `cell-writes` of another run, cycle or instant, or one that opens with no header, is a refused input:
-`start` and the owner exit 2. So does the owner beside a `cell-writes` that states no earlier start of the
-cycle, or one whose tenure record does not stand. A creation that fails leaves the open refused with the code
+`start` and the owner exit 2. So do both beside a `cell-writes` whose header states a start that left no start
+record or no tenure record of the cycle. A `start` draws its own ordinal behind its words' reading, above every
+start record that stands, so the start it holds the header to is an earlier one, and it compares no ordinal.
+The owner is handed its ordinal and holds the header to it: it exits 2 beside a `cell-writes` that states its
+own start or a later one, whatever records stand. A creation that fails leaves the open refused with the code
 `writes`.
 
 Each line is one JSON object, appended and synced at the point its row states:

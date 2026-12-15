@@ -301,6 +301,24 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
     }
 }
 
+/// A start's preflight holds a standing writes record to a start that left its start record and its tenure
+/// record. It draws its ordinal behind its words' reading, so beside both records it passes the header whatever
+/// ordinal the header states; the owner of that start then refuses the header the preflight let pass.
+#[test]
+fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_its_records() {
+    let mut cycle = Cycle::new();
+    worded_as(&mut cycle, None, Some("header-landed"));
+    let preflight = || {
+        let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+        worded(&cycle.var(), binder).map(|owner| owner.passed())
+    };
+    held_to_its_start(&cycle, &|| preflight().map(drop));
+    let held = Instant::HeaderLanded;
+    assert_eq!(preflight(), Ok(held.passed().to_vec()));
+    let own_start = earlier(Armed::Later(held, 3), &cycle.base(), 3).unwrap_err();
+    refused_as(&own_start, "this owner is of the start 3");
+}
+
 /// Only the cycle's first tenure under an instant begins a writes record. With no instant and in a later tenure
 /// of the cycle the state directory gains no `cell-writes`. A creation beside a standing entry is refused as
 /// `writes` and leaves that entry.
