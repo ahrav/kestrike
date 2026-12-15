@@ -46,6 +46,9 @@ fn an_evidence_entry_has_a_form_as_a_counted_run_or_a_ruled_decision_alone() {
     let entries = [
         (runs, r#""shows": "s", "run": "r""#, true),
         (runs, r#""shows": "s", "run": 7"#, true),
+        (runs, r#""shows": "s", "run": 18446744073709551615"#, true),
+        (runs, r#""shows": "s", "run": 18446744073709551616"#, false),
+        (runs, r#""shows": "s", "run": -1"#, false),
         (rulings, r#""shows": "s", "id": "d""#, true),
         ("notes.txt", r#""shows": "s", "run": "r""#, false),
         (runs, r#""shows": "s", "id": "d""#, false),
@@ -74,7 +77,17 @@ fn a_signature_member_on_a_step_is_kept_and_a_member_outside_the_form_is_not_rea
         let record = read(&changed(r#""step": 1,"#, &member)).expect("the record reads");
         assert!(record.steps[0].signed && !record.steps[1].signed, "{value}");
     }
-    let unmarked = changed(r#""step11": {"#, r#""step12": {"#);
+    // A marked step's member under its own number is no member the form leaves unread: it
+    // would stand unseen beside a clean pass.
+    for key in ["step12", "step9", "step011"] {
+        let misnamed = changed(r#""step11": {"#, &format!(r#""{key}": {{"#));
+        let found = read(&misnamed).expect_err(key);
+        assert!(
+            found.contains(&format!("holds the member `{key}`")),
+            "{found}"
+        );
+    }
+    let unmarked = changed(r#""step11": {"#, r#""step_eleven": {"#);
     assert_eq!(read(&unmarked).expect("the record reads").marked, None);
 }
 
@@ -124,6 +137,10 @@ fn a_member_that_is_empty_or_of_another_type_leaves_the_record_unread() {
         (r#""revision": 4,"#, r#""revision": 4.0,"#, "holds no number `revision`"),
         (r#""marked_step": 9"#, r#""marked_step": -9"#, "holds no number `marked_step`"),
         (r#""commit": "0"#, r#""commit": " ", "x": "0"#, "holds no text `commit`"),
+        (r#""commit": "0"#, r#""commit": "\u001c\u001f", "x": "0"#, "holds no text `commit`"),
+        (r#""revision": 4,"#, r#""revision": 18446744073709551616,"#, "holds no number `revision`"),
+        (r#""revision": 4,"#, r#""revision": NaN,"#, "it is no JSON"),
+        (r#""revision": 4,"#, r#""revision": 4, "x": -Infinity,"#, "it is no JSON"),
         (r#""steps": ["#, r#""steps": {}, "x": ["#, "the record holds no list `steps`"),
         (r#""holds": true, "#, r#""holds": 1, "#, "holds no true or false `holds`"),
         (r#""taken_at": "0"#, r#""taken_at": null, "x": "0"#, "holds no text `taken_at`"),

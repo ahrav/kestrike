@@ -20,10 +20,11 @@ pub use {
 
 /// `run` refuses the check on a host other than Linux, where the readiness module that names the
 /// runbook's header row is built. It returns 2 once its line is written and 120 where the write
-/// fails.
+/// fails, in place of an end by the signal SIGXFSZ where the file size limit refuses the write.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
+    let _ = crate::stream::catch_file_size_signal();
     let line = std::io::stderr().write_all(b"activation-records: error: the check needs Linux\n");
     if line.is_err() { 120 } else { 2 }
 }

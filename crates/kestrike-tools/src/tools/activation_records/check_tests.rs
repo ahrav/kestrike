@@ -27,7 +27,8 @@ fn named(names: &[&str]) -> Vec<String> {
 }
 
 /// `signed` is the full record handed to `handed` and signed by `signers`, held to the fixture
-/// runbook with its two role slots written as the persons `ada` and `grace`.
+/// runbook with its two role slots written as the persons `ada` and `grace`. That Action item
+/// names no role slot, so the record that passes is handed to none.
 fn signed(handed: &[&str], signers: &[&str], mode: Mode) -> Result<Pass, String> {
     let persons = RUNBOOK
         .replace("`{escalation_owner}` decides", "`ada` decides")
@@ -71,20 +72,21 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
         }
     }
     let both = ["grace", "ada"];
+    let none: [&str; 0] = [];
     assert_eq!(
-        signed(&both, &["ada", "grace"], Mode::Strict),
+        signed(&none, &["ada", "grace"], Mode::Strict),
         Ok(Pass::TwoPerson)
     );
-    assert_eq!(signed(&both, &both, Mode::Strict), Ok(Pass::TwoPerson));
-    assert_eq!(signed(&both, &[], Mode::Strict), Ok(Pass::HandedOver));
+    assert_eq!(signed(&none, &both, Mode::Strict), Ok(Pass::TwoPerson));
+    assert_eq!(signed(&none, &[], Mode::Strict), Ok(Pass::HandedOver));
     let all: Vec<u64> = (1..=8).collect();
     assert_eq!(
-        signed(&both, &both, Mode::Partial),
+        signed(&none, &both, Mode::Partial),
         Ok(partial(&all, &[], &[]))
     );
     let near = [["Ada", "grace "], ["ad", "{grace}"], [" ada", "race"]];
     for (pair, mode) in near.iter().flat_map(|pair| MODES.map(|mode| (pair, mode))) {
-        let refusals = signed(&both, pair, mode).expect_err("no person's own name");
+        let refusals = signed(&none, pair, mode).expect_err("no person's own name");
         let line = |name: &&str| {
             format!(
                 "step 9: the signer `{name}` is no person the step's Action item names outside braces"
@@ -96,18 +98,36 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
         );
     }
     for signers in [&["ada"][..], &["ada", "ada"], &["ada", "grace", "ada"]] {
-        let counted = signed(&both, signers, Mode::Partial).expect_err("no two different persons");
+        let counted = signed(&none, signers, Mode::Partial).expect_err("no two different persons");
         let by = signers.join(", ");
         assert_eq!(
             counted,
             format!("step 9 is signed by [{by}], and two different persons sign it or none does")
         );
     }
-    // A role slot's name stands in braces too; a person's name in braces is another name.
-    let braced = signed(&["{ada}", "grace"], &[], Mode::Strict).expect_err("no person's name");
+    // `handed_to` holds the role slots, and a person the Action item names is none of them:
+    // a record handed to the persons is refused, by their names as written.
+    for handed in [&["{ada}", "grace"][..], &both] {
+        let listed = handed.iter().rev().copied().collect::<Vec<_>>().join(", ");
+        assert_eq!(
+            signed(handed, &[], Mode::Strict).expect_err("a person is no role slot"),
+            format!("step 9 is handed to [{listed}], and its Action item names the role slots []")
+        );
+    }
+    // Past eight signers that are no persons, one line counts the rest, and one counts them all.
+    let many: Vec<String> = (0..11).map(|index| format!("agent-{index}")).collect();
+    let crowd = judged(RUNBOOK, Mode::Partial, |record| {
+        marked(record).signed_by = many
+    });
+    let crowd = crowd.expect_err("no agent signs");
+    let lines: Vec<&str> = crowd.lines().collect();
+    assert_eq!(lines.len(), 10, "{crowd}");
     assert_eq!(
-        braced,
-        "step 9 is handed to [grace, {ada}], and its Action item names [ada, grace]"
+        lines[8..],
+        [
+            "step 9: 3 more signers are no persons the step's Action item names outside braces",
+            "step 9 is signed by 11 names, and two different persons sign it or none does",
+        ]
     );
     let slots =
         |record: &mut Record| marked(record).handed_to = named(&["{approver}", "escalation_owner"]);
@@ -142,6 +162,15 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
             other,
             "step 3 holds evidence entry 2, neither a counted exercise run nor a ruled decision"
         );
+        // One line a step, however many of its entries have no form.
+        let others = refused(mode, |record| {
+            record.steps[2].evidence = vec![true, false, false]
+        });
+        assert_eq!(
+            others,
+            "step 3 holds 2 evidence entries that are neither a counted exercise run nor a ruled \
+             decision, the first of them entry 2"
+        );
         let unknown = refused(mode, |record| record.steps[6].result.push('s'));
         assert_eq!(
             unknown,
@@ -160,6 +189,23 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
         record.steps.truncate(1);
     });
     assert_eq!(first, Ok(partial(&[1], &[], &[2, 3, 4, 5, 6, 7, 8])));
+    // A step in part or open is held to its evidence entries' form as a closed one is, and
+    // stands with no entry: the partial line lists it as in part or open, with nothing closed.
+    let unformed = refused(Mode::Partial, |record| {
+        record.steps[1].result = "part".into();
+        record.steps[1].evidence = vec![false];
+    });
+    assert_eq!(
+        unformed,
+        "step 2 holds evidence entry 1, neither a counted exercise run nor a ruled decision"
+    );
+    let bare = judged(RUNBOOK, Mode::Partial, |record| {
+        record.steps[1].result = "part".into();
+        record.steps[1].evidence.clear();
+        record.steps[2].result = "open".into();
+        record.steps[2].evidence.clear();
+    });
+    assert_eq!(bare, Ok(partial(&[1, 4, 5, 6, 7, 8], &[2], &[3])));
 }
 
 #[test]
@@ -181,8 +227,14 @@ fn a_member_that_differs_from_the_runbook_or_contradicts_itself_is_refused_by_it
         (|record| marked(record).handed_to[0].push('s'), "step 9 is handed to [approver, esc"),
     ];
     for (change, refusal) in cases {
-        let found = judged(RUNBOOK, Mode::Partial, change).expect_err(refusal);
-        let one = found.lines().count() == 1;
-        assert!(found.starts_with(refusal) && one, "{found}");
+        for mode in MODES {
+            // Under the strict check a member moved off its step leaves that step absent too.
+            if mode == Mode::Strict && refusal.contains("is no step ahead") {
+                continue;
+            }
+            let found = judged(RUNBOOK, mode, change).expect_err(refusal);
+            let one = found.lines().count() == 1;
+            assert!(found.starts_with(refusal) && one, "{mode:?}: {found}");
+        }
     }
 }

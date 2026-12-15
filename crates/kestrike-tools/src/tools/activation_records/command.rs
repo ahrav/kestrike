@@ -9,10 +9,11 @@ use std::path::Path;
 use super::check::{Mode, PATH, check};
 use super::{NAME, record, runbook};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
-use crate::git::{blob_bytes, caller_environ, git, is_object_id};
+use crate::git::{caller_environ, git, is_object_id};
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
-use crate::text::escaped;
+use crate::text::{escaped, newlines};
+use crate::tools::no_python::STORED;
 
 const USAGE: &str = "usage: activation-records [-h] {check} ...";
 const CHECK_USAGE: &str =
@@ -20,6 +21,9 @@ const CHECK_USAGE: &str =
 
 /// The most bytes of a record the tool reads.
 const RECORD_LIMIT: u64 = 1 << 24;
+
+/// The most bytes of the runbook the tool reads from a commit.
+const RUNBOOK_LIMIT: u64 = 1 << 22;
 
 const fn option(names: &'static [&'static str], kind: Kind) -> Opt {
     Opt { names, kind }
@@ -56,29 +60,44 @@ fn record_text(path: &OsStr) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "it is no UTF-8 text".to_owned())
 }
 
-/// `runbook_text` resolves `rev` to one commit of the repository the working directory names
-/// and returns that commit's id with the text of [`PATH`] in its tree, read from Git's object
-/// store.
+/// `runbook_text` resolves `rev` to one commit of the repository that Git selects from the
+/// working directory and the caller's Git environment, and returns that commit's id with the
+/// text of [`PATH`] in its tree, its line ends read as line feeds. Each Git child reads the
+/// stored objects, whatever the repository says of replace refs. The entry at [`PATH`] is a
+/// regular file of at most [`RUNBOOK_LIMIT`] bytes, and its text is read by the object id the
+/// commit's tree lists.
 fn runbook_text(rev: &OsStr) -> Result<(String, String), String> {
     refuse_ignored_sigchld()?;
     let rev = rev.to_str().ok_or("--commit names no commit in UTF-8")?;
     let environ = caller_environ();
+    let stored = |args: &[&str]| {
+        let args: Vec<&str> = STORED.iter().chain(args).copied().collect();
+        git(&environ, &args).map_err(|error| error.to_string())
+    };
     let peeled = format!("{rev}^{{commit}}");
-    let commit = git(
-        &environ,
-        &["rev-parse", "--verify", "--end-of-options", &peeled],
-    )
-    .map_err(|error| error.to_string())?;
+    let commit = stored(&["rev-parse", "--verify", "--end-of-options", &peeled])?;
     let commit = commit.trim_end();
     if !is_object_id(commit) {
         return Err(format!("--commit {rev:?} names no single commit"));
     }
-    let blobs =
-        blob_bytes(&environ, &[format!("{commit}:{PATH}")]).map_err(|error| error.to_string())?;
-    let text = blobs.into_iter().next().flatten();
-    let text = text.and_then(|bytes| String::from_utf8(bytes).ok());
-    let text = text.ok_or_else(|| format!("the commit {commit} holds no text file {PATH}"))?;
-    Ok((commit.to_owned(), text))
+    let absent = || format!("the commit {commit} holds no text file {PATH}");
+    // One line for the entry: its mode, its type, its object and its size, then a tab and the
+    // path. A symbolic link and a submodule carry other modes than a regular file's two.
+    let listed = stored(&["ls-tree", "-l", "--full-tree", commit, "--", PATH])?;
+    let entry = listed.strip_suffix('\n').unwrap_or(&listed);
+    let fields = entry.split('\t').next().unwrap_or_default();
+    let fields: Vec<&str> = fields.split_ascii_whitespace().collect();
+    let (object, size) = match fields[..] {
+        ["100644" | "100755", "blob", object, size] if !entry.contains('\n') => (object, size),
+        _ => return Err(absent()),
+    };
+    if size.parse().map_or(true, |size: u64| size > RUNBOOK_LIMIT) {
+        return Err(format!(
+            "{PATH} at the commit {commit} holds more than {RUNBOOK_LIMIT} bytes"
+        ));
+    }
+    let text = stored(&["cat-file", "blob", object]).map_err(|_| absent())?;
+    Ok((commit.to_owned(), newlines(text)))
 }
 
 /// `checked` reads the record `file` and the runbook at `rev` and returns the exit status, the
@@ -120,6 +139,9 @@ fn checked(file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
 /// record they name, in this process's working directory and environment. A refused command
 /// line ends with status 2 and the usage and the refusal on standard error, the help goes to
 /// standard output with status 0, and a write to a stream that fails ends with status 120.
+/// `run` catches SIGXFSZ for the whole process ahead of reading `args`, so a write that the file
+/// size limit refuses fails as a write; where the signal cannot be caught it ends with status 2,
+/// or 120 where that line cannot be written.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);

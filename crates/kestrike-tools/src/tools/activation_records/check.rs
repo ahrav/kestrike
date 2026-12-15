@@ -36,7 +36,8 @@ pub enum Mode {
 pub enum Pass {
     /// The strict check passed and the marked step's member is unsigned.
     HandedOver,
-    /// The strict check passed and two persons the Action item names signed the marked step.
+    /// The strict check passed, and `signed_by` holds two different names that the Action item
+    /// names as persons. The names match; who wrote them the check does not show.
     TwoPerson,
     /// Every member present passed. Each list holds steps ahead of the marked step: `closed`,
     /// `part`, and `open`, which also holds each step with no member.
@@ -93,13 +94,21 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
     if member.signed {
         refuse("carries a signature member, and no step ahead of the marked step is signed".into());
     }
-    for (index, formed) in member.evidence.iter().enumerate() {
-        if !formed {
-            refuse(format!(
-                "holds evidence entry {}, neither a counted exercise run nor a ruled decision",
-                index + 1
-            ));
-        }
+    let unformed = |formed: &&bool| !**formed;
+    let first = member.evidence.iter().position(|formed| !formed);
+    match (first, member.evidence.iter().filter(unformed).count()) {
+        (None, _) => {}
+        (Some(first), 1) => refuse(format!(
+            "holds evidence entry {}, neither a counted exercise run nor a ruled decision",
+            first + 1
+        )),
+        // One line for the step, however many entries it holds: the refusals stay near the
+        // record's own size.
+        (Some(first), count) => refuse(format!(
+            "holds {count} evidence entries that are neither a counted exercise run nor a ruled \
+             decision, the first of them entry {}",
+            first + 1
+        )),
     }
     let state = match result {
         "holds" | "precondition-false" | "blocked" => State::Closed,
@@ -125,6 +134,9 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
     Some(state)
 }
 
+/// The most signers of one record that [`signed`] refuses each by name.
+const NAMED: usize = 8;
+
 /// `signed` holds the marked step's member to the runbook's marked step and its names.
 fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
     let marked = runbook.marked;
@@ -134,39 +146,46 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
             member.step
         ));
     }
-    // A role slot's name stands with or without its braces, and a person's name as written.
+    // A role slot's name stands with or without its braces. A person the Action item names is
+    // no role slot, so `handed_to` holds none.
     let unbraced = |name| slot(name).filter(|slot| runbook.slots.contains(slot));
     let handed = member.handed_to.iter().map(String::as_str);
     let mut handed: Vec<&str> = handed.map(|name| unbraced(name).unwrap_or(name)).collect();
-    let mut names: Vec<&str> = runbook
-        .slots
-        .iter()
-        .chain(&runbook.persons)
-        .copied()
-        .collect();
+    let mut slots = runbook.slots.clone();
     handed.sort_unstable();
-    names.sort_unstable();
-    if handed != names {
+    slots.sort_unstable();
+    if handed != slots {
         refusals.push(format!(
-            "step {marked} is handed to [{}], and its Action item names [{}]",
+            "step {marked} is handed to [{}], and its Action item names the role slots [{}]",
             handed.join(", "),
-            names.join(", ")
+            slots.join(", ")
         ));
     }
     let signers = &member.signed_by;
-    for signer in signers {
-        if !runbook.persons.contains(&signer.as_str()) {
-            refusals.push(format!(
-                "step {marked}: the signer `{signer}` is no person the step's Action item names \
-                 outside braces"
-            ));
-        }
+    let unnamed = |signer: &&String| !runbook.persons.contains(&signer.as_str());
+    for signer in signers.iter().filter(unnamed).take(NAMED) {
+        refusals.push(format!(
+            "step {marked}: the signer `{signer}` is no person the step's Action item names \
+             outside braces"
+        ));
     }
+    let more = signers.iter().filter(unnamed).count().saturating_sub(NAMED);
+    if more > 0 {
+        refusals.push(format!(
+            "step {marked}: {more} more signers are no persons the step's Action item names \
+             outside braces"
+        ));
+    }
+    // The runbook's persons are no two spellings of one handle, so two signers that differ and
+    // are each one of them are two persons.
     let two = matches!(signers.as_slice(), [one, other] if one != other);
     if !signers.is_empty() && !two {
+        let listed = match signers.len() {
+            count if count > NAMED => format!("{count} names"),
+            _ => format!("[{}]", signers.join(", ")),
+        };
         refusals.push(format!(
-            "step {marked} is signed by [{}], and two different persons sign it or none does",
-            signers.join(", ")
+            "step {marked} is signed by {listed}, and two different persons sign it or none does"
         ));
     }
 }
@@ -178,7 +197,10 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
 /// `check` returns one sentence for each rule the record breaks, each naming its step or its
 /// signer: first those of the member `runbook`, then those of each step ahead of the marked step
 /// in the runbook's order, then each member of `steps` that names no step ahead, then those of
-/// the marked step's member.
+/// the marked step's member. A step that stands more than once in `steps` gets the one sentence
+/// that counts it, and none of its members is held further; a step's evidence entries with no
+/// form get one sentence between them, and the signers that are no persons one each up to
+/// [`NAMED`] and one for the rest.
 pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass, Vec<String>> {
     let strict = mode == Mode::Strict;
     let marked = runbook.marked;
@@ -255,12 +277,17 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    // No refusal stands: under the strict check the marked step's member is present, and a
+    // No refusal stands, so under the strict check the marked step's member is present, and a
     // `signed_by` that holds a name holds two different persons of the Action item.
     Ok(match (&record.marked, mode) {
         (_, Mode::Partial) => Pass::Partial { closed, part, open },
         (Some(member), Mode::Strict) if !member.signed_by.is_empty() => Pass::TwoPerson,
-        (_, Mode::Strict) => Pass::HandedOver,
+        (Some(_), Mode::Strict) => Pass::HandedOver,
+        (None, Mode::Strict) => {
+            return Err(vec![format!(
+                "the record holds no member `{MARKED}` for the marked step {marked}"
+            )]);
+        }
     })
 }
 

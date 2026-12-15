@@ -40,11 +40,24 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
     );
     let cut = read(&cut).expect("the cut step reads");
     assert_eq!(cut.slots, ["escalation_owner"]);
+    // A row of a table in the body is no header row: the first table alone holds those.
+    let body = changed(
+        "### Step 1: The supervisor retries\n",
+        "### Step 1: The supervisor retries\n\n| Revision | 5 |\n",
+    );
+    assert_eq!(
+        read(&body).expect("the body row is no header row").revision,
+        4
+    );
 
     let moved = changed(EFFECT_9, "- **Effect:** IRREVERSIBLE\n")
         .replace(
             EFFECT_8,
             "trusted clock\n\n- **Effect:** TWO-PERSON-REQUIRED\n",
+        )
+        .replace(
+            "read the clock's contract",
+            "`{approver}` reads the clock's contract",
         )
         .replace("(step 9, the", "(step 8, the");
     let runbook = read(&moved).expect("the moved mark reads");
@@ -84,16 +97,30 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("(step 9, the", "(step 8, the", "does not read `TWO-PERSON-REQUIRED (step 9`"),
         ("(step 9, the", "(step 90, the", "does not read `TWO-PERSON-REQUIRED (step 9`"),
         (", TWO-PERSON-REQUIRED (step 9, the", " (step 9, the", "does not read"),
+        ("(step 9, the", "(step 9b, the", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
+        ("to open the gate) |", "to open the gate), TWO-PERSON-REQUIRED (step 8) |", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED-LATER\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
         ("| Revision | 4 |\n", "| Revision | 4a |\n", "reads `4a`, no number"),
         ("| Revision | 4 |\n", "", "the header row `Revision`: no line opens with it"),
+        ("| Revision | 4 |\n", "| Revision | 4\n", "the header row `Revision` is no `| Revision | Content |`"),
+        ("| Revision | 4 |\n", "| Revision |4 |\n", "the header row `Revision` is no `| Revision | Content |`"),
+        ("| Revision | 4 |\n", "| Revision | 4 |\n| Revision |5 |\n", "the header row `Revision`: 2 lines open with it"),
+        ("| Revision | 4 |\n| Status | DRAFT |\n", "| Status | DRAFT |\n\n| Revision | 4 |\n", "the header row `Revision`: no line opens with it"),
+        (EFFECT_8, "trusted clock\n\n<!-- - **Effect:** TWO-PERSON-REQUIRED -->\n- **Effect:** READ-ONLY\n", "it holds `<!--`"),
+        ("### Step 3: Every", "```\n### Step 3: Every", "a line opens a fenced block"),
         ("### Step 3: Every", "### Step 4: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every", "### Step G3: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every", "### Step 03: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every host has its storage", "### Step 3: ", "is no `### Step N: Title`"),
         (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
         ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
-        ("`{approver}` rechecks", "`{}` rechecks", "step 9: a backtick opens no name"),
-        ("`{approver}` rechecks", "`{approver}`, here `approver`, rechecks", "step 9: a name stands both in braces"),
+        ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
+        ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, has white space at an end"),
+        ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
+        ("`{approver}` rechecks", "`{approver}`, here `approver`, rechecks", "step 9: the names `approver` and `approver` are one handle"),
+        ("`{approver}` rechecks", "`ada`, or `Ada `, rechecks", "step 9: the name `Ada ` is empty, has white space at an end"),
+        ("`{approver}` rechecks", "`ada`, or `ADA`, rechecks", "step 9: the names `ada` and `ADA` are one handle"),
+        ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot and no person"),
     ];
     for (from, to, reason) in refused {
         let found = read(&changed(from, to)).expect_err(reason);
@@ -105,7 +132,28 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
 fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_name_is_a_person() {
     let action = "`ada` decides; `{approver}`, here `grace`, signs, and `ada` records it";
     assert_eq!(names(action), Ok((vec!["approver"], vec!["ada", "grace"])));
-    assert_eq!(names("two persons decide"), Ok((vec![], vec![])));
+    // The page shows a name padded with a blank at each end without the two: a role slot
+    // written so stays a role slot and binds no person.
+    let padded = "` {approver} ` decides and ` ada ` signs";
+    assert_eq!(names(padded), Ok((vec!["approver"], vec!["ada"])));
+    assert!(names("two persons decide").is_err());
+    // The reader takes 256 names of an Action item and 256 steps, and no more of either.
+    let crowd = |count: usize| {
+        (0..count)
+            .map(|index| format!("`p{index}` "))
+            .collect::<String>()
+    };
+    assert_eq!(
+        names(&crowd(256)).map(|(_, persons)| persons.len()),
+        Ok(256)
+    );
+    assert_eq!(
+        names(&crowd(257)),
+        Err("it holds more than 256 backticked names".to_owned())
+    );
+    let steps = (10..=257).map(|step| format!("\n### Step {step}: More\n"));
+    let long = format!("{FIXTURE}{}", steps.collect::<String>());
+    assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
     assert!(names("`` decides").is_err());
     let persons = changed("`{escalation_owner}` decides", "`ada` decides")
         .replace("`{approver}` rechecks", "`grace` rechecks");

@@ -192,7 +192,9 @@ block device.
   item. After a change to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`
-  and `field_span`. No hook row starts either command; see
+  and `field_span`. No hook row starts either command, and the cases are
+  compiled on Linux alone: on another host the commands select no case, so
+  run them on a Linux host before the push; see
   [The tool activation-records](docs/agents/tools.md#the-tool-activation-records).
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and

@@ -32,14 +32,16 @@ type Edit = (&'static [&'static str], Option<&'static str>);
 /// One change of a runbook: the one place of the first text reads the second.
 type Swap = (&'static str, &'static str);
 
-/// The Action item's two role slots written as two persons.
+/// The Action item's two role slots written as two persons, the second on a continuation line
+/// of the item: the names are those of the whole item.
 const PERSONS: [Swap; 2] = [
     ("`{escalation_owner}` decides", "`ada` decides"),
-    ("`{approver}` rechecks", "`grace` rechecks"),
+    ("; `{approver}` rechecks", ";\n  `grace` rechecks"),
 ];
 
-/// The record handed to the two persons of [`PERSONS`].
-const HANDED: Edit = (&["step11", "handed_to"], Some(r#"["ada", "grace"]"#));
+/// The record handed to no role slot: the Action item of [`PERSONS`] names persons alone, and
+/// `handed_to` holds the role slots.
+const HANDED: Edit = (&["step11", "handed_to"], Some("[]"));
 
 /// The mark on step 8's Effect item, beside the one on step 9's.
 const SECOND_MARK: Swap = (
@@ -179,7 +181,7 @@ const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 17] = [
+const TABLE: [Row; 19] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -203,12 +205,18 @@ const TABLE: [Row; 17] = [
     ]) },
     Row { name: "two persons the Action item names, signed by both", runbook: &PERSONS, edits: BOTH, out: "two-person\n", ..STRICT },
     Row { name: "two persons' signatures under --partial", runbook: &PERSONS, edits: BOTH, args: &["--partial"], out: ALL_CLOSED, ..STRICT },
-    Row { runbook: &[SECOND_MARK, ("IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "IRREVERSIBLE\n"), ("(step 9, the", "(step 8, the")],
+    Row { runbook: &PERSONS, ..refusal("a record handed to the persons, who are no role slots", &[(&["step11", "handed_to"], Some(r#"["ada", "grace"]"#))], &[
+        "step 9 is handed to [ada, grace], and its Action item names the role slots []",
+    ]) },
+    Row { name: "an Action item that names no one", runbook: &[("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks")], code: 2, out: "", err: &[
+        "is unread: the Action item of step 9: it names no role slot and no person",
+    ], ..STRICT },
+    Row { runbook: &[SECOND_MARK, ("IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "IRREVERSIBLE\n"), ("(step 9, the", "(step 8, the"), ("read the clock's contract", "`{approver}` reads the clock's contract")],
         ..refusal("the mark moved to another step", &[], &[
             "the record's runbook has the marked_step `9`, and the runbook that marks step 8 has `8`",
             "step 8 is no step ahead of the marked step 8",
             "`step11` names step 9, and the runbook marks step 8",
-            "step 8 is handed to [approver, escalation_owner], and its Action item names []",
+            "step 8 is handed to [approver, escalation_owner], and its Action item names the role slots [approver]",
         ]) },
     Row { name: "two marks", runbook: &[SECOND_MARK], code: 2, out: "", err: &[
         "is unread: the steps whose Effect item holds TWO-PERSON-REQUIRED are [8, 9], and one step is marked",
@@ -303,7 +311,21 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let scratch = Scratch::new("activation-records-unread");
     let bare = scratch.repo.git(&["rev-parse", "HEAD"]);
     let bytes = scratch.repo.commit(&[(PATH, &b"\xff"[..])]);
+    let large = scratch.repo.commit(&[(PATH, " ".repeat((1 << 22) + 1))]);
+    // A symbolic link at the runbook's path whose target text is the runbook's own: the entry
+    // is no regular file, though Git would hand its bytes over as a blob.
     scratch.repo.commit(&[(PATH, RUNBOOK)]);
+    let blob = scratch.repo.git(&["rev-parse", &format!("HEAD:{PATH}")]);
+    let entry = format!("120000,{},{PATH}", blob.trim_end());
+    scratch.repo.git(&["update-index", "--cacheinfo", &entry]);
+    scratch.repo.git(&["commit", "-q", "-m", "a link"]);
+    let link = scratch.repo.git(&["rev-parse", "HEAD"]);
+    // Bare carriage returns end the runbook's lines as line feeds do.
+    let returns = scratch.repo.commit(&[(PATH, RUNBOOK.replace('\n', "\r"))]);
+    scratch.repo.commit(&[(PATH, RUNBOOK)]);
+    // The work tree's file is no runbook: the default reads the one that `HEAD` holds.
+    fs::write(scratch.repo.repo.join(PATH), "no runbook\n")
+        .expect("the work tree's file is written");
     let file = |name: &str, content: &[u8]| {
         let path = scratch.repo.temp.join(name);
         fs::write(&path, content).expect("the record is written");
@@ -328,11 +350,15 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     for record in [&record, &whole] {
         assert_eq!(passed(check(&["--record", record])), "handed over\n");
     }
+    let ended = passed(check(&["--record", &record, "--commit", &returns]));
+    assert_eq!(ended, "handed over\n");
     #[rustfmt::skip]
     let unread = [
         (vec!["--record", &record, "--commit", &bare], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &bytes], "holds no text file docs/runbooks/failover/RB-activation.md"),
-        (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git rev-parse"),
+        (vec!["--record", &record, "--commit", link.trim_end()], "holds no text file docs/runbooks/failover/RB-activation.md"),
+        (vec!["--record", &record, "--commit", &large], "holds more than 4194304 bytes"),
+        (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git -c core.useReplaceRefs=false rev-parse"),
         (vec!["--record", &record, "--commit", "^HEAD"], "the runbook is unread: --commit \"^HEAD\" names no single commit"),
         (vec!["--record", "absent.json"], "the record absent.json is unread: No such file"),
         (vec!["--record", "."], "the record . is unread: "),
@@ -386,13 +412,7 @@ fn record_of(text: &str, signers: &[&str]) -> String {
     *child(named, "marked_step") = number(runbook.marked);
     let marked = child(&mut record, "step11");
     *child(marked, "step") = number(runbook.marked);
-    let names: Vec<&str> = runbook
-        .slots
-        .iter()
-        .chain(&runbook.persons)
-        .copied()
-        .collect();
-    *child(marked, "handed_to") = list(&names);
+    *child(marked, "handed_to") = list(&runbook.slots);
     *child(marked, "signed_by") = list(signers);
     json::dump(&record)
 }

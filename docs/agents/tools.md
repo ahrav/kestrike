@@ -2880,17 +2880,21 @@ item names role slots alone, so every signer is refused. The record itself lives
 repository: step evidence names hosts, digests and persons. The repository holds the checker and
 fixtures with made names.
 
-The tool reads the runbook from Git's object store at REV, `HEAD` by default, in the repository of the
-working directory, and takes every number from that text: the steps and their count from the headings
+The tool reads the runbook from Git's object store at REV, `HEAD` by default, in the repository that
+Git selects from the working directory and the caller's Git environment, and takes every number from
+that text: the steps and their count from the headings
 `### Step N: Title`, the marked step from the Effect items, and the revision from the header row. The
 header row `Highest effect and overlays` repeats the word and marks no step; the tool holds it to the
-marked step's number. The key `step11` of the marked step's member is a name: it stays whatever number
+marked step's number. The tool cuts raw lines: a step ends at the next line that opens with `#`,
+whatever that line is, and a runbook that holds `<!--` or a line that opens a fenced block is left
+unread. The key `step11` of the marked step's member is a name that the record's other reader, outside
+this repository, reads the member under: it stays whatever number
 the marked step carries. `bash scripts/tool.sh activation-records -h` states the record's form and
 every rule.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | The record passes | One line on standard output: `handed over` (the strict check passed, unsigned), `two-person` (the strict check passed, signed by two persons the Action item names), or with `--partial` alone `partial: closed A; in part B; open C` |
+| 0 | The record passes | One line on standard output: `handed over` (the strict check passed, unsigned), `two-person` (the strict check passed, and `signed_by` holds two different names that the Action item names as persons), or with `--partial` alone `partial: closed A; in part B; open C` |
 | 1 | The record breaks a rule | One line on standard error for each breach, naming its step or its signer |
 | 2 | The record or the runbook gives no reading, or the command line is refused | One line on standard error; the usage ahead of it for a command line |
 | 120 | A write to a standard stream failed | |
@@ -2909,12 +2913,16 @@ The tool's directory `crates/kestrike-tools/src/tools/activation_records/` holds
 runbook's step and item (`step_span` and `field_span` of `runbook.rs`), the record's form (`record.rs`)
 and the rules (`check.rs`), each with its unit cases. The step and field cuts of
 [the readiness word tables](#the-readiness-word-tables) call the same `step_span` and `field_span`, so
-the tree holds one reader of a step. The cases of `crates/kestrike-tools/tests/activation_records/`
+the tool and those two cuts share one reader of a step. The other readers of a step in the tools test
+target keep their own rules, `steps_of` of `tests/readiness_access/scans.rs` among them, which ends a
+step at a visible heading of level one to three. The cases of `crates/kestrike-tools/tests/activation_records/`
 start the built binary in a scratch repository that holds a fixture runbook at a commit: a table of
 fixture records with the status and the words each ends with, a record an agent signed, a record with a
 step ahead absent, and the checkout's own runbook, on which the reader finds one marked step and the
-tool refuses every signer. The tool runs on Linux; on another system it exits 2 with
-`activation-records: error: the check needs Linux`. No hook row and no workflow step starts the tool.
+tool refuses every signer. The tool runs on Linux, and its modules and cases are compiled on Linux
+alone: on another system the tool exits 2 with
+`activation-records: error: the check needs Linux` and the cases' command selects no case, so run it
+on a Linux host. No hook row and no workflow step starts the tool.
 Its cases run with the crate's cases, and alone as:
 
 ```sh
