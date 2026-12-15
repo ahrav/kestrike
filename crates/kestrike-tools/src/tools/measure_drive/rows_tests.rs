@@ -1,15 +1,16 @@
 //! P4 ONE-ROW on the stand-in: the file of a run holds the header, the three phases and the
 //! closing line in the form of the samples file, one row for each request and fill with its stamps
 //! in order on a clock that reads 0 as the driver starts, and the outcome the client decided. The
-//! closed loops hold `concurrency` requests in flight and never more.
+//! closed loops hold `concurrency` requests in flight and never more. A row the samples file does
+//! not take ends the run at that row.
 
-use std::io::Write;
+use std::io::{self, Write};
 
 use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, POPULATION, RATE, Rig, Sample, UNIX_US,
     WORKLOAD, content, drive, owner,
 };
-use super::{Decision, TURN_US};
+use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
 
 /// A row of a closed loop: its intended time and its first attempt are its start.
@@ -339,4 +340,67 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
             span.name
         );
     }
+}
+
+/// A samples writer that refuses the first byte of one line, counted from 0 among the file's
+/// lines, and takes every other byte, so a driver that went on behind the refusal would leave its
+/// later lines here.
+struct Refusing {
+    out: Vec<u8>,
+    /// The count of line feeds the writer has taken.
+    lines: usize,
+    refuses: Option<usize>,
+}
+
+impl Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.refuses == Some(self.lines) {
+            self.refuses = None;
+            return Err(io::Error::other("the writer takes no byte of this line"));
+        }
+        self.lines += bytes.iter().filter(|byte| **byte == b'\n').count();
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The rows of a phase are written between the read of its end and its end line. A row the writer
+/// refuses there stops the run with the write's error: the file holds the lines ahead of that row
+/// and none behind it, so no end line of its phase and no last line, and the driver takes no turn
+/// behind the phase's.
+#[test]
+fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_line() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    let whole = case.closes(&mut rig);
+    let steady_end_us = whole.span("steady").end_us.expect("the phase closes");
+    let turns = rig
+        .turn_ends
+        .iter()
+        .filter(|end_us| **end_us <= steady_end_us);
+    let turns = turns.count();
+    // The second row of the steady phase: the load stands closed ahead of it, and one row of its
+    // own phase.
+    let refused = whole.line_of("steady", 1);
+    let mut rig = Rig::default();
+    let mut out = Refusing {
+        out: Vec::new(),
+        lines: 0,
+        refuses: Some(refused),
+    };
+    let ended = super::drive(&mut rig, &case.tape, &mut out);
+    assert!(matches!(ended, Err(Stop::Write(_))), "{ended:?}");
+    assert_eq!(out.refuses, None, "the writer refused the row");
+    let text = String::from_utf8(out.out).expect("the samples file is UTF-8");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines, whole.lines[..refused]);
+    assert_eq!(
+        rig.turn_ends.len(),
+        turns,
+        "no turn behind the steady phase's"
+    );
 }
