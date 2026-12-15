@@ -191,9 +191,12 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   controller serves it (`controller` of the loop's `ZoneConfig`; SERVED in the loop's deploy phase). A loop whose
   configuration names a controller reads every host as under a move from its start, while its phase is still
   closed, in the same way and for the same writes, until the gate of the phase its controller opened has rebuilt;
-  a successor loop in a new process starts so again. Such a loop shows a shard that needs a new standby or a
-  fresh takeover host as `NoCandidate` with `NoEligibleHost`, and its status holds no `gate` until the open;
-  the controller's open and rebuild end that state, so refer it to the controller's owner. A loop whose
+  a successor loop in a new process starts so again. Such a loop shows a shard that needs a fresh takeover
+  host, or a new standby where the survey reads the shard's owner live, as `NoCandidate` with
+  `NoEligibleHost`, and its status holds no `gate` until the open;
+  the controller's open and rebuild end that state, so refer it to the controller's owner. A survey that reads
+  the owner short of live, as the first survey of a new loop does, shows a shard that needs a new standby as
+  `OwnerUnknown` with `OwnerNotReady`: the plan reads the owner ahead of its choice of a candidate. A loop whose
   configuration names no controller holds no gate, reads no host as under a move and enrolls with its phase
   closed while no `ZoneLoop::open_deploy` reaches it. It refuses that open with `Unserved`, and from the
   refusal it reads every host as under a move for the rest of its process: it gives no host a new role and
@@ -657,13 +660,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   stopped, crashed or was killed. No reading of the controller's record counts as the lost gate's last state,
   so the controller opens no phase on the successor of a lost gate until step 5's cause is repaired and
   `{approver}` agrees: record the lost halt and escalate to `{escalation_owner}`. Where the controller's record
-  reads the lost gate `Halted` and holds, at or ahead of that reading, the decision of each `Resume` and
+  reads the lost gate `Halted` in a reading that shows the gate behind the decision of each `Resume` and
   `Rollback` the controller sent to that gate, step 5 reads that halt's reason: the gate holds a latched halt
   until a `Resume` or an admitted `Rollback` clears it, at the deploy phase that decides the command
-  (`Command::Resume`, `Command::Rollback`). Where the record shows the lost gate no halt, or holds a `Resume`
-  or a `Rollback` sent to that gate with no decision at or ahead of its last reading of a halt, the lost
-  gate's cause is unknown: record its last published state and any halt its record holds, where one exists, as
-  evidence of the lost gate, and the read that shows whether the lost gate latched a halt behind its last
+  (`Command::Resume`, `Command::Rollback`), and that phase can latch another halt behind the command
+  (`Gate::tick`). A reading shows the gate behind a decision where it is the outcome of `ZoneLoop::deployed`
+  that holds the decision, an outcome `ZoneLoop::deployed` returns later, or the status of a survey taken
+  behind the deploy phase that decided the command; the status of the survey that phase actuates shows the
+  gate ahead of the decision, also where the controller reads it behind the phase. The controller shows which
+  of these a reading is from its own record of the loop's calls; a reading whose place in that record it
+  cannot show counts as one ahead of the decision. Where the record holds no such reading of a halt, the lost
+  gate's cause is unknown: it shows the lost gate no halt, or shows a halt only ahead of the decision of a
+  `Resume` or a `Rollback` sent to that gate, a command whose decision it does not hold included. Record the
+  lost gate's last published state and any halt its record holds, where one exists, as evidence of the lost
+  gate; the read that shows whether the lost gate latched a halt behind its last
   published status is `TBD - BLOCKS EXECUTION`, so the successor's phase stays closed. Step 6's own precondition and target proof cannot be read on that successor: a closed
   phase publishes no `gate`, grades no action and answers an `Abandon` `Closed`. Before that open the controller
   takes each action that the lost halt withheld out of the log it gives the rebuild, under step 7's proofs and
@@ -724,7 +734,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   restarted toward the target; and for a host that gained a shard in a color recorded done, the host, the shard and the escalation; and for a host kept in place past this step's timeout, the host, the digest it last reported or that none could be read, the withheld move and the escalation; and for a refused `HostMove`, the host, the refusal's reason and the controller's recorded time of the first refusal on the gate's clock, and past the bound or at a refusal that stands for the gate's life the withheld move, the partial rollout and the escalation; and for a later color left unsent past this step's bound, the color, the host, the shard and the unanswered escalation. For a wave stopped at the read of the lists and the shard records, the stop it met,
   the shard and its stored format where a stored record met it, and each host the wave restarted toward the
   target. For a wave stopped at a restarted owner found on a build other than the release's target, the
-  owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose cause
+  owner, the build it ran and each host the wave restarted toward the target. For a lost gate whose recorded
+  halt step 5 reads, the reading of that halt, its source, and the outcome of `ZoneLoop::deployed` that holds
+  the decision of each `Resume` and `Rollback` sent to that gate. For a lost gate whose cause
   this step's Action reads as unknown, its last published state and any halt its record holds, where one
   exists, that its cause is unknown, the closed successor and the escalation. For a reopen, the reading of the live gate it counted, its source and the survey's tick where
   a survey gave it, and the times on the gate's clock of that reading, of the loop's last `ZoneLoop::actuate`
