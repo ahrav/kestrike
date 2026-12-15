@@ -1030,13 +1030,8 @@ impl Hand<'_> {
         parted
     }
 
-    /// The block-node read uses the record that `release_within` returns. `until` is the parting's end, and `None`
-    /// counts as an end that has passed. A binder that `waits_behind_its_bind` takes `until` as its release's end:
-    /// `released` starts that release only on a clock reading before `until`, and the read's window ends at
-    /// `until`. Every other binder's release runs whatever the clock reads, and its read's window is one whole limit
-    /// from the first clock reading behind the release. The call returns `Ok` only where the read answers
-    /// `WHOLE_READ` and the clock reading behind that answer is inside the window. Block-node verification can
-    /// fail after `release_within` returns `Ok`.
+    /// For every binder, `until` bounds the block-node read. `released` starts the block-node read only if the
+    /// post-release clock reading exists and precedes `until`.
     pub(crate) fn released(
         &self,
         lock: OwnerLock,
