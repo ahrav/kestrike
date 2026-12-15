@@ -717,3 +717,103 @@ fn a_status_nested_past_the_reader_depth_is_a_mismatch() {
         }
     }
 }
+
+#[test]
+fn the_state_counts_and_each_state_header_are_read_before_a_verdict() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let safe = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let passing = |counts: &str| {
+        format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{counts}\nThe depth of the complete state graph search is 5.\n"
+        )
+    };
+    for (counts, outcome) in [
+        (
+            "10 states generated, 0 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports no explored state"),
+        ),
+        (
+            "6 states generated, 7 distinct states found, 0 states left on queue",
+            Err("stray: TLC reports 6 states generated, below its 7 distinct states"),
+        ),
+        (
+            "7 states generated, 7 distinct states found, 0 states left on queue",
+            Ok(()),
+        ),
+        (
+            "8 states generated, 7 distinct states found, 0 states left on queue",
+            Ok(()),
+        ),
+    ] {
+        let found = verdict(
+            &safe,
+            &passing(counts),
+            &zero,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence),
+                "{counts}"
+            ),
+            Ok(()) => drop(found.unwrap_or_else(|refused| panic!("{counts}: {refused:?}"))),
+        }
+    }
+
+    let violated = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        expected: Expected::Violation,
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let failing = Value::Integer(Integer::from(1u64));
+    let trace = |second: &str| {
+        format!(
+            "[violation] Found an issue\nError: Invariant q_inv is violated.\nState 1: <Initial predicate>\n/\\ x = 0\n\nState 2: {second}State 3: <step>\n/\\ x = 2\n\n4 states generated, 3 distinct states found, 0 states left on queue\n"
+        )
+    };
+    for (second, outcome) in [
+        (
+            "\n",
+            Err("stray: the trace's state 2 holds no text before the next header"),
+        ),
+        (
+            " \n\n",
+            Err("stray: the trace's state 2 holds no text before the next header"),
+        ),
+        ("<step>\n/\\ x = 1\n\n", Ok(())),
+    ] {
+        let found = verdict(
+            &violated,
+            &trace(second),
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        match outcome {
+            Err(sentence) => assert_eq!(
+                class(&found.unwrap_err()),
+                ("mismatch", sentence),
+                "{second:?}"
+            ),
+            Ok(()) => {
+                let facts = found.unwrap_or_else(|refused| panic!("{second:?}: {refused:?}"));
+                assert_eq!(
+                    facts.get("trace"),
+                    Some(&Value::Integer(Integer::from(3u64)))
+                );
+            }
+        }
+    }
+}

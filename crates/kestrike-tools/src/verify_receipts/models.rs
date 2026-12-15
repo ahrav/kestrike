@@ -386,7 +386,7 @@ impl<'a> Models<'a> {
     ///
     /// # Errors
     ///
-    /// `gap` returns a `Crash` [`Fault`] `<tla|quint>/check.py cannot list the properties of
+    /// `gap` returns a `Crash` [`Fault`] `<tla-check|quint-check> cannot list the properties of
     /// <file>: <error>` for an error of the TLA runner and for a join case whose module
     /// `joins.qnt` does not declare, the faults of [`Runner::cases`] and [`Runner::passing`], and
     /// each other [`Fault`] of [`bounded_text`] and [`ownership::is_file`] outside the class

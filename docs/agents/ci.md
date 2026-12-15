@@ -4833,7 +4833,9 @@ pull request that cites a mutation report, follow
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
-  `EVIDENCE` that is a symbolic link.
+  `EVIDENCE` that is a symbolic link. A single `rust-lane.sh quint` run or a
+  shard also ends at an `EVIDENCE` that holds `shards`, a join's directory,
+  and writes that refusal into `failure.txt` there.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `verify-receipts admit` refuses a record with neither as
