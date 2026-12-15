@@ -339,8 +339,8 @@ impl Image {
 /// `headers` returns an error if the listing holds the line
 /// `There are N program headers, starting at offset M` or the line `Program Headers:` other than
 /// once, if `N` is not a decimal count, if the first word of the table's first line is not
-/// `Type`, if the number of returned rows differs from `N`, or if the listing ends before the
-/// blank line that closes the table.
+/// `Type`, if the number of returned rows differs from `N`, or if the table runs to the end of
+/// the listing and its last line has no line feed.
 fn headers(listing: &str) -> Result<Vec<&str>, String> {
     const TABLE: &str = "Program Headers:";
     fn count(line: &str) -> Option<&str> {
@@ -388,7 +388,7 @@ fn headers(listing: &str) -> Result<Vec<&str>, String> {
             rows.len()
         ));
     }
-    if !closed {
+    if !closed && !listing.ends_with('\n') {
         return Err("the listing ends inside its program headers".to_owned());
     }
     Ok(rows)
@@ -487,7 +487,8 @@ pub(super) fn readelf(flag: &str) -> String {
 /// Each error starts with the command. `listed` returns one if the program fails to start, exits
 /// with another status, or writes standard output that is not UTF-8. If the program is still
 /// running when polled and either `limit` has elapsed or a stream exceeds [`LISTED`] bytes,
-/// `listed` calls `kill()` and then `wait()` on the child and returns an error.
+/// `listed` returns an error that ends with the result of [`halted`]. If `try_wait()` fails,
+/// `listed` includes the wait error in its diagnostic.
 fn listed(program: &OsStr, flag: &str, limit: Duration) -> Result<String, String> {
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
@@ -513,15 +514,15 @@ fn listed(program: &OsStr, flag: &str, limit: Duration) -> Result<String, String
                 Ok(None) if !flooded && begun.elapsed() < limit => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                waited => {
-                    let (killed, ended) = (child.kill(), child.wait());
+                Ok(None) => {
                     let fault = if flooded {
                         format!("a stream holds more than {LISTED} bytes")
                     } else {
                         format!("the program has not ended within {limit:?}")
                     };
-                    return Err(format!("{fault}: {waited:?}, {killed:?}, {ended:?}"));
+                    return Err(format!("{fault}: {}", halted(&mut child)));
                 }
+                Err(error) => return Err(format!("the wait for the program fails: {error}")),
             }
         };
         let (out, err) = (out.read(LISTED)?, err.read(LISTED)?);
@@ -532,8 +533,24 @@ fn listed(program: &OsStr, flag: &str, limit: Duration) -> Result<String, String
         String::from_utf8(out).map_err(|_| "standard output is no UTF-8 text".to_owned())
     };
     let ran = run();
+    drop((out, err));
     fs::remove_dir_all(&kept).expect("the listing's directory is removed");
     ran.map_err(|fault| format!("{} {flag} {binary}: {fault}", program.display()))
+}
+
+/// `halted` calls `kill()` on `child` and polls `try_wait()` for up to ten seconds. It returns
+/// the kill result and the last poll result as text.
+fn halted(child: &mut std::process::Child) -> String {
+    let killed = child.kill();
+    let begun = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if begun.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ended => return format!("{killed:?}, {ended:?}"),
+        }
+    }
 }
 
 /// `image` reads the segments of the built tool image once for the test process.
@@ -731,7 +748,7 @@ fn started_below(
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
     let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
-    let mut script = format!("ulimit -v {limit} || exit {REFUSED}; exec \"$@\"");
+    let mut script = format!("ulimit -v {limit} 2>/dev/null || exit {REFUSED}; exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
             script.push_str(&format!(" {number}>&-"));
@@ -1067,31 +1084,41 @@ fn one_command_is_refused_under_one_limit_and_held_under_another() {
     assert_eq!(pairs, 19);
 }
 
-/// A shell that exits 1 when it cannot set the limit matches this row's recorded result.
+/// A shell that exits 1 when it cannot set the limit matches the stderr-closed row's recorded
+/// result.
 #[test]
 fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
-    const CLOSED: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.\
-                          address-space-25000.stderr-closed";
+    const START: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.\
+                         address-space-25000.stderr-";
     let (document, _) = document(NAME);
-    let row = document.rows().find(|row| text_of(row, "id") == CLOSED);
-    let row = row.expect("the file holds the row");
+    let found = |end: &str| {
+        let id = format!("{START}{end}");
+        let row = document.rows().find(|row| text_of(row, "id") == id);
+        row.unwrap_or_else(|| panic!("the file holds {id}"))
+    };
+    let row = found("closed");
     assert!(matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "1"));
     assert_eq!((text_of(row, "stdout"), text_of(row, "stderr")), ("", ""));
     assert!(items_of(row, "written").is_empty());
-    assert_eq!(end(row, "stderr"), "closed");
     let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
     let ceiling = own.map_or(1 << 40, |own| own.min(1 << 40));
     let limit = ceiling / 1024 * 2;
-    let tree = Tree::build(&document, row);
-    tree.sources("chaos_judges");
-    let start = || started_below(&tree, row, Some(limit), Some(ceiling));
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
-    let said = match refused {
-        Ok((result, _)) => panic!("a refused limit gave exit {}", result.exit),
-        Err(said) => *said.downcast::<String>().expect("a panic with a message"),
-    };
-    let owed = format!("{CLOSED}: the shell could not set an address space limit of {limit} KiB");
-    assert!(said.contains(&owed), "{said}");
+    for state in ["closed", "broken", "full"] {
+        let row = found(state);
+        assert_eq!(end(row, "stderr"), state);
+        let tree = Tree::build(&document, row);
+        tree.sources("chaos_judges");
+        let start = || started_below(&tree, row, Some(limit), Some(ceiling));
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let said = match refused {
+            Ok((result, _)) => panic!("{state}: a refused limit gave exit {}", result.exit),
+            Err(said) => *said.downcast::<String>().expect("a panic with a message"),
+        };
+        let owed = format!(
+            "{START}{state}: the shell could not set an address space limit of {limit} KiB"
+        );
+        assert!(said.contains(&owed), "{said}");
+    }
 }
 
 #[test]
@@ -1850,6 +1877,7 @@ fn a_listing_cut_short_of_its_announced_program_headers_is_refused() {
         LISTING[..at + mark.len()].to_owned()
     };
     assert_eq!(read(&until("0x0d5358 0x0d5358 R   0x1\n\n")), Ok(whole));
+    assert_eq!(read(&until("0x0d5358 0x0d5358 R   0x1\n")), Ok(whole));
     let announced = "There are 12 program headers, starting at offset 64\n";
     for (text, fault) in [
         (
@@ -1862,10 +1890,6 @@ fn a_listing_cut_short_of_its_announced_program_headers_is_refused() {
         ),
         (
             until("  GNU_RELRO      0x17aaca8 0x00000000017baca8"),
-            "the listing ends inside its program headers",
-        ),
-        (
-            until("0x0d5358 0x0d5358 R   0x1\n"),
             "the listing ends inside its program headers",
         ),
         (

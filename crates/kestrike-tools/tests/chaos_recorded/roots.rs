@@ -628,5 +628,6 @@ fn a_capture_past_its_cap_and_a_capture_of_a_device_are_refused() {
     };
     let refused = Err("stdout's capture is no regular file".to_owned());
     assert_eq!(device.read(CAPTURED), refused);
+    drop((writer, capture, empty));
     fs::remove_dir_all(&kept).expect("the case's directory is removed");
 }
