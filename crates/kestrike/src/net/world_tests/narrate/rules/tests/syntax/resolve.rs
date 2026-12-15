@@ -28,6 +28,10 @@ pub(in super::super) struct Corpus {
     pruned: Vec<Vec<bool>>,
     module_errors: Vec<String>,
     module_names: BTreeSet<String>,
+    /// The crate roots of each file: the file its owners' chain ends at,
+    /// and each root whose files `include!` that file. Separate roots share
+    /// module labels, so a match across them names no item.
+    roots: Vec<BTreeSet<String>>,
 }
 
 impl Corpus {
@@ -51,7 +55,7 @@ impl Corpus {
         // files until the dead set holds.
         let mut dead = BTreeSet::new();
         let mut rounds = 0;
-        let (mut modules, inactive, mut module_errors) = loop {
+        let (mut modules, inactive, chain_roots, mut module_errors) = loop {
             rounds += 1;
             let mut errors = Vec::new();
             let included = files
@@ -78,11 +82,11 @@ impl Corpus {
                 .filter(|path| map.inactive.contains(*path))
                 .collect();
             if next == dead {
-                break (map.labels, map.inactive, errors);
+                break (map.labels, map.inactive, map.roots, errors);
             }
             if rounds > files.len() {
                 errors.push("dead module routes did not stabilize".into());
-                break (map.labels, map.inactive, errors);
+                break (map.labels, map.inactive, map.roots, errors);
             }
             dead = next;
         };
@@ -103,7 +107,22 @@ impl Corpus {
                     .map(move |decl| format!("{group}{}", decl.label))
             }))
             .collect();
+        let roots = files
+            .iter()
+            .map(|file| {
+                let root = chain_roots[&file.path].clone();
+                let mut set: BTreeSet<String> = files
+                    .iter()
+                    .filter(|other| other.includes.contains(&root))
+                    .map(|other| chain_roots[&other.path].clone())
+                    .collect();
+                set.insert(root);
+                set.retain(|root| matches!(root.as_str(), "lib.rs" | "main.rs" | "mod.rs"));
+                set
+            })
+            .collect();
         let mut corpus = Self {
+            roots,
             pruned: files
                 .iter()
                 .map(|file| vec![false; file.owners.len()])
@@ -117,6 +136,13 @@ impl Corpus {
             corpus.prune();
         }
         corpus
+    }
+
+    /// Files whose chains end at separate crate roots name separate items.
+    /// A file that no root owns reads by its fallback label alone.
+    fn same_root(&self, file: usize, other: usize) -> bool {
+        let (a, b) = (&self.roots[file], &self.roots[other]);
+        a.is_empty() || b.is_empty() || !a.is_disjoint(b)
     }
 
     fn group(&self, file: usize, inline: &str) -> String {
@@ -484,7 +510,9 @@ impl<'a> Solver<'a> {
                     value,
                     local: false,
                     ..
-                } if declared == name => {
+                } if declared == name
+                    && (qualified.is_none() || self.corpus.same_root(file, other)) =>
+                {
                     let target = self.corpus.group(other, &at.inline);
                     if qualified.as_ref().is_none_or(|group| group == &target) {
                         // Ancestry binds no name: a bare name reads its own
@@ -687,6 +715,7 @@ impl<'a> Solver<'a> {
                     .enumerate()
                     .any(|(other, candidate)| {
                         (file, other) != (owner, id)
+                            && self.corpus.same_root(file, owner)
                             && !candidate.local
                             && !self.corpus.pruned[file][candidate.site.owner]
                             && candidate.name == function.name
@@ -697,10 +726,11 @@ impl<'a> Solver<'a> {
         });
         for (file, site, event) in self.corpus.events() {
             let base = &self.corpus.modules[&self.corpus.files[file].path];
-            let in_group = base.starts_with(&group)
-                || group
-                    .strip_prefix(base)
-                    .is_some_and(|suffix| site.inline.starts_with(suffix));
+            let in_group = self.corpus.same_root(file, owner)
+                && (base.starts_with(&group)
+                    || group
+                        .strip_prefix(base)
+                        .is_some_and(|suffix| site.inline.starts_with(suffix)));
             let (path, local, call) = match event {
                 Event::Call(call) if !call.shadowed => (&call.path, call.local, Some(call)),
                 Event::Reference(path, local) => (path, *local, None),
@@ -748,7 +778,9 @@ impl<'a> Solver<'a> {
             } else {
                 let target = self.corpus.qualify(file, site, prefix);
                 match (target.as_ref(), namespace.as_ref()) {
-                    (Some(target), Some(expected)) if target == expected => {
+                    (Some(target), Some(expected))
+                        if target == expected && self.corpus.same_root(file, owner) =>
+                    {
                         if ambiguous {
                             self.error(
                                 file,

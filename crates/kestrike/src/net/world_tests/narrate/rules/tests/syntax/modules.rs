@@ -132,6 +132,8 @@ fn record_body<'a>(
 pub(super) struct Map {
     pub(super) labels: BTreeMap<String, String>,
     pub(super) inactive: BTreeSet<String>,
+    /// The file each file's chain of owners ends at.
+    pub(super) roots: BTreeMap<String, String>,
 }
 
 /// The one scanned file a known-false external declaration names, read
@@ -322,6 +324,7 @@ pub(super) fn map<'a>(
     let routed_inactive: BTreeSet<&str> = inactive_modes.keys().copied().collect();
     let mut labels = BTreeMap::new();
     let mut inactive = BTreeSet::new();
+    let mut roots = BTreeMap::new();
     for &path in files.keys() {
         let mut names = Vec::new();
         let mut seen = BTreeSet::new();
@@ -342,6 +345,11 @@ pub(super) fn map<'a>(
             name.push_str(part);
         }
         labels.insert(path.to_owned(), name);
+        roots.insert(path.to_owned(), current.to_owned());
     }
-    Map { labels, inactive }
+    Map {
+        labels,
+        inactive,
+        roots,
+    }
 }

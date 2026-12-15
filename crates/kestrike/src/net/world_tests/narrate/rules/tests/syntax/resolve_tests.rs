@@ -244,14 +244,80 @@ fn an_import_cannot_credit_the_only_namesake_in_another_module() {
     }
 }
 
+/// Each read names its own crate root's items: lib.rs and main.rs share
+/// module labels, and a qualified read, a bare read and a read from a
+/// child file of one root each find that root's constant alone. A child
+/// of one root finds no constant the other root declares.
 #[test]
 fn a_qualified_root_uses_its_own_source_file() {
-    let report = ast_fixture(&[
-        ("lib.rs", r#"type RULE_TEXT = u8; const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); Failure::Violation(0, RULE_TEXT); }"#),
-        ("main.rs", r#"const RULE_TEXT: &str = "binary";"#),
-    ], false).scan();
-    assert_eq!(report.rules, ["library".into()].into());
-    assert!(report.failures.is_empty(), "{report:?}");
+    let binary = ("main.rs", r#"const RULE_TEXT: &str = "binary";"#);
+    for (sources, rules) in [
+        (
+            vec![
+                (
+                    "lib.rs",
+                    r#"type RULE_TEXT = u8; const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); }"#,
+                ),
+                binary,
+            ],
+            &["library"][..],
+        ),
+        (
+            vec![
+                (
+                    "lib.rs",
+                    r#"type RULE_TEXT = u8; const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+                ),
+                binary,
+            ],
+            &["library"],
+        ),
+        (
+            vec![
+                ("lib.rs", r#"mod child; const RULE_TEXT: &str = "library";"#),
+                (
+                    "child.rs",
+                    "pub fn run() { Failure::Violation(0, crate::RULE_TEXT); }",
+                ),
+                binary,
+            ],
+            &["library"],
+        ),
+        (
+            vec![
+                ("lib.rs", r#"mod child; const RULE_TEXT: &str = "library";"#),
+                ("child.rs", "pub fn run() { send(\"library\"); }"),
+                (
+                    "main.rs",
+                    "fn send(rule: &'static str) { Failure::Violation(0, rule); }",
+                ),
+            ],
+            &[],
+        ),
+    ] {
+        let report = ast_fixture(&sources, false).scan();
+        let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
+        assert_eq!(found, rules, "{sources:?}: {report:?}");
+        assert!(report.failures.is_empty(), "{sources:?}: {report:?}");
+    }
+    let report = ast_fixture(
+        &[
+            ("main.rs", "mod child;"),
+            (
+                "child.rs",
+                "pub fn run() { Failure::Violation(0, crate::RULE_TEXT); }",
+            ),
+            ("lib.rs", r#"const RULE_TEXT: &str = "library";"#),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("no string constant RULE_TEXT"),
+        "{report:?}"
+    );
 }
 
 #[test]
