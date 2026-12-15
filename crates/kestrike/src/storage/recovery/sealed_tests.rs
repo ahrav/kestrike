@@ -617,9 +617,7 @@ fn a_candidate_at_blocks_2_to_64_takes_the_header_that_records_its_own_byte_offs
 fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continuation_of_another_length()
  {
     let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
-    let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
-        .expect("the area admits the prefix");
-    assert_eq!(wider.layout().unit, 8192);
+    let wider = wider();
     let first = |len: usize, unit: u32| {
         let mut first = vec![0u8; len];
         first[..16].copy_from_slice(&recording(unit)[..16]);
@@ -666,7 +664,7 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             first(4096, 1 << 31),
         ),
         (
-            "byte 2^32 of the 8,192-byte area, past 32 bits, under a header of 2^31",
+            "byte 2^32 of the 8,192-byte area, past 32 bits, under a header of 2^31 that a fold also refuses",
             &wider,
             (1 << 19, 1 << 32),
             first(8192, 1 << 31),
@@ -685,19 +683,6 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             "{case}: {fed:?}"
         );
     }
-    let fed = begun().feed(crc, &wider, &[0; 8192]);
-    assert!(
-        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
-        "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
-    );
-    for len in [4096, 8191, 8193, 16_384] {
-        let case = format!("a continuation of {len} bytes");
-        let message = panic_message(&case, || begun().feed(crc, &sealed, &vec![0; len]));
-        assert!(
-            message.contains("a piece is one unit"),
-            "{case} panicked with {message:?}"
-        );
-    }
     for under in [&sealed, &wider] {
         let unit = u64::from(under.layout().unit);
         let block = ((1u64 << 32) + 16_384) / unit;
@@ -712,6 +697,19 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "an offset past 32 bits under a unit of {}: {fed:?}",
             under.layout().unit
+        );
+    }
+    let fed = begun().feed(crc, &wider, &[0; 8192]);
+    assert!(
+        matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
+        "the second of two pieces of 8,192 bytes ends the fold: {fed:?}"
+    );
+    for len in [4096, 8191, 8193, 16_384] {
+        let case = format!("a continuation of {len} bytes");
+        let message = panic_message(&case, || begun().feed(crc, &sealed, &vec![0; len]));
+        assert!(
+            message.contains("recovery/block.rs:") && message.contains("a piece is one unit"),
+            "{case} panicked with {message:?}"
         );
     }
 }
@@ -735,12 +733,12 @@ fn a_wide_read_panics_on_a_continuation_of_another_length_than_the_area_unit() {
         for (piece, last) in [("second", false), ("last", true)] {
             for len in [4095, 4097, 8192] {
                 let wide = if last { second(wide()) } else { wide() };
-                let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    wide.feed(crc, &sealed, &vec![0; len])
-                }));
+                let case = format!("slot {slot}: a {len}-byte {piece} piece");
+                let message = panic_message(&case, || wide.feed(crc, &sealed, &vec![0; len]));
                 assert!(
-                    fed.is_err(),
-                    "slot {slot}: a {len}-byte {piece} piece decoded"
+                    message.contains("recovery/block.rs:")
+                        && message.contains("a piece is one unit"),
+                    "{case} panicked with {message:?}"
                 );
             }
         }
@@ -809,7 +807,7 @@ fn a_fold_begins_over_no_first_piece_of_another_length_than_the_layout_unit() {
 
 #[test]
 fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
-    let (crc, sealed) = (Crc32c::detect(), area(BlockWrite::Sealed));
+    let (crc, sealed, wider) = (Crc32c::detect(), area(BlockWrite::Sealed), wider());
     let first = recording(8192);
     let fed = Wide::candidate(2).feed(crc, &sealed, &first);
     let Probe::Read(wide) = fed else {
@@ -822,26 +820,44 @@ fn a_candidate_fed_a_first_block_of_another_length_than_the_area_unit_panics() {
     double.resize(8192, 0);
     let zeros = [0u8; 4095];
     let rows = [
-        (2, &first[..4095]),
-        (2, &longer[..]),
-        (2, &double[..]),
-        (2, &zeros[..]),
-        (1 << 20, &first[..4095]),
+        (&sealed, 2, &first[..4095]),
+        (&sealed, 2, &longer[..]),
+        (&sealed, 2, &double[..]),
+        (&sealed, 2, &zeros[..]),
+        (&sealed, 1 << 20, &first[..4095]),
+        (&wider, 2, &first[..]),
     ];
-    for (block, other) in rows {
-        let case = format!("a first block of {} bytes at block {block}", other.len());
-        let message = panic_message(&case, || Wide::candidate(block).feed(crc, &sealed, other));
+    assert!(
+        (1u64 << 20) * 4096 > u64::from(u32::MAX),
+        "premise: block 2^20 of the 4,096-byte area lies past 32 bits"
+    );
+    for (under, block, other) in rows {
+        let unit = under.layout().unit;
+        let case = format!(
+            "a first block of {} bytes at block {block} of the {unit}-byte area",
+            other.len()
+        );
+        let message = panic_message(&case, || Wide::candidate(block).feed(crc, under, other));
+        let expected = format!("a first block is one area unit: candidate block {block}");
         assert!(
-            message.contains("a first block is one area unit"),
+            message.contains("recovery/root.rs:") && message.contains(&expected),
             "{case} panicked with {message:?}"
         );
     }
 }
 
-/// The helper returns a `String` panic payload verbatim and an empty string for other payloads. If `feed` returns, the helper panics with `case` and the returned `Probe`.
+/// `wider` shares the metadata prefix with [`area`].
+fn wider() -> Area {
+    let wider = Area::new(profile(15), LAYOUT.metadata_units, BlockWrite::Atomic)
+        .expect("the area admits the prefix");
+    assert_eq!(wider.layout().unit, 8192);
+    wider
+}
+
+/// `panic_message` returns the panic's `file:line:column` and text so tests can check both the source and the assertion message.
 fn panic_message(case: &str, feed: impl FnOnce() -> Probe) -> String {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(feed)) {
-        Err(panic) => panic.downcast_ref::<String>().cloned().unwrap_or_default(),
+    match crate::sim::unwind::caught(feed) {
+        Err(panic) => panic,
         Ok(fed) => panic!("{case} returned {fed:?}"),
     }
 }
