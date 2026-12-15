@@ -6376,6 +6376,90 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
              it: {output}"
         );
     }
+    let traced = dir.join("traced");
+    let tracing = "cat() {\n  printf 'cat %s\\n' \"$*\" >> \"$TRACE\"\n  test ! -p /dev/stdout || return 1\n  \
+                   command cat \"$@\"\n}\n";
+    for (name, at) in [(MEASURE, "$measure"), (BINDER, "$binder")] {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let _ = std::fs::remove_file(&traced);
+        let drained = format!(
+            "mkfifo -m 600 \"$into/{at}\"\n  timeout --foreground 30 cat -- \"$into/{at}\" > /dev/null 2>&1 < /dev/null &"
+        );
+        let set = [
+            ("kind", kind.as_os_str()),
+            ("trees", os(TREES)),
+            ("into", into.as_os_str()),
+            ("receipt", kept.as_os_str()),
+            ("TRACE", traced.as_os_str()),
+        ];
+        let script = [planted(&drained).as_str(), tracing, reader(), "\n"].concat();
+        let (code, output) = ran(&renames, &script, &set);
+        assert_eq!(
+            (
+                code,
+                std::fs::read_to_string(&traced).unwrap_or_default(),
+                held_by(&into),
+            ),
+            (
+                Some(1),
+                String::new(),
+                vec![(name.to_owned(), "no regular file".to_owned())]
+            ),
+            "a FIFO of mode 0600 put at {name} in `into` behind the reader's check: the open takes it \
+             as it finds it, the descriptor's guard ends the reader ahead of every write, and the FIFO \
+             alone stands in `into`: {output}"
+        );
+        assert!(quiet(&output), "a count line behind a refusal: {output}");
+    }
+    let _ = std::fs::remove_dir_all(&into);
+    std::fs::create_dir(&into).unwrap();
+    let swapped = concat!(
+        "stat() {\n  if test \"$3\" = %a; then\n",
+        "    command mv -T -- \"$into/$measure\" \"$into/aside-measure\"\n",
+        "    command mv -T -- \"$into/$binder\" \"$into/aside-binder\"\n",
+        "    (umask 077; printf 'decoy\\n' > \"$into/$measure\"; printf 'decoy\\n' > \"$into/$binder\")\n",
+        "  fi\n  command stat \"$@\"\n}\n",
+    );
+    let set = [
+        ("kind", kind.as_os_str()),
+        ("trees", os(TREES)),
+        ("into", into.as_os_str()),
+        ("receipt", kept.as_os_str()),
+    ];
+    let (code, output) = ran(&renames, &[swapped, reader(), "\n"].concat(), &set);
+    let mode = |name: &str| {
+        let meta = std::fs::symlink_metadata(into.join(name)).ok();
+        meta.map(|meta| meta.permissions().mode() & 0o7777)
+    };
+    let mut left = taken("twelfth");
+    for (name, _) in &mut left {
+        *name = match name.starts_with("bind-") {
+            true => "aside-binder".to_owned(),
+            false => "aside-measure".to_owned(),
+        };
+    }
+    left.extend([
+        (BINDER.to_owned(), "decoy".to_owned()),
+        (MEASURE.to_owned(), "decoy".to_owned()),
+    ]);
+    left.sort();
+    assert_eq!(
+        (
+            code,
+            held_by(&into),
+            ["aside-measure", "aside-binder", MEASURE, BINDER].map(mode),
+        ),
+        (
+            Some(1),
+            left,
+            [Some(0o755), Some(0o755), Some(0o600), Some(0o600)],
+        ),
+        "both copies' names in `into` replaced behind the reader's opens: the writes and the mode \
+         change reach the files on descriptors 7 and 8, the files at the names keep their bytes and \
+         mode, the check by name fails and the reader removes neither: {output}"
+    );
+    assert!(quiet(&output), "a count line behind a refusal: {output}");
     let pair_rows = std::fs::read_to_string(kind.join(PAIR)).unwrap();
     let (measure_row, binder_row) = pair_rows.split_once('\n').expect("two rows");
     let bare = format!("{MEASURE}\n{binder_row}");
