@@ -158,7 +158,7 @@ impl BuildScratch {
         left
     }
 
-    /// `removed` propagates a `boundary` error before descending into `dir`.
+    /// `removed` propagates a `boundary` error before descending into `dir`. `boundary` refuses `dir` where its device differs from `device`, and where `mounted` answers `Ok(true)` or an error for it.
     fn boundary(dir: &std::fs::File, device: u64, mounted: Mounted<'_>) -> Result<(), String> {
         let found = dir.metadata().map_err(|error| error.to_string())?.dev();
         if found != device {
@@ -214,6 +214,7 @@ struct Walk<'m> {
 impl<'m> Walk<'m> {
     /// `ENTRIES` bounds the total names listed across the walk. The fourfold margin lets cleanup handle test fixtures that exceed `SCAN_ENTRIES`.
     const ENTRIES: usize = 4 * super::exercise::SCAN_ENTRIES;
+    /// `LEVELS` bounds the depth of the walk below the root: `removed` returns an error for a directory below that depth and leaves it.
     const LEVELS: usize = 16;
 
     fn new(device: u64, mounted: Mounted<'m>) -> Self {
@@ -320,6 +321,41 @@ fn a_dropped_scratch_removes_its_tree_and_its_own_name_and_neither_opens_nor_lis
     let bound = super::binding_tests::Bound::on("nvme");
     let root = bound.state.parent().unwrap().to_owned();
     unlinked(&root, || drop(bound));
+}
+
+/// Running this test alone in the child isolates its descriptor allocations from other tests.
+#[test]
+fn a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree",
+        std::time::Duration::from_secs(60),
+        walked_with_one_descriptor_a_level,
+    );
+}
+
+fn walked_with_one_descriptor_a_level() {
+    const DEPTH: usize = 6;
+    let scratch = BuildScratch::new();
+    let mut deepest = scratch.path().to_owned();
+    for level in 0..DEPTH {
+        deepest.push(format!("level-{level}"));
+        std::fs::create_dir(&deepest).unwrap();
+    }
+    put(&deepest.join("leaf"), b"made").unwrap();
+    let open = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let counts = std::cell::RefCell::new(Vec::new());
+    let mounted = |dir: &std::fs::File| {
+        counts.borrow_mut().push(open());
+        super::owner::mount_root(dir)
+    };
+    let left = scratch.walked(Walk::new(scratch.device, &mounted));
+    assert!(left.is_empty(), "{left:?}");
+    assert!(absent(scratch.path()), "the walk removes the tree");
+    let counts = counts.into_inner();
+    assert_eq!(counts.len(), DEPTH + 1, "the root and each level: {counts:?}");
+    let steps: Vec<usize> = (counts.windows(2)).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(steps, [1; DEPTH], "one descriptor a level: {counts:?}");
+    std::mem::forget(scratch);
 }
 
 /// `moves` counts the completed setup moves that `restored` has yet to undo. Where a destination holds an entry, `state::aside` refuses the move and keeps both entries.

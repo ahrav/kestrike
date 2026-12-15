@@ -8901,13 +8901,13 @@ fn the_planner_charges_an_arena_of_1_gib_pages_and_one_with_an_empty_pool_as_the
         .map(|kind| shaped.pool(kind))
         .filter(|spec| spec.count > 0)
         .collect();
-    let kinds = [
+    let held = [
         PoolKind::ReadResponse,
         PoolKind::ReceiveWrite,
         PoolKind::Maintenance,
         PoolKind::Reservation,
     ];
-    assert_eq!(specs.iter().map(|spec| spec.kind).collect::<Vec<_>>(), kinds);
+    assert_eq!(specs.iter().map(|spec| spec.kind).collect::<Vec<_>>(), held);
     let large: Vec<PoolSpec> = (specs.iter())
         .map(|&spec| match spec.kind {
             PoolKind::Maintenance => PoolSpec {

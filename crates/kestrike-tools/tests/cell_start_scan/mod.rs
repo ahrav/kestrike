@@ -86,7 +86,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 27] = [
+const CREDITED: [&str; 28] = [
     "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
@@ -95,6 +95,7 @@ const CREDITED: [&str; 27] = [
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "commands_tests.rs stalled_with .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
+    "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",

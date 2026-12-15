@@ -790,6 +790,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and cell-owner-scope kept where it stands.".to_owned(),
         "The run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run meets no such file.".to_owned(),
         "No exercise command zeroes: there such a file stands until the operator empties the state directory.".to_owned(),
+        "A run whose RECORD holds `unstopped` ended with a driver's stop unproven or with an arena registration that failed with its error retained, or found the stop mark of such a run of this boot".to_owned(),
     ] {
         assert!(folded.contains(&sentence), "{sentence}");
     }

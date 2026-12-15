@@ -2906,7 +2906,8 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         assert!(note.contains(sentence), "{sentence}: {note}");
     }
     let early = [
-        "An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit",
+        "An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested, and reads the block node back inside one whole limit",
+        "An owner whose open is refused or whose announcement fails parts as an owner behind its stop does: its release's wait and its node read end seven sixteenths of the limit behind the parting's start, and it makes no device step where the unit's stop is already requested.",
         "keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1",
     ];
     for sentence in early {

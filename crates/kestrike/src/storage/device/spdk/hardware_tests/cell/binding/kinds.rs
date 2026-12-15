@@ -900,9 +900,11 @@ also exits 1 where the read of the returned block node gives no answer by that e
 bytes or fails. A read with no answer by that end stays in the kernel on a thread of its own: the owner writes
 its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past
 the unit's stop timeout.
-An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
+An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
-one whole limit.";
+one whole limit. An owner whose open is refused or whose announcement fails parts as an owner behind its stop
+does: its release's wait and its node read end seven sixteenths of the limit behind the parting's start, and it
+makes no device step where the unit's stop is already requested.";
 
 fn noted(status: i32, case: &str) -> i32 {
     if status == 2 {
