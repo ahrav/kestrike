@@ -598,6 +598,69 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
     );
 }
 
+/// `killed_batch` runs the pr profile with the stand-in's row `stub` on its first batch, which
+/// ends the lane's wait for that batch with 137, and returns the batch's end file and the lines the
+/// lane wrote about a 137.
+fn killed_batch(stub: &str) -> (String, Vec<String>) {
+    let fixture = BatchLane::new();
+    let planned = &fixture.pr;
+    assert!(planned.len() > 1, "the pr profile plans two batches");
+    let step = fixture.run("pr", &[(stub, &planned[0][0])]);
+    no_survivors(&fixture);
+    assert_eq!(
+        (
+            step.code,
+            fixture.lane.read("evidence/kani-1.exit").as_str()
+        ),
+        (Some(1), "137\n"),
+        "{step:?}"
+    );
+    // The lane runs the second batch and the judge after `lane-read killed` returns for the
+    // first batch.
+    assert_eq!(
+        (
+            fixture.lane.read("evidence/kani-2.exit").as_str(),
+            fixture.lane.read("evidence/exit.txt").as_str()
+        ),
+        ("0\n", "2\n"),
+        "{step:?}"
+    );
+    let said = step.stdout.lines().filter(|line| line.contains(" 137"));
+    (
+        fixture.lane.read("evidence/kani-1.end"),
+        said.map(str::to_owned).collect(),
+    )
+}
+
+#[test]
+fn a_kani_batch_that_sigkill_ends_under_its_supervisor_reads_as_the_command_s_end() {
+    assert_eq!(
+        killed_batch("STUB_KILLED"),
+        (
+            "signal 9\n".to_owned(),
+            vec![
+                "kani-1 ended with 137: SIGKILL ended the command, and its supervisor stated that end"
+                    .to_owned()
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_kani_batch_whose_supervisor_sigkill_ends_reads_as_the_supervisor_s_end() {
+    assert_eq!(
+        killed_batch("STUB_ORPHANED"),
+        (
+            String::new(),
+            vec![
+                "kani-1 ended with 137 and no end of its command stated: SIGKILL ended the \
+                 supervisor, and the command may still run"
+                    .to_owned()
+            ]
+        )
+    );
+}
+
 fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
     let begun = Instant::now();
     while !child.ended() {
