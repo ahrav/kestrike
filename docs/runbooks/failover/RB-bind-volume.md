@@ -392,7 +392,9 @@ What the read does not see:
   `--other-state-dir` is that directory appeared or went away between the tool's lookups of it and its read,
   as that owner's bind or release does while it runs, and the tool refused before any device write; run step 2
   and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
-  ended. Any other refusal, or a failed driver
+  ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
+  of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
+  escalate to `{escalation_owner}` with the output. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
@@ -401,5 +403,7 @@ What the read does not see:
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
   dropped. A release that prints `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before
   any restore, for the cause the Deviation states: run it again with the same `--other-state-dir` arguments
-  once the other owner's operation has ended.
+  once the other owner's operation has ended, as that owner's operator confirms when its `kestrike-bind`
+  command returns. Where no bind or release of that owner was running, where its end is not confirmed within
+  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.
