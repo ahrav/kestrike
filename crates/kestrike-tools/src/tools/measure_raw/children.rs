@@ -435,7 +435,7 @@ fn reaped_to(
                 false => format!(
                     "a process of the run outlived the bound: the command reaped {reaped} of \
                      the processes the run left to it, and one or more still run {cause}; the \
-                     command holds no descriptor for them and sent them no signal"
+                     wait holds no descriptor for them and sent them no signal"
                 ),
             });
         }

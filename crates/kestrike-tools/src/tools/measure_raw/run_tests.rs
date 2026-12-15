@@ -335,6 +335,38 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
 }
 
 #[test]
+fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start() {
+    let scratch = Scratch::new("measure-raw-run-stepped");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let words = [OsStr::new("fio-run")];
+    let step = |bound: Instant, floor: u64| {
+        let range = (u64::MAX, floor);
+        run.admitted
+            .stepped("fio-run", range, bound, &words, Output::Passed)
+    };
+    assert_eq!(
+        step(Instant::now(), 0),
+        Err(
+            "fio-run is not started: no second of the limit is left for it at its start".to_owned()
+        )
+    );
+    let at_overhead = Instant::now() + Duration::from_secs(OVERHEAD_S);
+    assert!(step(at_overhead, 0).is_err(), "the overhead alone is left");
+    let ahead = Instant::now() + Duration::from_secs(OVERHEAD_S + 6);
+    assert_eq!(
+        step(ahead, 5),
+        Err(
+            "fio-run is not started: 5 s of the limit are left for it at its start, and the \
+             workload's timed sections alone take 5 s"
+                .to_owned()
+        )
+    );
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(names.count(), 0, "a refused step leaves no file");
+}
+
+#[test]
 fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
     let mut out = File::from(OwnedFd::from(writer));

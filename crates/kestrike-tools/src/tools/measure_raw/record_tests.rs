@@ -494,6 +494,26 @@ fn a_record_above_its_bound_is_refused() {
         )
     );
     assert!(text(&facts, &Collected::default(), Outcome::Refused).is_ok());
+    let whole = collected(SAMPLES, &receipt(&samples_sha256)).0;
+    assert!(text(&facts, &whole, Outcome::Judged(7)).is_ok());
+    let without = [
+        Collected {
+            samples_sha256: None,
+            ..whole.clone()
+        },
+        Collected {
+            receipt: None,
+            ..whole.clone()
+        },
+        Collected {
+            fio_version: None,
+            ..whole
+        },
+    ];
+    for (member, lacking) in without.iter().enumerate() {
+        let judged = text(&facts, lacking, Outcome::Judged(7));
+        assert_eq!(judged, partial, "a judged record without member {member}");
+    }
 }
 
 #[test]

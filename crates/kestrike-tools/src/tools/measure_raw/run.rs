@@ -379,7 +379,12 @@ fn written(out: &mut File, bytes: &[u8], watch: &Watch) -> io::Result<()> {
                 };
                 // SAFETY: `asked` is one `pollfd` that outlives the call, and the count passed
                 // is 1.
-                unsafe { libc::poll(&mut asked, 1, POLL_MS) };
+                if unsafe { libc::poll(&mut asked, 1, POLL_MS) } < 0 {
+                    let failed = io::Error::last_os_error();
+                    if failed.kind() != io::ErrorKind::Interrupted {
+                        return Err(failed);
+                    }
+                }
             }
             Err(error) => return Err(error),
         }
