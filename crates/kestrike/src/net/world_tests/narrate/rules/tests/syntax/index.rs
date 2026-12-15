@@ -252,74 +252,17 @@ fn rule_name(word: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// A `use` alias for `self`, `crate` or `super` binds only in the type
-/// namespace.
-/// The names and source paths of a `use` item that the parser keeps as
-/// verbatim tokens, as a group with a `::`-rooted member is. A rooted path
-/// starts with an empty segment.
-fn verbatim_use(tokens: &TokenStream) -> Option<Vec<(String, Span, Vec<String>)>> {
-    let tree = (|input: syn::parse::ParseStream<'_>| {
+/// Whether verbatim tokens hold a `use` item, which the parser keeps as
+/// verbatim where a group has a `::`-rooted member.
+fn verbatim_use(tokens: &TokenStream) -> bool {
+    (|input: syn::parse::ParseStream<'_>| {
         input.call(Attribute::parse_outer)?;
         input.parse::<Visibility>()?;
         input.parse::<syn::Token![use]>()?;
         input.parse::<TokenStream>()
     })
     .parse2(tokens.clone())
-    .ok()?;
-    let tokens: Vec<_> = tree.into_iter().collect();
-    let mut out = Vec::new();
-    use_members(&tokens, &[], &mut out);
-    Some(out)
-}
-
-fn use_members(
-    tokens: &[TokenTree],
-    prefix: &[String],
-    out: &mut Vec<(String, Span, Vec<String>)>,
-) {
-    let separator = |token: &TokenTree| matches!(token, TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';'));
-    for member in tokens.split(separator) {
-        let mut path = prefix.to_vec();
-        if let [TokenTree::Punct(a), TokenTree::Punct(b), ..] = member
-            && path_sep(a, b)
-        {
-            path = vec![String::new()];
-        }
-        let mut last = None;
-        let mut rest = member.iter();
-        while let Some(token) = rest.next() {
-            match token {
-                TokenTree::Ident(word) if word == "as" => {
-                    if let Some(TokenTree::Ident(alias)) = rest.next() {
-                        out.push((name(alias), alias.span(), path.clone()));
-                    }
-                    last = None;
-                    break;
-                }
-                TokenTree::Ident(word) => {
-                    path.push(name(word));
-                    last = Some(word.clone());
-                }
-                TokenTree::Punct(glob) if glob.as_char() == '*' => {
-                    out.push(("*".to_owned(), glob.span(), path.clone()));
-                    last = None;
-                    break;
-                }
-                TokenTree::Group(group) if group.delimiter() == proc_macro2::Delimiter::Brace => {
-                    let inner: Vec<_> = group.stream().into_iter().collect();
-                    use_members(&inner, &path, out);
-                    last = None;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        if let Some(word) = last
-            && word != "self"
-        {
-            out.push((name(&word), word.span(), path));
-        }
-    }
+    .is_ok()
 }
 
 /// The outer attributes and the name of a foreign static written with a
@@ -366,6 +309,8 @@ fn included_path(mac: &syn::Macro) -> Option<String> {
     (library && path.suffix().is_empty()).then(|| path.value())
 }
 
+/// A `use` alias for `self`, `crate` or `super` binds only in the type
+/// namespace.
 fn module_keyword(ident: &Ident) -> bool {
     ident == "self" || ident == "crate" || ident == "super"
 }
@@ -806,8 +751,10 @@ impl Index {
     fn active_item(&mut self, item: &Item) {
         if let Item::Verbatim(tokens) = item {
             if self.verbatim_active(tokens) {
-                for (imported, span, source) in verbatim_use(tokens).unwrap_or_default() {
-                    self.path_import(span, imported, source, false);
+                // The scan reads no import it cannot parse, so such an
+                // import fails the scan.
+                if verbatim_use(tokens) {
+                    self.error(item.span(), "unsupported use form");
                 }
                 self.opaque(item.span(), "unparsed item", tokens);
             }
@@ -1866,11 +1813,6 @@ impl Index {
                 }
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
                     self.block_imports(&item.tree, &block_values)
-                }
-                Stmt::Item(Item::Verbatim(tokens)) if self.verbatim_active(tokens) => {
-                    for (imported, span, _) in verbatim_use(tokens).unwrap_or_default() {
-                        self.mask_import(&Ident::new(&imported, span), false, &block_values);
-                    }
                 }
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
                     let id =

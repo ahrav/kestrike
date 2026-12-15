@@ -3654,3 +3654,35 @@ fn a_macro_pattern_binding_is_no_declared_forward() {
     assert_eq!(parsed.forwarded.len(), 1, "{parsed:?}");
     assert_ast_rules(parsed, &["forwarded"]);
 }
+
+/// A `use` item the parser keeps as verbatim tokens, as a group with a
+/// `::`-rooted member is, fails the scan: no source of the crate holds the
+/// form, and the scan reads no import it cannot parse.
+#[test]
+fn a_use_item_the_parser_keeps_verbatim_fails_the_scan() {
+    let sibling = ("sibling.rs", "pub const RULE_TEXT: &str = \"imported\";");
+    let helper = "fn send(rule: &'static str) { Violation { rule }; }";
+    for source in [
+        "use {::sibling::RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }".to_owned(),
+        "use {crate::sibling::Marker, ::sibling::RULE_TEXT};\nfn run() { Failure::Violation(0, RULE_TEXT); }".to_owned(),
+        "use {::sibling::*};\nfn run() { Failure::Violation(0, RULE_TEXT); }".to_owned(),
+        "const RULE_TEXT: &str = \"own\";\nuse {::std::fmt, crate::sibling::{self}};\nfn run() { Failure::Violation(0, sibling::RULE_TEXT); }".to_owned(),
+        format!("{helper}\nuse {{::std::fmt, crate::sibling::{{self as send}}}};\nfn run() {{ send(\"actual\"); }}"),
+        format!("{helper}\nfn run() {{ {{ use {{::std::fmt, crate::wire::send}}; send(\"actual\"); }} }}"),
+        format!("fn run() {{ let rule = \"outer\"; {{ use {{::std::fmt, crate::wire::rule}}; Violation {{ rule }}; }} }}"),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", &source), sibling], false).scan();
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with("unsupported use form")),
+            "{source}: {report:?}"
+        );
+    }
+    let parsed = "use crate::sibling::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", parsed), sibling], false).scan(),
+        &["imported"],
+    );
+}
