@@ -74,10 +74,16 @@
 //!   no effect of its step once the hold is due no longer. The other is the health the loop's listing memory
 //!   gives the created volume: available, impaired, lost or unread. A survey that reads another health than the
 //!   mark's ends the mark, so the retirement of a lost volume that failed holds back no attach request once the
-//!   volume lists available again, and a survey that leaves the health unread keeps the mark. The bound counts
-//!   a `Replace` step again for each stage the surveys read of it, and for a naming mark it counts the ticks on
-//!   which the survey's row and the step's listing agree: a naming that fails on each tick whose row omits an
-//!   attachment its step lists loses its mark at each survey and yields on none of those ticks.
+//!   volume lists available again, and a survey that leaves the health unread keeps the mark. While the loop
+//!   keeps a rejection of the created volume (VERIFY-BEFORE-NAMING in `zone_loop::replace`) or an entry of its
+//!   abandon that fits the survey's receipt (ABANDON-OWED, same module), the stage holds that the loop keeps one
+//!   of the two and holds the attachment and the health as unread. No reading of the row or of the health then
+//!   ends the mark, so a retirement or a receipt write that fails on every tick keeps its mark while the
+//!   volume's row alternates; a survey that reads another receipt, recorded state or hold, or the loop keeping
+//!   neither, ends it. The bound counts a `Replace` step again for each stage the surveys read of it, and for a
+//!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
+//!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
+//!   of those ticks.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested

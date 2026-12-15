@@ -82,7 +82,9 @@
 //!   `zone_loop::actuate`).
 //!   The loop keeps the rejected volume in memory until that retirement settles and repeats it on
 //!   later ticks whatever the listing then shows. A replacement whose record reads retired raises `Reason::Foreign`
-//!   with no listing read, after the settling shard write while the shard record still names it spare. The receipt
+//!   with no listing read, after the settling shard write while the shard record still names it spare. A loop
+//!   that keeps the entry of its own abandon of that receipt attempt goes to the abandon ahead of that read and
+//!   raises no `Reason::Foreign` (ABANDON-OWED). The receipt
 //!   keeps a rejected volume as created until the volume reads lost, when ABANDON-ENTRY opens the next attempt, or
 //!   until the operator settles the shard. `Reconciler::retire_spare` retires a replacement that the shard record
 //!   does not name spare only where the replacement's record names the shard (RETIRE-UNDER-NAMED-SHARD in
@@ -124,7 +126,9 @@
 //!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it and otherwise retires
 //!   it only where its record names the shard (RETIRE-UNDER-NAMED-SHARD in `failover::reconcile`). The next attempt
 //!   opens held only beside another impaired volume while the active volume's loss still reads confirmed
-//!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld.
+//!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld. An abandon the loop owes
+//!   follows the entry it keeps in place of this tick's listing, under the same unheld receipt and behind the
+//!   same receipt read (ABANDON-OWED).
 //! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. From its write spend the loop
 //!   keeps an entry under the shard for the receipt's request, attempt and created volume, and the entry takes the
 //!   retirement's witness once a retirement step returns it. While the entry fits the survey's receipt, the shard's
