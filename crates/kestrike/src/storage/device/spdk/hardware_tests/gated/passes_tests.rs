@@ -144,12 +144,12 @@ impl Scene {
 /// harness states.
 struct Seen<'s> {
     dir: &'s Path,
-    units: &'s Counts,
+    units: &'s Handed,
 }
 
 /// The writes and the reads of checkpoint units that the simulated device was handed.
 #[derive(Default)]
-struct Counts {
+struct Handed {
     written: AtomicU64,
     read: AtomicU64,
 }
@@ -175,7 +175,7 @@ struct Ran<T> {
 
 /// `counting` counts into `units` each write and each read of a checkpoint slot's unit that the device of `rig`
 /// is handed, ahead of the device hook that [`Held::hook`] installed, which it keeps.
-fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Counts>) {
+fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
     let slots = FIRST_SLOT_UNIT..delta_region(acts).start;
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let (watched, mut watch) = (
@@ -226,7 +226,7 @@ fn armed<T: Send>(
     let acts = acts();
     let device = Held::default();
     device.hook(rig, delta_region(&acts));
-    let units = Arc::new(Counts::default());
+    let units = Arc::new(Handed::default());
     counting(rig, &acts, Arc::clone(&units));
     let stop = Arc::new(AtomicBool::new(false));
     let kill = Arc::new(AtomicBool::new(false));
@@ -1145,7 +1145,7 @@ fn the_removal_s_place_is_the_journal_s_end_on_the_turn_its_record_entered_the_l
         version: 1,
         class: 0,
     };
-    let acts = |acked: u64, flight: Option<Request>| super::ops::Acts {
+    let acts = |acked: u64, flight: Option<Request>| super::ops::Counts {
         taken: acked + u64::from(flight.is_some()),
         acked,
         flight,

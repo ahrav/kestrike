@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::cell::ops::Op;
 use super::instants::{Checkpoint, Instant, Want};
-use super::ops::Acts;
+use super::ops::Counts;
 use crate::host::lane::hold::{self, Point, Stage};
 
 /// The word of the idle pass in a record.
@@ -330,7 +330,7 @@ impl Pass {
     /// flight whose removal's record is unseen. The watch first reads the journal on the turn the wire takes the
     /// invalidation, ahead of its first frame; where that try fails, a later first read can stand behind the
     /// record, which then reads as not persisted.
-    pub(super) fn follow(&mut self, acts: Acts, journal: impl FnOnce() -> Option<(u64, u64)>) {
+    pub(super) fn follow(&mut self, acts: Counts, journal: impl FnOnce() -> Option<(u64, u64)>) {
         let flight = (acts.flight).filter(|request| request.op == Op::Invalidate);
         let flying = |taken: &Taken| {
             flight
