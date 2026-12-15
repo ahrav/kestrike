@@ -956,6 +956,16 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
 /// that contain the complete variable name.
 const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
 
+/// The lane script and the launcher clear the measure tick's variable from the builds they start, so
+/// each may name it in a clearing form alone.
+const MEASURE_CLEARERS: [&str; 2] = ["scripts/rust-lane.sh", "scripts/tool.sh"];
+
+const MEASURE_CLEARING_TEXTS: [&str; 3] = [
+    "crates/kestrike-tools/tests/launcher.rs",
+    "crates/kestrike-tools/tests/rust_lane_miri.rs",
+    "docs/agents/tools.md",
+];
+
 /// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
 fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
     let finder = regex::bytes::Regex::new(&regex::escape(name))
@@ -975,6 +985,7 @@ fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
 fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let name = MEASURE_NAME.concat();
     let found = holders(loaded.top, &name)?;
+    let setting = measure_setters(loaded.top, &found, &name)?;
     let holding: Vec<String> = loaded
         .registry
         .rows()
@@ -982,19 +993,60 @@ fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         .filter(|row| json::line(&Value::Object(row.object().clone())).contains(&name))
         .map(|row| row.key().id.to_str().unwrap_or_default().to_owned())
         .collect();
-    Ok(measure_problems(&found, &holding))
+    Ok(measure_problems(&found, &setting, &holding))
+}
+
+fn measure_setters(
+    top: &Path,
+    found: &BTreeSet<String>,
+    name: &str,
+) -> Result<BTreeSet<String>, Error> {
+    let name = regex::escape(name);
+    let pattern = format!(
+        r"(?-u)(?m){name}[+:]?=|^[^\n]*\b(?:export|declare|typeset|readonly|local)\b[^\n]*\b{name}\b"
+    );
+    let setter =
+        regex::bytes::Regex::new(&pattern).map_err(|error| fault(format!("{pattern}: {error}")))?;
+    let mut setting = BTreeSet::new();
+    for path in MEASURE_CLEARERS {
+        if !found.contains(path) {
+            continue;
+        }
+        let sets = match regular_bytes(&top.join(path))? {
+            Some(bytes) => setter.is_match(&bytes),
+            None => true,
+        };
+        if sets {
+            setting.insert(path.to_owned());
+        }
+    }
+    Ok(setting)
 }
 
 /// `measure_problems` judges the tracked paths `found` that name the measure tick's variable and the ids
 /// of the registry rows `holding` it.
-fn measure_problems(found: &BTreeSet<String>, holding: &[String]) -> Vec<Text> {
+fn measure_problems(
+    found: &BTreeSet<String>,
+    setting: &BTreeSet<String>,
+    holding: &[String],
+) -> Vec<Text> {
     let mut problems = Vec::new();
     for path in found {
-        if path != WARM && path != "scripts/test-registry.json" && !path.starts_with(CELL_DIRECTORY)
+        if MEASURE_CLEARERS.contains(&path.as_str()) {
+            if setting.contains(path) {
+                problems.push(text!(
+                    path.as_str(),
+                    " sets the measure tick's variable, which it may only clear"
+                ));
+            }
+        } else if path != WARM
+            && path != "scripts/test-registry.json"
+            && !path.starts_with(CELL_DIRECTORY)
+            && !MEASURE_CLEARING_TEXTS.contains(&path.as_str())
         {
             problems.push(text!(
                 path.as_str(),
-                " names the measure tick's variable outside the seam, the rig and the registry"
+                " names the measure tick's variable outside the seam, the rig, the registry and its clearing"
             ));
         }
     }
