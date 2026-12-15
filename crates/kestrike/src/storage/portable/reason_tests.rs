@@ -38,10 +38,34 @@ causes!(
     UnorderedWriter,
 );
 
+fn printed(cause: Untrusted) -> &'static str {
+    match cause {
+        Untrusted::Unknown => "reason=Other sub_reason=Unknown",
+        Untrusted::Disrupted => "reason=Other sub_reason=Disrupted",
+        Untrusted::Stale => "reason=Other sub_reason=Stale",
+        Untrusted::Unsupported => "reason=Other sub_reason=Unsupported",
+        Untrusted::Malformed => "reason=Other sub_reason=Malformed",
+        Untrusted::Missing => "reason=MissingInput sub_reason=Missing",
+        Untrusted::DisruptionSupportOff => "reason=Other sub_reason=DisruptionSupportOff",
+        Untrusted::MarkerUnavailable => "reason=MissingInput sub_reason=MarkerUnavailable",
+        Untrusted::MarkerMismatch => "reason=Other sub_reason=MarkerMismatch",
+        Untrusted::Suspended => "reason=Other sub_reason=Suspended",
+        Untrusted::NoSnapshot => "reason=Other sub_reason=NoSnapshot",
+        Untrusted::NoWriterUpdate => "reason=Other sub_reason=NoWriterUpdate",
+        Untrusted::UnboundedBracket => "reason=Other sub_reason=UnboundedBracket",
+        Untrusted::UnorderedWriter => "reason=WriterOrder sub_reason=UnorderedWriter",
+    }
+}
+
 #[test]
 fn an_untrusted_reading_s_cause_decides_the_reason() {
     for &cause in CAUSES {
         let reason = ClockReason::of(Withheld::Untrusted, &Reading::untrusted(listed(cause)));
+        assert_eq!(
+            reason.map(|reason| reason.to_string()).as_deref(),
+            Some(printed(cause)),
+            "{cause:?}"
+        );
         match (cause, reason) {
             (Untrusted::Missing, Some(ClockReason::MissingInput(ClockInput::Segment)))
             | (Untrusted::MarkerUnavailable, Some(ClockReason::MissingInput(ClockInput::Marker)))
@@ -50,13 +74,8 @@ fn an_untrusted_reading_s_cause_decides_the_reason() {
                 Untrusted::Missing | Untrusted::MarkerUnavailable | Untrusted::UnorderedWriter,
                 reason,
             ) => panic!("{cause:?} reads {reason:?}"),
-            (cause, Some(reason @ ClockReason::Other(ClockOther::Provider(provider)))) => {
+            (cause, Some(ClockReason::Other(ClockOther::Provider(provider)))) => {
                 assert_eq!(provider.cause(), cause);
-                assert_eq!(
-                    reason.to_string(),
-                    format!("reason=Other sub_reason={cause:?}"),
-                    "the printed sub-reason names the input cause"
-                );
             }
             (cause, reason) => panic!("{cause:?} reads {reason:?}"),
         }

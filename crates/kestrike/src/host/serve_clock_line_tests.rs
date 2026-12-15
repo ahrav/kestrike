@@ -255,18 +255,25 @@ fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_s
         (
             untrusted(Untrusted::Missing),
             ClockReason::MissingInput(ClockInput::Segment),
+            "reason=MissingInput sub_reason=Missing",
         ),
         (
             untrusted(Untrusted::UnorderedWriter),
             ClockReason::WriterOrder,
+            "reason=WriterOrder sub_reason=UnorderedWriter",
         ),
         (
             untrusted(Untrusted::NoSnapshot),
             provider(Untrusted::NoSnapshot),
+            "reason=Other sub_reason=NoSnapshot",
         ),
-        (reads(past), ClockReason::Other(ClockOther::BackwardStep)),
+        (
+            reads(past),
+            ClockReason::Other(ClockOther::BackwardStep),
+            "reason=Other sub_reason=BackwardStep",
+        ),
     ];
-    for (physical, reason) in rows {
+    for (physical, reason, printed) in rows {
         let world = world(false);
         let run = run(2);
         let mut sink = Vec::new();
@@ -278,6 +285,10 @@ fn a_bring_up_held_on_a_clock_refusal_leaves_one_complete_line_in_its_caller_s_s
         );
         let written = String::from_utf8(sink).expect("the line is text");
         assert_eq!(written, line(ended.renewed, run, reason), "{reason}");
+        assert!(
+            written.ends_with(&format!(" cause=Clock {printed}\n")),
+            "{written}"
+        );
         assert_eq!(written.matches('\n').count(), 1, "{reason}: one line");
         keys_in_order(&written);
     }
