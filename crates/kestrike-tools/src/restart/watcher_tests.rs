@@ -1519,9 +1519,19 @@ fn a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill() {
         again(NAME, |_| ());
         return;
     }
-    // SAFETY: `SIG_DFL` is a valid disposition of SIGPIPE.
-    let default = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) } != libc::SIG_ERR;
-    assert!(default, "the role sets SIGPIPE to its default action");
+    // SAFETY: `SIG_DFL` is a valid disposition of SIGPIPE, and `piped` is a valid signal set
+    // that outlives the calls that write and read it.
+    let default = unsafe {
+        let mut piped: libc::sigset_t = std::mem::zeroed();
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL) != libc::SIG_ERR
+            && libc::sigemptyset(&raw mut piped) == 0
+            && libc::sigaddset(&raw mut piped, libc::SIGPIPE) == 0
+            && libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const piped, std::ptr::null_mut()) == 0
+    };
+    assert!(
+        default,
+        "the role sets SIGPIPE to its default action, unblocked"
+    );
     let (heard, said) = io::pipe().expect("the pipe is made");
     drop(heard);
     let (near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");

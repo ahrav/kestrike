@@ -397,11 +397,12 @@ extern "C" fn forked() {
         };
         if let Some(line) = failed {
             tests::before_the_line();
-            // Blocking `SIGPIPE` lets the child continue to its `SIGKILL` request if the line's
-            // write fails with `EPIPE`.
+            // Blocking `SIGPIPE` and `SIGXFSZ` lets the child continue to its `SIGKILL` request if
+            // the line's write fails with `EPIPE` or `EFBIG`.
             let mut piped: libc::sigset_t = std::mem::zeroed();
             let blocked = libc::sigemptyset(&raw mut piped) == 0
                 && libc::sigaddset(&raw mut piped, libc::SIGPIPE) == 0
+                && libc::sigaddset(&raw mut piped, libc::SIGXFSZ) == 0
                 && libc::sigprocmask(libc::SIG_BLOCK, &raw const piped, std::ptr::null_mut()) == 0;
             let _a_line_left_out_ends_the_child_alike = blocked && told(libc::STDERR_FILENO, line);
             libc::kill(libc::getpid(), libc::SIGKILL);
