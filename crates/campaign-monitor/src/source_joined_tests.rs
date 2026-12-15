@@ -479,6 +479,10 @@ const RUNS: usize = 3;
 /// listener.
 const ADOPTED: &str = "the watch adopted a listener";
 
+/// The parent uses this premise to find the watch's filter counts and
+/// link read in the child's output.
+const PREMISE: &str = "premise: this seccomp call adds one filter and returns its listener";
+
 #[test]
 fn a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener() {
     let id = "source::joined_tests::a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a_listener";
@@ -489,11 +493,94 @@ fn a_watch_behind_a_filter_that_answers_seccomp_with_0_exits_ahead_of_adopting_a
     }) else {
         return;
     };
-    let premise = "premise: this seccomp call adds one filter and returns its listener: filters";
+    let premise = format!("{PREMISE}: filters");
     assert!(
         status.and_then(|status| status.code()) == Some(libc::EXIT_FAILURE)
             && printed.contains(ENTERED)
-            && printed.contains(premise)
+            && printed.contains(&premise)
+            && !printed.contains(ADOPTED),
+        "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
+    );
+}
+
+/// Descriptor 0 is a listener the child already holds, and the child's
+/// last filter returns 0 for each `seccomp` call. The link check passes
+/// for that descriptor, so the exit reports the unchanged filter count.
+#[test]
+fn a_watch_exits_where_seccomp_returns_a_listener_the_thread_holds() {
+    let id =
+        "source::joined_tests::a_watch_exits_where_seccomp_returns_a_listener_the_thread_holds";
+    let Some((status, printed)) = ran_in_child(id, || {
+        // SAFETY: The child uses descriptor 0 only after the listener takes
+        // its place.
+        let closed = unsafe { libc::close(0) };
+        assert_eq!(closed, 0, "the child closes descriptor 0");
+        let mut allow = [libc::sock_filter {
+            code: libc::BPF_RET as u16,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ALLOW,
+        }];
+        let program = libc::sock_fprog {
+            len: allow.len() as u16,
+            filter: allow.as_mut_ptr(),
+        };
+        unprivileged();
+        let held = seccomp(&program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
+        answer_with_0(libc::SYS_seccomp);
+        let (count, link) = (filters(), link_of(0));
+        assert!(
+            held == 0 && count.is_ok() && link.is_ok(),
+            "premise: descriptor 0 is a listener the child holds: {held}, {count:?}, {link:?}"
+        );
+        println!("reads filters {count:?} then {count:?}, descriptor 0 names {link:?}");
+        let (listener, _) = watched();
+        println!("{ADOPTED} at descriptor {}", listener.as_raw_fd());
+    }) else {
+        return;
+    };
+    let read = printed.lines().find_map(|line| line.split_once("reads "));
+    let read = read.map_or("", |(_, read)| read);
+    assert!(
+        status.and_then(|status| status.code()) == Some(libc::EXIT_FAILURE)
+            && printed.contains(ENTERED)
+            && read.ends_with("descriptor 0 names Ok(\"anon_inode:seccomp notify\")")
+            && printed.contains(&format!("{PREMISE}: {read}"))
+            && !printed.contains(ADOPTED),
+        "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
+    );
+}
+
+/// The child installs a filter that returns `EACCES` for each `readlinkat`
+/// call. The watch's install then adds its filter and returns its
+/// listener, and the read of that listener's link fails, so the exit
+/// reports a filter count one higher and the failed read.
+#[test]
+fn a_watch_exits_ahead_of_adopting_a_listener_where_its_link_read_fails() {
+    let id = "source::joined_tests::a_watch_exits_ahead_of_adopting_a_listener_where_its_link_read_fails";
+    let Some((status, printed)) = ran_in_child(id, || {
+        answer_with(
+            libc::SYS_readlinkat,
+            libc::SECCOMP_RET_ERRNO | libc::EACCES.unsigned_abs(),
+        );
+        let count = filters().expect("premise: the child reads its filter count");
+        println!("reads filters Ok({count}) then Ok({})", count + 1);
+        let (listener, _) = watched();
+        println!("{ADOPTED} at descriptor {}", listener.as_raw_fd());
+    }) else {
+        return;
+    };
+    let read = printed.lines().find_map(|line| line.split_once("reads "));
+    let read = read.map_or("", |(_, read)| read);
+    let failed = format!("names Err(Os {{ code: {}", libc::EACCES);
+    let refusal = printed
+        .lines()
+        .find(|line| line.contains(&format!("{PREMISE}: {read}, descriptor ")));
+    assert!(
+        status.and_then(|status| status.code()) == Some(libc::EXIT_FAILURE)
+            && printed.contains(ENTERED)
+            && read.starts_with("filters Ok(")
+            && refusal.is_some_and(|line| line.contains(&failed))
             && !printed.contains(ADOPTED),
         "{id} in a fresh child ended with {status:?} (`None`: killed at the deadline) and printed:\n{printed}"
     );
@@ -608,8 +695,6 @@ fn a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descrip
     );
 }
 
-/// `answer_with_0` installs a filter on the calling thread that returns 0
-/// for system call `call`.
 /// The listener answers the watch's first count `read` with a status line
 /// and a byte count one greater than the length the `read` offered.
 #[test]
@@ -768,7 +853,15 @@ fn answer_reads(take: &Receiver<OwnedFd>) -> Result<Option<u64>, String> {
     }
 }
 
+/// `answer_with_0` installs a filter on the calling thread that returns 0
+/// for system call `call`.
 fn answer_with_0(call: libc::c_long) {
+    answer_with(call, libc::SECCOMP_RET_ERRNO);
+}
+
+/// `answer_with` installs a filter on the calling thread that answers
+/// system call `call` with `verdict` and allows every other call.
+fn answer_with(call: libc::c_long, verdict: u32) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,
         jt: 0,
@@ -784,7 +877,7 @@ fn answer_with_0(call: libc::c_long) {
             k: u32::try_from(call).expect("a system call's number fits 32 bits"),
         },
         statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ERRNO),
+        statement(libc::BPF_RET, verdict),
     ];
     let program = libc::sock_fprog {
         len: filter.len() as u16,
