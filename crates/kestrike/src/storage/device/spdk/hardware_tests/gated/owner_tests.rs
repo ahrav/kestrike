@@ -1740,9 +1740,22 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         Vacant,
         StagingStands,
         Link,
+        File,
         Other,
+        ReplacedAtTheSync,
+        RefusedLink,
+        FailedSync,
     }
-    let rows = [Left::Vacant, Left::StagingStands, Left::Link, Left::Other];
+    let rows = [
+        Left::Vacant,
+        Left::StagingStands,
+        Left::Link,
+        Left::File,
+        Left::Other,
+        Left::ReplacedAtTheSync,
+        Left::RefusedLink,
+        Left::FailedSync,
+    ];
     for row in rows {
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
@@ -1770,7 +1783,27 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                     *planted.lock().unwrap() = Some(identity(&at));
                 }
                 Left::Link => {}
+                Left::File if absent(&at) => arrival(dir, OTHER, &planted)(),
+                Left::File => {}
                 Left::Other => state::PLACING.set(Some(Box::new(arrival(dir, OTHER, &planted)))),
+                Left::ReplacedAtTheSync => {
+                    let mut arrive = Some(arrival(dir, OTHER, &planted));
+                    let observe = move |step| {
+                        if step == RecordStep::DirectorySync
+                            && let Some(arrive) = arrive.take()
+                        {
+                            arrive();
+                        }
+                    };
+                    let scripts = move || script(Vec::new(), Box::new(observe));
+                    state::PLACING.set(Some(Box::new(scripts)));
+                }
+                Left::RefusedLink => state::REFUSED.set(Some(libc::ENOSPC)),
+                Left::FailedSync => {
+                    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                    let scripts = move || script(vec![sync], Box::new(|_| {}));
+                    state::PLACING.set(Some(Box::new(scripts)));
+                }
             }
             put(dir, name, bytes, form)
         };
@@ -1779,7 +1812,8 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-        let unrun = state::PLACING.take().is_some();
+        unscripted();
+        let unrun = state::PLACING.take().is_some() || state::REFUSED.take().is_some();
         let label = format!("{row:?}: {tenured:?}");
         assert_eq!(
             (tenured.open, tenured.code.as_str(), drivers.get()),
@@ -1794,6 +1828,7 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             assert_eq!(staging, planted, "{label}: the staging file by its inode");
         }
         let path = setup.state.join("cell-open.1");
+        let ended = tenured.ended.as_deref();
         match row {
             Left::Vacant | Left::StagingStands => {
                 let open = record(&setup, "cell-open.1");
@@ -1803,6 +1838,29 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                     "{label}"
                 );
                 assert_eq!(tenured.record, Recorded::Written, "{label}");
+            }
+            Left::RefusedLink | Left::FailedSync => {
+                let kind = match row {
+                    Left::RefusedLink => io::ErrorKind::StorageFull,
+                    _ => io::Error::from_raw_os_error(libc::EIO).kind(),
+                };
+                let failed = format!("open record {kind:?}");
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Unresolved, Some(failed.as_str())),
+                    "{label}"
+                );
+                match row {
+                    Left::RefusedLink => assert!(absent(&path), "{label}"),
+                    _ => {
+                        let open = record(&setup, "cell-open.1");
+                        assert_eq!(
+                            (&open["open"], &open["reason_code"]),
+                            (&"refused".into(), &"driver-start".into()),
+                            "{label}: the refused line stands behind its failed sync"
+                        );
+                    }
+                }
             }
             _ => {
                 let planted =
@@ -1815,15 +1873,17 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                     }
                     _ => assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{label}"),
                 }
-                assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
                 let stays = "cell-open.1 holds another writer's entry, which stays";
-                let ended = tenured.ended.as_deref().unwrap_or_default();
-                assert!(ended.contains(stays), "{label}");
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Unresolved, Some(stays)),
+                    "{label}"
+                );
             }
         }
         assert!(
             !unrun,
-            "{label}: the arrival runs inside the refusal's install"
+            "{label}: the row's arrival or fault is reached inside the refusal's install"
         );
         assert_eq!(
             opens.load(Ordering::Acquire),
@@ -2007,6 +2067,73 @@ fn an_open_record_rewritten_in_place_behind_its_link_reads_unresolved_and_its_by
         let stays = "cell-open.1 holds another writer's entry, which stays";
         let ended = tenured.ended.as_deref().unwrap_or_default();
         assert!(ended.contains(stays), "{label}");
+    }
+}
+
+#[test]
+fn an_accepted_open_whose_record_name_is_absent_or_unreadable_at_the_return_reads_unresolved() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AtTheStop {
+        Removed,
+        ALink,
+    }
+    for row in [AtTheStop::Removed, AtTheStop::ALink] {
+        let setup = owner_setup();
+        let path = setup.state.join("cell-open.1");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let stood = Arc::new(std::sync::Mutex::new(None));
+        let (at, seen) = (path.clone(), Arc::clone(&stood));
+        rig.watch = Some(Box::new(move |control| {
+            if control.is_some() || seen.lock().unwrap().is_some() {
+                return;
+            }
+            let line = std::fs::read(&at).ok();
+            std::fs::remove_file(&at).unwrap();
+            if row == AtTheStop::ALink {
+                std::os::unix::fs::symlink("cell-tenure.1", &at).unwrap();
+            }
+            *seen.lock().unwrap() = Some(line);
+        }));
+        let accepted = std::sync::Mutex::new(None);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if name.starts_with("cell-open.") {
+                *accepted.lock().unwrap() = Some(bytes.to_vec());
+            }
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let label = format!("{row:?}: {tenured:?}");
+        let accepted = accepted.lock().unwrap().clone();
+        assert!(
+            accepted.is_some(),
+            "{label}: the premise, the accepted line's publish"
+        );
+        assert_eq!(
+            *stood.lock().unwrap(),
+            Some(accepted),
+            "{label}: the premise, the accepted line stands as the driver stops"
+        );
+        assert_eq!(tenured.open, Opened::Cold, "{label}");
+        assert_eq!(tenured.record, Recorded::Unresolved, "{label}");
+        let ended = tenured.ended.as_deref().unwrap_or_default();
+        match row {
+            AtTheStop::Removed => {
+                assert!(absent(&path), "{label}");
+                assert!(ended.contains("cell-open.1 is absent"), "{label}");
+            }
+            AtTheStop::ALink => {
+                let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+                assert!(kind.is_symlink(), "{label}: the link stays");
+                let kind = io::Error::from_raw_os_error(libc::ELOOP).kind();
+                let unread = format!("open record {kind:?}");
+                assert!(ended.contains(&unread), "{label}");
+            }
+        }
     }
 }
 
@@ -2223,6 +2350,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         BehindAPlainFirstError,
         InsideTheSpareInstall,
         AcceptedBytesInsideTheSpareInstall,
+        AcceptedBytesReplaceTheSpareAtItsSync,
         AtTheStop,
         InsideTheRefusalInstall,
         OverLimitBehindAPlainFirstError,
@@ -2237,6 +2365,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         Arrives::BehindAPlainFirstError,
         Arrives::InsideTheSpareInstall,
         Arrives::AcceptedBytesInsideTheSpareInstall,
+        Arrives::AcceptedBytesReplaceTheSpareAtItsSync,
         Arrives::AtTheStop,
         Arrives::InsideTheRefusalInstall,
         Arrives::OverLimitBehindAPlainFirstError,
@@ -2342,6 +2471,18 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                     state::PLACING.set(Some(Box::new(arrival(dir, bytes, &planted))));
                     Err(io::Error::other("ahead of the rename"))
                 }
+                Arrives::AcceptedBytesReplaceTheSpareAtItsSync => {
+                    let mut arrive = Some(arrival(dir, bytes, &planted));
+                    let observe = move |step| {
+                        if step == RecordStep::DirectorySync
+                            && let Some(arrive) = arrive.take()
+                        {
+                            arrive();
+                        }
+                    };
+                    script(Vec::new(), Box::new(observe));
+                    Err(io::Error::other("ahead of the rename"))
+                }
                 Arrives::AtTheStop | Arrives::InsideTheRefusalInstall => {
                     Err(io::Error::other("ahead of the rename"))
                 }
@@ -2379,7 +2520,8 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             | Arrives::SpareBytesAtTheStopBehindARefusedSpareLink => spare.as_slice(),
             Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync
             | Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync
-            | Arrives::AcceptedBytesInsideTheSpareInstall => first.as_slice(),
+            | Arrives::AcceptedBytesInsideTheSpareInstall
+            | Arrives::AcceptedBytesReplaceTheSpareAtItsSync => first.as_slice(),
             Arrives::OverLimitBehindAPlainFirstError => {
                 assert_eq!(
                     first.len(),
@@ -2427,6 +2569,63 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let ended = tenured.ended.as_deref().unwrap_or_default();
         assert!(ended.contains(stays), "{label}");
     }
+}
+
+#[test]
+fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name_unresolved() {
+    let setup = owner_setup();
+    let path = setup.state.join("cell-open.1");
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let stood = Arc::new(std::sync::Mutex::new(None));
+    let (seen, name) = (Arc::clone(&stood), path.clone());
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            *seen.lock().unwrap() = std::fs::read(&name).ok();
+        }
+    }));
+    let opens = AtomicU32::new(0);
+    let spare = std::sync::Mutex::new(None);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) > 0 {
+            return put(dir, name, bytes, form);
+        }
+        *spare.lock().unwrap() = Some(spare_of(bytes));
+        let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        script(vec![sync], Box::new(|_| {}));
+        Err(io::Error::other("ahead of the rename"))
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "Exit::Fault"),
+        "{tenured:?}"
+    );
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let unsynced = format!("cell-open.1's cleanup: {kind:?}");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains(&unsynced)),
+        "{tenured:?}: the premise, the sync behind the spare's link fails"
+    );
+    let spare = spare.lock().unwrap().clone();
+    assert!(spare.is_some(), "the premise: the accepted line's publish");
+    assert_eq!(
+        *stood.lock().unwrap(),
+        spare,
+        "{tenured:?}: this writer's spare stands as the driver stops"
+    );
+    assert_eq!(
+        std::fs::read(&path).ok(),
+        spare,
+        "{tenured:?}: the spare stays at the name behind the refusal"
+    );
+    assert_eq!(record(&setup, "cell-open.1")["reason_code"], "record");
+    assert_eq!(opens.load(Ordering::Acquire), 1, "{tenured:?}");
+    assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
 }
 
 fn exchanged(one: &std::path::Path, other: &std::path::Path) -> io::Result<()> {
