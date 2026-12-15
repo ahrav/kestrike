@@ -57,10 +57,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   no proof of that condition either: the gate could not keep the name that latched the refusal, nor any later
   name it read while it held 4,096, and the entry of such a name can leave the reports while its
   volume stands. The proof is a read of every volume of every shard the directory omits and of every listed shard whose listing
-  no tick of the old gate judged, from the volume listing by shard and the store's volume records, which is `TBD
-  - BLOCKS EXECUTION`: until that read exists the reopen behind a names overflow stays blocked, and the reports
-  alone reopen no phase. The readback that shows which listings a tick of the old gate judged is `TBD - BLOCKS
-  EXECUTION` as well: until it exists, the read covers every shard the directory omitted on any tick of the old
+  no tick of the old gate judged, from the volume listing by shard and the store's volume records, which is
+  `TBD - BLOCKS EXECUTION`: until that read exists the reopen behind a names overflow stays blocked, and the reports
+  alone reopen no phase. The readback that shows which listings a tick of the old gate judged is
+  `TBD - BLOCKS EXECUTION` as well: until it exists, the read covers every shard the directory omitted on any tick of the old
   gate. A new gate keeps no reading of a volume retired or deleted either: where a
   stale or a retired host's report still lists a volume that only the earlier gate read so, the new gate names
   that volume on the first tick that holds the report and keeps the name, and where the listing holds no row of
@@ -208,7 +208,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   (`Gate::start_head`). The rebuild takes the restored canary as the first row it adds: the checks between two
   logged rows hold between the canary and each logged row, a logged row under the canary's identity is the same
   action only under the admission time the canary was logged with, and a logged action or a canary whose tenure
-  names more than 2,147,483,646 attempts (`ATTEMPTS_MAX`) refuses the rebuild `Malformed` (`Gate::staged`). A
+  names more than 2,147,483,646 attempts (`ATTEMPTS_MAX`) refuses the rebuild `Malformed` (`Gate::staged`). An admission time
+  of the canary above the rebuild's clock reads as that clock, as a logged row's does, and a canary beside a
+  logged restart of its release under another digest refuses the rebuild `Release`. A
   gate that holds neither a wave nor a restored record hands on the canary it verified from its log
   (`Gate::standing`). A gate that has rebuilt keeps the owner it recorded for the shard of a row a later rebuild
   restores (`Gate::staged_kept`).
@@ -879,8 +881,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   drop the entry of a volume that still stands, and a new gate keeps no name of it. The readback of the names
   the gate keeps is no proof of that condition either, since the gate could not keep the name that latched the
   refusal, nor any later name it read while it held 4,096. The proof is a read of every volume of every shard the directory omits and of every listed shard whose listing
-  no tick of the old gate judged, from the volume listing by shard and the store's volume records, which is `TBD
-  - BLOCKS EXECUTION`: until that read exists, send no reopen behind this cause and escalate. The readback that
+  no tick of the old gate judged, from the volume listing by shard and the store's volume records, which is
+  `TBD - BLOCKS EXECUTION`: until that read exists, send no reopen behind this cause and escalate. The readback that
   shows which listings a tick of the old gate judged is `TBD - BLOCKS EXECUTION` as well: until it exists, read
   every shard the directory omitted on any tick of the old gate. The reports show the entries
   they hold now, so the reports alone reopen no phase. A new gate keeps no reading of a volume retired or
