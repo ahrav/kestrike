@@ -1755,6 +1755,57 @@ fn a_retry_whose_version_an_acknowledged_invalidation_covers_before_the_hit_leav
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+/// The expiry overlaps the capture behind the drop in real time. With `sampled`, a miss that samples a later
+/// second than the expiry responds before the capture, so the tenure's clock orders the expiry before the capture.
+fn captured_across_an_expiry(sampled: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    let expiry = s.begin_expire(K, A, 1);
+    if sampled {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(2));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.close(expiry, None);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A removal ends the capturing tenure's hold when every legal order places it before the capture. An expiry
+/// the tenure's clock orders before the capture ends the hold although its response follows the capture.
+#[test]
+fn a_removal_the_tenures_clock_orders_ahead_of_an_overlapping_capture_ends_the_hold() {
+    let (served, hit) = captured_across_an_expiry(true);
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    let expiry = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < capture.responded && capture.responded < expiry.responded);
+    assert!(expiry.invoked < miss.invoked && miss.responded < capture.responded);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    assert!(!expiry.evidence.is_recovery() && expiry.records_event());
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let unordered = check(&captured_across_an_expiry(false).0);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+    let evicted = check(&served_behind_the_drop(Shape::Removed(Removal::Overlapping)).0);
+    assert!(matches!(evicted, Verdict::Pass(_)), "{evicted:?}");
+}
+
 const S1: Tenure = Tenure { g: 3, a: 10 };
 const S2: Tenure = Tenure { g: 3, a: 12 };
 const S3: Tenure = Tenure { g: 3, a: 14 };

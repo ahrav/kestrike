@@ -485,6 +485,15 @@ impl Script {
         self.instant(row);
     }
 
+    /// Closing the returned `Open` records the expiry's response, so the expiry's interval spans the rows recorded
+    /// between its invocation and that close.
+    pub(crate) fn begin_expire(&mut self, key: KeyId, label: Label, seconds: u64) -> Open {
+        let op = self.fresh();
+        let mut open = self.open(op, ActionKind::Expire, key, Some(label));
+        open.0.clock = Some(ClockSample::Seconds(seconds));
+        open
+    }
+
     fn evidence(
         &mut self,
         kind: ActionKind,
