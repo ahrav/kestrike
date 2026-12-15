@@ -279,6 +279,20 @@ impl Lane {
         command
     }
 
+    /// `quoted` returns a single Bash word that parses back to `path`.
+    ///
+    /// # Panics
+    ///
+    /// `quoted` panics unless Bash exits with status 0.
+    #[track_caller]
+    pub(crate) fn quoted(&self, path: &Path) -> String {
+        let mut command = self.command("bash");
+        command.args(["-c", "printf %q \"$1\"", "bash"]).arg(path);
+        let printed = self.run(command);
+        assert_eq!(printed.code, Some(0), "{printed:?}");
+        printed.stdout
+    }
+
     pub(crate) fn lane(&self, cwd: &Path, script: &Path, words: &[&str]) -> Command {
         let mut command = self.command("bash");
         command.arg(script).args(words).current_dir(cwd);

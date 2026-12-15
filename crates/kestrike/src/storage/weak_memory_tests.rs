@@ -1,5 +1,6 @@
 //! Weak-memory kernels that drive the production sequence bracket, the
-//! publication anchor and the parked-credit steps on real threads. They are
+//! publication anchor, the parked-credit steps and the journal's attachment
+//! words (`JournalWords::attachment`) on real threads. They are
 //! sized for a Miri many-seed sweep, and the ordinary suite runs them too.
 //!
 //! Each kernel races one bounded attempt per participant on shared atomics.
@@ -26,10 +27,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 
 use super::credit::{Sequential, Strength, clear, credits, park, reset};
+use super::device::BlockWrite;
 use super::extent::ExtentLocator;
+use super::recovery::JournalWords;
 use super::slot::Record;
 use super::word::{self, REF};
 use crate::index::{Busy, read_stable, still};
+use crate::net::ownership::Shard;
 
 /// A writer moves two fields from 0 to 1 inside the production bracket
 /// while a reader makes one optimistic copy. A copy the reader accepts
@@ -146,4 +150,30 @@ fn miri_weak_memory_credit_return_and_scan_keep_credit_visible() {
         BIT,
         "a record holding a credit is unflagged"
     );
+}
+
+const SESSION: u64 = (3 << 32) | 10;
+
+/// When `attachment()` observes `BlockWrite::Sealed`, it must return the attached pair with the verdict.
+#[test]
+fn miri_weak_memory_attachment_verdict_carries_the_pair() {
+    let words = JournalWords::default();
+    let pair = (Shard::new(7).expect("a nonzero shard"), SESSION);
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            words.set_attached(pair);
+            words.set_block_write(BlockWrite::Sealed);
+        });
+        start.wait();
+        if let Some(found) = words.attachment() {
+            assert_eq!(
+                found,
+                (BlockWrite::Sealed, Some(pair)),
+                "a verdict read ahead of the pair stored before it"
+            );
+        }
+    });
+    assert_eq!(words.attachment(), Some((BlockWrite::Sealed, Some(pair))));
 }
