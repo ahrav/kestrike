@@ -6140,6 +6140,11 @@ second case holds the clause of `activates` that a record names a shard:
 with `activates` put back to `nameable`, its search of the root completes
 with the refusal unreached and the case fails, while the first case and the
 statement of the guarded search hold, since the fence write names no shard.
+The first case holds the clause that the record names another shard than
+the flip's: with an `activates` that refuses its own shard's name and none
+and admits the other shard's, its search of the root completes with the
+refusal unreached and the case fails, while the second case still reaches
+its refusal.
 With the
 flip's judgment of the spare taken out as well and its fence write naming
 the flip's shard, `flip-renames-foreign-spare`, the

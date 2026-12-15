@@ -1108,7 +1108,7 @@ const GUARDS: &[(&str, &str, &str, Replacements, Refusals)] = &[(
             "flip-refuses-foreign-spare-reached",
             concat!(
                 r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
-                "and volRecs.get(ev.vol).shard != 0"
+                "and volRecs.get(ev.vol).shard != 0 and volRecs.get(ev.vol).shard != ev.shard"
             ),
         ),
         (
