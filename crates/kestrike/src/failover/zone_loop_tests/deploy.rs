@@ -1926,25 +1926,36 @@ fn effects(cell: &Actuated) -> Effects {
     (now.shards, now.census, requests)
 }
 
-/// Runs `ticks` ticks of `cell`'s loop and returns the one reading every tick's survey gave shard 1: the survey
-/// planned no step, so it gave no host a role, and the tick's actuation ran.
-fn held_ticks(cell: &mut Actuated, ticks: usize) -> (ShardState, Option<Blocker>) {
-    let mut read = None;
-    for tick in 0..ticks {
+fn held_ticks(cell: &mut Actuated, readings: &[(ShardState, Option<Blocker>)]) {
+    assert!(!readings.is_empty(), "one tick or more");
+    for (tick, &expected) in readings.iter().enumerate() {
         let survey = cell.survey();
         assert_eq!(survey.plan().steps, [], "tick {tick}");
+        assert_eq!(state_of(survey.plan(), 1), expected, "tick {tick}");
         cell.actuate(&survey);
         cell.now_us += 10 * S;
-        read = Some(state_of(survey.plan(), 1));
     }
-    read.expect("one tick or more")
+}
+
+/// `from_start` supplies shard 1's expected readings for the first `ticks` surveys of a new loop. The first survey
+/// reads the owner short of live, so shard 1 reads `OwnerUnknown` with `OwnerNotReady`; each later survey reads
+/// `then`.
+fn from_start(
+    ticks: usize,
+    then: (ShardState, Option<Blocker>),
+) -> Vec<(ShardState, Option<Blocker>)> {
+    let first = (ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
+    let mut readings = vec![then; ticks];
+    readings[0] = first;
+    readings
 }
 
 /// SERVED, for a new standby. The controller's record holds one standing move, of the host a loop under
-/// `Controller::Absent` reserves as shard 1's standby. A loop under `Controller::Serves` plans no step and reads the
-/// shard `NoCandidate` with `NoEligibleHost` on every tick from its start, through the controller's open, until the
-/// rebuild restores the move; the next survey then reserves another host. A successor loop in a new process waits
-/// the same way from its own start, with the first loop's phase gone.
+/// `Controller::Absent` reserves as shard 1's standby. A loop under `Controller::Serves` plans no step on every
+/// tick from its start, through the controller's open, until the rebuild restores the move. Its first survey reads
+/// the owner short of live and the shard `OwnerUnknown` with `OwnerNotReady`. From the second survey through the
+/// rebuild, shard 1 reads `NoCandidate` with `NoEligibleHost`. The first survey after the rebuild reserves another
+/// host. A successor loop in a new process repeats the wait from its own first survey.
 #[test]
 fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebuilt() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -1959,7 +1970,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
 
     let served = super::config::bounds().served();
     let mut cell = Actuated::with(6, 1, true, served);
-    assert_eq!(held_ticks(&mut cell, warm), unplaced);
+    held_ticks(&mut cell, &from_start(warm, unplaced));
     assert!(cell.zone.gate().is_none());
     let closed = cell.survey();
     assert_eq!(closed.plan().steps, []);
@@ -1971,7 +1982,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     assert_eq!(opened, Ok(()));
     cell.actuate(&closed);
     cell.now_us += 10 * S;
-    assert_eq!(held_ticks(&mut cell, 2), unplaced);
+    held_ticks(&mut cell, &[unplaced; 2]);
     let unrebuilt = cell.survey();
     let restored = cell.zone.rebuild_deploy(Vec::new(), moves(), cell.now_us);
     assert_eq!(restored, Some(Ok(())));
@@ -1982,11 +1993,11 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     assert!(beside.is_some_and(|host| host != moved), "{beside:?}");
 
     cell.restart();
-    assert_eq!(held_ticks(&mut cell, warm), unplaced);
+    held_ticks(&mut cell, &from_start(warm, unplaced));
     assert!(cell.zone.gate().is_none());
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
     assert_eq!(opened, Ok(()));
-    assert_eq!(held_ticks(&mut cell, 2), unplaced);
+    held_ticks(&mut cell, &[unplaced; 2]);
     let restored = cell.zone.rebuild_deploy(Vec::new(), moves(), cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let beside = reserved(&cell.survey());
@@ -2037,7 +2048,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         let stale = cell.zone.actuate(&gate, &enrolling, cell.now_us, world);
         assert_eq!(stale.err(), Some(Discard::Superseded));
         let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
-        assert_eq!(held_ticks(&mut cell, warm), unplaced);
+        held_ticks(&mut cell, &vec![unplaced; warm]);
         assert_eq!(cell.survey().status().gate, None);
         assert_eq!(stored(&cell), refused);
     }
@@ -2122,7 +2133,7 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
-    assert_eq!(held_ticks(&mut cell, 2), unplaced);
+    held_ticks(&mut cell, &from_start(2, unplaced));
 
     let standing = cell.survey();
     let stale = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
@@ -2254,11 +2265,11 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
 }
 
 /// TICK-ORDER, for a directory the loop admits behind a survey. A survey plans shard 1's reservation, which needs a
-/// new attach. A standalone `observe` then admits a later directory that turns the operator's hold on and changes
-/// nothing else, a hold under which the plan makes no such reservation (HOLDS in `zone_loop::plan`). The admission
-/// withdraws the survey's identity: `actuate` refuses the survey `Superseded` with no store or provider request
-/// and the stored records and census unchanged, the next survey reads the hold and plans no reservation, and
-/// `actuate` admits it.
+/// new attach. A standalone `observe` then admits a later directory that enables the operator's hold (HOLDS in
+/// `zone_loop::plan`) and keeps every other field. `ZoneLoop::observe` withdraws the survey's
+/// identity. `actuate` then returns `Superseded` for that survey and
+/// preserves the effects, stored records and census; the next survey reads the hold and skips shard 1's
+/// reservation, and `actuate` admits the next survey.
 #[test]
 fn actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -2293,8 +2304,8 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold()
     assert_eq!(stored(&cell), before);
 }
 
-/// TICK-ORDER: The loop revokes the survey when it admits a successor directory because the survey's plan reads
-/// the previous directory.
+/// TICK-ORDER: `ZoneLoop::observe` revokes the latest survey identity on entry, even when the tick stays unchanged.
+/// `actuate` refuses a survey taken before the loop admitted a later directory.
 #[test]
 fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -2609,10 +2620,11 @@ fn rekeyed_directory(
 
 /// TICK-ORDER, for a key the loop admits behind a survey. The gate has admitted a transfer whose first copy is
 /// due, and a survey is taken over repeated reports. A standalone `observe` then admits a later directory that
-/// changes the owner's request key alone, and accepts no report. The admission withdraws the survey's identity:
+/// changes only the owner's request key. `ZoneLoop::observe` withdraws the
+/// survey's identity, so
 /// `actuate` refuses the survey `Superseded` and no request leaves under the earlier key. The next survey of
 /// that directory sends the transfer's one request, which opens under the new key and not under the earlier one.
-/// A directory that changes the owner's report key alone withdraws a survey in the same way.
+/// An `observe` that admits a directory changing only the owner's report key withdraws a survey in the same way.
 #[test]
 fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_or_report_key() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -2660,8 +2672,7 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_
     assert_eq!(refused.err(), Some(Discard::Superseded));
 }
 
-/// TICK-ORDER: The loop revokes the survey when it admits a directory that gives the transfer's target a
-/// new color, so `actuate` skips the due copy.
+/// TICK-ORDER: `ZoneLoop::observe` revokes the latest survey identity on entry, even when the tick stays unchanged.
 #[test]
 fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_admitted_the_target_s_new_color() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -2723,7 +2734,8 @@ fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_admitted_the_targ
 /// window when a survey is taken, so that survey's gate view would refuse a handoff `Stale`. The owner then
 /// publishes a report that names a self-suspicion dwell, a standalone `observe` accepts it, and the directory and
 /// the moves stand as they stood. The loop's report memory now reads the owner fresh, which the deploy phase
-/// would pair with the earlier report the survey holds. The acceptance withdraws the survey's identity: `actuate`
+/// would pair with the earlier report the survey holds. `ZoneLoop::observe` withdraws the survey's identity, so
+/// `actuate`
 /// refuses the survey `Superseded`, the gate decides nothing and no request leaves; the next survey holds the
 /// accepted report and the gate refuses the handoff `Hosts`.
 #[test]

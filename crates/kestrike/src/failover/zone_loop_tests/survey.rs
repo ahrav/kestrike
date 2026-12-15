@@ -4298,6 +4298,10 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
     }
 }
 
+/// `Zone::crowded` defers the capacity end while the current census entry host reports a device-failure hold on the
+/// shard. Shard 1's volume is full, and its current census entry names host 12, which needs a new attach.
+/// With no hold the plan ends the third host's attach for host 12's new attach. With the device-failure hold of
+/// shard 1 in host 12's report, the plan stays empty. The shard reads `Closed` under `AttachClosed` in both cases.
 #[test]
 fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
@@ -4701,6 +4705,21 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
     );
     assert_eq!(
         with(&|records| {
+            let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+            records.record.generation = last;
+            lost(records);
+            let judged = &mut records.judgement;
+            (judged.streak, judged.complete) = (0, false);
+            (judged.others, judged.confirmed) = (1, true);
+        }),
+        (
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted)
+        ),
+        "a confirmed loss beside another impaired volume at the last generation"
+    );
+    assert_eq!(
+        with(&|records| {
             records.record.standby = Some(host(12));
             impaired(records);
         }),
@@ -4708,7 +4727,7 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
     );
     assert_eq!(
         *counts.borrow(),
-        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0],
+        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0],
         "a replace step for the lost volume with no receipt and for the open receipt alone"
     );
 }

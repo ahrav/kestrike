@@ -260,6 +260,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
+    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
+    ///
     /// # Errors
     ///
     /// [`OpenRefusal::Unserved`] when `ZoneConfig::controller` of the loop's validated configuration is
