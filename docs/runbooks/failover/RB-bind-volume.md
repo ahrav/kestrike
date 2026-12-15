@@ -388,9 +388,10 @@ What the read does not see:
   the check could
   not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
   on `nvme`; run step 2 and this step again once the starts have stopped.
-  `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: the mappings record of the other owner whose
-  `--other-state-dir` is that directory appeared or went away between the tool's lookups of it and its read,
-  as that owner's bind or release does while it runs, and the tool refused before any device write; run step 2
+  `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other
+  owner whose `--other-state-dir` is that directory found an entry and the tool's read of that record answered
+  `NotFound`, as happens while that owner's bind or release runs, and the tool refused before any device write;
+  run step 2
   and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
   ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
   of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,

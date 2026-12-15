@@ -1590,7 +1590,9 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
     fs::create_dir_all(&other).unwrap();
     let quiet = fixture.root.join("owner-3");
     fs::create_dir_all(&quiet).unwrap();
-    let listed = [fixture.state_dir(), other.clone(), quiet];
+    let alias = fixture.root.join("owner-2-alias");
+    symlink(&other, &alias).unwrap();
+    let listed = [fixture.state_dir(), alias.clone(), quiet];
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
     let moved = fixture.root.join("owner-2-moved");
@@ -1649,7 +1651,7 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         }
     }
     let refused = |refusal: &str| (refusal.to_owned(), false, false, Some("ena".to_owned()));
-    let changed = record_changed(&other);
+    let changed = record_changed(&alias);
     let expected = [
         (
             "nothing",
@@ -1689,11 +1691,17 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         OwnerLock::acquire(&fixture.state_dir()).is_ok(),
     );
     fs::remove_file(mappings_path(&other)).unwrap();
-    binder.release(&[]).unwrap();
+    let rerun = binder.release(&listed);
+    let rerun = (refusal_of(&rerun), observed(&fixture, ENI_BDF).0);
     assert_eq!(
         observed_release,
-        (record_changed(&other), true, true, true, true),
-        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record with RecordChanged printing the other owner's directory, before any restore"
+        (record_changed(&alias), true, true, true, true),
+        "(result, own record kept, kernel logs unchanged, device lock free, owner lock free): a release refuses an entry standing where the reader found no other record with RecordChanged printing the other owner's directory as listed, through a link, before any restore"
+    );
+    assert_eq!(
+        rerun,
+        ("Ok".to_owned(), Some("ena".to_owned())),
+        "(result, ENI driver): the same release with the same list, once the other owner's record stands still, restores the ENI"
     );
 }
 
@@ -1715,7 +1723,7 @@ fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
     };
     let printed = format!("`kestrike-bind: {refusal}`");
     let routes = [
-        format!("{printed}: the mappings record of the other owner whose"),
+        format!("{printed}: a lookup of the mappings record of the other owner whose"),
         format!("A release that prints {printed} refused before any restore"),
     ];
     assert_eq!(
@@ -1780,17 +1788,7 @@ fn an_entry_that_stood_ahead_of_a_not_found_read_refuses_the_bind() {
         });
         let manifest = Fixture::manifest_of(&fixture.host);
         let metadata = FakeMetadata::new();
-        let result = binder.bind(&BindRequest {
-            device: None,
-            eni: Some(EniRequest {
-                id: ENI,
-                peers: &PEERS,
-                metadata: &metadata,
-            }),
-            posture: ALLOWLISTED,
-            wc: &manifest,
-            others: &listed,
-        });
+        let result = binder.bind(&request(false, true, &metadata, &manifest, &listed));
         drop(ahead);
         let refusal = refusal_of(&result);
         let gone = matches!(fs::symlink_metadata(&record), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
@@ -4819,6 +4817,24 @@ fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_it
         started.text()
     );
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", outputs.display()));
+}
+
+#[test]
+fn a_supervised_run_that_exits_with_failure_earns_no_credit_whatever_its_output() {
+    use std::os::unix::process::ExitStatusExt;
+    let id = "bind::binder_tests::a_supervised_case";
+    let started = |raw: i32| Started {
+        ended: Ok(std::process::ExitStatus::from_raw(raw)),
+        stdout: format!(
+            "running 1 test\nentered {id}\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        ),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        [0, 1 << 8, libc::SIGKILL].map(|raw| started(raw).credited(id)),
+        [true, false, false],
+        "(exit 0, exit 1, killed by SIGKILL), each with the same passing output and entry line: the credit needs a successful exit"
+    );
 }
 
 #[test]
