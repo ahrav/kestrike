@@ -19,19 +19,26 @@ configuration with its one `INVARIANT` or `INVARIANTS` section set to `INVARIANT
 and each `PROPERTY` or `PROPERTIES` section dropped, since a liveness property is another
 check. The file name holds NAME, so the commands, and with them the receipt's key, differ from
 one conjunct to another. Before it writes, the judge requires `tla` of the copy to be a
-directory and refuses an entry of it that is a link, a Java `.class` or `.jar` file, or no
-regular file or directory, as it reads them at that moment.
+directory of regular files alone and refuses an entry of it that is a directory, a link, a Java
+`.class` or `.jar` file, or no regular file, as it reads them at that moment, since TLC loads
+classes such as `tlc2/overrides/TLCOverrides.class` from below its working directory.
 
 TLC reads its configuration as TLA+ tokens without regard to line breaks, and the judge reads
-it the same way: runs of letters, digits and `_`, string literals with their escapes, and
-single other characters, with `\*` comments skipped. Before any tool starts it refuses (2):
+it the same way: runs of letters, digits and `_`, with `WF_` and `SF_` at a run's start as
+tokens of their own, string literals with their escapes, and single other characters, with
+`\*` comments skipped. Before any tool starts it refuses (2):
 
 - a `(*` block comment, and a carriage return outside a CRLF line end;
+- a `\` before a letter or a digit, and a `_` after `]`, `>` or `⟩`, tokens that TLC splits
+  inside a word;
+- a configuration of more than 65,536 lines or 65,536 tokens;
 - a section keyword of TLC's grammar (the 22 words of `ModelConfig.ALL_KEYWORDS` in the pinned
   jar) anywhere but the first column of a line, after punctuation or a string included;
 - a `CONSTRAINT`, `CONSTRAINTS`, `ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`, `VIEW`, `SYMMETRY`
   or `CHECK_DEADLOCK` section, since each bounds, reduces or reshapes the search or switches
   its deadlock check;
+- a `POSTCONDITION`, `POSTCONDITIONS`, `_POSSIBLE` or `_PERIODIC` section, since TLC runs each
+  as a check beside the row's conjunct, as it runs a `PROPERTY`;
 - `TypeOK` or NAME followed by `=`, `<-` or `(`, a binding that replaces an operator the judge
   checks;
 - a targeted header (`INVARIANT`, `INVARIANTS`, `PROPERTY`, `PROPERTIES`) with no name on its
