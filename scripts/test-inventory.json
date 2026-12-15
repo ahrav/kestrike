@@ -2624,7 +2624,7 @@
             "net::takeover_history_tests::cycles::tests::the_ledger_fails_each_quantity_by_name_and_reads_missing_evidence_inconclusive",
             "net::takeover_history_tests::cycles::tests::the_plateau_is_judged_against_a_declared_band",
             "net::takeover_history_tests::cycles::tests::the_volume_loss_control_puts_its_ownership_verdict_in_safety",
-            "net::takeover_history_tests::deposed_commands::a_deposed_tenures_commands_ahead_of_its_successors_fence_change_nothing_a_recovery_reads",
+            "net::takeover_history_tests::deposed_commands::a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads",
             "net::takeover_history_tests::deposed_commands::a_takeover_whose_window_holds_no_deposed_command_serves_every_object",
             "net::takeover_history_tests::deposed_commands::control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time",
             "net::takeover_history_tests::each_strategy_reads_as_declared",

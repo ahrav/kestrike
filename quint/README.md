@@ -2640,10 +2640,10 @@ the retained set to be served with its exact bytes or to lie on a unit the
 test damaged. Every host's card and every tenure's medium commands share one
 reservation table: a read or write a deposed tenure has not yet executed
 completes with Reservation Conflict, the NEW-EXCLUSION premise for a command
-issued after the preempt. The no-fence control clears that scripted
-status after the takeover and its preempt, so its deposed write lands, and
-the control of the deposed-commands history, described below, clears it for
-the one write its deposed tenure holds. A
+issued after the preempt. The no-fence control clears that scripted status
+after the takeover and its preempt, so its deposed write lands, and the
+control of the deposed-commands history, described below, clears it for the
+one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
 test establishes or relies on END. The deposed-commands history is the one
@@ -2707,7 +2707,7 @@ table entry states.
 | suffix `mutant-wrap-before-floor` | Planted in both places the capacity rule holds, the store's reservation bound and the log's capacity: a block lands over the replacement record the replay needs, and the replaced label is lost. A plant in either place alone is refused by the other. |
 
 `run-deposedWrites` is witnessed by the history
-`a_deposed_tenures_commands_ahead_of_its_successors_fence_change_nothing_a_recovery_reads`
+`a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads`
 in `crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs`. The
 history is written by hand and carries no trace-replay credit: no ITF trace,
 model digest or registry entry binds it to the run, and a trace replay of the
@@ -2715,8 +2715,8 @@ preservation model, which the repository does not hold, would. A takeover's
 device runs the deposed tenure between the successor's takeover write and its
 preempt. There the deposed tenure takes an INVALIDATE of one object, which
 its serving duties acknowledge; its duties run a capture pass of their own,
-which writes and reads back its units and sends its Publish at the version of
-the tenure's last view; and the tenure submits a fill's write, which the
+which writes and reads back its units and sends its Publish at the version
+the duties hold as their read; and the tenure submits a fill's write, which the
 device has not executed when the fence lands. The Publish is refused on the
 record's version, the units of the slot the store names keep their bytes, the
 successor loads the named cut less the invalidated object, and the held write
@@ -2735,14 +2735,24 @@ this history is the one exception to the rule that a stepped tenure holds no
 waiting command at a preempt. The simulated device draws no line between a
 write submitted ahead of the preempt and not yet executed and a write issued
 behind it, so the ownership monitor records the held write as accepted after
-the fence. The deposed tenure issues no command behind the fence. Test builds
-alone build the host's composition, so the duties that turn the pass run in
-no deployed binary. END-foreign and that deployment assumption are external
-assumptions, and neither the history nor its control establishes END.
+the fence. The script's terminal is the Reservation Conflict status, so the
+history reads the deposed tenure's withdrawal on a conflict and not on the
+status of a command that a Preempt-and-Abort aborted. The deposed tenure
+issues no command behind the fence. Test builds alone build the host's
+composition, so the duties that turn the pass run in no deployed binary.
+END-foreign and that deployment assumption are external assumptions, and
+neither the history nor its control establishes END.
 
 Its order: the model's run takes the fill ahead of the capture, and the
 history takes the held write last. The ownership monitor's O1 passes a write
 it saw accepted before the fence, and the control needs one it did not. The
+order changes what the capture and the recovery meet. In the model the fill's
+payload is on the media and the capture stages a row of it, so the recovery
+leaves out a second payload of the invalidated key beside the invalidated
+one, and the run probes the fill's landing after the recovery. In the history
+the fill's write never executes, the deposed tenure's stage holds no row of
+the invalidated key, the write ends before the successor loads, and the
+successor's miss shows the exclusion of the invalidated entry alone. The
 control clears the script for the held write, which lands behind the fence
 and fails O1, and a sibling with no deposed command in the window passes. The
 history runs under three pinned roots, which draw the invalidated object and

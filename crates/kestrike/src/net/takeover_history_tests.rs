@@ -13,17 +13,17 @@
 //!
 //! One reservation table serves every host's card and every tenure's medium commands. A takeover's card preempts on it,
 //! and each tenure's device completes a read or a write with Reservation Conflict once that table holds no registration
-//! of the tenure's pair (the no-fence control and the control of `deposed_commands` alone clear that script), so a
-//! deposed tenure's medium commands end as an exclusive-access reservation ends them for a command issued after the
-//! preempt, NEW-EXCLUSION. A command that executed before the preempt keeps its bytes, and each test asserts that a
-//! tenure it keeps stepping holds no waiting command when a takeover preempts it, so no history relies on the
-//! reservation ending a command queued before the preempt, END. The one exception is the history of
-//! `deposed_commands`: its deposed tenure submits one write ahead of its successor's preempt, the device has not
-//! executed it when the fence lands, and the script ends it as it ends a command issued behind the preempt, since the
-//! simulated device draws no line between the two. That history names the premise the script stands for there,
-//! END-foreign, and establishes it no more than any other history does. The device's Reservation Report is answered
-//! from a table of the tenure's own, which shows the tenure holding until the tenure is deposed and from then on
-//! takes the shared reservation's registrants at each owner turn.
+//! of the tenure's pair (among the single-shard histories the no-fence control and the control of `deposed_commands`
+//! alone clear that script), so a deposed tenure's medium commands end as an exclusive-access reservation ends them
+//! for a command issued after the preempt, NEW-EXCLUSION. A command that executed before the preempt keeps its bytes,
+//! and each test asserts that a tenure it keeps stepping holds no waiting command when a takeover preempts it, so no
+//! history relies on the reservation ending a command queued before the preempt, END. The one exception is the
+//! history of `deposed_commands`: its deposed tenure submits one write ahead of its successor's preempt, the device
+//! has not executed it when the fence lands, and the script ends it as it ends a command issued behind the preempt,
+//! since the simulated device draws no line between the two. That history names the premise the script stands for
+//! there, END-foreign, and establishes it no more than any other history does. The device's Reservation Report is
+//! answered from a table of the tenure's own, which shows the tenure holding until the tenure is deposed and from
+//! then on takes the shared reservation's registrants at each owner turn.
 //! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
 //! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
 //! tenure's clock stands still until its next round. The strategy is `Frozen` under the fixture bounds by default: a
@@ -1460,8 +1460,8 @@ struct Serving<'w> {
     unrouted: u32,
     /// The commands the deposed tenure's device completes with Reservation Conflict.
     conflicted: Vec<CommandToken>,
-    /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control and the
-    /// control of `deposed_commands` clear it.
+    /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control, the
+    /// control of `deposed_commands` and the fleet world's plants clear it.
     scripts_conflict: bool,
     /// The world's ownership-step list.
     steps: Rc<RefCell<Steps>>,
@@ -1925,10 +1925,15 @@ fn device_round(device: &SimControl, conflicted: &mut Vec<CommandToken>, fenced:
     device.tick(64);
 }
 
+/// The medium commands `device` has accepted over its life, reads and writes.
+fn accepted_by(device: &SimControl) -> u64 {
+    (device.accepted(Operation::Read) + device.accepted(Operation::Write)) as u64
+}
+
 /// Emits `tenure`'s `Commands` step from `device`: the medium commands it accepted over its life and, only while
 /// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`.
 fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, deposed: bool) {
-    let accepted = device.accepted(Operation::Read) + device.accepted(Operation::Write);
+    let accepted = accepted_by(device);
     let mut steps = steps.borrow_mut();
     let mut succeeded = Vec::new();
     if deposed {
@@ -1938,7 +1943,7 @@ fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, de
     }
     steps.list.push(Step::Commands {
         tenure,
-        accepted: accepted as u64,
+        accepted,
         succeeded,
     });
 }

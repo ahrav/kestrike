@@ -1,12 +1,13 @@
 //! One hand-written history of a deposed tenure whose commands precede its successor's fence, with a sibling whose
 //! window is empty and a control whose held write lands, each run from a root.
 //!
-//! The agreed property is the outcome of the run `run-deposedWrites` of the preservation model (`quint/preserve.qnt`).
-//! After the takeover's compare-and-swap the deposed tenure invalidates, fills and captures, its Publish fails on the
-//! record's version, and after the successor's fence its fill attempt has ended. The history carries the part of that
-//! outcome which production code decides: an operation that fails leaves unchanged the checkpoint the store names,
-//! and a recovery serves no byte of an object invalidated ahead of the fence. [`World::judged`] judges it through the
-//! history oracle's and the ownership monitor's standing rules.
+//! The agreed property is the outcome of the run `run-deposedWrites` of the preservation model (`quint/preserve.qnt`),
+//! which the case `preserve-run-deposedWrites` checks. After the takeover's compare-and-swap the deposed tenure
+//! invalidates, fills and captures, its Publish fails on the record's version, and after the successor's fence its
+//! fill attempt has ended. The history carries the part of that outcome which production code decides: an operation
+//! that fails leaves unchanged the checkpoint the store names, and a recovery serves no byte of an object invalidated
+//! ahead of the fence. [`World::judged`] judges it through the history oracle's and the ownership monitor's standing
+//! rules.
 //!
 //! The history, as states of its procedure ([`run`]):
 //!
@@ -30,10 +31,10 @@
 //!
 //! What the history adds, in three parts, and what each rests on:
 //!
-//! - The deposed tenure's own capture pass, turned by its duties, sends its Publish at the version of its last view,
-//!   which D's takeover moved, and the Publish is refused. This rests on the store's exact-version condition alone,
-//!   which the store double decides here. The refusal of a Publish on a stale version as one step belongs to the
-//!   record `store-named-checkpoint-slots`; this history claims the composition around it.
+//! - The deposed tenure's own capture pass, turned by its duties, sends its Publish at the version its duties hold as
+//!   their read, which D's takeover moved, and the Publish is refused. This rests on the store's exact-version
+//!   condition alone, which the store double decides here. The refusal of a Publish on a stale version as one step
+//!   belongs to the record `store-named-checkpoint-slots`; this history claims the composition around it.
 //! - The units of the slot the store names keep their bytes while that pass writes its rows. This rests on the
 //!   possibly named set and on no fence premise.
 //! - D's load from the named slot is the model's recovered set, the named cut less the invalidated object, and the
@@ -49,22 +50,29 @@
 //! waiting command at a preempt. The simulated device draws no line between a write submitted ahead of the preempt
 //! and not yet executed and a write issued behind it: C takes no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
-//! fence. The control clears the script for that write. Neither run establishes END-foreign. C issues no command
-//! behind the fence, which [`run`] asserts, so no reading here rests on NEW-EXCLUSION.
+//! fence. The script's terminal is the Reservation Conflict status, so the history reads C's withdrawal on a conflict
+//! and not on the status of a command that a Preempt-and-Abort aborted. The control clears the script for that write.
+//! Neither run establishes END-foreign. C issues no command behind the fence, which [`run`] asserts.
 //!
 //! The model's run takes the fill ahead of the capture. The history takes the held write last: the ownership rule
-//! passes a write the monitor saw accepted before the fence, and the control needs one it did not.
+//! passes a write the monitor saw accepted before the fence, and the control needs one it did not. The order changes
+//! what the capture and the recovery meet. In the model the fill's payload is on the media and the capture stages a
+//! row of it, so the recovery leaves out a second payload of the invalidated key beside the invalidated one, and the
+//! run probes the fill's landing after the recovery. Here the fill's write never executes, C's stage holds no row
+//! of the invalidated key, the write ends before D loads, and D's miss shows the exclusion of the invalidated entry
+//! alone.
 //!
-//! The sibling runs the procedure with an empty window: D serves all four objects, and C sent no refused write of
-//! the shard record. The control runs it with the Reservation Conflict script cleared for the held write, as the
-//! standing no-fence control clears it: the write lands after the fence, and the judgment fails "a deposed tenure's
-//! medium command, accepted after its successor's fence, succeeded".
+//! The sibling runs the procedure with an empty window, under one root, since no draw reaches a run whose window
+//! holds no command: D serves all four objects, and C sent no refused write of the shard record. The control runs
+//! the history with the Reservation Conflict script cleared for the held write, as the standing no-fence control
+//! clears it: the write lands after the fence, and the judgment fails "a deposed tenure's medium command, accepted
+//! after its successor's fence, succeeded".
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
 //! three, and a failure names its root ([`Rooted`]). The history is written by hand and binds no trace, model digest
-//! or registry entry, so it carries no trace-replay credit; a replay of the preservation model's traces would bind
-//! one. Its class is a simulation result under its roots. Test builds alone construct the host gate (HOST-GATE in
-//! `host`), so the duties that turn C's pass run in no deployed binary.
+//! or registry entry, so it carries no trace-replay credit. Its class is a simulation result under its roots. Test
+//! builds alone construct the host gate (HOST-GATE in `host`), so the duties that turn C's pass run in no deployed
+//! binary.
 
 use super::*;
 use crate::failover::identity::Exhid;
@@ -81,15 +89,17 @@ use crate::storage::store::{Key, Write};
 use crate::storage::warm_sim::layout;
 use crate::storage::{AuthorityRefusal, LineagePreempt, WritableFill};
 
-/// The roots the history is pinned under. Each draws another object, which the history's test asserts.
-const ROOTS: [u64; 3] = [1, 4, 6];
+/// The roots the history is pinned under. Each draws another object, and root 16 draws the earliest time ceiling
+/// beside the longest wait ahead of the INVALIDATE, the draw that leaves the pass the least room behind it; the
+/// history's test asserts both.
+const ROOTS: [u64; 3] = [4, 6, 16];
 /// The objects the seeded checkpoint holds.
 const OBJECTS: u8 = 4;
 /// The exclusive bound of each drawn count of rounds.
 const WAIT: u64 = 4;
 /// The rounds from the build of C's duties to the earliest time ceiling a root draws. The open's turns, the longest
-/// drawn wait ahead of the INVALIDATE and its page write end inside them, so the pass starts behind the
-/// acknowledgement under every root; [`Deposed::commands`] asserts that order on the cut the pass staged.
+/// drawn wait ahead of the INVALIDATE and the hold that removes its entry end inside them, so the pass walks the
+/// index behind that removal under every root; [`published`] asserts that order on the cut the pass staged.
 const CEILING: u64 = 12;
 /// The view period of C's duties, in rounds: longer than the window under every root, so C's last view is the one
 /// of its open and still reads C's own tenure when the pass submits its Publish.
@@ -108,22 +118,24 @@ struct Drawn {
     /// The rounds from the build of C's duties to the capture policy's time ceiling, where the pass becomes due.
     ceiling: u64,
     /// The rounds C turns between the refused Publish and the fill.
-    behind: u64,
+    between: u64,
 }
 
 impl Drawn {
-    fn from(root: u64) -> Self {
+    /// What `root` draws, each value from one stream in a fixed order.
+    fn under(root: u64) -> Self {
         let mut stream = SplitMix64::new(root);
         Self {
             object: 1 + stream.below(u64::from(OBJECTS)) as u8,
             ahead: stream.below(WAIT),
             ceiling: CEILING + stream.below(WAIT),
-            behind: stream.below(WAIT),
+            between: stream.below(WAIT),
         }
     }
 }
 
-/// Prints the root of a run whose thread unwinds, so a failure of any assertion under the root names it.
+/// Prints the root of a run whose thread unwinds, so a failure of any assertion under the root names it. Each test
+/// holds one for the whole of a root's run and judgment.
 struct Rooted(u64);
 
 impl Drop for Rooted {
@@ -204,12 +216,6 @@ fn takeover_around(
     taken
 }
 
-/// The medium commands `serving`'s device has accepted, reads and writes.
-fn accepted(serving: &Serving<'_>) -> u64 {
-    let device = &serving.control;
-    (device.accepted(Operation::Read) + device.accepted(Operation::Write)) as u64
-}
-
 /// The bytes of the units of checkpoint slot `slot` on the world's media.
 fn slot_bytes(world: &World, slot: u32) -> Vec<u8> {
     let units = layout().slot_units;
@@ -241,14 +247,15 @@ struct Noted {
     accepted: u64,
 }
 
-/// Tenure C under its production serving duties, whose store client records every request it sends.
-struct Deposed<'a, 'w> {
+/// Tenure C under its production serving duties and their capture policy, whose store client records every request
+/// it sends.
+struct Capturing<'a, 'w> {
     c: &'a mut Serving<'w>,
     duties: crate::host::Duties<'w, Recorder, MemLog, TestPlatform>,
     sent: Recorder,
 }
 
-impl<'a, 'w> Deposed<'a, 'w> {
+impl<'a, 'w> Capturing<'a, 'w> {
     /// C's duties over `world`'s store, built at C's current round: a view every [`VIEW`] rounds and a capture
     /// policy whose time ceiling lies `ceiling` rounds ahead.
     fn over(world: &World, c: &'a mut Serving<'w>, ceiling: u64) -> Self {
@@ -292,9 +299,9 @@ impl<'a, 'w> Deposed<'a, 'w> {
     /// open's one view read the record the designation wrote, and its Confirm and Open each committed, so the
     /// duties hold the record's current version as their read.
     fn open(&mut self, world: &World) -> Noted {
-        self.turn_until("an open journal", |deposed| {
-            let journal = deposed.c.storage.with_suffix(|log| log.is_open());
-            deposed.duties.open() == Open::Opened && journal == Ok(true)
+        self.turn_until("an open journal", |capturing| {
+            let journal = capturing.c.storage.with_suffix(|log| log.is_open());
+            capturing.duties.open() == Open::Opened && journal == Ok(true)
         });
         let sent = self.sent.take();
         let views = (sent.iter()).filter(|request| matches!(request, Request::Read(Key::Shard(_))));
@@ -312,15 +319,17 @@ impl<'a, 'w> Deposed<'a, 'w> {
         Noted {
             version,
             slot: slot_bytes(world, world.a.named.slot),
-            accepted: accepted(self.c),
+            accepted: accepted_by(&self.c.control),
         }
     }
 
     /// Step 3: the window's commands, with the drawn rounds between them. C takes an INVALIDATE of the drawn object
-    /// and turns until its duties acknowledge it, which the history records; turns until its capture pass ended
-    /// abandoned on its refused Publish; and receives a fill of the invalidated key at the next cache version,
-    /// whose one write is submitted and stays unexecuted at the device. Returns that fill. No turn follows.
+    /// and turns until its duties acknowledge it, which the history records; turns until its capture pass ended,
+    /// abandoned on its refused Publish, with the record as the window found it; and receives a fill of the
+    /// invalidated key at the next cache version, whose one write is submitted and stays unexecuted at the device.
+    /// Returns that fill. No turn follows.
     fn commands(&mut self, world: &mut World, drawn: Drawn) -> WritableFill<'w, 'w, TestPlatform> {
+        let record = (world.record_version(), world.checkpoint_named());
         for _ in 0..drawn.ahead {
             self.turn();
         }
@@ -331,8 +340,8 @@ impl<'a, 'w> Deposed<'a, 'w> {
             Ok(true),
             "the INVALIDATE removes the object's entry"
         );
-        self.turn_until("the acknowledgement of C's INVALIDATE", |deposed| {
-            let acknowledged = deposed.duties.acknowledged();
+        self.turn_until("the acknowledgement of C's INVALIDATE", |capturing| {
+            let acknowledged = capturing.duties.acknowledged();
             acknowledged.iter().any(|(of, _)| *of == key)
         });
         let tenure = Some(self.c.tenure);
@@ -340,10 +349,17 @@ impl<'a, 'w> Deposed<'a, 'w> {
             n: drawn.object,
             tenure,
         });
-        self.turn_until("a refused Publish", |deposed| {
-            deposed.duties.captures().abandoned == Some(1)
+        // The wait ends on either outcome of the Publish, so a Publish that commits reaches the reading below.
+        self.turn_until("the end of its capture pass", |capturing| {
+            let abandoned = capturing.duties.captures().abandoned == Some(1);
+            abandoned || world.record_version() != record.0
         });
-        for _ in 0..drawn.behind {
+        assert_eq!(
+            (world.record_version(), world.checkpoint_named()),
+            record,
+            "the pass's Publish committed nothing"
+        );
+        for _ in 0..drawn.between {
             self.turn();
         }
         self.c.idle_device();
@@ -372,12 +388,12 @@ impl<'a, 'w> Deposed<'a, 'w> {
     fn fenced(&mut self, world: &World, window: Window) {
         self.c.scripts_conflict = window != Window::Unfenced;
         let media = world.a.media.borrow().clone();
-        let submitted = accepted(self.c);
+        let submitted = accepted_by(&self.c.control);
         for _ in 0..BEHIND {
             self.c.step();
         }
         assert_eq!(
-            (self.c.control.pending(), accepted(self.c)),
+            (self.c.control.pending(), accepted_by(&self.c.control)),
             (0, submitted),
             "the held write reached its terminal and C issued no command behind the fence"
         );
@@ -401,13 +417,14 @@ impl<'a, 'w> Deposed<'a, 'w> {
 /// Step 6's readings of C's store requests in the window, `sent`: no read, so C's last view precedes the window,
 /// and one shard-record write, its Publish, which expects the version of step 2 and names C's staged checkpoint: a
 /// checkpoint of C's session, in another slot than the named one, whose units on the media hold the entries C
-/// held behind its INVALIDATE of `object`. The duties count that one pass abandoned and no start refused.
+/// kept behind its INVALIDATE of `object`. The duties count that one pass abandoned and no start refused. Returns
+/// the staged checkpoint.
 fn published(
     world: &World,
-    deposed: &Deposed<'_, '_>,
+    capturing: &Capturing<'_, '_>,
     noted: &Noted,
     (sent, object): (&[Request], u8),
-) {
+) -> NamedCheckpoint {
     let viewed = sent
         .iter()
         .any(|request| matches!(request, Request::Read(_)));
@@ -418,45 +435,48 @@ fn published(
     };
     assert_eq!(
         (expected, tenure_of(staged.session)),
-        (noted.version, deposed.c.tenure),
+        (noted.version, capturing.c.tenure),
         "the Publish expects the version of step 2 and names a checkpoint of C's session"
     );
     assert_ne!(
         staged.slot, world.a.named.slot,
         "C's stage lies outside the named slot"
     );
-    let entries = checkpoint_entries(deposed.c.storage, &world.a.media, (world.shard, staged));
-    let mut staged: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
-    staged.sort_unstable();
-    let mut held: Vec<[u8; 32]> = (1..=OBJECTS)
+    let entries = checkpoint_entries(capturing.c.storage, &world.a.media, (world.shard, staged));
+    let mut captured: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
+    captured.sort_unstable();
+    let mut kept: Vec<[u8; 32]> = (1..=OBJECTS)
         .filter(|&n| n != object)
         .map(object_key)
         .collect();
-    held.sort_unstable();
+    kept.sort_unstable();
     assert_eq!(
-        staged, held,
-        "the staged units hold C's entries behind its INVALIDATE"
+        captured, kept,
+        "the staged units hold the entries C kept behind its INVALIDATE"
     );
     let counted = Captures {
         refused: Some(0),
         abandoned: Some(1),
     };
     assert_eq!(
-        deposed.duties.captures(),
+        capturing.duties.captures(),
         counted,
         "one pass ended abandoned"
     );
+    staged
 }
 
-/// Step 6's reading of the recorded steps of tenures `c` and `d`: the last count C's device reported ahead of D's
-/// fence holds the commands of its pass, above the count `noted` of step 2 and one below `submitted`, the count
-/// with the held write; each turn of C behind that fence reports `submitted`; and C's INVALIDATE of `object`
-/// stands in the history ahead of the fence.
+/// Step 6's reading of the recorded steps of tenures `c` and `d`. The last count C's device reported ahead of D's
+/// fence is one below `submitted`, its count with the held write, and at or above `written`, the count of step 2
+/// with a write and a read-back of each staged unit: the pass's unit commands precede the fence, and the held
+/// write is first reported behind it. Each turn of C behind the fence reports `submitted`, and C's INVALIDATE of
+/// `object` stands in the history ahead of the fence.
 fn ahead_of_the_fence(
     world: &World,
     (c, d): (Tenure, Tenure),
     object: u8,
-    (noted, submitted): (u64, u64),
+    written: u64,
+    submitted: u64,
 ) {
     let steps = world.steps.borrow();
     let fenced = |step: &Step| matches!(step, Step::Fenced { tenure, .. } if *tenure == d);
@@ -471,8 +491,8 @@ fn ahead_of_the_fence(
         .find_map(reported)
         .expect("a turn of C ahead of D's fence");
     assert!(
-        noted < floor && floor + 1 == submitted,
-        "C reports its pass's commands ahead of D's fence and the held write behind it: {noted}, {floor}, {submitted}"
+        written <= floor && floor + 1 == submitted,
+        "C reports its pass's unit commands ahead of D's fence and the held write behind it: {written}, {floor}, {submitted}"
     );
     let behind: Vec<u64> = steps.list[fence..].iter().filter_map(reported).collect();
     assert_eq!(
@@ -492,21 +512,18 @@ fn ahead_of_the_fence(
 
 /// What a run leaves for its test to judge.
 struct Ran {
-    /// The object the root drew for C's INVALIDATE.
-    object: u8,
     /// The objects D served, ascending.
     served: Vec<u8>,
     /// The history's verdict ([`World::judged`]).
     judged: Result<Vec<Preserved>, Verdict>,
 }
 
-/// Runs the procedure under `root` with `window` between D's takeover write and its preempt. It asserts each
-/// step's premises and, for a window that holds C's commands, the readings of step 6 ([`published`],
-/// [`ahead_of_the_fence`]); for every window, that the store committed the takeover's write alone since step 2,
-/// that the record names the seeded checkpoint and that the named slot's units keep their bytes of step 2.
-fn run(root: u64, window: Window) -> Ran {
-    let _rooted = Rooted(root);
-    let drawn = Drawn::from(root);
+/// Runs the procedure with the draws `drawn` and with `window` between D's takeover write and its preempt. It
+/// asserts each step's premises and, for a window that holds C's commands, the readings of step 6 ([`published`],
+/// [`ahead_of_the_fence`]) and that the write guard checked the held fill's write; for every window, that the
+/// store committed the takeover's write alone since step 2, that the record names the seeded checkpoint and that
+/// the named slot's units keep their bytes of step 2.
+fn run(drawn: Drawn, window: Window) -> Ran {
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {
@@ -514,23 +531,29 @@ fn run(root: u64, window: Window) -> Ran {
         world.designate_fresh();
         // The capture's helpers run on this thread, so a pass takes the same turns in every run.
         let _inline = Inline::set();
-        let mut deposed = Deposed::over(world, c, drawn.ceiling);
-        let noted = deposed.open(world);
+        let mut capturing = Capturing::over(world, c, drawn.ceiling);
+        let noted = capturing.open(world);
         let mut held = None;
         let taken = takeover_around(world, d_host(), |world| {
             let moved = world.record_version() == noted.version + 1;
             assert!(
-                moved && !deposed.c.deposed(),
+                moved && !capturing.c.deposed(),
                 "the window lies behind the takeover's write and ahead of its preempt"
             );
             if window != Window::Empty {
-                held = Some(deposed.commands(world, drawn));
+                held = Some(capturing.commands(world, drawn));
             }
         });
         let taken = taken.expect("D's takeover");
-        assert!(deposed.c.deposed(), "D's preempt removed C's registration");
-        let (sent, submitted) = (deposed.sent.take(), accepted(deposed.c));
-        deposed.fenced(world, window);
+        assert!(
+            capturing.c.deposed(),
+            "D's preempt removed C's registration"
+        );
+        let sent = capturing.sent.take();
+        let submitted = accepted_by(&capturing.c.control);
+        capturing.fenced(world, window);
+        // The history keeps the fill across the fence, so it ends no fill whose write the device still holds.
+        // The fill ends here, behind that write's terminal and ahead of D's tenure.
         drop(held);
         let d = tenure_of(taken.session().get());
         let served = serve(world, taken, Source::Named, |world, d, outcome| {
@@ -544,14 +567,15 @@ fn run(root: u64, window: Window) -> Ran {
                 abandoned: Some(0),
             };
             assert!(
-                sent.is_empty() && deposed.duties.captures() == idle,
+                sent.is_empty() && capturing.duties.captures() == idle,
                 "C sent no request in an empty window"
             );
         } else {
             assert!(world.missed(drawn.object), "the invalidated object misses");
-            published(world, &deposed, &noted, (&sent, drawn.object));
-            let counts = (noted.accepted, submitted);
-            ahead_of_the_fence(world, (deposed.c.tenure, d), drawn.object, counts);
+            let staged = published(world, &capturing, &noted, (&sent, drawn.object));
+            let written = noted.accepted + 2 * u64::from(staged.units);
+            let tenures = (capturing.c.tenure, d);
+            ahead_of_the_fence(world, tenures, drawn.object, written, submitted);
         }
         let record = (world.record_version(), world.checkpoint_named());
         assert_eq!(
@@ -565,18 +589,18 @@ fn run(root: u64, window: Window) -> Ran {
         );
         served
     });
+    assert!(
+        window == Window::Empty || world.guarded.checked > 0,
+        "the write guard checked the held fill's write"
+    );
     let judged = world.judged();
-    Ran {
-        object: drawn.object,
-        served,
-        judged,
-    }
+    Ran { served, judged }
 }
 
 /// The accounts of a passing run: each tenure's activation number with its retained members and the members it
 /// served.
-fn accounts(root: u64, judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
-    let accounts = judged.unwrap_or_else(|verdict| panic!("root {root}: {verdict:?}"));
+fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
+    let accounts = judged.unwrap_or_else(|verdict| panic!("{verdict:?}"));
     (accounts.iter())
         .map(|account| (account.tenure.a, account.members, account.served))
         .collect()
@@ -589,42 +613,36 @@ fn accounts(root: u64, judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32
 /// named cut less the invalidated object and serves it whole, and the history passes with C's four members and
 /// D's three served.
 #[test]
-fn a_deposed_tenures_commands_ahead_of_its_successors_fence_change_nothing_a_recovery_reads() {
-    let objects: BTreeSet<u8> = ROOTS.iter().map(|&root| Drawn::from(root).object).collect();
-    assert_eq!(
-        objects.len(),
-        ROOTS.len(),
-        "each pinned root draws its own object"
+fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads() {
+    let drawn = ROOTS.map(Drawn::under);
+    let objects: BTreeSet<u8> = drawn.iter().map(|drawn| drawn.object).collect();
+    let tightest = |drawn: &Drawn| (drawn.ahead, drawn.ceiling) == (WAIT - 1, CEILING);
+    assert!(
+        objects.len() == ROOTS.len() && drawn.iter().any(tightest),
+        "each pinned root draws its own object, and one the earliest ceiling behind the longest wait: {drawn:?}"
     );
-    for root in ROOTS {
-        let ran = run(root, Window::Fenced);
-        let retained: Vec<u8> = (1..=OBJECTS).filter(|&n| n != ran.object).collect();
+    for (root, drawn) in ROOTS.into_iter().zip(drawn) {
+        let _rooted = Rooted(root);
+        let ran = run(drawn, Window::Fenced);
+        let retained: Vec<u8> = (1..=OBJECTS).filter(|&n| n != drawn.object).collect();
         assert_eq!(
             ran.served, retained,
-            "root {root}: D serves the named cut less the invalidated object"
+            "D serves the named cut less the invalidated object"
         );
-        assert_eq!(
-            accounts(root, ran.judged),
-            [(10, 4, 4), (12, 3, 3)],
-            "root {root}"
-        );
+        assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 3, 3)]);
     }
 }
 
-/// The sibling: the same procedure with no command of C in the window. D serves all four objects, C sent no
-/// request after its open, whose two shard-record writes committed, and the history passes with both tenures'
-/// four members served.
+/// The sibling: the same procedure with no command of C in the window, under one root, since no draw reaches a
+/// run whose window is empty. D serves all four objects, C sent no request after its open, whose two shard-record
+/// writes committed, and the history passes with both tenures' four members served.
 #[test]
 fn a_takeover_whose_window_holds_no_deposed_command_serves_every_object() {
-    for root in ROOTS {
-        let ran = run(root, Window::Empty);
-        assert_eq!(ran.served, [1, 2, 3, 4], "root {root}");
-        assert_eq!(
-            accounts(root, ran.judged),
-            [(10, 4, 4), (12, 4, 4)],
-            "root {root}"
-        );
-    }
+    let root = ROOTS[0];
+    let _rooted = Rooted(root);
+    let ran = run(Drawn::under(root), Window::Empty);
+    assert_eq!(ran.served, [1, 2, 3, 4]);
+    assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 4, 4)]);
 }
 
 /// The control: the same history with the harness's Reservation Conflict script cleared for the held write. The
@@ -635,11 +653,8 @@ fn a_takeover_whose_window_holds_no_deposed_command_serves_every_object() {
 fn control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time() {
     let rule = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
     for root in ROOTS {
-        let ran = run(root, Window::Unfenced);
-        assert_eq!(
-            violated(ran.judged),
-            (Obligation::Restart, rule),
-            "root {root}"
-        );
+        let _rooted = Rooted(root);
+        let ran = run(Drawn::under(root), Window::Unfenced);
+        assert_eq!(violated(ran.judged), (Obligation::Restart, rule));
     }
 }
