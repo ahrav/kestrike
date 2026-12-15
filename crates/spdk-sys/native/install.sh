@@ -13,10 +13,13 @@
 # `build` installs under PREFIX alone, so a `--prefix` or `--libdir` among the
 # CONFIGURE_OPTIONs is refused, and PREFIX starts absent or empty, so the
 # lineage measures this build's archives alone.
-# `build` requires an absolute PREFIX with nonempty components other than `.`
-# and `..`. An absent PREFIX needs a parent directory the build user can
-# search. An existing PREFIX is a directory that `ls -A` lists as empty.
-# `build` refuses any other PREFIX before it clones.
+# `build` validates PREFIX before cloning: the tool `native-install` holds the
+# rule, which docs/agents/tools.md states under "The tool native-install".
+# `build` configures, installs, measures and records under PREFIX with each
+# link, `.`, `..` and repeated slash resolved.
+# `build` needs rustup and the pinned stable toolchain, with which
+# scripts/tool.sh builds the tool under target/tools as the user who runs
+# `build`.
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
@@ -25,21 +28,22 @@
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
-# configure options, make variables, compiler version and compiler
-# environment) as PREFIX/share/spdk-sys/build-inputs.txt, writes
+# configure options, make variables, compiler version, compiler environment
+# and, where PREFIX as spelled differs from its resolved path, both paths) as
+# PREFIX/share/spdk-sys/build-inputs.txt, writes
 # PREFIX/share/spdk-sys/build.txt (the `Source` line of the checked-out
 # commits and the lineage `measure` takes of the fresh install), and runs
 # `record`.
 #
 # `build` reads the build host's Arm implementer and part from cpu0's
-# MIDR_EL1. For Neoverse V3 (Graviton5, implementer 0x41, part 0xd84), `build`
-# appends `-Dplatform=v2` to DPDKBUILD_FLAGS. `v2` is the DPDK platform of
-# Neoverse V2 (part 0xd4f), so the install's flags name `-mcpu=neoverse-v2`
-# and the install selects the record <target>-neoverse-v2. A host with no
-# MIDR_EL1 entry builds with MAKE_VARIABLES unchanged. When MIDR_EL1 names an
-# entry, a dangling link included, `build` reads it and requires `0x` followed
-# by 1 to 16 hexadecimal digits. A failed read or malformed input stops
-# `build` before cloning.
+# MIDR_EL1 through the tool `native-install`. For Neoverse V3 (Graviton5,
+# implementer 0x41, part 0xd84), `build` appends `-Dplatform=v2` to
+# DPDKBUILD_FLAGS. `v2` is the DPDK platform of Neoverse V2 (part 0xd4f), so
+# the install's flags name `-mcpu=neoverse-v2` and the install selects the
+# record <target>-neoverse-v2. Where the MIDR_EL1 path names no entry, as on
+# x86-64, `build` passes MAKE_VARIABLES as pinned. A failed read, or a text
+# other than `0x` and 1 to 16 hexadecimal digits, stops `build` before
+# cloning.
 #
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
@@ -73,6 +77,10 @@ cd "$(dirname "$0")/.."
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
 DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
+# config/arm/meson.build at DPDK_COMMIT defines the platform `v2`. NEOVERSE_V3 holds the implementer and part of
+# Neoverse V3 in the output format of `native-install arm-part`.
+NEOVERSE_V3="0x41 0xd84"
+NEOVERSE_V3_PLATFORM=-Dplatform=v2
 CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examples --disable-apps
   --without-crypto --without-fuse --without-uring --without-rdma --without-vhost --without-virtio
   --without-vfio-user --without-idxd --without-iscsi-initiator --without-xnvme --without-nvme-cuse
@@ -80,12 +88,7 @@ CONFIGURE=(--without-shared --disable-tests --disable-unit-tests --disable-examp
   --without-rbd --without-ublk --without-aio-fsdev --without-fc --without-vtune)
 MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
   "DPDK_DRIVERS=bus bus/pci bus/vdev mempool/ring net/ena power/acpi power/amd_pstate power/cppc power/intel_pstate power/intel_uncore power/kvm_vm")
-# MIDR_EL1 bits 31:24 identify the implementer; bits 15:4 identify the part.
 MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
-# The Neoverse V3 override targets the `v2` platform defined in config/arm/meson.build at DPDK_COMMIT.
-NEOVERSE_V3_IMPLEMENTER=0x41
-NEOVERSE_V3_PART=0xd84
-NEOVERSE_V3_PLATFORM=-Dplatform=v2
 
 die() {
   echo "install.sh: $*" >&2
@@ -103,19 +106,6 @@ absolute() {
 patches() {
   (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
     | sha256sum | cut -c1-64
-}
-
-dpdk_platform() {
-  local midr
-  # A dangling link names an entry; the read below fails on it.
-  [ -e "$MIDR_EL1" ] || [ -L "$MIDR_EL1" ] || return 0
-  # The format check maps NUL to SOH, because Bash drops NUL bytes from a command substitution.
-  midr=$(tr '\0' '\1' < "$MIDR_EL1") || die "reading $MIDR_EL1 failed"
-  [[ $midr =~ ^0x[0123456789abcdefABCDEF]{1,16}$ ]] \
-    || die "$MIDR_EL1 reads \`$midr\`, not \`0x\` followed by 1 to 16 hexadecimal digits"
-  if (((midr >> 24 & 0xff) == NEOVERSE_V3_IMPLEMENTER && (midr >> 4 & 0xfff) == NEOVERSE_V3_PART)); then
-    echo "$NEOVERSE_V3_PLATFORM"
-  fi
 }
 
 build_inputs() {
@@ -245,7 +235,7 @@ record() (
 )
 
 build() (
-  local prefix=$1 parent entries tree spdk dpdk option platform variable variables=()
+  local spelled=$1 prefix part tree spdk dpdk option variable variables=()
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -254,26 +244,12 @@ build() (
     esac
   done
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
-  # Plain components keep PREFIX naming the same entry before and after the install creates directories.
-  absolute "$prefix"
-  [[ $prefix/ != *//* && $prefix/ != */./* && $prefix/ != */../* ]] \
-    || die "$prefix holds an empty component, \`.\` or \`..\`; name PREFIX by plain names alone"
-  if [ ! -e "$prefix" ] && [ ! -L "$prefix" ]; then
-    # Under a searchable parent directory, a failed entry test shows that PREFIX is absent.
-    parent=${prefix%/*}
-    parent=${parent:-/}
-    [ -d "$parent" ] && [ -x "$parent" ] \
-      || die "$prefix names no entry, and its parent $parent is no directory this user can search"
-  else
-    [ -d "$prefix" ] || die "$prefix is no directory; the controlled build installs into an empty directory"
-    # Command substitution strips trailing line feeds; the `.` mark keeps a name made of line feeds as an entry.
-    entries=$(command ls -A -- "$prefix" && echo .) \
-      || die "$prefix cannot be listed (ls exited $?); the controlled build installs into a PREFIX it lists as empty"
-    [ "$entries" = . ] || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
-  fi
-  platform=$(dpdk_platform)
+  prefix=$(bash ../../scripts/tool.sh native-install prefix "$spelled") || exit
+  part=$(bash ../../scripts/tool.sh native-install arm-part "$MIDR_EL1") || exit
   for variable in "${MAKE_VARIABLES[@]}"; do
-    [[ -z $platform || $variable != DPDKBUILD_FLAGS=* ]] || variable+=" $platform"
+    if [ "$part" = "$NEOVERSE_V3" ] && [[ $variable == DPDKBUILD_FLAGS=* ]]; then
+      variable+=" $NEOVERSE_V3_PLATFORM"
+    fi
     variables+=("$variable")
   done
   tree=$(mktemp -d)
@@ -294,7 +270,8 @@ build() (
   { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
     printf 'make %s\n' "${variables[@]}"
     printf 'cc %s\n' "$(${CC:-cc} --version | head -n 1)"
-    printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"; } \
+    printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
+    [ "$prefix" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$prefix"; } \
     > "$prefix/share/spdk-sys/build-inputs.txt"
   { echo "Source: SPDK $spdk DPDK $dpdk"
     measure "$prefix/lib" "$prefix/include" "$tree"; } > "$prefix/share/spdk-sys/build.txt"
