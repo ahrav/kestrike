@@ -1350,7 +1350,18 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }
     let one = Some("KESTRIKE_CELL_STEP: go and ready are ends of one pipe".to_owned());
     let pair = format!("{go_fd},{}", fd(&release));
+    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `go` and `release` hold both open.
+    let status = || {
+        [go.as_raw_fd(), release.as_raw_fd()].map(|fd| unsafe { libc::fcntl(fd, libc::F_GETFL) })
+    };
+    let before = status();
+    assert!(
+        before
+            .iter()
+            .all(|flags| *flags >= 0 && flags & libc::O_NONBLOCK == 0)
+    );
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
+    assert_eq!(status(), before);
     assert!(!scratch.path().join("state").exists());
 
     let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
@@ -1402,7 +1413,7 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
-/// `Inputs::read` names the first invalid variable in `USAGE` order, so operators can fix invalid inputs in list order.
+/// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
 fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
     let listed: Vec<&str> = (super::inputs::USAGE.lines())
@@ -1445,20 +1456,22 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
     assert!(!scratch.path().join("state").exists());
 }
 
-/// `collides` distinguishes `workload.json/below` from `state/cell-tape/below`; only the latter collides. Both refusals report `KESTRIKE_CELL_SHAPE`.
+/// With a missing workload, a `SHAPE` of `state/cell-tape/below` triggers `KESTRIKE_CELL_SHAPE` during the collision check; `workload.json/below` reaches the workload read, which reports `KESTRIKE_CELL_WORKLOAD`.
 #[test]
-fn a_path_below_a_regular_file_reads_as_that_file_and_an_absent_rest_at_the_input_check() {
+fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let workload = scratch.path().join("workload.json");
     let below = workload.join("below");
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
     let state = scratch.path().join("state");
     assert!(!super::measure::collides(&state, &below).unwrap());
     let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
-    assert_eq!(
-        refusal(&whole, &[("SHAPE", below.to_str().unwrap())]),
-        named
-    );
+    let shape = ("SHAPE", below.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape]), named);
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
 
     let other = Scratch::new();
@@ -1469,8 +1482,7 @@ fn a_path_below_a_regular_file_reads_as_that_file_and_an_absent_rest_at_the_inpu
     std::fs::write(&reserved, b"x").unwrap();
     let below = reserved.join("below");
     assert!(super::measure::collides(&state, &below).unwrap());
-    assert_eq!(
-        refusal(&whole, &[("SHAPE", below.to_str().unwrap())]),
-        named
-    );
+    let shape = ("SHAPE", below.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape]), named);
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
 }

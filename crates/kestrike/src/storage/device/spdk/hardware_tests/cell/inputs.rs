@@ -69,10 +69,10 @@ Required variables:
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
                              a regular file, its last name no symbolic link
-The six input paths, KESTRIKE_CELL_WC_MANIFEST, KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_TOOLS, KESTRIKE_CELL_TOP,
-KESTRIKE_CELL_TARGETS and KESTRIKE_CELL_SHAPE, each stand at none of the names this command keeps in the state
-directory and below none of them, by the path's spelling, by a symbolic link the path crosses and by its resolved
-path; the first path in that order that does is refused by its variable's name.
+The command refuses, by its variable's name, the first of the six input paths, in the order KESTRIKE_CELL_WC_MANIFEST,
+KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_TOOLS, KESTRIKE_CELL_TOP, KESTRIKE_CELL_TARGETS and KESTRIKE_CELL_SHAPE, that
+stands at or below a name this command keeps in the state directory, read by the path's spelling, by each symbolic
+link the path crosses and by its resolved path, or whose check cannot read one of those.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,

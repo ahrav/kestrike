@@ -1723,7 +1723,7 @@ fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. A later open of the returned `PathBuf` resolves its components again and can reach a replacement for a directory `walked` visited.
+/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. A later open of `path` resolves its components again and can reach an entry that replaced a directory `walked` visited.
 pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {
@@ -1867,7 +1867,7 @@ fn free_pages(count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`; the returned `free` field reports that count. If the calling task's memory policy places the arena on other nodes, the check can pass even when those nodes have too few free pages.
+/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`; `free` reports that count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
     shape: &Shape,

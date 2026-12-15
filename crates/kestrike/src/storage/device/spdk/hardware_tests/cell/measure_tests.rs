@@ -2013,6 +2013,11 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     at(stretch, merge);
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
+    let behind = &stretch[stretch.find("run.stretch(").unwrap()..];
+    assert!(
+        !behind.contains('?') && !behind.contains("return"),
+        "{behind}"
+    );
     let measure = include_str!("measure.rs");
     let body_of = |signature: &str| {
         let body = &measure[at(measure, signature)..];
@@ -2705,6 +2710,23 @@ fn thread_cpu() -> std::time::Duration {
     // SAFETY: a zero result means the kernel filled the whole record.
     let spent = unsafe { spent.assume_init() };
     std::time::Duration::new(spent.tv_sec as u64, spent.tv_nsec as u32)
+}
+
+/// `pattern_us` measures the comparison interval, which starts after `Pattern::new` returns.
+#[test]
+fn the_generator_sets_its_pattern_up_ahead_of_the_span_it_times() {
+    let measure = include_str!("measure.rs");
+    let from = measure.find("\npub(crate) fn generated(").unwrap();
+    let body = &measure[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |line: &str| {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+        body.find(line).unwrap()
+    };
+    let pattern = at("    let mut pattern = Pattern::new(seed, 0, 1);\n");
+    let first = at("    let Some(first) = clock().filter(|&at| at < limit_us) else {\n");
+    let last = at("    let last = clock().filter(|&at| at < limit_us);\n");
+    assert!(pattern < first && first < last, "{pattern} {first} {last}");
 }
 
 #[test]

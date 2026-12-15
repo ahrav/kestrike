@@ -146,7 +146,7 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
 ///
 /// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if drop has begun. On exit, the worker closes both pipe ends before closing the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
 ///
-/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The owner's channel calls hold the channel lock only for bookkeeping. The worker performs pipe I/O outside the channel critical sections.
+/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The worker makes each pipe call outside every channel call.
 ///
 /// Drop sets `ended`, queues `End` if the queue has room, and waits up to one [`WATCH`] in total for the worker to close the reply channel.
 pub(crate) struct Step {
@@ -180,7 +180,7 @@ pub(crate) fn packet_bytes(page: Result<usize, OsCode>) -> io::Result<usize> {
     Ok(page.max(libc::PIPE_BUF))
 }
 
-/// For each wait, `say` writes the wait's line to `ready` and keeps it, and `look` matches it across reads from `go`.
+/// For each wait, `say` writes the wait's line to `ready` and keeps it where the write succeeds, and `look` matches the kept line across reads from `go`.
 pub(crate) trait Peer: Send + 'static {
     fn say(&mut self, line: Vec<u8>);
 
@@ -188,7 +188,7 @@ pub(crate) trait Peer: Send + 'static {
     fn look(&mut self, heard: usize) -> Option<usize>;
 }
 
-/// `line` holds the line of the last `say` whose write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`. With a saved line, `heard` at or before its end, and an empty `go` buffer, `look` returns `Some(0)`.
+/// `line` holds the latest `say`'s line where its write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`; there, with a saved line, `heard` at or before its end and an empty `go` buffer, `look` returns `Some(0)`.
 struct Pipes {
     go: BufReader<PipeReader>,
     ready: PipeWriter,

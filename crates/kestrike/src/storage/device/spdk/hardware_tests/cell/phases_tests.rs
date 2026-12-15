@@ -2470,35 +2470,39 @@ fn a_run_reaches_its_first_stretch_with_no_allocation_of_a_size_by_the_load_s_ro
     let at = |opening: &str| lines.iter().position(|line| line.starts_with(opening));
     let open_at = at("{\"section\":\"open\"").unwrap();
     let behind = at("{\"section\":\"saturation\"").unwrap();
-    let mut text = format!("{}\n{{\"section\":\"load\",\"rows\":{ROWS}}}\n", lines[0]);
-    for key in 0..ROWS {
-        text += &format!("[null,\"fill\",{key},1,1]\n");
-    }
-    for line in &lines[open_at..behind] {
-        text += &format!("{line}\n");
-    }
-    text += &format!("{{\"section\":\"saturation\",\"rows\":{ROWS}}}\n");
-    for key in 0..ROWS {
-        text += &format!("[null,\"get\",{key},1,1]\n");
-    }
-    let tape = Tape::parse(&text).unwrap();
-    let plan = Plan {
-        population: ROWS as u64,
-        ..plan()
+    let taken = |rows: usize| {
+        let mut text = format!("{}\n{{\"section\":\"load\",\"rows\":{rows}}}\n", lines[0]);
+        for key in 0..rows {
+            text += &format!("[null,\"fill\",{key},1,1]\n");
+        }
+        for line in &lines[open_at..behind] {
+            text += &format!("{line}\n");
+        }
+        text += &format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n");
+        for key in 0..rows {
+            text += &format!("[null,\"get\",{key},1,1]\n");
+        }
+        let tape = Tape::parse(&text).unwrap();
+        let plan = Plan {
+            population: rows as u64,
+            ..plan()
+        };
+        let mut bench = FirstStretch { allocated: None };
+        let before = crate::instrument::allocated_bytes();
+        let ran = five_phases(&mut bench, std::path::Path::new(""), &plan, &tape, || {
+            Some(1)
+        });
+        assert_eq!(cut_of(&ran), Some("the first stretch"));
+        bench.allocated.map(|at| at.wrapping_sub(before))
     };
-    let mut bench = FirstStretch { allocated: None };
-    let before = crate::instrument::allocated_bytes();
-    let ran = five_phases(&mut bench, std::path::Path::new(""), &plan, &tape, || {
-        Some(1)
-    });
-    let taken = bench.allocated.map(|at| at.wrapping_sub(before));
-    assert_eq!(cut_of(&ran), Some("the first stretch"));
+    let (taken, doubled) = (taken(ROWS), taken(2 * ROWS));
     const AHEAD: usize = 16 * 1024;
     const { assert!(AHEAD < ROWS, "a byte a load row passes the bound") };
     assert!(
         taken.is_some_and(|taken| taken < AHEAD),
         "{taken:?} bytes allocated ahead of the first stretch"
     );
+    assert_eq!(doubled, taken, "twice the load rows");
 }
 
 #[test]
@@ -2882,9 +2886,8 @@ fn a_dropped_step_with_a_look_pending_returns_within_one_watch_interval() {
     });
     let _ = stalled.release.send(());
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
-    let watch = WATCH;
     assert!(
-        took.is_some_and(|took| watch <= took && took < 2 * watch),
+        took.is_some_and(|took| WATCH <= took && took < 2 * WATCH),
         "{took:?}"
     );
 }
@@ -2912,8 +2915,8 @@ fn a_reply_wait_behind_a_reading_that_moved_toward_the_limit_lasts_what_that_rea
 
 /// The clock sets the second reading to `limit_us - 1` and keeps the same offset for the third, so their difference measures elapsed time. The `FLOOR` lower bound checks the minimum wait; the 100 ms overshoot bound allows for scheduling delay.
 #[test]
-fn a_wait_behind_a_reading_under_the_floor_of_its_limit_ends_within_the_floor_past_it_on_its_clock()
-{
+fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends_under_100_ms_past_it()
+ {
     let (stalled, mut step) = parked(1, 0, |_| Some(0), None);
     let limit_us = secs(10);
     let timed = within(move || {
@@ -3058,12 +3061,11 @@ fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interva
         let _ = done.send(start.elapsed());
     });
     let start = begun.recv_timeout(HELD).expect("the drop's start");
-    let watch = WATCH;
-    std::thread::sleep((start + watch / 2).saturating_duration_since(Instant::now()));
+    std::thread::sleep((start + WATCH / 2).saturating_duration_since(Instant::now()));
     stalled.release.send(()).unwrap();
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
     let took = ended.recv_timeout(HELD).expect("the drop's return");
-    assert!(watch <= took && took < watch * 3 / 2, "{took:?}");
+    assert!(WATCH <= took && took < WATCH * 3 / 2, "{took:?}");
     drop(stay);
 }
 
@@ -3117,9 +3119,8 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
         drop(step);
         start.elapsed()
     });
-    let watch = WATCH;
     assert!(
-        took.is_some_and(|took| watch <= took && took < 2 * watch),
+        took.is_some_and(|took| WATCH <= took && took < 2 * WATCH),
         "{took:?}"
     );
     release.send(()).unwrap();
@@ -3188,6 +3189,25 @@ fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
         }
     }
     Some(String::from_utf8(line).unwrap())
+}
+
+/// Keeping `_writer` open distinguishes deadline expiry from EOF.
+#[test]
+fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bounds() {
+    for (bytes, whole) in [(CAPTURE, true), (CAPTURE + 1, false)] {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&vec![b'x'; bytes]).unwrap();
+        drop(writer);
+        let read = read_whole(pipe).map(|all| all.len());
+        assert_eq!(read, whole.then_some(bytes), "{bytes}");
+    }
+    let (mut word, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(&[b'x'; LINE_MOST]).unwrap();
+    assert_eq!(line_of(&mut word, Instant::now() + HELD), None);
+    let (mut word, _writer) = std::io::pipe().unwrap();
+    let (start, most) = (Instant::now(), Duration::from_millis(50));
+    assert_eq!(line_of(&mut word, start + most), None);
+    assert!(start.elapsed() >= most, "{:?}", start.elapsed());
 }
 
 #[derive(Clone, Copy)]
