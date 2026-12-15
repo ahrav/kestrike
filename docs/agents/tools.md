@@ -1027,9 +1027,10 @@ socket, a device or a directory. It refuses with a tool failure in four cases:
   descriptor reported. A rewrite that keeps the length passes this comparison.
 
 The reader closes the opened descriptor once. A failed close behind a whole read is the system's error;
-behind a refused or failed read, that read's refusal or error stands. `compare` gives `Absent` the line
-of its kind of arm file with `No such file or directory (os error 2)` and `Irregular` the line
-`<name> is no regular file`.
+behind a refused or failed read, that read's refusal or error stands. The reader repeats a read that
+fails as interrupted and returns the 32nd such failure in a row as the system's error. `compare` gives
+`Absent` the line of its kind of arm file with `No such file or directory (os error 2)` and `Irregular`
+the line `<name> is no regular file`.
 
 The cases of `crates/kestrike-tools/src/kani/replay_tests.rs` hold the tool, through its library entry
 and through `bash scripts/tool.sh judge-kani` started in a checkout the cases make, to the rows of

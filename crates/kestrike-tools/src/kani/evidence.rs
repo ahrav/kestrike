@@ -296,23 +296,51 @@ fn read_within(reader: impl Read, length: u64, bound: u64) -> io::Result<Ended> 
     })
 }
 
-fn filled(mut reader: impl Read, room: usize) -> io::Result<Vec<u8>> {
+const INTERRUPTIONS: u32 = 32;
+
+/// `Patient` ends its stream at the last of `INTERRUPTIONS` interrupted reads in a row and keeps
+/// that error in `spent`, so `read_to_end` returns and `filled` reports the error.
+struct Patient<R> {
+    inner: R,
+    interrupted: u32,
+    spent: Option<io::Error>,
+}
+
+impl<R: Read> Read for Patient<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.inner.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    self.interrupted = self.interrupted.saturating_add(1);
+                    if self.interrupted >= INTERRUPTIONS {
+                        self.spent = Some(error);
+                        return Ok(0);
+                    }
+                }
+                read => {
+                    self.interrupted = 0;
+                    return read;
+                }
+            }
+        }
+    }
+}
+
+fn filled(reader: impl Read, room: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(room)
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    bytes.resize(room, 0);
-    let mut count = 0;
-    while count < room {
-        match reader.read(&mut bytes[count..]) {
-            Ok(0) => break,
-            Ok(read) => count = count.saturating_add(read).min(room),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
+    let mut patient = Patient {
+        inner: reader,
+        interrupted: 0,
+        spent: None,
+    };
+    patient.by_ref().take(room as u64).read_to_end(&mut bytes)?;
+    match patient.spent {
+        Some(error) => Err(error),
+        None => Ok(bytes),
     }
-    bytes.truncate(count);
-    Ok(bytes)
 }
 
 #[cfg(test)]

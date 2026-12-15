@@ -257,8 +257,74 @@ fn a_stream_that_ends_early_or_grows_within_the_bound_is_refused_as_changed() {
 
 #[test]
 fn a_stream_past_its_reported_length_at_the_bound_fills_the_capacity_of_the_one_buffer() {
-    let bytes = filled(io::repeat(b'x'), 9).expect("the stream reads");
-    assert_eq!((bytes.len(), bytes.capacity()), (9, 9));
+    for room in [9, 4097] {
+        let bytes = filled(io::repeat(b'x'), room).expect("the stream reads");
+        assert_eq!((bytes.len(), bytes.capacity()), (room, room));
+    }
+}
+
+struct Offered<'m> {
+    most: &'m std::cell::Cell<usize>,
+}
+
+impl Read for Offered<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.most.set(self.most.get().max(buffer.len()));
+        Ok(0)
+    }
+}
+
+#[test]
+fn a_file_cut_to_nothing_behind_its_status_is_offered_one_read_of_its_reported_length() {
+    let most = std::cell::Cell::new(0);
+    let cut = read_within(Offered { most: &most }, 1 << 30, READ_BOUND).expect("the stream reads");
+    assert!(matches!(cut, Ended::Changed));
+    assert!(most.get() <= 1 << 20, "{} bytes were offered", most.get());
+}
+
+struct Interrupted<'r> {
+    reads: &'r std::cell::Cell<u32>,
+    bytes: u32,
+}
+
+impl Read for Interrupted<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        if !self.reads.get().is_multiple_of(INTERRUPTIONS) {
+            return Err(io::Error::from_raw_os_error(libc::EINTR));
+        }
+        if self.bytes == 0 {
+            return Ok(0);
+        }
+        self.bytes -= 1;
+        buffer[0] = b'x';
+        Ok(1)
+    }
+}
+
+#[test]
+fn a_read_interrupted_without_end_is_given_up_with_that_error() {
+    struct Endless<'r>(&'r std::cell::Cell<u32>);
+    impl Read for Endless<'_> {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.set(self.0.get() + 1);
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        }
+    }
+    for room in [9, 4097] {
+        let reads = std::cell::Cell::new(0);
+        let error = filled(Endless(&reads), room).expect_err("the read is given up");
+        assert_eq!(error.raw_os_error(), Some(libc::EINTR));
+        assert_eq!(reads.get(), INTERRUPTIONS);
+    }
+    let reads = std::cell::Cell::new(0);
+    let between = Interrupted {
+        reads: &reads,
+        bytes: 2,
+    };
+    let whole = read_within(between, 2, 8).expect("the stream reads");
+    assert!(matches!(whole, Ended::Whole(bytes) if bytes == b"xx"));
+    assert_eq!(reads.get(), 3 * INTERRUPTIONS);
 }
 
 struct Halting {
@@ -359,23 +425,29 @@ fn a_descriptor_of_a_directory_is_closed_once_and_reads_as_irregular() {
     assert_eq!(closed.get(), 1);
 }
 
+/// The symlink and the two-byte file under a one-byte bound distinguish the name refusal from
+/// symlink and size refusals.
 #[test]
 fn a_name_of_another_form_than_one_component_is_refused_and_its_file_stays_unread() {
     let scratch = Scratch::new("kani-evidence-names");
     fs::create_dir(scratch.0.join("sub")).expect("the directory is made");
     fs::write(scratch.0.join("sub/at.txt"), b"0\n").expect("the file is written");
+    symlink("at.txt", scratch.0.join("sub/link")).expect("the link is made");
     let absolute = scratch.0.join("sub/at.txt");
     assert!(absolute.is_absolute(), "{}", absolute.display());
-    let names = [absolute.as_os_str(), OsStr::new("sub/at.txt")];
-    let others = ["sub/", "..", ".", ""].map(OsStr::new);
+    let linked = scratch.0.join("sub/link");
+    let names = [absolute.as_os_str(), linked.as_os_str()];
+    let others = ["sub/at.txt", "sub/link", "sub/", "..", ".", ""].map(OsStr::new);
     for name in names.into_iter().chain(others) {
         let line = format!(
             "{} names no entry of the evidence directory",
             Text::from_os(name)
         );
-        match read_file(&scratch.0, name, READ_BOUND) {
-            Err(Error::Refusal(refusal)) => assert_eq!(refusal.reason(), line),
-            other => panic!("{name:?} is refused, not {other:?}"),
+        for bound in [READ_BOUND, 1] {
+            match read_file(&scratch.0, name, bound) {
+                Err(Error::Refusal(refusal)) => assert_eq!(refusal.reason(), line),
+                other => panic!("{name:?} is refused, not {other:?}"),
+            }
         }
         assert_eq!(refused(Evidence::new(&scratch.0).entry(name)), line);
     }
@@ -427,7 +499,8 @@ fn a_failed_close_behind_a_read_above_the_bound_keeps_the_size_refusal() {
 fn a_file_whose_read_passes_its_reported_length_is_refused_as_changed() {
     match read_file(Path::new("/proc/self"), OsStr::new("status"), READ_BOUND) {
         Err(Error::Refusal(refusal)) => {
-            assert_eq!(refusal.reason(), "status changed while it was read")
+            assert_eq!(refusal.reason(), "status changed while it was read");
+            assert_eq!(refusal.code(), Code::ToolFailure);
         }
         other => panic!("a read past the reported length is refused, not {other:?}"),
     }

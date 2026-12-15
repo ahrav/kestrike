@@ -222,6 +222,9 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
 /// `<name> is a symbolic link in the evidence directory`, `<name> is no regular file`,
 /// `<name> is larger than <bound> bytes`, `<name> changed while it was read` and
 /// `<path> names no file of an evidence directory`.
+///
+/// A missing file or an open, read, or close error gives the tool failure
+/// `unreadable <path>: <error>`.
 pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, Run>, Error> {
     let unreadable =
         |error: &dyn Display| tool_failure(format!("unreadable {}: {error}", path.display()));
@@ -407,6 +410,10 @@ fn arm_file(
 /// and for an exit code under `EXIT_BOUND`: `<name> is a symbolic link in the evidence directory`,
 /// `<name> is no regular file`, `<name> is larger than <bound> bytes` and
 /// `<name> changed while it was read`.
+///
+/// A missing argv or an open, read, or close error of one gives the tool failure
+/// `<path>: <error>`. A missing exit code or such an error of one gives
+/// `the run <arm> the cbmc arguments records no exit code: <error>`.
 pub fn compared_runs(
     evidence: &Path,
     expected: &Declaration,
