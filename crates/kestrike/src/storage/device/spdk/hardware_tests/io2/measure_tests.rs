@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
-use super::super::cell::inputs::{Inputs, Workload};
+use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us, published};
 use super::super::cell::owner::{Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
@@ -16,10 +16,11 @@ use super::super::cell::tape::Tape;
 use super::super::cell::tools::{Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
-    Arms, CAPTURE_SAMPLES, End, Judging, gate, identity, published_capture, relayed, reread,
-    resealed, reserved, reserved_input, shed_capture, stale, standing_of, stepped,
+    Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, Judging, Metered, class_admitted, gate, identity,
+    published_capture, relayed, reread, resealed, reserved, reserved_input, saturated,
+    shed_capture, stale, standing_of, stepped,
 };
-use super::relay::{CAPTURED, SUFFIX, copies};
+use super::relay::{CAPTURED, SUFFIX, Saturated, copies};
 use super::tenure::Captured;
 use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, clocked, hooked, plan, played};
 use crate::storage::CpuSet;
@@ -189,6 +190,7 @@ impl Run {
             sealing: Some(&self.sealing),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
+            saturation: None,
         };
         let arm = capture.then_some((&self.capture, self.digests.1.as_deref()));
         let released = Ok("ok".to_owned());
@@ -256,11 +258,18 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
             (&span["length_us"], &json!(0))
         );
     }
-    let pass = json!({"units": run.capture.units, "pace_us": run.capture.pace_us, "intact": true});
+    let encode_us = run.capture.encode_us;
+    assert!(encode_us.is_some(), "the poll that encoded the cut");
+    let pass = json!({
+        "units": run.capture.units, "pace_us": run.capture.pace_us,
+        "encode_us": encode_us, "intact": true,
+    });
     assert_eq!(arm["pass"], pass);
     let working =
         json!({"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 3});
     assert_eq!(arm["working"], working);
+    let printed = json!({"printed": true, "withheld": null});
+    assert_eq!(record["arms"], json!({"none": printed, "capture": printed}));
 
     let state = run.state.path().display().to_string();
     let workload = inputs.workload.display();
@@ -388,7 +397,10 @@ fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     let arm = &ended.record["capture"];
-    assert_eq!(arm["cut"], "capture-unit 1: Abandoned");
+    assert_eq!(arm["cut"], "capture-unit 0: Abandoned");
+    let withheld = json!({"printed": false, "withheld": "cut"});
+    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["none"]["printed"], true);
     assert_eq!(
         (&arm["pass"]["intact"], &arm["judge"]),
         (&json!(false), &Value::Null)
@@ -432,6 +444,8 @@ fn a_span_under_its_share_or_released_prints_the_arm_none_alone_with_no_cut() {
         );
         let arm = &ended.record["capture"];
         assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
+        let withheld = json!({"printed": false, "withheld": "share"});
+        assert_eq!(ended.record["arms"]["capture"], withheld, "{why}");
         let stated = &arm["spans"];
         let figures = (
             stated[0]["released_us"].as_u64(),
@@ -480,6 +494,7 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     let mut arms = Arms {
         capture,
         none: behind,
+        saturation: None,
     };
     assert_eq!(arms.last_session(), last);
     arms.none.opens.clear();
@@ -507,11 +522,11 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     assert!(whole.stands() && whole.samples.text_capacity() == 0);
 
     std::fs::remove_file(&named).unwrap();
-    let missing = Plan {
-        population: 10,
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
         ..plan()
     };
-    let (mut open, _) = played(&missing, &device);
+    let (mut open, _) = played(&limited, &device);
     let text = open.samples.text().to_owned();
     assert!(!open.samples.whole() && !text.is_empty());
     assert_eq!(shed_capture(Some(&lock), &mut open), None);
@@ -698,6 +713,118 @@ fn a_run_that_names_a_step_gate_is_refused_by_the_variable_s_name() {
     assert_eq!(stepped(&other), None);
 }
 
+/// The case runs under every class of the cell but `characterization`, which it refuses by the variable's name.
+#[test]
+fn the_class_characterization_is_refused_and_each_other_class_admitted() {
+    assert_eq!(
+        CLASSES,
+        ["baseline", "noise", "characterization", "candidate"]
+    );
+    for class in CLASSES {
+        let refused = class_admitted(class).err();
+        match class {
+            "characterization" => {
+                let named = refused.is_some_and(|why| why.starts_with("KESTRIKE_CELL_CLASS: "));
+                assert!(named, "{class}");
+            }
+            _ => assert_eq!(refused, None, "{class}"),
+        }
+    }
+}
+
+/// The five phases' clock hands every reading on, and reads the serving thread's processor clock at the first reading and at each reading a grain or more behind the last one it kept. The processor time of a span is the time between the first and the last kept reading inside it, and none where fewer than two lie inside.
+#[test]
+fn the_metered_clock_reads_the_processor_clock_once_a_grain_and_sums_inside_a_span() {
+    let (now, cpu, reads) = (Cell::new(1_000u64), Cell::new(500u64), Cell::new(0u32));
+    let clock = || {
+        now.set(now.get() + 2_500);
+        Some(now.get())
+    };
+    let processor = || {
+        reads.set(reads.get() + 1);
+        cpu.set(cpu.get() + 9_000);
+        Some(cpu.get())
+    };
+    let mut metered = Metered::over(clock, processor);
+    let readings: Vec<u64> = (0..13).map(|_| metered.reading().unwrap()).collect();
+    let all: Vec<u64> = (1..=13).map(|at| 1_000 + at * 2_500).collect();
+    assert_eq!(readings, all, "every reading is the clock's");
+    assert_eq!(CPU_GRAIN_US, 10_000);
+    assert_eq!(
+        reads.get(),
+        4,
+        "at 3,500, 13,500, 23,500 and 33,500 microseconds"
+    );
+    assert_eq!(metered.between(3_500, 33_500), Some(27_000));
+    assert_eq!(metered.between(3_501, 33_499), Some(9_000));
+    assert_eq!(
+        metered.between(13_500, 23_499),
+        None,
+        "one kept reading inside"
+    );
+    assert_eq!(metered.between(40_000, 50_000), None);
+
+    let mut unread = Metered::over(|| Some(7), || None);
+    assert_eq!(unread.reading(), Some(7));
+    assert_eq!(unread.between(0, 10), None);
+    let mut stopped = Metered::over(|| None, || Some(1));
+    assert_eq!(stopped.reading(), None);
+}
+
+/// The arm "none"'s saturation span states the rows the span sampled, the span's microseconds by its two readings, and the processor time it is handed for those two readings; samples with no closed saturation span state none.
+#[test]
+fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_processor_time() {
+    let none = five(&Dir::new());
+    let text = none.samples.text();
+    let mut inside = false;
+    let mut rows = 0u64;
+    let mut readings = Vec::new();
+    for line in text.lines().skip(1) {
+        let value: Value = serde_json::from_str(line).unwrap();
+        if value["phase"] == "saturation" {
+            inside = value.get("begin_us").is_some();
+            readings.extend(value["begin_us"].as_u64().or(value["end_us"].as_u64()));
+        } else if inside && value.is_array() {
+            rows += 1;
+        }
+    }
+    let [begin_us, end_us] = readings[..] else {
+        panic!("{readings:?}");
+    };
+    assert!(rows > 0 && end_us > begin_us);
+    let handed = Cell::new((0, 0));
+    let span = saturated(&none.samples, |begin, end| {
+        handed.set((begin, end));
+        Some(31)
+    });
+    let stated = Saturated {
+        completed: rows,
+        length_us: end_us - begin_us,
+        cpu_us: Some(31),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    assert_eq!(span, Some(stated));
+    assert_eq!(handed.get(), (begin_us, end_us));
+    let unread = saturated(&none.samples, |_, _| None);
+    let null = Saturated {
+        cpu_us: None,
+        ..stated
+    };
+    assert_eq!(
+        unread,
+        Some(null),
+        "fewer than two readings inside: no processor time, and the grain"
+    );
+
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
+        ..plan()
+    };
+    let (cut, _) = played(&limited, &Dir::new());
+    assert!(cut.cut.is_some(), "premise: a tenure cut inside its steady");
+    assert_eq!(saturated(&cut.samples, |_, _| Some(1)), None);
+}
+
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
 #[test]
 fn a_refusal_ahead_of_the_bind_leaves_the_cell_s_standing_for_its_step() {
@@ -725,6 +852,9 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!((ended.exit, &ended.measures), (0, &none));
     let arm = &ended.record["capture"];
     assert_eq!(arm["judge"], "measure-judge exited 3");
+    let withheld = json!({"printed": false, "withheld": "judge"});
+    assert_eq!(ended.record["arms"]["capture"], withheld);
+    assert_eq!(ended.record["arms"]["none"]["printed"], true);
 
     stand_in(&inputs, &["MEASURE {}"], 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);

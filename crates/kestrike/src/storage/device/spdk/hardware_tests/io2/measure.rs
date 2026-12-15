@@ -25,9 +25,9 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::relay::{CAPTURED, SUFFIX, amended, copies, record, renamed};
+use super::relay::{CAPTURED, SUFFIX, Saturated, amended, copies, renamed};
 use super::stand::{Volume, tenured};
-use super::tenure::{Captured, captured};
+use super::tenure::{Captured, captured, thread_cpu_us};
 use crate::storage::warm_cycle;
 
 /// The name of the capture tenure's samples file in the state directory.
@@ -37,7 +37,8 @@ const NOTE: &str = "\
 The shared usage text names the case of kind ebs. This entry measures a workload of kind io2 on one Multi-Attach
 io2 volume, which it binds as that text's volume: run its own ignored case in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::measure::measure --nocapture
-with that text's variables, less KESTRIKE_CELL_STEP, which this entry refuses.
+with that text's variables, less KESTRIKE_CELL_STEP, which this entry refuses, and under every class of that
+text but characterization: that class is the raw volume's, and this entry measures the cache.
 A run has two arms on one tape and one seed. The arm capture runs first, in a tenure of its own: a zeroing, a
 cold open, a load of the same population, then the steady rows whose key lies below the population and the
 saturation rows, with one capture pass in flight that publishes nothing: inside the two spans it writes its
@@ -54,8 +55,13 @@ that holds the rows its arm measures and no other: for the arm none the rows of 
 fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
 -capture behind them, with the suffix taken off.
 RECORD's capture states the capture samples' digest, the tenure's open, each span's length with the
-microseconds in flight and released, the pass's units and pace, and what kept the lines back: the tenure's or
-the pass's cut and the capture judge's refusal, each null where there was none.";
+microseconds in flight and released, the requests it completed and the serving thread's processor microseconds,
+the pass's units and pace and the microseconds of the poll that encoded its cut, and what kept the lines back:
+the tenure's or the pass's cut and the capture judge's refusal, each null where there was none.
+RECORD's arms states for each arm whether its lines were printed and, where not, one word of why;
+first_recovered_hit and refill_time are the values of the arm none's lines of those names, or null; saturation
+states the arm none's saturation span: the requests completed, its microseconds, and the serving thread's
+processor microseconds between the readings inside it at which that clock was read, one each 10 ms.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
@@ -67,10 +73,11 @@ fn load() -> Option<String> {
     load_of(source.parent()?, source)
 }
 
-/// What a tenure's two arms left: the capture tenure and the five phases.
+/// What a tenure's two arms left: the capture tenure, the five phases, and the five phases' saturation span.
 pub(super) struct Arms {
     pub(super) capture: Captured,
     pub(super) none: Ran,
+    pub(super) saturation: Option<Saturated>,
 }
 
 impl Arms {
@@ -187,6 +194,17 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     own(&resolved(path)) || walked(path, 40, &own)
 }
 
+/// The classes this case runs under: every class of the cell but `characterization`. That class is the raw volume's, which the case `characterize` takes: a run of the cache recorded under it would stand as the kind's ceiling.
+pub(super) fn class_admitted(class: &str) -> Result<(), String> {
+    match class {
+        "characterization" => Err(
+            "KESTRIKE_CELL_CLASS: the class characterization is the raw volume's, and this entry measures the cache"
+                .to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// The variable of the first input path that [`reserved`] holds of the run's state directory. The targets path is read from `var`, since the checked inputs name the sealed copy in its place.
 pub(super) fn reserved_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
@@ -271,7 +289,70 @@ fn capture_lines(
     Some(relayed(arm, kind, &samples, clock, (&CAPTURED, SUFFIX)))
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit and the workload's open-loop rate.
+/// The grain, in microseconds of the run's clock, at which the five phases' clock also reads the serving thread's processor clock.
+pub(super) const CPU_GRAIN_US: u64 = 10_000;
+
+/// The run's clock for the five phases, with the serving thread's processor time beside it. The five phases read their clock on the thread that polls their rig, and their spans are the cell's own, with no call of this module at a span's two readings. So a reading that lies [`CPU_GRAIN_US`] or more behind the last kept one also reads `cpu`, that thread's processor clock, and the pair is kept: one more call each grain, and none on the other readings.
+pub(super) struct Metered<C, P> {
+    clock: C,
+    cpu: P,
+    kept: Vec<(u64, u64)>,
+    due_us: u64,
+}
+
+impl<C: FnMut() -> Option<u64>, P: FnMut() -> Option<u64>> Metered<C, P> {
+    pub(super) fn over(clock: C, cpu: P) -> Self {
+        Self {
+            clock,
+            cpu,
+            kept: Vec::new(),
+            due_us: 0,
+        }
+    }
+
+    pub(super) fn reading(&mut self) -> Option<u64> {
+        let at = (self.clock)()?;
+        if at >= self.due_us {
+            if let Some(cpu) = (self.cpu)() {
+                self.kept.push((at, cpu));
+            }
+            self.due_us = at.saturating_add(CPU_GRAIN_US);
+        }
+        Some(at)
+    }
+
+    /// The processor microseconds between the first and the last kept reading inside `begin_us..=end_us`; `None` where fewer than two lie inside it.
+    pub(super) fn between(&self, begin_us: u64, end_us: u64) -> Option<u64> {
+        let inside = |(at, _): &&(u64, u64)| (begin_us..=end_us).contains(at);
+        let first = self.kept.iter().find(inside)?;
+        let last = self.kept.iter().rev().find(inside)?;
+        (first.0 < last.0).then(|| last.1.saturating_sub(first.1))
+    }
+}
+
+/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the rows the span sampled, which are the requests it completed, and its microseconds. `None` where the samples hold no closed saturation span.
+pub(super) fn saturated(
+    samples: &Samples,
+    cpu_between: impl FnOnce(u64, u64) -> Option<u64>,
+) -> Option<Saturated> {
+    let span = samples.spanned("saturation")?;
+    let (open, close) = (
+        "{\"phase\":\"saturation\",\"begin_us\":",
+        "{\"phase\":\"saturation\",\"end_us\":",
+    );
+    let rows = (samples.text().lines())
+        .skip_while(|line| !line.starts_with(open))
+        .skip(1)
+        .take_while(|line| !line.starts_with(close));
+    Some(Saturated {
+        completed: rows.count() as u64,
+        length_us: span.end_us.saturating_sub(span.begin_us),
+        cpu_us: cpu_between(span.begin_us, span.end_us),
+        cpu_grain_us: CPU_GRAIN_US,
+    })
+}
+
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate and the arm "none"'s saturation span.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
@@ -279,6 +360,7 @@ pub(super) struct End<'e> {
     pub(super) sealing: Option<&'e OwnerLock>,
     pub(super) limit_us: u64,
     pub(super) rate: u64,
+    pub(super) saturation: Option<Saturated>,
 }
 
 impl End<'_> {
@@ -310,20 +392,15 @@ impl End<'_> {
             guarded(kept, judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
-        let Some(arm) = capture else {
-            return ended;
-        };
-        let judged = match (ended.exit, &judging, self.tools) {
-            (0, Some(judging), Ok(tools)) => self.capture_judged((judging, tools), arm),
+        let judged = match (ended.exit, &judging, self.tools, capture) {
+            (0, Some(judging), Ok(tools), Some(arm)) => self.capture_judged((judging, tools), arm),
             _ => None,
         };
-        let record = record(arm.0, arm.1, judged.as_ref(), self.rate);
-        let lines = judged.as_ref().and_then(|judged| judged.as_ref().ok());
         amended(
             ended,
-            lines.map_or(&[][..], Vec::as_slice),
-            record,
-            install_run,
+            capture,
+            judged.as_ref(),
+            (self.saturation, self.rate, install_run),
         )
     }
 
@@ -416,6 +493,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if step.is_some() {
         return usage("KESTRIKE_CELL_STEP: this entry takes no step gate");
     }
+    if let Err(reason) = class_admitted(&inputs.class) {
+        return usage(&reason);
+    }
     if let Some(name) = reserved_input(var, &inputs) {
         return usage(name);
     }
@@ -476,6 +556,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
     let mut capture: Option<Captured> = None;
+    let mut saturation: Option<Saturated> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &binder, limit_us),
@@ -524,12 +605,21 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 let generated = &mut provenance.generator;
                 let run = |volume: &mut Volume<'_, '_>| {
                     let capture = captured(volume, &inputs.state, &plan, tape, clock_us);
-                    let none = volume
-                        .benched(|bench| gated(bench, &inputs.state, &plan, tape, clock_us, None));
+                    let mut metered = Metered::over(clock_us, thread_cpu_us);
+                    let none = volume.benched(|bench| {
+                        let clock = || metered.reading();
+                        gated(bench, &inputs.state, &plan, tape, clock, None)
+                    });
+                    let between = |begin_us, end_us| metered.between(begin_us, end_us);
+                    let saturation = saturated(&none.samples, between);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = generator(&none.samples, buffer, seed, clock);
-                    Arms { capture, none }
+                    Arms {
+                        capture,
+                        none,
+                        saturation,
+                    }
                 };
                 tenured(
                     &of,
@@ -541,6 +631,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             });
             let ran = ran.map(|(arms, stopped)| {
                 capture = Some(arms.capture);
+                saturation = arms.saturation;
                 (arms.none, stopped)
             });
             concluded(ran, || {
@@ -569,6 +660,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         sealing: sealing.as_ref(),
         limit_us,
         rate: plan.rate,
+        saturation,
     };
     let arm = (capture.as_ref()).map(|captured| (captured, capture_sha256.as_deref()));
     let ended = end.judged(
