@@ -310,7 +310,7 @@ fn the_omitted_unread_plant_reads_changed_only_where_a_report_lists_an_omitted_s
     let plant = Some(Plant::OmittedUnread);
     let first = vec![start(A, release(1, NEW))];
     let mut world = solo();
-    world.put(shard_record(6, 2, Some(1)));
+    world.put(sixth(2, 1));
     world.inputs.inventory = false;
     world.omitted.push(shard(6));
     let admitted = (State::Admitting, None, vec![(1, 1)]);
@@ -321,10 +321,44 @@ fn the_omitted_unread_plant_reads_changed_only_where_a_report_lists_an_omitted_s
         (admitted.clone(), true)
     );
     world.unlisted.push(shard(6));
+    world.relist = owner_alone;
     assert_eq!(ticked(&world, &gate(), None, first.clone()).0, admitted);
     assert_eq!(
         ticked(&world, &gate(), plant, first),
         (admitted, false),
-        "host 1 lists no volume of shard 6"
+        "host 1 lists no volume of shard 6, and the listing shows it detached"
+    );
+}
+
+#[test]
+fn the_listing_unread_plant_reads_changed_only_where_the_listing_alone_shows_the_attachment() {
+    let plant = Some(Plant::ListingUnread);
+    let first = vec![start(A, release(1, NEW))];
+    let mut world = solo();
+    world.put(sixth(2, 1));
+    world.inputs.inventory = false;
+    world.omitted.push(shard(6));
+    world.unlisted.push(shard(6));
+    let admitted = (State::Admitting, None, vec![(1, 1)]);
+    let held = (State::Held, Some(Reason::Inventory), vec![]);
+    assert_eq!(ticked(&world, &gate(), None, first.clone()).0, held);
+    assert_eq!(
+        ticked(&world, &gate(), plant, first.clone()),
+        (admitted.clone(), true)
+    );
+    world.relist = owner_alone;
+    assert_eq!(ticked(&world, &gate(), None, first.clone()).0, admitted);
+    assert_eq!(
+        ticked(&world, &gate(), plant, first.clone()),
+        (admitted, false),
+        "the listing shows host 1 detached"
+    );
+    world.relist = Some;
+    world.unlisted.clear();
+    assert_eq!(ticked(&world, &gate(), None, first.clone()).0, held);
+    assert_eq!(
+        ticked(&world, &gate(), plant, first),
+        (held, false),
+        "host 1's own report lists the volume, ahead of a listing that shows it attached"
     );
 }
