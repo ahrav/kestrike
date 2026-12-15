@@ -1153,6 +1153,20 @@ pub(super) fn warm_objects() -> Held {
     (1..=4).map(|n| (n, replaced(n))).collect()
 }
 
+/// Flips, in the expectation `held`, the first object of [`KEYS`] that the tenures changed from the warm volume's:
+/// an object they filled is dropped, and a warm object they invalidated is kept with its warm bytes. Returns the
+/// object. Panics when `held` is the warm volume's set.
+pub(super) fn flip_changed(held: &mut Held) -> u8 {
+    let warm = warm_objects();
+    let changed = (KEYS.clone())
+        .find(|n| held.get(n) != warm.get(n))
+        .expect("the tenures changed an object");
+    if held.remove(&changed).is_none() {
+        held.insert(changed, warm[&changed].clone());
+    }
+    changed
+}
+
 /// Runs cycle `at` of seed `seed`, and tags its failure, a returned mismatch or a panic with the panic's location
 /// and text, with the seed and the cycle.
 fn contained<T>(
@@ -1248,16 +1262,7 @@ fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
             &mut reached,
         )
         .unwrap_or_else(|failure| panic!("{failure}"));
-        let before = warm_objects();
-        let changed = (KEYS.clone())
-            .find(|n| held.get(n) != before.get(n))
-            .expect("the cycle changed an object");
-        match held.remove(&changed) {
-            Some(_) => {}
-            None => {
-                held.insert(changed, before[&changed].clone());
-            }
-        }
+        let changed = flip_changed(&mut held);
         let failed = cycle(volume, &mut held, &mut choices, &mut reached);
         let failure = failed.err().expect("the check fails");
         assert!(

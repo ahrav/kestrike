@@ -27,6 +27,8 @@ thread_local! {
     static CRASH_AT: Cell<Option<crate::failover::planned::State>> = const { Cell::new(None) };
     static BOUND: std::cell::RefCell<Vec<Binding>> = const { std::cell::RefCell::new(Vec::new()) };
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    /// The seed and the cycle before whose tenure [`handoff_cycles`] flips one object of its expected set.
+    static FLIPPED: Cell<Option<(u64, usize)>> = const { Cell::new(None) };
     static ENROLLMENT_UNREAD: Cell<bool> = const { Cell::new(false) };
     static BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// A test's one-shot step at the withdrawal boundary, run after the emission sample.
@@ -1438,8 +1440,9 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
 /// restart activates through its lineage arm, or a same-host restart. Before each tenure the reconciler's
 /// designation names the other host standby when the record names none. Every tenure first serves exactly the
 /// objects the earlier tenures acknowledged and answers missing for every other key; a transfer leaves the record
-/// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. Returns one
-/// line per seed and a summary line, or the first mismatch with its seed and cycle.
+/// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. A control's
+/// [`FLIPPED`] flips one object of that expectation before the tenure it names. Returns one line per seed and a
+/// summary line, or the first mismatch with its seed and cycle.
 pub(crate) fn handoff_cycles(
     seeds: std::ops::RangeInclusive<u64>,
     cycles: usize,
@@ -1477,6 +1480,9 @@ pub(crate) fn handoff_cycles(
                 [Trigger::Transfer, Trigger::Requested][draw]
             });
             super::roll_tests::reset();
+            if FLIPPED.with(Cell::get) == Some((seed, at)) {
+                super::step_tests::flip_changed(&mut held);
+            }
             let (next, _, _) = run_cycle_as(
                 (owner, registry.clone()),
                 volume,
@@ -1542,6 +1548,37 @@ const PINNED: [&str; 3] = [
      restarts 1; fills 16; removals 15; checks 48; identity ae9e101ecf37e181",
     "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 32; removals 32; checks 96",
 ];
+
+/// Control for the cycles' serve comparison: the earlier tenures of seed 2 invalidated object 1 and filled it again,
+/// and the expectation planted before cycle 2 drops it. The cycle function returns that seed and cycle with the
+/// comparison's mismatch for the object, the fill's bytes served against none held.
+#[test]
+fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed_and_cycle() {
+    let failure = with_cell(&FLIPPED, Some((2, 2)), || {
+        crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
+    })
+    .expect_err("the flipped expectation differs from what the tenure serves");
+    assert!(
+        failure.starts_with("seed 2 cycle 2: object 1: served Some("),
+        "{failure}"
+    );
+    assert!(failure.ends_with("), held None"), "{failure}");
+}
+
+/// Control for the cycles' cut check: under the driver's switch that reopens admission at the withdrawal, the cycle
+/// function returns its first transfer, cycle 0 of seed 1, with the cut check's mismatch: the durable end at the
+/// withdrawal lies past the end the record certifies.
+#[test]
+fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_transfer() {
+    let failure = with_plant(Plant::MutationsAfterSeal, || {
+        crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
+    })
+    .expect_err("a mutation after the seal moved the durable end past the certified one");
+    assert_eq!(
+        failure,
+        "seed 1 cycle 0: the roll withdrew at durable end 36 over a record certifying 29"
+    );
+}
 
 /// A crash of the owner at each step boundary of its transfer. After fills stop and after the Publish, the record
 /// still names the owner at its tenure with its standby named, and the owner's own restart serves every warm object
