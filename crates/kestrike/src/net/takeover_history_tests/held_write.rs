@@ -62,9 +62,10 @@ const VICTIM: u8 = 1;
 const HELD_ROUNDS: u64 = 8;
 /// The most blocks the journal history's fills are sealed in; the last block is the picked one.
 const BLOCKS: usize = 2;
-/// The roots the seeded test pins. Under the first, which the tests of one kind run, the journal history's picked
-/// block is the second of two, so a lost block leaves a served fill below it.
-const PINNED: [u64; 3] = [17, 20, 21];
+/// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16. Under the first, which
+/// the tests of one kind run, the journal history's picked block is the second of two, so a lost block leaves a
+/// served fill below it.
+pub(crate) const PINNED: [u64; 3] = [17, 20, 21];
 
 /// The kind of the picked write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
