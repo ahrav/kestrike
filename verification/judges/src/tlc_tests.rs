@@ -473,6 +473,14 @@ fn a_configuration_that_prunes_the_search_or_binds_a_checked_operator_is_refused
         let refused = configuration(&text, "ServedWhereWritten").expect_err("a binding");
         assert_eq!(refused, refuse(reason), "{binding}");
     }
+    for name in ["TypeOK", "ServedWhereWritten"] {
+        for joint in ["/\\", "\\/", "/\\*", "\\/\\", "WF_", "SF_"] {
+            let binding = format!("    N = 1 {joint} {name} <- Safety\n");
+            let text = DEVICE_CFG.replace("CONSTANTS\n", &format!("CONSTANTS\n{binding}"));
+            let refused = configuration(&text, "ServedWhereWritten").expect_err("a binding");
+            assert_eq!(refused, refuse(binds(name)), "{binding}");
+        }
+    }
 }
 
 fn models_dir(root: &Path) -> PathBuf {
@@ -766,6 +774,15 @@ fn sany_admits_a_processed_module_alone() {
         let starved = sany(1, out, err, "DeviceMC").expect_err("a starved parse");
         assert_eq!(starved, incomplete);
     }
+    let handler = "Exception: java.lang.OutOfMemoryError thrown from the \
+                   UncaughtExceptionHandler in thread \"main\"\n";
+    for (out, err) in [(handler, ""), ("", handler)] {
+        let starved = sany(1, out, err, "DeviceMC").expect_err("a starved parse");
+        assert_eq!(starved, incomplete, "{out:?} {err:?}");
+    }
+    let stub = handler.replace("Handler in", "HandlerStub in");
+    let refused = sany(1, &stub, "", "DeviceMC").expect_err("no heap exhaustion");
+    assert_eq!(refused.outcome, Outcome::ToolFailure, "{}", refused.detail);
 }
 
 #[test]

@@ -317,6 +317,31 @@ fn an_invariant_declared_by_an_action_or_by_no_val_or_def_is_refused() {
 }
 
 #[test]
+fn a_file_of_more_distinct_imports_than_the_bound_is_refused() {
+    let lines = |count: usize| -> String {
+        (0..count)
+            .map(|index| format!("  import m{index}.* from \"../../quint/m{index}\"\n"))
+            .collect()
+    };
+    let case = format!(
+        "module keyopsSafety {{\n{}  val safety = true\n}}\n",
+        lines(IMPORTS + 1)
+    );
+    let detail = declared(&case, &[], "safety")
+        .expect_err("too many imports")
+        .detail;
+    assert_eq!(detail, format!("{CASE} imports more than {IMPORTS} files"));
+    let repeated = format!(
+        "module keyopsSafety {{\n{}  val safety = true\n}}\n",
+        "  import m0.* from \"../../quint/m0\"\n".repeat(IMPORTS + 1)
+    );
+    let detail = declared(&repeated, &[], "safety")
+        .expect_err("an absent model")
+        .detail;
+    assert!(!detail.contains("imports more than"), "{detail}");
+}
+
+#[test]
 fn an_import_outside_the_models_directory_is_refused() {
     let importing = |from: &str| {
         format!(

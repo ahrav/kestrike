@@ -14,6 +14,8 @@ pub const MODELS: &str = "quint/";
 
 pub const IMPORT: usize = 4096;
 
+pub const IMPORTS: usize = 1024;
+
 pub const LOCK: &str = "verification/quint/package-lock.json";
 
 pub const SELECTORS: [&str; 6] = [
@@ -182,7 +184,11 @@ fn scan(file: &str, text: &str, invariant: &str) -> Judged<Declared> {
         } else if let Some(body) = rest.strip_prefix('"') {
             let end = body.find('"').ok_or_else(|| unclosed("string"))?;
             if last == Some("from") {
-                declared.imports.insert(resolve(file, &body[..end])?);
+                let resolved = resolve(file, &body[..end])?;
+                if !declared.imports.contains(&resolved) && declared.imports.len() >= IMPORTS {
+                    return Err(refuse(format!("{file} imports more than {IMPORTS} files")));
+                }
+                declared.imports.insert(resolved);
             }
             last = None;
             at += end + 2;
