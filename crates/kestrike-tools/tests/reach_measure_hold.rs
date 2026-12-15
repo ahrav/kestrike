@@ -650,3 +650,49 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(143));
 }
+
+#[test]
+fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() {
+    let case = Case::new();
+    let pid = case.path("pid");
+    let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
+    let words = ["--group", "3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    let child = case.written("pid");
+    hold.stop();
+    thread::sleep(Duration::from_secs(1));
+    hold.signal(libc::SIGSTOP);
+    thread::sleep(ESCALATE + REAP + Duration::from_secs(1));
+    hold.signal(libc::SIGCONT);
+    let line = hold.line_within(REAP + PROMPT);
+    assert_eq!(line.as_deref(), Some("137\n"), "the child {child}");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(137));
+}
+
+#[test]
+fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
+    let case = Case::new();
+    let pid = case.path("pid");
+    let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    let child = case.written("pid");
+    let began = Instant::now();
+    hold.stop();
+    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let took = began.elapsed();
+    assert_eq!(
+        line.as_deref(),
+        Some("125\n"),
+        "the child {child}, {took:?}"
+    );
+    assert!(
+        took >= ESCALATE - LOOK,
+        "the SIGKILL came {took:?} after the stop"
+    );
+    let gone = state(child).is_none_or(|state| state == b'Z');
+    assert!(gone, "the child {child} outlives the SIGKILL");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125));
+}

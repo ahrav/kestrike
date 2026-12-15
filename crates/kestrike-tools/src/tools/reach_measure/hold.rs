@@ -467,7 +467,15 @@ fn stopped(
             ));
         }
     };
-    match ended(&descriptor, (stop, group.then_some(pid)), open, name, halt) {
+    let mut forced = false;
+    match ended(
+        &descriptor,
+        (stop, group.then_some(pid)),
+        open,
+        name,
+        halt,
+        &mut forced,
+    ) {
         Ok(true) => {}
         Ok(false) => {
             say(&format!(
@@ -500,6 +508,12 @@ fn stopped(
         return UNREAD;
     }
     match child.wait() {
+        Ok(status) if forced && !group && status.signal() == Some(libc::SIGKILL) => {
+            say(&format!(
+                "reach-measure: the tool's SIGKILL ended {name} ({pid}); what it started may run"
+            ));
+            UNREAD
+        }
         Ok(status) => code(status),
         Err(error) => {
             say(&format!(
@@ -580,13 +594,15 @@ fn emptied(pid: u32, bound: Duration) -> Result<(), Option<io::Error>> {
 /// `INTERRUPT` recorded a signal. If the child remains alive for [`ESCALATE`] after `halt`,
 /// `ended` attempts to send SIGKILL through `descriptor`, and it returns `Ok(false)` if the child
 /// remains alive for [`REAP`] after that. Before it returns a wait error, `ended` calls `halt` if
-/// it is still pending.
+/// `halt` is still pending. `ended` sets `forced` when it attempts to send SIGKILL through
+/// `descriptor`.
 fn ended(
     descriptor: &OwnedFd,
     (stop, leader): (RawFd, Option<u32>),
     open: &libc::sigset_t,
     name: &str,
     halt: impl FnOnce(),
+    forced: &mut bool,
 ) -> io::Result<bool> {
     let mut halt = Some(halt);
     let mut watching = true;
@@ -608,6 +624,7 @@ fn ended(
                 }
                 let sent = process::killed_through(descriptor);
                 killed = Some(Instant::now());
+                *forced = true;
                 say(&format!(
                     "reach-measure: {name} ran {} seconds after its stop; it got SIGKILL",
                     ESCALATE.as_secs()
