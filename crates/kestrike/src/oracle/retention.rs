@@ -661,10 +661,22 @@ impl Member<'_> {
     /// covers the labels its key holds when it takes effect, so it counts
     /// when it takes effect before the hit in one of the first two ways and
     /// after the publication: above `landing`, or in `landing` where
-    /// [`precedes`] orders the publication before it.
+    /// [`precedes`] orders the publication before it. It also counts in
+    /// `landing` where the publication's acknowledged fill responded before
+    /// the invalidation was invoked: the invalidation revokes that fill when
+    /// it takes effect first, and covers the label when the publication does.
     fn covered(&self, publication: &Row, landing: Tenure) -> bool {
         let ordered = |first: &Row, last: &Row, segment: Tenure| {
             precedes(self.live, first, last, segment, self.log)
+        };
+        let filled_before = |invalidation: &Row| {
+            self.live.iter().any(|fill| {
+                fill.kind == ActionKind::Fill
+                    && fill.op == publication.op
+                    && fill.outcome == Some(Outcome::Acknowledged)
+                    && self.log.tag(fill) == landing
+                    && fill.responded < invalidation.invoked
+            })
         };
         let removed = |restore: &Row| {
             self.live.iter().any(|removal| {
@@ -709,7 +721,9 @@ impl Member<'_> {
                 None => {
                     before_hit()
                         && (landing < landed
-                            || (landing == landed && ordered(publication, invalidation, landed)))
+                            || (landing == landed
+                                && (ordered(publication, invalidation, landed)
+                                    || filled_before(invalidation))))
                 }
             }
         })

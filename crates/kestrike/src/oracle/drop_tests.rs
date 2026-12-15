@@ -2054,7 +2054,14 @@ fn a_cover_ahead_of_the_retry_in_every_legal_order_leaves_an_overlapping_hit_une
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
-fn captured_behind_an_unversioned_invalidation(across: bool) -> (History, OpId) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spanning {
+    Nothing,
+    TheFillAndTheRetry,
+    TheRetry,
+}
+
+fn captured_behind_an_unversioned_invalidation(spanning: Spanning) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let mut s = Script::new();
     let first = s.begin_publish(K, A, BODY, None);
@@ -2063,10 +2070,12 @@ fn captured_behind_an_unversioned_invalidation(across: bool) -> (History, OpId) 
     s.activate(RECOVERED, Some(T1), Some(CUT));
     s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_SECOND), None);
-    let spanning = across.then(|| s.begin_invalidate(K));
-    let earlier = s.begin_publish(K, A, BODY, None);
+    let across = (spanning == Spanning::TheFillAndTheRetry).then(|| s.begin_invalidate(K));
+    let filled = s.fill(K, A, BODY);
+    let behind = (spanning == Spanning::TheRetry).then(|| s.begin_invalidate(K));
+    let earlier = s.open(filled, ActionKind::Publish, K, Some(A));
     s.close_custody(earlier, timed_out);
-    let covering = spanning.unwrap_or_else(|| s.begin_invalidate(K));
+    let covering = (across.or(behind)).unwrap_or_else(|| s.begin_invalidate(K));
     s.close(covering, Some(Outcome::Acknowledged));
     s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
     let later = s.begin_publish(K, A, BODY, None);
@@ -2080,7 +2089,7 @@ fn captured_behind_an_unversioned_invalidation(across: bool) -> (History, OpId) 
 
 #[test]
 fn an_unversioned_invalidation_between_a_retry_and_the_capture_leaves_the_capture_unvouched() {
-    let (served, hit) = captured_behind_an_unversioned_invalidation(false);
+    let (served, hit) = captured_behind_an_unversioned_invalidation(Spanning::Nothing);
     let rows = served.rows();
     let retries: Vec<_> = (rows.iter())
         .filter(|row| row.kind == ActionKind::Publish)
@@ -2105,7 +2114,7 @@ fn an_unversioned_invalidation_between_a_retry_and_the_capture_leaves_the_captur
     assert!(earlier.custody_end < invalidation.invoked);
     assert!(invalidation.responded < capture.responded && capture.responded < refill.invoked);
     assert!(revived_at(&served, hit), "{:?}", check(&served));
-    let (spanning, _) = captured_behind_an_unversioned_invalidation(true);
+    let (spanning, _) = captured_behind_an_unversioned_invalidation(Spanning::TheFillAndTheRetry);
     let rows = spanning.rows();
     let invalidation = (rows.iter())
         .find(|row| row.kind == ActionKind::Invalidate)
@@ -2120,6 +2129,40 @@ fn an_unversioned_invalidation_between_a_retry_and_the_capture_leaves_the_captur
     assert!(invalidation.invoked < filled.invoked && earlier.custody_end < invalidation.responded);
     let unordered = check(&spanning);
     assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
+#[test]
+fn an_unversioned_invalidation_behind_the_retrys_fill_leaves_the_capture_unvouched_in_either_order()
+{
+    let (served, hit) = captured_behind_an_unversioned_invalidation(Spanning::TheRetry);
+    let rows = served.rows();
+    let retries: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Publish)
+        .skip(1)
+        .collect();
+    let [earlier, later] = retries[..] else {
+        panic!("two retries behind the drop: {retries:?}");
+    };
+    let fill_of = |retry: &super::row::Row| {
+        (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == retry.op)
+            .expect("the retry's fill")
+    };
+    let (filled, refill) = (fill_of(earlier), fill_of(later));
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert_eq!(filled.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(filled.tenure, earlier.tenure);
+    assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(invalidation.covers, None);
+    assert!(filled.responded < invalidation.invoked);
+    assert!(invalidation.invoked < earlier.invoked && earlier.custody_end < invalidation.responded);
+    assert!(invalidation.responded < capture.responded && capture.responded < refill.invoked);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
