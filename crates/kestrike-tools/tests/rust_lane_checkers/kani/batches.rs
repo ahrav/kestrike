@@ -290,6 +290,10 @@ fn the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it() {
             planned,
             "a failed batch stopped the batches after it"
         );
+        assert!(
+            !step.stdout.contains("the run stops at this batch"),
+            "{step:?}"
+        );
         assert_eq!(
             (step.code, member(&report, "harnesses")),
             (Some(1), &object(vec![])),
@@ -562,18 +566,56 @@ fn no_survivors(fixture: &BatchLane) {
 
 #[test]
 fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
+    const NOT_MARKED_COMPLETE: &str = "run record is not marked complete";
+    for (code, signal, refusal) in [
+        ("125", None, (2, "tool failure", NOT_MARKED_COMPLETE)),
+        ("129", Some("HUP"), (2, "tool failure", NOT_MARKED_COMPLETE)),
+        ("130", None, (3, "timeout", "interrupted (exit 130)")),
+        (
+            "137",
+            Some("KILL"),
+            (2, "tool failure", NOT_MARKED_COMPLETE),
+        ),
+        ("143", None, (3, "timeout", "interrupted (exit 143)")),
+    ] {
+        assert_first_batch_ends_the_run(code, signal, refusal);
+    }
+}
+
+fn assert_first_batch_ends_the_run(code: &str, signal: Option<&str>, refusal: (u64, &str, &str)) {
+    let (judged, completion, reason) = refusal;
     let fixture = BatchLane::new();
     let planned = &fixture.scheduled;
     assert!(planned.len() > 1, "the scheduled profile plans two batches");
-    let step = fixture.run("scheduled", &[("STUB_UNREAD", &planned[0][0])]);
-    let report = fixture.report(&step);
-    assert_eq!(fixture.ran(), planned[..1], "{step:?}");
+    let first = planned[0][0].as_str();
+    let stop = match signal {
+        Some(signal) => [("STUB_KILLED", first), ("STUB_SIGNAL", signal)],
+        None => [("STUB_EXITED", first), ("STUB_EXIT_CODE", code)],
+    };
+    let step = fixture.run("scheduled", &stop);
+    assert_eq!(fixture.ran(), planned[..1], "{code}: {step:?}");
     no_survivors(&fixture);
+    let stopped = format!("kani-1 exited {code}; the run stops at this batch");
+    assert!(
+        step.stdout.lines().any(|line| line == stopped),
+        "{code}: {step:?}"
+    );
+    let failure = fixture.lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("the Kani judgment refused: ")
+            && failure.ends_with(&format!(" ({stopped})\n")),
+        "{code}: {failure}"
+    );
+    let report = fixture.report(&step);
     assert_eq!(
         listed_batches(&fixture),
-        expected_files(planned.len(), 1..=1)
+        expected_files(planned.len(), 1..=1),
+        "{code}"
     );
-    assert_eq!(fixture.lane.read("evidence/kani-1.exit"), "125\n");
+    assert_eq!(
+        fixture.lane.read("evidence/kani-1.exit"),
+        format!("{code}\n")
+    );
     let run = fixture.record(RECORD);
     assert_eq!(
         (
@@ -581,20 +623,36 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
             member(&run, "timeout"),
             member(&run, "complete")
         ),
-        (1, &Value::Null, &Value::Bool(false))
+        (1, &Value::Null, &Value::Bool(false)),
+        "{code}"
     );
     assert_eq!(
         (
             step.code,
             member(&report, "credited"),
-            member(&report, "harnesses")
+            member(&report, "harnesses"),
+            member(&report, "code")
         ),
-        (Some(1), &Value::Bool(false), &object(vec![])),
-        "{report:?}"
+        (
+            Some(1),
+            &Value::Bool(false),
+            &object(vec![]),
+            &count(judged)
+        ),
+        "{code}: {report:?}"
     );
     assert!(
-        string(member(&report, "reason")).contains("run record is not marked complete"),
-        "{report:?}"
+        string(member(&report, "reason")).contains(reason),
+        "{code}: {report:?}"
+    );
+    let receipt = fixture.record("receipt.json");
+    assert_eq!(
+        (
+            member(member(&receipt, "selection"), "credited"),
+            string(member(&receipt, "completion"))
+        ),
+        (&Value::Bool(false), completion.to_owned()),
+        "{code}: {receipt:?}"
     );
 }
 
