@@ -363,6 +363,191 @@ fn a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_ad
     );
 }
 
+type Dispatch = fn(
+    &mut super::volume_tests::TestVolume<'_, '_>,
+    crate::failover::serving::Event,
+) -> crate::failover::serving::Outcome;
+
+const RECORD_WINDOW: u64 = 1_000;
+
+fn dispatched(
+    volume: &mut super::volume_tests::TestVolume<'_, '_>,
+    event: crate::failover::serving::Event,
+) -> crate::failover::serving::Outcome {
+    volume.authority_event(event)
+}
+
+/// After sampling deadlines, `stepped_as_given` preserves caller-supplied event timestamps.
+fn stepped_as_given(
+    volume: &mut super::volume_tests::TestVolume<'_, '_>,
+    event: crate::failover::serving::Event,
+) -> crate::failover::serving::Outcome {
+    volume.authority_deadlines();
+    let outcome = volume.authority.machine.step(event);
+    volume.authority_effects();
+    outcome
+}
+
+/// The dispatcher caps `ReadFailed.sent_at` at the serving sample and dispatches `ReadFailed` alone.
+fn failed_read_held_without_its_expiry(
+    volume: &mut super::volume_tests::TestVolume<'_, '_>,
+    event: crate::failover::serving::Event,
+) -> crate::failover::serving::Outcome {
+    use crate::failover::serving::Event;
+    match event {
+        Event::ReadFailed { sent_at } => {
+            volume.authority_deadlines();
+            let own = volume.serving_sample();
+            volume.authority_event(Event::ReadFailed {
+                sent_at: sent_at.min(own),
+            })
+        }
+        event => volume.authority_event(event),
+    }
+}
+
+/// `check` starts with a record-basis window that a naming read opened at serving sample 10.
+fn on_a_record_window_opened_at_ten(
+    check: impl FnOnce(&mut super::volume_tests::TestVolume<'_, '_>),
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+    use crate::failover::serving::Machine;
+    let _gated = gated();
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = single_reach();
+    let now = Rc::new(Cell::new(0));
+    let clock = OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(&now),
+    };
+    let session = crate::storage::next_session();
+    let bounds = bounds_with(limits(), RECORD_WINDOW, 0);
+    let machine = Machine::issued(bounds, &session, own());
+    let authority = ServingAuthority::new(bounds, machine, Box::new(clock), session);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    ticks(&mut volume, &control, 32);
+    assert_eq!(
+        volume.window_basis(),
+        Some(super::Basis::Record),
+        "premise: the gate passed on the record basis"
+    );
+    now.set(10);
+    crate::host::renewal::read_naming(&mut volume);
+    assert_eq!(
+        (volume.serving_window(), volume.serving_sample()),
+        ((Some(10), Some(10 + RECORD_WINDOW), None), 10),
+        "premise: the naming read opened the window at its send sample, the authority's own sample"
+    );
+    check(&mut volume);
+}
+
+fn a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(dispatch: Dispatch) {
+    use crate::failover::serving::Event;
+    on_a_record_window_opened_at_ten(|volume| {
+        let state = volume.authority_state();
+        dispatch(volume, Event::ReadFailed { sent_at: 10 + 500 });
+        assert_eq!(
+            (
+                volume.serving_window(),
+                volume.withhold().failed_at(),
+                volume.authority_state()
+            ),
+            ((Some(10), Some(10), Some(10)), None, state),
+            "a failed read sent ahead closes the window at the own sample 10, the window's start, and keeps the \
+             state; the withhold takes the failure at that sample, which the naming read's refresh at 10 answers"
+        );
+        assert!(
+            !volume.record_window_open(),
+            "no admission behind the close"
+        );
+    });
+}
+
+#[test]
+fn a_record_basis_failed_read_sent_ahead_of_the_own_sample_closes_the_window_at_that_sample_from_its_start()
+ {
+    a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(dispatched);
+}
+
+#[test]
+#[should_panic(expected = "a failed read sent ahead closes the window at the own sample 10")]
+fn negative_control_a_failed_read_stepped_at_its_own_send_time_keeps_the_window_open_past_the_own_sample()
+ {
+    a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(stepped_as_given);
+}
+
+#[test]
+#[should_panic(expected = "a failed read sent ahead closes the window at the own sample 10")]
+fn negative_control_a_failed_read_held_to_the_own_sample_with_no_expiry_keeps_a_window_opened_at_that_sample()
+ {
+    a_failed_read_sent_ahead_closes_the_window_at_the_own_sample(
+        failed_read_held_without_its_expiry,
+    );
+}
+
+fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
+    use crate::failover::serving::{Cause, Event, OwnReport, Rejection, State as Serving};
+    on_a_record_window_opened_at_ten(|volume| {
+        let token = volume.serving_token().expect("a serving token");
+        let report = Event::OwnHolder(OwnReport {
+            pair: super::gate_fixture::own(),
+            lineage: token.lineage,
+            submitted_at: 10,
+            certified_at: 10,
+        });
+        let judge = |volume: &mut super::volume_tests::TestVolume<'_, '_>| {
+            let (state, window) = (volume.authority_state(), volume.serving_window());
+            let outcome = dispatch(volume, report);
+            let kept = (volume.authority_state(), volume.serving_window()) == (state, window);
+            (state, outcome, kept)
+        };
+        let serving = volume.authority_state();
+        assert!(
+            matches!(serving, Serving::Recovering | Serving::Serving),
+            "premise: {serving:?}"
+        );
+        let mut judged = vec![judge(volume)];
+        volume.authority_event(Event::Withdraw(Cause::Planned));
+        judged.push(judge(volume));
+        volume.authority_event(Event::Close);
+        judged.push(judge(volume));
+        let rejected = |state| {
+            (
+                state,
+                crate::failover::serving::Outcome::Rejected(Rejection::Unsupported { state }),
+                true,
+            )
+        };
+        assert_eq!(
+            judged,
+            [
+                rejected(serving),
+                rejected(Serving::Withdrawn),
+                rejected(Serving::Closed)
+            ],
+            "(state, outcome, window and state kept) of each own-holder Report: the record-basis dispatcher rejects \
+             every own-holder Report as unsupported in every state"
+        );
+    });
+}
+
+#[test]
+fn a_record_basis_dispatcher_rejects_an_own_holder_report_in_every_state() {
+    an_own_holder_report_is_rejected_in_each_state(dispatched);
+}
+
+#[test]
+#[should_panic(expected = "the record-basis dispatcher rejects every own-holder Report")]
+fn negative_control_an_own_holder_report_stepped_as_given_stays_in_withdrawn_and_closed() {
+    an_own_holder_report_is_rejected_in_each_state(stepped_as_given);
+}
+
 #[test]
 fn a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver() {
     let own = super::gate_fixture::own();
