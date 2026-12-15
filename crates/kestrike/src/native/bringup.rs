@@ -163,7 +163,9 @@ pub enum StartError<E> {
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
-    /// nothing registered it, and the process is to exit.
+    /// nothing registered it, and the process is to exit. The release
+    /// report then covers the arena alone, and the pages the EAL holds
+    /// become free at the process's exit, not at the arena's release.
     Environment(EnvError),
     Registration(RegistrationError),
     CallerAttach(E),
