@@ -14,7 +14,7 @@ use super::members::live;
 use super::poll::{paused, polled};
 use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
-pub const USAGE: &str = "usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]";
+pub const USAGE: &str = "usage: lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]";
 
 pub const TIMED_OUT: u8 = 124;
 
@@ -52,6 +52,9 @@ pub(super) struct Kernel<'a> {
     /// `prepare` adds a case's hooks to a command ahead of the hook that calls `execve`. The tool
     /// adds none.
     pub(super) prepare: &'a dyn Fn(&mut Command),
+    /// The supervisor calls `ended` once after reaping the command, passing its `ExitStatus`.
+    /// With `--end FILE`, `ended` calls [`stated`] to write the command's status to `FILE`.
+    pub(super) ended: &'a dyn Fn(ExitStatus) -> io::Result<()>,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -62,6 +65,7 @@ impl Kernel<'static> {
         live: &pass,
         pause: &paused,
         prepare: &|_| {},
+        ended: &|_| Ok(()),
         say: &say,
     };
 }
@@ -254,10 +258,41 @@ pub(super) fn cleared(
         .map_or(Cleared::Signalled, Cleared::Unread))
 }
 
+/// `stated` writes one line to `file`: `exit <code>` for a command that exited, or
+/// `signal <number>` for a command that a signal ended.
+///
+/// # Errors
+///
+/// `stated` propagates write errors and returns `io::ErrorKind::Other` if the status supplies
+/// neither an exit code nor a signal.
+fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
+    let line = match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit {code}\n"),
+        (None, Some(signal)) => format!("signal {signal}\n"),
+        (None, None) => {
+            return Err(io::Error::other(
+                "the status holds no exit code and no signal",
+            ));
+        }
+    };
+    file.write_all(line.as_bytes())
+}
+
+/// `reaped` reaps `child`, passes its status to `kernel.ended` and returns the tool's exit code
+/// for that status. If `try_wait` yields no status or `kernel.ended` fails, `reaped` reports the
+/// result through `kernel.say` and returns `None`.
 fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> Option<u8> {
     let pid = child.id();
     match child.try_wait() {
-        Ok(Some(status)) => Some(code(status)),
+        Ok(Some(status)) => match (kernel.ended)(status) {
+            Ok(()) => Some(code(status)),
+            Err(error) => {
+                (kernel.say)(format!(
+                    "deadline: the end of {name} ({pid}) was not written to its end file: {error}"
+                ));
+                None
+            }
+        },
         Ok(None) => {
             (kernel.say)(format!(
                 "deadline: the wait for {name} ({pid}) found it running behind its end; its exit is unknown"
@@ -766,6 +801,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         Some((first, rest)) if first == "--drain" => (true, rest),
         _ => (false, args),
     };
+    let (end, rest) = match rest {
+        [first, file, rest @ ..] if first == "--end" => (Some(file), rest),
+        _ => (None, rest),
+    };
     let [text, program, arguments @ ..] = rest else {
         (kernel.say)(format!("deadline: {USAGE}"));
         return UNREAD;
@@ -790,6 +829,21 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = process::refuse_ignored_sigchld() {
         return refused(&sentence);
     }
+    // `create_new` rejects existing paths; `execve` closes the child's copy of the descriptor.
+    let end = match end.map(File::create_new).transpose() {
+        Ok(end) => end,
+        Err(error) => {
+            let file = end.map_or_else(Default::default, |file| file.to_string_lossy());
+            return refused(&format!(
+                "the end file {file} of {name} was not created: {error}"
+            ));
+        }
+    };
+    let ended = |status| end.as_ref().map_or(Ok(()), |file| stated(file, status));
+    let kernel = Kernel {
+        ended: &ended,
+        ..kernel
+    };
     let request = Request {
         drain,
         launch: LAUNCH,

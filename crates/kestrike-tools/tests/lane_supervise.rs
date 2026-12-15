@@ -389,15 +389,121 @@ fn a_fractional_limit_counts_in_the_unit_of_its_number() {
 
 #[test]
 fn a_call_without_a_command_is_refused() {
-    let rows: [&[&str]; 4] = [&[], &["5"], &["--drain"], &["--drain", "5"]];
+    let rows: [&[&str]; 8] = [
+        &[],
+        &["5"],
+        &["--drain"],
+        &["--drain", "5"],
+        &["--end"],
+        &["--end", "end"],
+        &["--end", "end", "5"],
+        &["--drain", "--end", "end", "5"],
+    ];
     for args in rows {
-        let ran = Case::new().ran(args);
+        let case = Case::new();
+        let ran = case.ran(args);
         assert_eq!(
             (ran.code, ran.out.as_str(), ran.err),
             (Some(i32::from(UNREAD)), "", format!("deadline: {USAGE}\n")),
             "{args:?}"
         );
+        assert_eq!(case.text("end"), None, "{args:?}");
     }
+}
+
+/// The end the lane tells apart at a wait of 137: the tool exits 137 for a command that SIGKILL
+/// ended and for one that exited 137, and the end file states which.
+#[test]
+fn a_command_s_end_stands_in_the_end_file_apart_from_the_tool_s_exit() {
+    let rows: [(&[&str], &str, i32, &str); 7] = [
+        (&["30s"], "kill -KILL $$", 128 + libc::SIGKILL, "signal 9\n"),
+        (&["30s"], "exit 137", 137, "exit 137\n"),
+        (&["30s"], "exit 0", 0, "exit 0\n"),
+        (&["30s"], "exit 255", 255, "exit 255\n"),
+        (
+            &["30s"],
+            "kill -TERM $$",
+            128 + libc::SIGTERM,
+            "signal 15\n",
+        ),
+        (&["0.5"], TRAPPING, i32::from(TIMED_OUT), "exit 3\n"),
+        (
+            &["0.5"],
+            "exec sleep 600",
+            i32::from(TIMED_OUT),
+            "signal 15\n",
+        ),
+    ];
+    for (limit, text, code, end) in rows {
+        for drain in [false, true] {
+            let case = Case::new();
+            let mut args = vec!["--end", "end"];
+            if drain {
+                args.insert(0, "--drain");
+            }
+            args.extend(limit);
+            args.extend(["bash", "-c", text]);
+            let ran = case.ran(&args);
+            assert_eq!(
+                (ran.code, case.text("end").as_deref()),
+                (Some(code), Some(end)),
+                "{args:?}: {}",
+                ran.err
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tool_that_sigkill_ends_leaves_an_empty_end_file_and_its_command_running() {
+    let case = Case::new();
+    let leading = "echo $$ > \"$SCRATCH/leader\"\nexec sleep 600\n";
+    let mut command = case.tool(&["--end", "end", "600", "bash", "-c", leading]);
+    command.stdout(Stdio::null()).stderr(case.log());
+    let mut tool = Tool::started(command);
+    let leader = case.awaited("leader");
+    tool.signal(libc::SIGKILL);
+    let status = tool.ended();
+    assert_eq!(
+        (
+            status.code(),
+            status.signal(),
+            case.text("end").as_deref(),
+            case.text("err").as_deref()
+        ),
+        (None, Some(libc::SIGKILL), Some(""), Some(""))
+    );
+    assert!(running(&leader), "the command ended with its supervisor");
+}
+
+#[test]
+fn an_end_file_that_cannot_be_made_starts_no_command() {
+    let case = Case::new();
+    fs::write(case.path("kept"), "kept\n").expect("the file is written");
+    std::os::unix::fs::symlink("target", case.path("link")).expect("the link is made");
+    let rows = [
+        ("kept", "File exists (os error 17)"),
+        ("link", "File exists (os error 17)"),
+        ("absent/end", "No such file or directory (os error 2)"),
+        ("", "No such file or directory (os error 2)"),
+    ];
+    for (name, error) in rows {
+        let ran = case.ran(&["--end", name, "30s", "bash", "-c", MARKING]);
+        let line = format!(
+            "deadline: the end file {name} of bash was not created: {error}; bash is not started\n"
+        );
+        assert_eq!(
+            (ran.code, ran.err),
+            (Some(i32::from(UNREAD)), line),
+            "{name:?}"
+        );
+        assert_eq!(case.text("ran"), None, "{name:?}");
+    }
+    assert_eq!(case.text("kept").as_deref(), Some("kept\n"));
+    assert!(!case.path("target").exists(), "the link's target was made");
+    let ran = case.ran(&["--end", "end", "1line", "bash", "-c", MARKING]);
+    assert_eq!(ran.code, Some(i32::from(UNREAD)), "{}", ran.err);
+    assert_eq!((case.text("end"), case.text("ran")), (None, None));
 }
 
 #[test]

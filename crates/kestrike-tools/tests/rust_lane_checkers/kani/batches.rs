@@ -598,6 +598,131 @@ fn a_kani_batch_that_exits_125_starts_no_batch_behind_it() {
     );
 }
 
+/// `killed_batch` runs the pr profile with the stand-in's row `stub` on its first batch, which
+/// ends the lane's wait for that batch with 137, and returns the batch's end file and the lines the
+/// lane wrote about a 137.
+fn killed_batch(stub: &str) -> (String, Vec<String>) {
+    let fixture = BatchLane::new();
+    let planned = &fixture.pr;
+    assert!(planned.len() > 1, "the pr profile plans two batches");
+    let step = fixture.run("pr", &[(stub, &planned[0][0])]);
+    no_survivors(&fixture);
+    assert_eq!(
+        (
+            step.code,
+            fixture.lane.read("evidence/kani-1.exit").as_str()
+        ),
+        (Some(1), "137\n"),
+        "{step:?}"
+    );
+    let said = step.stdout.lines().filter(|line| line.contains(" 137"));
+    (
+        fixture.lane.read("evidence/kani-1.end"),
+        said.map(str::to_owned).collect(),
+    )
+}
+
+#[test]
+fn a_kani_batch_that_sigkill_ends_under_its_supervisor_reads_as_the_command_s_end() {
+    assert_eq!(
+        killed_batch("STUB_KILLED"),
+        (
+            "signal 9\n".to_owned(),
+            vec![
+                "kani-1 ended with 137: SIGKILL ended the command, and its supervisor stated that end"
+                    .to_owned()
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_kani_batch_whose_supervisor_sigkill_ends_reads_as_the_supervisor_s_end() {
+    assert_eq!(
+        killed_batch("STUB_ORPHANED"),
+        (
+            String::new(),
+            vec![
+                "kani-1 ended with 137 and no end of its command stated: SIGKILL ended the \
+                 supervisor, and the command may still run"
+                    .to_owned()
+            ]
+        )
+    );
+}
+
+/// Each row plants one end file and runs `killed`, cut from the lane script by its name, on it.
+#[test]
+fn the_lane_reads_an_end_file_behind_a_137_as_the_command_s_end_the_supervisor_s_or_unknown() {
+    let command =
+        "step ended with 137: SIGKILL ended the command, and its supervisor stated that end";
+    let own = "step ended with 137: the command exited 137, and its supervisor stated that end";
+    let unstated = "step ended with 137 and no end of its command stated: SIGKILL ended the \
+                    supervisor, and the command may still run";
+    let absent = "step ended with 137 and no end file: SIGKILL ended the supervisor ahead of its \
+                  command's start";
+    let behind = |end: &str| {
+        format!(
+            "step ended with 137 behind the stated end {end} of its command: SIGKILL ended the \
+             supervisor behind that statement"
+        )
+    };
+    let unknown = "step ended with 137, and its end file states no end: which of the command and \
+                   its supervisor SIGKILL ended is unknown";
+    let unopened = "step ended with 137, and its end file does not open as a regular file: which \
+                    of the command and its supervisor SIGKILL ended is unknown";
+    let rows: [(Option<&[u8]>, String); 15] = [
+        (Some(b"signal 9\n"), command.to_owned()),
+        (Some(b"exit 137\n"), own.to_owned()),
+        (Some(b""), unstated.to_owned()),
+        (None, absent.to_owned()),
+        (Some(b"exit 0\n"), behind("exit 0")),
+        (Some(b"signal 15\n"), behind("signal 15")),
+        (Some(b"signal 9"), unknown.to_owned()),
+        (Some(b"signal 9\nexit 0\n"), unknown.to_owned()),
+        (Some(b"signal 9\n\n"), unknown.to_owned()),
+        (Some(b"signal 9\n\0"), unknown.to_owned()),
+        (Some(b"\0"), unknown.to_owned()),
+        (Some(b"\n"), unknown.to_owned()),
+        (Some(b"exit 1000\n"), unknown.to_owned()),
+        (Some(b"signal  9\n"), unknown.to_owned()),
+        (Some(b" signal 9\n"), unknown.to_owned()),
+    ];
+    let script = read_file(&checkout("scripts/rust-lane.sh"));
+    let program = format!(
+        "set -euo pipefail\nkilled() {{{}\n}}\nkilled step \"$1\"\n",
+        function(&script, "killed")
+    );
+    let lane = Lane::new();
+    let read = |name: &str| {
+        let mut bash = Command::new("bash");
+        bash.args(["-c", &program, "bash"]).arg(lane.path(name));
+        let output = crate::restart::bounded(bash, Duration::from_secs(30));
+        let said = String::from_utf8(output.stdout).expect("the line is UTF-8");
+        (output.status.code(), said, output.stderr)
+    };
+    for (index, (planted, line)) in rows.into_iter().enumerate() {
+        let name = format!("end-{index}");
+        if let Some(bytes) = planted {
+            fs::write(lane.path(&name), bytes).expect("the end file is planted");
+        }
+        assert_eq!(
+            read(&name),
+            (Some(0), format!("{line}\n"), Vec::new()),
+            "{planted:?}"
+        );
+    }
+    symlink("end-0", lane.path("link")).expect("the link is made");
+    made(&lane.path("directory"));
+    for name in ["link", "directory"] {
+        assert_eq!(
+            read(name),
+            (Some(0), format!("{unopened}\n"), Vec::new()),
+            "{name}"
+        );
+    }
+}
+
 fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
     let begun = Instant::now();
     while !child.ended() {

@@ -1,16 +1,17 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stopped,
-    supervised,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stated,
+    stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -986,4 +987,93 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
     assert!(took >= launch && took < REAP, "{took:?}");
     assert!(reaped, "the child stays unreaped");
     assert!(!ran, "the command's program ran");
+}
+
+#[test]
+fn a_run_states_the_status_of_the_command_it_reaped_once() {
+    let rows = [
+        (&["sh", "-c", "exit 5"][..], 30, 5, (Some(5), None)),
+        (
+            &["sh", "-c", "kill -KILL $$"][..],
+            30,
+            137,
+            (None, Some(libc::SIGKILL)),
+        ),
+        (
+            &["sleep", "600"][..],
+            0,
+            TIMED_OUT,
+            (None, Some(libc::SIGTERM)),
+        ),
+    ];
+    for (command, limit, code, end) in rows {
+        let stated = RefCell::new(Vec::new());
+        let ended = |status: ExitStatus| {
+            stated.borrow_mut().push((status.code(), status.signal()));
+            Ok(())
+        };
+        let kernel = Kernel {
+            ended: &ended,
+            say: &|_| {},
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = requested(Duration::from_secs(limit), "0", &command);
+        assert_eq!(
+            supervised(&request, &kernel, &Interrupt::new()),
+            code,
+            "{command:?}"
+        );
+        assert_eq!(*stated.borrow(), [end], "{command:?}");
+    }
+}
+
+#[test]
+fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
+    let rows: [(&[&str], u64, usize); 2] =
+        [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
+    for (command, limit, said) in rows {
+        let lines = RefCell::new(Vec::new());
+        let ended = |_| Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        let kernel = Kernel {
+            ended: &ended,
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = requested(Duration::from_secs(limit), "0", &command);
+        let code = supervised(&request, &kernel, &Interrupt::new());
+        let lines = lines.into_inner();
+        assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
+        let last = lines.last().expect("the run says a line");
+        let name = command[0].to_string_lossy();
+        assert!(
+            last.starts_with(&format!("deadline: the end of {name} ("))
+                && last.ends_with(
+                    ") was not written to its end file: No space left on device (os error 28)"
+                ),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows = [
+        (0, Some("exit 0\n")),
+        (7 << 8, Some("exit 7\n")),
+        (255 << 8, Some("exit 255\n")),
+        (libc::SIGKILL, Some("signal 9\n")),
+        (libc::SIGSEGV | 0x80, Some("signal 11\n")),
+        (0x7f | (libc::SIGSTOP << 8), None),
+    ];
+    for (index, (raw, line)) in rows.into_iter().enumerate() {
+        let path = scratch.0.join(format!("end-{index}"));
+        let file = File::create_new(&path).expect("the end file is made");
+        let wrote = stated(&file, ExitStatus::from_raw(raw));
+        assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
+        let text = std::fs::read_to_string(&path).expect("the end file reads");
+        assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+    }
 }

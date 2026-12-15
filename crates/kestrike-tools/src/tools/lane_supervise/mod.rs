@@ -1,7 +1,7 @@
 //! `lane-supervise` runs `COMMAND` under `LIMIT` on Linux.
 //!
 //! ```sh
-//! bash scripts/tool.sh lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]
+//! bash scripts/tool.sh lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]
 //! ```
 
 pub const NAME: &str = "lane-supervise";

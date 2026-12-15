@@ -571,7 +571,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it) and `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
-| `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
+| `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, and the probe's two waits of 10 seconds in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module), and `killed` of the lane script reads the file behind a wait that returns 137: `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with one to three digits as the supervisor's end, and every other content as unknown. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and `compare-*` holds the arms' end files. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's two readings. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is a background group whose line `exec "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` names `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the tool's exit: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM the tool got, the codes the script's own traps exit with for the same signals; over a start each trap reads the status of the script's `wait` for the tool in `$?` and exits with 125 for the tool's 125, and the exit trap ends the script with 125 where its own wait for the tool returns 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
@@ -2610,14 +2610,27 @@ projection and to a refusal with none of Cargo's output.
 ## The tool lane-supervise
 
 ```sh
-bash scripts/tool.sh lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]
+bash scripts/tool.sh lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]
 ```
 
 `deadline` of `scripts/rust-lane.sh` starts each of its commands through this tool, by the launcher's
 path from the lane's starting directory, and waits for the tool. The tool ports no script, so its name
 follows no script's stem. It starts `COMMAND` as its own child at the head of a new session and process
 group, with the tool's standard streams, environment, working directory and descriptors, and is that
-child's only waiter. `--drain` is read as the first word alone.
+child's only waiter. `--drain` is read as the first word alone, and `--end FILE` as the two words
+behind it, or as the first two where no `--drain` stands.
+
+`--end FILE` states the command's end apart from the tool's exit. The tool creates `FILE` ahead of the
+command's start, exclusively, so an entry that stands at the name is left as it is and starts no
+command, and it writes one line to the file behind its reap of the command: `exit <code>` for a command
+that exited, or `signal <number>` for a command that a signal ended. The line is the status the reap
+read, at the command's own end, behind a drain and behind a stop at the limit or at a signal alike. A
+tool that made no reap writes no line, and a tool that ended ahead of its reap leaves the file empty:
+a caller whose wait for the tool returns 137 reads `signal 9` for a command that SIGKILL ended under a
+tool that stated it, `exit 137` for a command's own exit, and an empty or absent file for a tool that
+SIGKILL ended, whose command may still run. A line that the tool could not write gives exit 125 with
+`deadline: the end of <command> (<ID>) was not written to its end file: <error>`, so no caller reads a
+living tool's 137 beside an empty file. The command inherits no descriptor of the file.
 
 `LIMIT` is one or more digits, an optional `.` with zero or more digits behind it, and at most one of
 `s`, `m`, `h` and `d`; without a unit it counts seconds. A fraction counts in the unit of its number, so
@@ -2652,13 +2665,16 @@ The ends:
   stays ignored, for the tool and for the command.
 - Exit 125 with `deadline: <reason>; <command> is not started` and no start: a limit of another form,
   or one the monotonic clock cannot add to its reading with a day to spare; an ignored SIGCHLD or one
-  with `SA_NOCLDWAIT`; handlers that cannot be installed; a kernel that refuses the state reading.
+  with `SA_NOCLDWAIT`; handlers that cannot be installed; an end file that was not created, with
+  `deadline: the end file <FILE> of <command> was not created: <error>; <command> is not started`; a
+  kernel that refuses the state reading.
   Ahead of the start the tool forks a child that exits at once and makes the reading of it: the
   reading must answer that the child has ended, inside 10 seconds, and the tool then reaps the
   child. A failed reading, an answer of `ECHILD` for that unreaped child, a child that reads as
   running to the bound and a failed reap each start no command. On another system than Linux the tool prints `deadline: lane-supervise needs Linux` and
   exits 125. A call without a limit or a command prints
-  `deadline: usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]` and exits 125.
+  `deadline: usage: lane-supervise [--drain] [--end FILE] LIMIT COMMAND [ARGUMENT ...]` and exits 125,
+  with no end file made.
 - Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
   126 for every other failed start.
 - The launch is cut. The tool starts the command on a thread of its own and waits for the start's
@@ -2682,7 +2698,8 @@ The ends:
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
-  failed, or the reap found it running. The line names the command and its ID.
+  failed, or the reap found it running. The line names the command and its ID. The same exit stands
+  for an end that the tool read and could not write to its end file.
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
   of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
   among them, a command still unreaped 10
@@ -2692,7 +2709,13 @@ The ends:
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
   arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
-  member of a group that was not cleared can still run. The TLC and Verus lanes fail at 125 ahead of
+  member of a group that was not cleared can still run. Each batch and each arm runs with an end
+  file in the evidence, `<stem>.end` beside the batch's `<stem>.exit` and `compare-<arm>.end`, and
+  behind a wait that returns 137 `killed` of the lane script reads the file and prints one line under
+  the batch's or the arm's name that says which of the two SIGKILL ended: the command, where the file
+  holds `signal 9`; the supervisor, where it is empty or absent or holds another stated end; and
+  neither, as unknown, for a file that is no regular file or holds any other content. `exit 137`
+  reads as the command's own exit. The TLC and Verus lanes fail at 125 ahead of
   their judgments, with 125 in `exit.txt` and
   `the exit of the model check was not read, or its stop did not complete (125); the lane judges no run behind it; see tlc.txt`
   (`the Verus run` and `verus.txt` in the Verus lane). They fail at 129 and 137 as well, with the
@@ -2702,14 +2725,16 @@ The ends:
   fuzz lanes fail at 124 and 125, and at 129, 130, 137 and 143 with
   `ended with <code>, a stop by SIGHUP (129), SIGINT (130), SIGKILL (137) or SIGTERM (143)`: the tool
   returns 129, 130 and 143 for a command it stopped at a signal and for a command the signal ended,
-  137 is the code of a command or of a tool that SIGKILL ended, and a control passes
+  137 is the code of a command or of a tool that SIGKILL ended, which these lanes run with no end
+  file to tell the two apart, and a control passes
   on its own nonzero exit alone. `fuzz-credit control` and the Miri credit's control rule
   (`control_gaps` of `crates/kestrike-tools/src/verify_receipts/controls.rs`) refuse the same six
   codes for a recorded control. A tool that another signal ends, one it does not record, gives the
   lane 128 plus that signal's number, which a control still reads as its own exit.
 
-A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
-the launcher's own 127 reads as the command's.
+A caller that names no end file cannot tell the tool's 124, 125, 126 and 127 from a command's own exit
+of the same number, and the launcher's own 127 reads as the command's. An end file holds
+`exit <that number>` for a command's own exit of it, and no line where the tool started no command.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of
 `crates/kestrike-tools/src/process.rs`), called again while a signal interrupts it, up to 32 calls;
