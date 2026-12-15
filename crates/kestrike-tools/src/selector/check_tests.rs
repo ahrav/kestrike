@@ -1102,6 +1102,8 @@ fn a_clearer_that_names_the_measure_tick_variable_outside_a_clearing_form_sets_i
         (format!("env -u {name} cargo test\n"), false),
         (format!("declare -p {name} >&2\n"), false),
         (format!("[[ -v {name} ]] || :\n"), false),
+        (format!("uns\\\net {name}\n"), false),
+        (format!("export unset {name}=shipped\n"), true),
         (format!("{name}=shipped cargo test\n"), true),
         (format!("export {name}=shipped\n"), true),
         (format!(": \"${{{name}:=shipped}}\"\n"), true),

@@ -1003,16 +1003,16 @@ fn measure_setters(
 ) -> Result<BTreeSet<String>, Error> {
     let name = regex::escape(name);
     let word = "[A-Za-z_][A-Za-z0-9_]*";
-    let clearing = [
-        format!(r"\bunset(?:[ \t]+-[nvf]+)*(?:[ \t]+{word})+"),
-        format!(r#"\bset[ \t]+--(?:[ \t]+(?:{word}|"\$\{{!{word}@\}}"))+"#),
-        format!(r"\benv(?:[ \t]+-u[ \t]+{word})+"),
-        format!(r"\b(?:declare|typeset)[ \t]+-p(?:[ \t]+{word})+"),
-        r"\bprintf[ \t]+'[^'\n]*'".to_owned(),
-        format!(r"\$\{{{name}\+{word}\}}"),
+    let commands = [
+        format!(r"unset(?:[ \t]+-[nvf]+)*(?:[ \t]+{word})+"),
+        format!(r#"set[ \t]+--(?:[ \t]+(?:{word}|"\$\{{!{word}@\}}"))+"#),
+        format!(r"env(?:[ \t]+-u[ \t]+{word})+"),
+        format!(r"(?:declare|typeset)[ \t]+-p(?:[ \t]+{word})+"),
+        r"printf[ \t]+'[^'\n]*'".to_owned(),
         format!(r"\[\[(?:[ \t]+!)?[ \t]+-[Rv][ \t]+{name}\b"),
     ]
     .join("|");
+    let clearing = format!(r"(?m)(?:^|[;&|{{}}()!])[ \t]*(?:{commands})|\$\{{{name}\+{word}\}}");
     let compiled = |pattern: &str| {
         regex::bytes::Regex::new(&format!("(?-u){pattern}"))
             .map_err(|error| fault(format!("{pattern}: {error}")))
@@ -1030,7 +1030,6 @@ fn measure_setters(
                 let mut at = 0;
                 while let Some(&byte) = bytes.get(at) {
                     if byte == b'\\' && bytes.get(at + 1) == Some(&b'\n') {
-                        joined.push(b' ');
                         at += 2;
                     } else {
                         joined.push(byte);
