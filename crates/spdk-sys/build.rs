@@ -78,13 +78,10 @@ fn main() {
     let pc = PkgConfig { path: pc_path };
 
     let [nvme, env_dpdk] = SPDK_MODULES;
-    // The prefix query runs beside the others and is read behind them as the
-    // bytes pkg-config printed, which `select::digest_words` takes.
-    let prefix_query: &[&str] = &["--variable=prefix", DPDK_MODULE];
-    let prefix = pc.spawn(prefix_query);
     let [
         libdir,
         includedir,
+        prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
@@ -93,13 +90,23 @@ fn main() {
     ] = pc.outputs([
         &["--variable=libdir", DPDK_MODULE],
         &["--variable=includedir", DPDK_MODULE],
+        &["--variable=prefix", DPDK_MODULE],
         &["--cflags", DPDK_MODULE, nvme, env_dpdk],
         &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
         &["--static", "--libs", DPDK_MODULE],
         &["--libs-only-L", nvme],
         &["--libs-only-L", env_dpdk],
     ]);
-    let prefix = pc.stdout(prefix_query, prefix);
+    // The include root and the prefix are the two values the prefix rule
+    // compares, so the build reads them as `native/install.sh record` does:
+    // as printed, without the final line feeds. `select::digest_words` reads
+    // the prefix so, and a flag list is read by its words.
+    let includedir = String::from_utf8_lossy(&includedir)
+        .trim_end_matches('\n')
+        .to_owned();
+    let [libdir, cflags, spdk_libs, dpdk_libs, nvme_dirs, env_dirs] =
+        [libdir, cflags, spdk_libs, dpdk_libs, nvme_dirs, env_dirs]
+            .map(|printed| String::from_utf8_lossy(&printed).trim().to_owned());
     let libdir = PathBuf::from(libdir);
     for (module, dirs) in SPDK_MODULES.iter().zip([nvme_dirs, env_dirs]) {
         if !dirs
@@ -588,9 +595,10 @@ struct PkgConfig {
 }
 
 impl PkgConfig {
-    /// Runs independent queries concurrently and returns their outputs in
-    /// query order, failing on the first query, in that order, that fails.
-    fn outputs<const N: usize>(&self, queries: [&[&str]; N]) -> [String; N] {
+    /// Runs independent queries concurrently and returns the bytes each
+    /// printed, in query order, failing on the first query, in that order,
+    /// that fails.
+    fn outputs<const N: usize>(&self, queries: [&[&str]; N]) -> [Vec<u8>; N] {
         queries
             .map(|args| (args, self.spawn(args)))
             .map(|(args, child)| self.finish(args, child))
@@ -607,14 +615,7 @@ impl PkgConfig {
             .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")))
     }
 
-    fn finish(&self, args: &[&str], child: Child) -> String {
-        String::from_utf8_lossy(&self.stdout(args, child))
-            .trim()
-            .to_owned()
-    }
-
-    /// The bytes the query printed. The build fails where the query failed.
-    fn stdout(&self, args: &[&str], child: Child) -> Vec<u8> {
+    fn finish(&self, args: &[&str], child: Child) -> Vec<u8> {
         let out = child
             .wait_with_output()
             .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")));

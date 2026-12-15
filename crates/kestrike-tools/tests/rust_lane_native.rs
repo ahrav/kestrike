@@ -1219,22 +1219,28 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
 /// `spdk/version.h` includes a header beside the install, under a directory whose path differs
 /// from the include root in the byte at that `.` alone. `cc` lists that header, and a script that
 /// read the root as a pattern would hash it under its whole path. The script prints the digest
-/// computed here from the install's own three headers.
+/// computed here from the install's own three headers, and with the prefix of a twin that
+/// includes the same header as the record's, the twin's raw digest.
 #[test]
 fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
     let lane = Lane::new();
     let krate = digest_crate(&lane);
-    let install = lane.path("opt.d/spdk");
-    let config = build_config(&shown(&install), "");
-    relocatable_install(&lane, &krate, &install, &config);
+    let (install, twin) = (lane.path("opt.d/spdk"), lane.path("first"));
     let beside = lane.path("optXd/spdk/include");
     made(&beside);
     let beside = beside.join("beside.h");
     written(&beside, "#define BESIDE 1\n");
     let including = format!("#include \"{}\"\n", shown(&beside));
-    written(&install.join("include/spdk/version.h"), including);
+    for install in [&install, &twin] {
+        let config = build_config(&shown(install), "");
+        relocatable_install(&lane, &krate, install, &config);
+        written(&install.join("include/spdk/version.h"), &including);
+    }
     let listed = digest(&lane, &krate, None, &install);
     assert_eq!(listed, summed(&install, None));
+    let prefixes = [shown(&install), shown(&twin)];
+    let moved = digest(&lane, &krate, Some([&prefixes[0], &prefixes[1]]), &install);
+    assert_eq!(moved, digest(&lane, &krate, None, &twin));
 }
 
 /// Installs that differ in anything but their prefix keep different digests and are refused. The

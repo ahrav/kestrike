@@ -280,9 +280,10 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// is what `pkg-config` printed for the `prefix` variable of the install's
 /// libdpdk metadata. The install's prefix is that text without its final
 /// line feeds and otherwise byte for byte, as the command substitution of
-/// `native/install.sh record` reads it, so a prefix that a space ends gives
-/// both callers the digest of the raw bytes. Text that is no UTF-8 names no
-/// prefix.
+/// `native/install.sh record` reads it, so both callers compare one value
+/// with the include root: a prefix that a space ends is another path than
+/// the parent of an include root without that space, and both then take the
+/// digest of the raw bytes. Text that is no UTF-8 names no prefix.
 pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
     let prefix = std::str::from_utf8(printed)
         .ok()

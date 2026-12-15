@@ -26,12 +26,14 @@ if [ "${1:-}" = --prefixes ]; then
 fi
 includedir=$1
 shift
-# The install's headers are the files cc lists whose path opens with the include root and a slash. The root is
-# compared as the bytes it holds, so a `.` or a `[` in it stands for itself, and a listing with no such file fails.
+# The install's headers are the files cc lists whose path opens with the include root and a slash. The two are
+# compared as strings of bytes, which no shell option and no byte of the root changes: a `.` or a `[` in the root
+# stands for itself. A listing with no such file fails.
+root=$includedir/
 listed=$(cc "$@" -I. -M -MT x bindings.h | tr ' \\' '\n\n' | sort -u)
 headers=()
 while IFS= read -r path; do
-  if [[ $path == "$includedir"/* ]]; then headers+=("$path"); fi
+  if [ "${path:0:${#root}}" = "$root" ]; then headers+=("$path"); fi
 done <<<"$listed"
 [ ${#headers[@]} -gt 0 ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
 names=$(mktemp -d)
