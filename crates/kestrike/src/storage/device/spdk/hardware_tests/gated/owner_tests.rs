@@ -2488,9 +2488,11 @@ fn refusal_rows(vacant: bool) {
             ("cell-open.1.tmp", b"the row's own staging entry\n"),
         ],
     };
+    let mut planted = Vec::new();
     for (name, bytes) in seeded {
         let mut own = std::fs::File::create_new(setup.state.join(name)).unwrap();
         io::Write::write_all(&mut own, bytes).unwrap();
+        planted.push(identity(&setup.state.join(name)));
     }
     let calls = AtomicU32::new(0);
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
@@ -2524,9 +2526,11 @@ fn refusal_rows(vacant: bool) {
         absent(&stand_in.held.join("cell-open.1.tmp")),
         "{tenured:?}"
     );
-    for (name, bytes) in seeded {
+    for ((name, bytes), planted) in seeded.iter().zip(&planted) {
         let kept = state::read_bounded(&setup.state, name, bytes.len()).unwrap();
         assert_eq!(kept.as_deref(), Some(*bytes), "{name} at the state path");
+        let inode = identity(&setup.state.join(name));
+        assert_eq!(inode, *planted, "{name} at the state path, by its inode");
     }
     let names: Vec<&str> = seeded.iter().map(|(name, _)| *name).collect();
     stands(&stand_in, &names);
@@ -3698,6 +3702,7 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
             std::sync::OnceLock::new(),
             std::sync::OnceLock::new(),
         );
+        let planted = std::sync::OnceLock::new();
         let thread = || std::thread::current().name().map(str::to_owned);
         let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
             if replaced && names_a_publish(name, bytes) {
@@ -3715,7 +3720,13 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
                 return put(dir, name, bytes, form);
             }
             injected_by.get_or_init(thread);
+            let staging = dir.join(format!("{name}.tmp"));
+            if let Staged::Panic = how {
+                std::fs::write(&staging, FOREIGN).unwrap();
+                planted.get_or_init(|| identity(&staging));
+            }
             let published = staged(how, dir, name, bytes);
+            planted.get_or_init(|| identity(&staging));
             returned.get_or_init(|| Returned::of(&published));
             published
         };
@@ -3744,6 +3755,12 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
         };
         let staged = state::read_bounded(dir, &format!("{name}.tmp"), FOREIGN.len());
         assert_eq!(staged.unwrap().as_deref(), Some(FOREIGN), "{name} {how:?}");
+        let staging = identity(&dir.join(format!("{name}.tmp")));
+        assert_eq!(
+            Some(&staging),
+            planted.get(),
+            "{name} {how:?}: the staging entry by its inode"
+        );
         assert_eq!(
             calls.load(Ordering::Acquire),
             1,
