@@ -1787,18 +1787,9 @@ fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespac
 fn a_refused_input_is_named_before_any_effect() {
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut whole = variables(&state);
+    let whole = super::inputs_tests::admitted(&scratch);
     let workload = scratch.path().join("workload.json");
-    std::fs::write(&workload, WORKLOAD).unwrap();
-    whole.insert(
-        "KESTRIKE_CELL_WORKLOAD".to_owned(),
-        workload.to_str().unwrap().to_owned(),
-    );
-    let refusal = |name: &str, value: &str| {
-        let mut changed = whole.clone();
-        changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into))).err()
-    };
+    let refusal = |name: &str, value: &str| super::inputs_tests::refusal(&whole, &[(name, value)]);
     for own in [
         "cell-tape",
         "cell-record",
@@ -1856,10 +1847,7 @@ fn a_refused_input_is_named_before_any_effect() {
         (&[], ("SHAPE", kept), ("WORKLOAD", absent)),
         (&classed, ("TARGETS", kept), ("WORKLOAD", absent)),
     ];
-    let first_of = |changes: &[(&str, &str)]| {
-        let bad = given(&whole, changes);
-        on_low_cpus(|| checked(&|name| bad.get(name).cloned().map(Into::into))).err()
-    };
+    let first_of = |changes: &[(&str, &str)]| super::inputs_tests::refusal(&whole, changes);
     for (under, first, later) in pairs {
         let alone = [under, &[later][..]].concat();
         assert_eq!(first_of(&alone), named(later.0), "{later:?}");
@@ -1914,13 +1902,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
  {
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    let mut whole = variables(&state);
-    let workload = scratch.path().join("workload.json");
-    std::fs::write(&workload, WORKLOAD).unwrap();
-    whole.insert(
-        "KESTRIKE_CELL_WORKLOAD".to_owned(),
-        workload.to_str().unwrap().to_owned(),
-    );
+    let whole = super::inputs_tests::admitted(&scratch);
     let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
     let shallow = scratch.path().join("shape.json");
     let depth_7 = serde_json::json!({
