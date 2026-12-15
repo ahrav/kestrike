@@ -1157,6 +1157,26 @@ fn a_scratch_base_under_a_directory_another_user_may_write_is_refused() {
     fs::create_dir(open.join("target")).expect("a link's target");
     std::os::unix::fs::symlink(open.join("target"), &cargo).expect("a linked Cargo directory");
     refused(&base);
+    fs::remove_file(&cargo).expect("the link");
+    std::os::unix::fs::symlink(open.join("none"), &cargo).expect("a dangling link");
+    let detail = scratch::scratch_in(&root, &base)
+        .err()
+        .expect("a dangling .cargo link")
+        .detail;
+    assert!(
+        detail.contains("is a link that resolves to nothing"),
+        "{detail}"
+    );
+    fs::remove_file(&cargo).expect("the link");
+    let dangling = base.join("dangling-home");
+    std::os::unix::fs::symlink(base.join("none"), &dangling).expect("a dangling link");
+    let detail = unshaped(&root, &dangling)
+        .expect_err("a dangling Cargo home")
+        .detail;
+    assert!(
+        detail.contains("is a link that resolves to nothing"),
+        "{detail}"
+    );
     let detail = scratch::scratch_in(&root, &root.join("inner"))
         .err()
         .expect("a base that does not exist")

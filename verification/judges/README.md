@@ -278,7 +278,8 @@ The judge's stated limit here: a program that replaces that file on the
 grader's own `PATH` between the digest and a phase's spawn runs undigested.
 The scratch base (`TMPDIR`, else `/tmp`), each directory above it, the
 `.cargo` entry of each and the Cargo home, each resolved through its links,
-with each directory above them, must be owned by root or by the judge's user
+with each directory above them (a link that resolves to nothing exits 2),
+must be owned by root or by the judge's user
 and be writable by neither a group nor other users, so no
 other user can add a Cargo configuration above the copy or in the Cargo home
 after the judge has checked for one; another base or home exits 2, and
