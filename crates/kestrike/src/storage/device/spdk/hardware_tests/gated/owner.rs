@@ -519,30 +519,39 @@ impl Scope<'_> {
     }
 
     /// `refused` links its line at the record name through `state::lodged`, which preserves any existing entry.
-    /// When `offered` is set and `foreign` is clear, `refused` attempts removal before linking the refused line.
-    /// It removes an entry only if its bytes match the accepted line or, when `spared` is set, the spare.
+    /// When `offered` is set and `foreign` is clear, `refused` attempts to reclaim its own record before the link: it
+    /// removes the entry only if its bytes match the accepted line or, when `spared` is set, the spare. The returned
+    /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None, fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let stands = match self.offered.get() {
+        let removal = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
                 let spared = self.spared.load(Ordering::Acquire);
                 let own = |bytes: &[u8]| {
                     bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
                 };
-                match state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own) {
-                    Ok(_) => stays.clone(),
-                    Err(kept) => format!("{name}'s removal {:?}", kept.kind()),
-                }
+                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+                removed
+                    .err()
+                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
             }
-            _ => stays.clone(),
+            _ => None,
         };
         match state::lodged(&self.dir, &name, line.as_bytes()) {
-            Ok(true) => self.stands(&line),
-            Ok(false) => (Recorded::Unresolved, Some(stands)),
-            Err(error) if state::replaced(&error) => (Recorded::Unresolved, Some(stays)),
-            Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
+            Ok(true) => {
+                let (record, note) = self.stands(&line);
+                (record, joined(removal, note))
+            }
+            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Err(error) if state::replaced(&error) => {
+                (Recorded::Unresolved, joined(removal, Some(stays)))
+            }
+            Err(error) => (
+                Recorded::Unresolved,
+                joined(removal, Some(record_error(&error))),
+            ),
         }
     }
 

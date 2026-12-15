@@ -3779,65 +3779,164 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
 
 #[test]
 fn an_accepted_open_the_writer_s_cleanup_left_is_removed_ahead_of_the_refused_line_s_link() {
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let aside = setup
-        .state
-        .join(format!("cell-open.1.{}.aside", std::process::id()));
-    std::fs::write(&aside, FOREIGN).unwrap();
-    let (freed, held) = (aside.clone(), setup.state.join("cell-open.1"));
-    let stood = Arc::new(std::sync::Mutex::new(None));
-    let seen = Arc::clone(&stood);
-    rig.watch = Some(Box::new(move |control| {
-        if control.is_none() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Behind {
+        Nothing,
+        RewrittenInPlaceAtTheTake,
+        AFailedUnlink,
+        ARefusedLink,
+        AFailedLinkSync,
+    }
+    let rows = [
+        Behind::Nothing,
+        Behind::RewrittenInPlaceAtTheTake,
+        Behind::AFailedUnlink,
+        Behind::ARefusedLink,
+        Behind::AFailedLinkSync,
+    ];
+    for row in rows {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let aside = setup
+            .state
+            .join(format!("cell-open.1.{}.aside", std::process::id()));
+        std::fs::write(&aside, FOREIGN).unwrap();
+        let (freed, held) = (aside.clone(), setup.state.join("cell-open.1"));
+        let stood = Arc::new(std::sync::Mutex::new(None));
+        let seen = Arc::clone(&stood);
+        rig.watch = Some(Box::new(move |control| {
+            if control.is_some() {
+                return;
+            }
             *seen.lock().unwrap() = std::fs::read(&held).ok();
             std::fs::remove_file(&freed).unwrap();
+            match row {
+                Behind::Nothing => {}
+                Behind::RewrittenInPlaceAtTheTake => {
+                    let at = held.clone();
+                    state::TAKING.set(Some(Box::new(move || assert!(rewritten_in_place(&at)))));
+                }
+                Behind::AFailedUnlink => {
+                    let unlink = (RecordStep::Unlink, Scripted::Errno(libc::ENOSPC));
+                    script(vec![unlink], Box::new(|_| {}));
+                }
+                Behind::ARefusedLink => state::REFUSED.set(Some(libc::ENOSPC)),
+                Behind::AFailedLinkSync => {
+                    let failing = || {
+                        let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
+                        let syncs = vec![
+                            (RecordStep::DirectorySync, pass),
+                            (RecordStep::DirectorySync, fail),
+                        ];
+                        script(syncs, Box::new(|_| {}));
+                    };
+                    state::TAKING.set(Some(Box::new(failing)));
+                }
+            }
+        }));
+        let opens = AtomicU32::new(0);
+        let accepted = std::sync::Mutex::new(None);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) > 0 {
+                return put(dir, name, bytes, form);
+            }
+            *accepted.lock().unwrap() = Some(bytes.to_vec());
+            let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            script(vec![sync], Box::new(|_| {}));
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        unscripted();
+        let unrun = state::TAKING.take().is_some() || state::REFUSED.take().is_some();
+        let label = format!("{row:?}: {tenured:?}");
+        assert!(!unrun, "{label}: the row's fault is reached");
+        assert!(
+            (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: AlreadyExists")),
+            "{label}: the writer's cleanup left the accepted line"
+        );
+        let accepted = accepted.lock().unwrap().clone();
+        assert!(
+            accepted.is_some(),
+            "the premise: the accepted line's publish"
+        );
+        assert_eq!(
+            *stood.lock().unwrap(),
+            accepted,
+            "{label}: the accepted line stands as the driver stops"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{label}");
+        let path = setup.state.join("cell-open.1");
+        let ended = tenured.ended.as_deref();
+        match row {
+            Behind::Nothing | Behind::AFailedUnlink | Behind::AFailedLinkSync => {
+                let open = record(&setup, "cell-open.1");
+                assert_eq!(
+                    (&open["open"], &open["reason_code"]),
+                    (&"refused".into(), &"Exit::Fault".into()),
+                    "{label}"
+                );
+            }
+            Behind::RewrittenInPlaceAtTheTake => {
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    OTHER,
+                    "{label}: the other bytes stay"
+                );
+            }
+            Behind::ARefusedLink => assert!(absent(&path), "{label}"),
         }
-    }));
-    let opens = AtomicU32::new(0);
-    let accepted = std::sync::Mutex::new(None);
-    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
-        if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) > 0 {
-            return put(dir, name, bytes, form);
+        match row {
+            Behind::Nothing => {
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Written, None),
+                    "{label}"
+                );
+                assert!(absent(&aside), "{label}");
+            }
+            Behind::RewrittenInPlaceAtTheTake => {
+                let stays = "cell-open.1 holds another writer's entry, which stays";
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Unresolved, Some(stays)),
+                    "{label}"
+                );
+                assert!(absent(&aside), "{label}");
+            }
+            Behind::AFailedUnlink => {
+                let unremoved = "cell-open.1's removal StorageFull";
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Written, Some(unremoved)),
+                    "{label}"
+                );
+                let left = std::fs::read(&aside).ok();
+                assert_eq!(
+                    left, accepted,
+                    "{label}: the accepted line at the removal's own name"
+                );
+            }
+            Behind::ARefusedLink | Behind::AFailedLinkSync => {
+                let kind = match row {
+                    Behind::ARefusedLink => io::ErrorKind::StorageFull,
+                    _ => io::Error::from_raw_os_error(libc::EIO).kind(),
+                };
+                let failed = format!("open record {kind:?}");
+                assert_eq!(
+                    (tenured.record, ended),
+                    (Recorded::Unresolved, Some(failed.as_str())),
+                    "{label}"
+                );
+                assert!(absent(&aside), "{label}");
+            }
         }
-        *accepted.lock().unwrap() = Some(bytes.to_vec());
-        let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-        script(vec![sync], Box::new(|_| {}));
-        put(dir, name, bytes, form)
-    };
-    let run = Run {
-        publish: &publish,
-        ..Run::of(1)
-    };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-    assert_eq!(
-        (tenured.open, tenured.record),
-        (Opened::Refused, Recorded::Written),
-        "{tenured:?}"
-    );
-    assert!(
-        (tenured.reason.as_deref()).is_some_and(|why| why.contains("cleanup: AlreadyExists")),
-        "the writer's cleanup left the accepted line: {tenured:?}"
-    );
-    let accepted = accepted.lock().unwrap().clone();
-    assert!(
-        accepted.is_some(),
-        "the premise: the accepted line's publish"
-    );
-    assert_eq!(
-        *stood.lock().unwrap(),
-        accepted,
-        "the accepted line stands as the driver stops: {tenured:?}"
-    );
-    let open = record(&setup, "cell-open.1");
-    assert_eq!(
-        (&open["open"], &open["reason_code"]),
-        (&"refused".into(), &"Exit::Fault".into()),
-        "{tenured:?}"
-    );
-    assert!(absent(&aside), "{tenured:?}");
-    assert_eq!(opens.load(Ordering::Acquire), 1);
+        assert_eq!(opens.load(Ordering::Acquire), 1, "{label}");
+    }
 }
 
 #[test]
