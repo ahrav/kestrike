@@ -49,6 +49,7 @@ frozen_paths:
   - quint/capture.qnt
   - quint/coverage.qnt
   - quint/joins.qnt
+  - quint/keyops.qnt
   - quint/mint.qnt
   - quint/prefix.qnt
   - quint/preserve.qnt
