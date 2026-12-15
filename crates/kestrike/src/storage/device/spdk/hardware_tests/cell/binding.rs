@@ -408,7 +408,6 @@ type HandingHook = Box<dyn FnMut(Handing)>;
 
 #[cfg(test)]
 thread_local! {
-    /// When `HANDING` holds a hook, `release_under` invokes it at `Handing::Checked` before `handed` calls `handoff_held`.
     pub(crate) static HANDING: std::cell::RefCell<Option<HandingHook>> =
         const { std::cell::RefCell::new(None) };
 }
