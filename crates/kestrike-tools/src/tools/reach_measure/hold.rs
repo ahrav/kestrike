@@ -106,7 +106,7 @@ pub fn hold(args: &[OsString]) -> u8 {
     // the invocation, `ADOPTED` limits adoption to one attempt per process, and `end` verified
     // that `status` is open. The returned value takes that ownership.
     let status = unsafe { OwnedFd::from_raw_fd(status) };
-    let code = held(group, stop, program, arguments);
+    let code = held(group, (stop, status.as_raw_fd()), program, arguments);
     let delivered = reported(status, code);
     let _ = blocked().and_then(|open| closed(stop, &open));
     if delivered { code } else { UNREAD }
@@ -173,7 +173,12 @@ fn closing(number: RawFd) -> Result<(), String> {
     Ok(())
 }
 
-fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) -> u8 {
+fn held(
+    group: bool,
+    (stop, status): (RawFd, RawFd),
+    program: &OsString,
+    arguments: &[OsString],
+) -> u8 {
     let name = program.to_string_lossy();
     let signal = match chosen() {
         Ok(signal) => signal,
@@ -198,6 +203,16 @@ fn held(group: bool, stop: RawFd, program: &OsString, arguments: &[OsString]) ->
     command.args(arguments);
     if group {
         command.process_group(0);
+    }
+    // SAFETY: the hook runs in the forked child before `exec` and calls the async-signal-safe
+    // `close` on the child's copies of `stop` and `status`. The parent retains `status` for
+    // reporting and `stop` for cleanup.
+    unsafe {
+        command.pre_exec(move || {
+            libc::close(stop);
+            libc::close(status);
+            Ok(())
+        });
     }
     let handled = process::handled_set();
     // SAFETY: the hook runs in the forked child before `exec` and calls `child_defaults` alone,
