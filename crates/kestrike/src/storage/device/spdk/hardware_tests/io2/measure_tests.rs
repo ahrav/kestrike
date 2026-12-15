@@ -1,0 +1,888 @@
+//! The driver's parts that run without a device: the gate, the judge runs' inputs, the capture samples' publication and the run's end from both arms, over the simulated rig and a stand-in for the tools.
+
+use std::cell::Cell;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
+use super::super::cell::inputs::{Inputs, Workload};
+use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us, published};
+use super::super::cell::owner::{Opened, cpus_of};
+use super::super::cell::phases::{Plan, Ran, five_phases};
+use super::super::cell::record::{Binding, Ended, Provenance, Released};
+use super::super::cell::sim::Sim;
+use super::super::cell::tape::Tape;
+use super::super::cell::tools::{Tools, sha256_of};
+use super::admission::Io2;
+use super::measure::{
+    Arms, CAPTURE_SAMPLES, End, Judging, gate, published_capture, relayed, reread, reserved,
+    reserved_input, shed_capture, stale, standing_of,
+};
+use super::relay::{CAPTURED, SUFFIX, copies};
+use super::tenure::Captured;
+use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, clocked, hooked, plan, played};
+use crate::storage::CpuSet;
+use crate::storage::owner_fixture::TestPlatform;
+
+const TARGETS: &str = r#"{"kind": "made", "targets": [
+ {"id": "made.hit-throughput", "value": 9},
+ {"id": "made.hit-latency-p50-capture", "value": 0.4},
+ {"id": "made.hit-latency-p99-capture", "value": 1.3},
+ {"id": "made.hit-throughput-capture", "value": 8}
+]}"#;
+
+const NONE_LINES: [&str; 2] = [
+    r#"MEASURE {"target": "made.hit-throughput", "value": 9437184, "low": 0, "high": 20971520}"#,
+    r#"MEASURE {"target": "made.origin-load", "value": 1, "low": 1, "high": 1}"#,
+];
+
+const CAPTURE_LINES: [&str; 6] = [
+    r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.347, "low": 0.340, "high": 0.351}"#,
+    r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.420, "low": 0.410, "high": 0.430}"#,
+    r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.250, "low": 1.100, "high": 1.400}"#,
+    r#"MEASURE {"target": "made.hit-latency-large-p99", "value": 2.500, "low": 2.500, "high": 2.500}"#,
+    r#"MEASURE {"target": "made.hit-throughput", "value": 8388608, "low": 0, "high": 9437184}"#,
+    r#"MEASURE {"target": "made.first-recovered-hit", "value": 3.000000, "low": 3.000000, "high": 3.000000}"#,
+];
+
+fn unset(_: &str) -> Option<std::ffi::OsString> {
+    None
+}
+
+fn inputs(state: &Path, targets: bool) -> Inputs {
+    Inputs {
+        run: "made-run-1".to_owned(),
+        cycle: 1,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: state.to_owned(),
+        limit_s: 600,
+        wc_manifest: state.join("wc-manifest"),
+        workload: state.join("workload.json"),
+        seed: 6,
+        commit: "0".repeat(40),
+        tools: "/bin/sh".into(),
+        top: state.join("top"),
+        class: (if targets { "candidate" } else { "baseline" }).to_owned(),
+        targets: targets.then(|| state.join("targets.json")),
+        shape: None,
+        step: None,
+        hugepages: None,
+    }
+}
+
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
+}
+
+/// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, and the targets file it was handed to `seen`. It prints `capture` and exits `status` for the capture samples, and prints the arm "none"'s lines for any other samples file.
+fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
+    let state = &inputs.state;
+    let (words, seen) = (quoted(&state.join("words")), quoted(&state.join("seen")));
+    let lines =
+        |lines: &[&str]| -> String { lines.iter().map(|line| format!("{line}\n")).collect() };
+    std::fs::write(state.join("none.out"), lines(&NONE_LINES)).unwrap();
+    std::fs::write(state.join("capture.out"), lines(capture)).unwrap();
+    let (none, captured) = (
+        quoted(&state.join("none.out")),
+        quoted(&state.join("capture.out")),
+    );
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> {words}\nsamples=; targets=\n\
+         while [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; --targets) targets=\"$2\";; esac\n  shift\ndone\n\
+         if [ -n \"$targets\" ]; then cat \"$targets\" >> {seen}; echo >> {seen}; fi\n\
+         case \"$samples\" in\n  */{CAPTURE_SAMPLES}) cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
+    );
+    std::fs::write(&inputs.top, script).unwrap();
+}
+
+fn provenance(samples_sha256: Option<String>) -> Provenance {
+    Provenance {
+        executable_sha256: Some("e".repeat(64)),
+        tools_sha256: Some("f".repeat(64)),
+        workload_sha256: Tape::parse(TAPE).unwrap().header().workload_sha256.clone(),
+        wc_manifest_sha256: Some("c".repeat(64)),
+        samples_sha256,
+        targets_sha256: Some("b".repeat(64)),
+        load_start: Some("0.10 0.20 0.30".to_owned()),
+        load_end: Some("0.40 0.50 0.60".to_owned()),
+        limit_reached: false,
+        teardown: None,
+        unstopped: false,
+        io: None,
+        shape: None,
+        cpus: cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap(),
+        install_run: 1 << 20,
+        generator: json!({
+            "pattern_bytes": 1 << 26, "pattern_us": 100_000, "hit_bytes": 4096,
+            "compared_bytes": 4160, "span_us": 1_000_000, "share_ppm": 6,
+        }),
+        hugepages: None,
+    }
+}
+
+/// The five phases over `sim` in `dir` on a clock that gains [`STEP_US`] at each reading behind `now`, whole and uncut.
+fn five_over(sim: &mut Sim<'_>, dir: &Path, now: &Cell<u64>) -> Ran {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let ran = five_phases(sim, dir, &plan, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
+    ran
+}
+
+/// The arm "none": the five phases over a simulated rig of its own in `dir`.
+fn five(dir: &Dir) -> Ran {
+    let plan = plan();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    five_over(&mut sim, dir.path(), &Cell::new(FIRST_US))
+}
+
+/// A run's two arms over the simulated rig, with both samples files published in `state` under one owner lock.
+struct Run {
+    state: Dir,
+    none: Ran,
+    capture: Captured,
+    sealing: OwnerLock,
+    digests: (Option<String>, Option<String>),
+    tools: Result<Tools, String>,
+}
+
+impl Run {
+    /// `abandon_us` abandons the capture tenure's pass at that reading.
+    fn new(abandon_us: Option<u64>) -> Self {
+        let (state, device) = (Dir::new(), Dir::new());
+        let hook = |storage: &crate::storage::Storage<TestPlatform>| {
+            storage.pool().capture_membership_lock().unwrap().abandon();
+        };
+        let (capture, _) = match abandon_us {
+            Some(at_us) => hooked(&plan(), &device, at_us, hook),
+            None => played(&plan(), &device),
+        };
+        let none = five(&device);
+        let (sealing, stored) = published(state.path(), none.samples.text(), None);
+        let sealing = sealing.expect("the owner lock of the state directory");
+        let captured = published_capture(Some(&sealing), capture.samples.text());
+        Self {
+            state,
+            none,
+            capture,
+            sealing,
+            digests: (stored, captured),
+            tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
+        }
+    }
+
+    /// The run's end over `inputs`, with the capture arm where `capture` is set.
+    fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
+        let end = End {
+            inputs,
+            kind: "made",
+            tools: &self.tools,
+            sealing: Some(&self.sealing),
+            limit_us: clock_us().unwrap() + 600_000_000,
+            rate: 3,
+        };
+        let arm = capture.then_some((&self.capture, self.digests.1.as_deref()));
+        let released = Ok("ok".to_owned());
+        end.judged(ran, arm, released, provenance(self.digests.0.clone()))
+    }
+
+    fn words(&self) -> Vec<String> {
+        let words = std::fs::read_to_string(self.state.path().join("words"));
+        words.map_or(Vec::new(), |words| {
+            words.lines().map(str::to_owned).collect()
+        })
+    }
+}
+
+fn membered(lines: &[&str]) -> Vec<String> {
+    let member = ", \"members\": {\"warm_install_run\": 1048576}}";
+    let membered = |line: &&str| format!("{}{member}", line.strip_suffix('}').unwrap());
+    lines.iter().map(membered).collect()
+}
+
+const RENAMED: [&str; 3] = [
+    r#"MEASURE {"target": "made.hit-latency-p50-capture", "value": 0.347, "low": 0.340, "high": 0.351}"#,
+    r#"MEASURE {"target": "made.hit-latency-p99-capture", "value": 1.250, "low": 1.100, "high": 1.400}"#,
+    r#"MEASURE {"target": "made.hit-throughput-capture", "value": 8388608, "low": 0, "high": 9437184}"#,
+];
+
+/// One run prints both arms from one tape and one seed: the arm "none"'s lines as the judge printed them, then the capture samples' three measures under their `-capture` names, every line with the member. Each judge run of a run with a targets file reads its own copy, and `RECORD` holds the capture arm's member beside the cell's.
+#[test]
+fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targets_copy() {
+    let run = Run::new(None);
+    assert!(run.capture.stands() && run.digests.1.is_some());
+    let header = |text: &str| text.lines().next().unwrap().to_owned();
+    let (none, capture) = (run.none.samples.text(), run.capture.samples.text());
+    assert_eq!(header(none), header(capture), "one tape, one seed, one run");
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+
+    let mut lines = membered(&NONE_LINES);
+    lines.extend(membered(&RENAMED));
+    assert_eq!((ended.exit, &ended.measures), (0, &lines));
+    let record = &ended.record;
+    assert_eq!(
+        (&record["measures"], &record["exit"]),
+        (&json!(5), &json!(0))
+    );
+    assert_eq!(
+        record["samples_sha256"],
+        sha256_of(none.as_bytes()).as_str()
+    );
+    let arm = &record["capture"];
+    assert_eq!(
+        arm["samples_sha256"],
+        sha256_of(capture.as_bytes()).as_str()
+    );
+    assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
+    assert_eq!(arm["open"]["open"], "cold");
+    let spans = arm["spans"].as_array().unwrap();
+    let phases: Vec<&Value> = spans.iter().map(|span| &span["phase"]).collect();
+    assert_eq!(phases, ["steady", "saturation"]);
+    for span in spans {
+        assert_eq!(
+            (&span["in_flight_us"], &span["released_us"]),
+            (&span["length_us"], &json!(0))
+        );
+    }
+    let pass = json!({"units": run.capture.units, "pace_us": run.capture.pace_us, "intact": true});
+    assert_eq!(arm["pass"], pass);
+    let working =
+        json!({"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 3});
+    assert_eq!(arm["working"], working);
+
+    let state = run.state.path().display().to_string();
+    let workload = inputs.workload.display();
+    let words = run.words();
+    let [first, second] = words.as_slice() else {
+        panic!("{words:?}");
+    };
+    let handed = |samples: &str| {
+        format!(
+            "measure-judge samples --workload {workload} --samples {state}/{samples} --targets "
+        )
+    };
+    let (first, second) = (
+        first.strip_prefix(&handed("cell-samples")),
+        second.strip_prefix(&handed(CAPTURE_SAMPLES)),
+    );
+    let (first, second) = first.zip(second).unwrap_or_else(|| panic!("{words:?}"));
+    assert!(
+        first != second && first.starts_with("/proc/"),
+        "a sealed copy for each judge run"
+    );
+    let split = copies(TARGETS.as_bytes()).unwrap();
+    let seen = std::fs::read(run.state.path().join("seen")).unwrap();
+    let read = [
+        split.none.as_slice(),
+        b"\n",
+        split.capture.as_slice(),
+        b"\n",
+    ]
+    .concat();
+    assert_eq!(String::from_utf8(seen), String::from_utf8(read));
+}
+
+/// The relay of the judge hands a span's samples file to the judge with its caller's inputs and returns its caller's measures under its caller's suffix: with the capture arm's inputs, names and suffix, the three lines the run relays, and with another caller's names and suffix, that caller's line.
+#[test]
+fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffix() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let judging = Judging::of(&inputs).unwrap();
+    let tools = run.tools.as_ref().unwrap();
+    let samples = run.state.path().join(CAPTURE_SAMPLES);
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let mut now = clock_us;
+    let capture = (&judging.capture, tools);
+    let relayed_capture = relayed(
+        capture,
+        "made",
+        &samples,
+        (&mut now, limit_us),
+        (&CAPTURED, SUFFIX),
+    );
+    assert_eq!(relayed_capture, Ok(RENAMED.map(str::to_owned).to_vec()));
+    let journal = (&["hit-latency-p90"][..], "-journal");
+    let relayed_journal = relayed(capture, "made", &samples, (&mut now, limit_us), journal);
+    let line = r#"MEASURE {"target": "made.hit-latency-p90-journal", "value": 0.420, "low": 0.410, "high": 0.430}"#;
+    assert_eq!(relayed_journal, Ok(vec![line.to_owned()]));
+    assert_eq!(run.words().len(), 2, "one judge run a call");
+}
+
+/// A run with no targets file hands neither judge run one, and relays the capture samples' three measures of the lines the judge prints with none.
+#[test]
+fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 5));
+    assert_eq!(ended.measures[2..], membered(&RENAMED)[..]);
+    let (state, workload) = (run.state.path().display(), inputs.workload.display());
+    let handed = |samples: &str| {
+        format!("measure-judge samples --workload {workload} --samples {state}/{samples}")
+    };
+    assert_eq!(
+        run.words(),
+        [handed("cell-samples"), handed(CAPTURE_SAMPLES)]
+    );
+    assert!(!run.state.path().join("seen").exists());
+}
+
+/// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.
+#[test]
+fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
+    let run = Run::new(Some(FIRST_US + 600_000));
+    assert!(!run.capture.stands() && run.digests.1.is_some());
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
+    assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
+    let arm = &ended.record["capture"];
+    assert_eq!(arm["cut"], "capture-unit 1: Abandoned");
+    assert_eq!(
+        (&arm["pass"]["intact"], &arm["judge"]),
+        (&json!(false), &Value::Null)
+    );
+    let spans = arm["spans"].as_array().unwrap();
+    let flown = |span: &Value| span["in_flight_us"].as_u64().unwrap();
+    let length = spans[0]["length_us"].as_u64().unwrap();
+    assert!(
+        flown(&spans[0]) * 100 < length * 95 && flown(&spans[1]) == 0,
+        "{spans:?}"
+    );
+    assert_eq!(ended.record["measures"], 2);
+}
+
+/// A tenure that ran whole with no cut, whose pass read released for a microsecond of one span or stood in flight a microsecond under the share of the other, stands the capture arm down by the share rule alone: the run prints the arm "none" and runs one judge, and `RECORD` states the spans with no cut.
+#[test]
+fn a_span_under_its_share_or_released_prints_the_arm_none_alone_with_no_cut() {
+    let mut run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let whole = run.capture.spans.clone();
+    let share = (whole[1].length_us * 95).div_ceil(100);
+    let mut released = whole.clone();
+    released[0].flight.released_us = 1;
+    let mut under = whole.clone();
+    under[1].flight.in_flight_us = share - 1;
+    for (spans, why) in [(released, "released"), (under, "under the share")] {
+        run.capture.spans = spans;
+        assert!(run.capture.cut.is_none() && !run.capture.stands(), "{why}");
+        let _ = std::fs::remove_file(run.state.path().join("words"));
+        let ended = run.ended(&inputs, Ok(&run.none), true);
+        assert_eq!(
+            (ended.exit, &ended.measures),
+            (0, &membered(&NONE_LINES)),
+            "{why}"
+        );
+        assert_eq!(
+            run.words().len(),
+            1,
+            "{why}: the arm none's judge run alone"
+        );
+        let arm = &ended.record["capture"];
+        assert_eq!((&arm["cut"], &arm["judge"]), (&Value::Null, &Value::Null));
+        let stated = &arm["spans"];
+        let figures = (
+            stated[0]["released_us"].as_u64(),
+            stated[1]["in_flight_us"].as_u64(),
+        );
+        let spans = &run.capture.spans;
+        let held = (
+            Some(spans[0].flight.released_us),
+            Some(spans[1].flight.in_flight_us),
+        );
+        assert_eq!(figures, held, "{why}");
+    }
+    run.capture.spans = whole;
+    assert!(run.capture.stands());
+}
+
+/// The five phases run behind the capture tenure on the device it left as they run on a device of their own: the first open is cold behind the phases' own zeroing, no phase is cut, and each row's operation, key and outcome is the row of a run with no capture tenure ahead of it.
+#[test]
+fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
+    let (plan, dir) = (plan(), Dir::new());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let now = Cell::new(FIRST_US);
+    let capture = clocked(&mut sim, &plan, dir.path(), &now);
+    assert!(capture.stands(), "{:?}", capture.cut);
+    let behind = five_over(&mut sim, dir.path(), &now);
+    assert_eq!(behind.opens[0].open, Opened::Cold);
+    let rows = |text: &str| -> Vec<Vec<Value>> {
+        let rows = text.lines().skip(1).filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let row = row.as_array()?;
+            Some(vec![row[3].clone(), row[4].clone(), row[6].clone()])
+        });
+        rows.collect()
+    };
+    let alone = five(&Dir::new());
+    let (played, alone) = (rows(behind.samples.text()), rows(alone.samples.text()));
+    assert!(!alone.is_empty() && played == alone);
+
+    let first = capture.open.as_ref().and_then(|open| open.session);
+    let last = behind.opens.iter().filter_map(|open| open.session).max();
+    assert!(
+        first.is_some() && first < last,
+        "premise: each open took a later session"
+    );
+    let mut arms = Arms {
+        capture,
+        none: behind,
+    };
+    assert_eq!(arms.last_session(), last);
+    arms.none.opens.clear();
+    assert_eq!(
+        arms.last_session(),
+        first,
+        "the capture tenure's open counts"
+    );
+    arms.capture.open = None;
+    assert_eq!(arms.last_session(), None);
+}
+
+/// A whole capture samples file is published and its text freed ahead of the judge runs, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
+#[test]
+fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
+    let (state, device) = (Dir::new(), Dir::new());
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let named = state.path().join(CAPTURE_SAMPLES);
+    let (mut whole, _) = played(&plan(), &device);
+    let text = whole.samples.text().to_owned();
+    assert!(whole.stands() && !text.is_empty());
+    let digest = shed_capture(Some(&lock), &mut whole);
+    assert_eq!(digest, Some(sha256_of(text.as_bytes())));
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), text);
+    assert!(whole.stands() && whole.samples.text_capacity() == 0);
+
+    std::fs::remove_file(&named).unwrap();
+    let missing = Plan {
+        population: 10,
+        ..plan()
+    };
+    let (mut open, _) = played(&missing, &device);
+    let text = open.samples.text().to_owned();
+    assert!(!open.samples.whole() && !text.is_empty());
+    assert_eq!(shed_capture(Some(&lock), &mut open), None);
+    assert!(open.samples.text() == text && !named.exists());
+}
+
+/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, and where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it. A path at another name, or at that name in another directory, is not.
+#[test]
+fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
+    let (state, other) = (Dir::new(), Dir::new());
+    let named = state.path().join(CAPTURE_SAMPLES);
+    std::fs::write(&named, "an input\n").unwrap();
+    let link = other.path().join("targets.json");
+    std::os::unix::fs::symlink(&named, &link).unwrap();
+    let through = other.path().join("state");
+    std::os::unix::fs::symlink(state.path(), &through).unwrap();
+    let held = [
+        named.clone(),
+        state.path().join(format!("{CAPTURE_SAMPLES}.tmp")),
+        through.join(format!("{CAPTURE_SAMPLES}.tmp")),
+        named.join("below"),
+        link,
+        through.join(CAPTURE_SAMPLES),
+    ];
+    for path in &held {
+        assert!(reserved(state.path(), path), "{path:?}");
+        assert!(reserved(&through, path), "through a link: {path:?}");
+    }
+    let free = [
+        state.path().join("cell-samples"),
+        state.path().join("targets.json"),
+        state.path().join("inputs").join(CAPTURE_SAMPLES),
+        other.path().join(CAPTURE_SAMPLES),
+        state.path().to_owned(),
+    ];
+    for path in &free {
+        assert!(!reserved(state.path(), path), "{path:?}");
+    }
+
+    let (outward, elsewhere) = (Dir::new(), Dir::new());
+    let file = elsewhere.path().join("workload.json");
+    std::fs::write(&file, "{}\n").unwrap();
+    let at_name = outward.path().join(CAPTURE_SAMPLES);
+    std::os::unix::fs::symlink(&file, &at_name).unwrap();
+    assert!(reserved(outward.path(), &at_name), "a link at the name");
+    assert!(!reserved(outward.path(), &file), "the link's target");
+    std::fs::remove_file(&at_name).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &at_name).unwrap();
+    let below = at_name.join("workload.json");
+    assert!(reserved(outward.path(), &below), "below a link at the name");
+}
+
+/// Each of the six input variables is refused by its own name where its path stands at the capture samples' name, the targets path as the variable gives it and not as the checked inputs name its sealed copy; a run whose inputs stand elsewhere is not refused.
+#[test]
+fn each_input_variable_at_the_capture_samples_name_is_refused_by_its_name() {
+    let state = Dir::new();
+    let at = state.path().join(CAPTURE_SAMPLES);
+    let free = inputs(state.path(), true);
+    assert_eq!(reserved_input(&unset, &free), None);
+    type Set = fn(&mut Inputs, std::path::PathBuf);
+    let rows: [(&str, Set); 5] = [
+        ("KESTRIKE_CELL_WC_MANIFEST", |inputs, at| {
+            inputs.wc_manifest = at
+        }),
+        ("KESTRIKE_CELL_WORKLOAD", |inputs, at| inputs.workload = at),
+        ("KESTRIKE_CELL_TOOLS", |inputs, at| inputs.tools = at),
+        ("KESTRIKE_CELL_TOP", |inputs, at| inputs.top = at),
+        ("KESTRIKE_CELL_SHAPE", |inputs, at| inputs.shape = Some(at)),
+    ];
+    for (name, set) in rows {
+        let mut given = inputs(state.path(), true);
+        set(&mut given, at.clone());
+        assert_eq!(reserved_input(&unset, &given), Some(name));
+    }
+    let targets =
+        |name: &str| (name == "KESTRIKE_CELL_TARGETS").then(|| at.clone().into_os_string());
+    assert_eq!(
+        reserved_input(&targets, &free),
+        Some("KESTRIKE_CELL_TARGETS")
+    );
+    let sealed = Inputs {
+        targets: Some(at.clone()),
+        ..inputs(state.path(), true)
+    };
+    assert_eq!(
+        reserved_input(&unset, &sealed),
+        None,
+        "the targets path is the variable's"
+    );
+}
+
+/// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
+#[test]
+fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_refuses() {
+    let (state, elsewhere) = (Dir::new(), Dir::new());
+    let named = state.path().join(CAPTURE_SAMPLES);
+    assert_eq!(stale(state.path()), Ok(()), "no entry");
+    std::fs::write(&named, "an earlier run's\n").unwrap();
+    assert_eq!(stale(state.path()), Ok(()));
+    assert!(!named.exists());
+    let refused = Err(format!("{CAPTURE_SAMPLES}: no regular file"));
+    let file = elsewhere.path().join("workload.json");
+    std::fs::write(&file, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&file, &named).unwrap();
+    assert_eq!(stale(state.path()), refused);
+    assert!(named.is_symlink() && file.exists(), "the link stays");
+    std::fs::remove_file(&named).unwrap();
+    std::fs::create_dir(&named).unwrap();
+    assert_eq!(stale(state.path()), refused);
+    assert!(named.is_dir());
+}
+
+/// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
+#[test]
+fn a_refusal_ahead_of_the_bind_leaves_the_cell_s_standing_for_its_step() {
+    let unread = Err("unread".to_owned());
+    for step in [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ] {
+        let cell = approved(&unread, step).map(|_| ()).unwrap_err().1;
+        assert_eq!(standing_of(step), cell, "{step:?}");
+    }
+}
+
+/// The capture samples' judge is a step of the capture arm alone: where it exits otherwise, prints a line the run refuses, or the capture samples were not published, the run still ends with exit 0 and the arm "none"'s lines, and `RECORD` states the refusal.
+#[test]
+fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    let none = membered(&NONE_LINES);
+
+    stand_in(&inputs, &CAPTURE_LINES, 3);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, &ended.measures), (0, &none));
+    let arm = &ended.record["capture"];
+    assert_eq!(arm["judge"], "measure-judge exited 3");
+
+    stand_in(&inputs, &["MEASURE {}"], 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, &ended.measures), (0, &none));
+    assert_eq!(
+        ended.record["capture"]["judge"],
+        "measure-judge printed \"MEASURE {}\""
+    );
+
+    stand_in(&inputs, &[], 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &none),
+        "a capture judge with no line"
+    );
+    assert_eq!(ended.record["capture"]["judge"], Value::Null);
+
+    let unpublished = Run {
+        digests: (run.digests.0.clone(), None),
+        ..run
+    };
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    std::fs::remove_file(unpublished.state.path().join("words")).unwrap();
+    let ended = unpublished.ended(&inputs, Ok(&unpublished.none), true);
+    assert_eq!((ended.exit, &ended.measures), (0, &none));
+    assert_eq!(
+        unpublished.words().len(),
+        1,
+        "no judge run on samples that were not published"
+    );
+    assert_eq!(ended.record["capture"]["samples_sha256"], Value::Null);
+}
+
+/// A run whose arm "none" has no verdict prints no line of either arm, and its record still holds the capture arm's member; a run with no capture tenure ends as the cell's run does.
+#[test]
+fn a_run_with_no_verdict_prints_neither_arm_and_keeps_the_capture_record() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let refused = run.ended(&inputs, Err("the tape was refused".to_owned()), true);
+    assert_eq!((refused.exit, refused.measures.len()), (1, 0));
+    assert_eq!(refused.record["cut"], "the tape was refused");
+    assert!(run.words().is_empty(), "no judge runs behind a refused run");
+    let arm = &refused.record["capture"];
+    assert_eq!(
+        (&refused.record["measures"], &arm["pass"]["intact"]),
+        (&json!(0), &json!(true))
+    );
+
+    std::fs::write(&inputs.top, "#!/bin/sh\nexit 1\n").unwrap();
+    let unjudged = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((unjudged.exit, unjudged.measures.len()), (1, 0));
+    assert_eq!(unjudged.record["judge"], "measure-judge exited 1");
+    assert_eq!(unjudged.record["capture"]["judge"], Value::Null);
+
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let alone = run.ended(&inputs, Ok(&run.none), false);
+    assert_eq!((alone.exit, &alone.measures), (0, &membered(&NONE_LINES)));
+    assert_eq!(alone.record.get("capture"), None);
+}
+
+/// Stands in for the cell's `kind_gate` on a tree whose cell holds none: the module's own gate.
+#[allow(
+    dead_code,
+    reason = "the cell's own item answers on a tree whose cell holds one"
+)]
+fn kind_gate(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    host: Host,
+    state: &Path,
+    word: &str,
+    _: Kind<'_>,
+) -> Result<Box<dyn Steps>, i32> {
+    gate(var, host, state, word).map(|steps| Box::new(steps) as Box<dyn Steps>)
+}
+
+/// Stands in for the cell's `unwound` on a tree whose cell holds none: the module's own hand-back.
+#[allow(
+    dead_code,
+    reason = "the cell's own item answers on a tree whose cell holds one"
+)]
+fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u64) -> Released {
+    super::measure::unwound(device, standing, binder, limit_us)
+}
+
+type Gate = fn(
+    &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    Host,
+    &Path,
+    &str,
+    Kind<'_>,
+) -> Result<Box<dyn Steps>, i32>;
+
+/// The cell's gate, where this tree's cell holds a `kind_gate`. A glob import in a block names an item ahead of the enclosing module's, so the stand-in above answers only on a tree whose cell holds none, and the comparison there holds the module's gate to itself. The block names nothing else, so no other item of the cell's measure file is taken by its name here.
+fn cell_gate() -> Gate {
+    use super::super::cell::measure::*;
+    kind_gate
+}
+
+/// The cell's hand-back of an unfinished bind, where this tree's cell holds an `unwound`, by the same rule as [`cell_gate`].
+fn cell_unwound() -> fn(&Device, Standing, &dyn Steps, u64) -> Released {
+    use super::super::cell::measure::*;
+    unwound
+}
+
+/// The gate hands the kind's steps to a workload of kind `io2` and ends every other kind with exit 2, and it answers each word and each ENI as the cell's own gate over the kind's steps does.
+#[test]
+fn the_gate_admits_the_kind_io2_and_ends_each_other_kind_with_exit_2() {
+    let dir = Dir::new();
+    let own = |var: &dyn Fn(&str) -> Option<std::ffi::OsString>, word: &str| {
+        let admitted = gate(var, Host::system(), dir.path(), word);
+        admitted.map(|steps| steps.state_dir().to_owned())
+    };
+    assert_eq!(own(&unset, "io2"), Ok(dir.path().to_owned()));
+    let eni = |name: &str| (name == "KESTRIKE_CELL_ENI").then(|| "eni-0".into());
+    for word in ["ebs", "nvme", "hdd", "made", ""] {
+        assert_eq!(own(&unset, word), Err(2), "{word}");
+    }
+    assert_eq!(own(&eni, "io2"), Err(2));
+    let kind = |binder| Ok(Box::new(Io2::over(binder)) as Box<dyn Steps>);
+    let cell = |var: &dyn Fn(&str) -> Option<std::ffi::OsString>, word: &str| {
+        let admitted = cell_gate()(var, Host::system(), dir.path(), word, &kind);
+        admitted.map(|steps| steps.state_dir().to_owned())
+    };
+    for word in ["io2", "ebs", "nvme", "hdd", "made", ""] {
+        assert_eq!(own(&unset, word), cell(&unset, word), "{word}");
+        assert_eq!(own(&eni, word), cell(&eni, word), "{word} with an ENI");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// A bind this run did not complete, and that left nothing to hand back, is refused by the cell's words: each such standing by its own, and a run that holds no record of its bind as having handed nothing back. No release is tried, and each answer is the answer of the cell's own hand-back.
+#[test]
+fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let binder = Io2::over(Binder::new(host, state.path().to_owned()));
+    let device = |step: Binding| Device {
+        serial: "vol0123456789abcdef".to_owned(),
+        namespace: "nvme1n1".to_owned(),
+        size: 1 << 30,
+        step,
+        bound: None,
+        resolved: None,
+        boot: BOOT.to_owned(),
+    };
+    let unheld = "measure holds no record of its bind: it handed nothing back, and the binding stands for stop";
+    let refusals = [
+        (Standing::None, "no bind stood"),
+        (Standing::Stale, "a mappings file of another boot stands"),
+        (Standing::Published, "a mappings file of this boot stands"),
+        (
+            Standing::Unread,
+            "the mappings file is unread behind the refused bind",
+        ),
+        (Standing::Unrestored, unheld),
+    ];
+    let steps = [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ];
+    for (standing, refusal) in refusals {
+        for step in steps {
+            let device = device(step);
+            let own = super::measure::unwound(&device, standing.clone(), &binder, u64::MAX);
+            assert_eq!(own, Err(refusal.to_owned()), "{standing:?} {step:?}");
+            let cell = cell_unwound()(&device, standing.clone(), &binder, u64::MAX);
+            assert_eq!(own, cell, "{standing:?} {step:?}");
+        }
+    }
+    assert_eq!(
+        std::fs::read_dir(state.path()).unwrap().count(),
+        0,
+        "no release was tried"
+    );
+}
+
+/// With a targets file each arm's judge inputs name a sealed copy of that arm's rows and are the run's inputs otherwise; with none both are the run's inputs. A targets file that cannot be read or split refuses both.
+#[test]
+fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
+    let dir = Dir::new();
+    let plain = inputs(dir.path(), false);
+    let judging = Judging::of(&plain).unwrap();
+    assert_eq!((&judging.none, &judging.capture), (&plain, &plain));
+
+    let candidate = inputs(dir.path(), true);
+    let unread = Judging::of(&candidate).err();
+    assert_eq!(unread.as_deref(), Some("the targets file: NotFound"));
+    let targets = candidate.targets.clone().unwrap();
+    std::fs::write(&targets, "{}").unwrap();
+    let unsplit = "the targets file: no object of a kind and of rows that each hold an id";
+    assert_eq!(Judging::of(&candidate).err().as_deref(), Some(unsplit));
+
+    std::fs::write(&targets, TARGETS).unwrap();
+    let judging = Judging::of(&candidate).unwrap();
+    let split = copies(TARGETS.as_bytes()).unwrap();
+    for (arm, copy) in [
+        (&judging.none, &split.none),
+        (&judging.capture, &split.capture),
+    ] {
+        let path = arm.targets.clone().unwrap();
+        assert!(
+            path != targets && std::fs::read(&path).unwrap() == *copy,
+            "{path:?}"
+        );
+        let rest = Inputs {
+            targets: candidate.targets.clone(),
+            ..arm.clone()
+        };
+        assert_eq!(rest, candidate);
+    }
+    assert_ne!(judging.none.targets, judging.capture.targets);
+}
+
+/// The capture samples are published under the owner lock at their own name, with the digest of their text; no lock, and an entry at the name that is no regular file, publish nothing.
+#[test]
+fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
+    let dir = Dir::new();
+    assert_eq!(published_capture(None, "text\n"), None);
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let named = dir.path().join(CAPTURE_SAMPLES);
+    assert_eq!(named.file_name().unwrap(), "cell-samples-capture");
+    for text in ["first\n", "a second run's\n"] {
+        let digest = published_capture(Some(&lock), text);
+        assert_eq!(digest, Some(sha256_of(text.as_bytes())));
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), text);
+    }
+    std::fs::remove_file(&named).unwrap();
+    std::fs::create_dir(&named).unwrap();
+    assert_eq!(published_capture(Some(&lock), "text\n"), None);
+    assert!(named.is_dir(), "another writer's entry stays");
+}
+
+/// The workload file is read again behind the input check: its bytes are taken where they parse to the workload the check read, and a file that changed, or cannot be read, is refused by the variable's name.
+#[test]
+fn a_workload_file_that_changed_behind_the_input_check_is_refused() {
+    let dir = Dir::new();
+    let inputs = inputs(dir.path(), false);
+    let golden = include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+    let checked = Workload::parse(golden.as_bytes()).unwrap();
+    let changed = "KESTRIKE_CELL_WORKLOAD: the file changed behind the input check";
+    assert_eq!(
+        reread(&inputs, &checked),
+        Err(changed.to_owned()),
+        "no file"
+    );
+    std::fs::write(&inputs.workload, golden).unwrap();
+    assert_eq!(reread(&inputs, &checked), Ok(golden.as_bytes().to_vec()));
+    let spaced = golden.replace("\"steady_s\": 2", "\"steady_s\":  2");
+    std::fs::write(&inputs.workload, &spaced).unwrap();
+    assert_eq!(
+        reread(&inputs, &checked),
+        Ok(spaced.into_bytes()),
+        "the same workload"
+    );
+    let longer = golden.replace("\"steady_s\": 2", "\"steady_s\": 3");
+    assert_ne!(longer, golden);
+    std::fs::write(&inputs.workload, longer).unwrap();
+    assert_eq!(
+        reread(&inputs, &checked),
+        Err(changed.to_owned()),
+        "another steady span"
+    );
+    std::fs::write(&inputs.workload, "{").unwrap();
+    assert_eq!(
+        reread(&inputs, &checked),
+        Err(changed.to_owned()),
+        "no workload"
+    );
+}
