@@ -967,7 +967,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         };
         append(report, &[cold, unnamed, named]);
     };
-    let boundaries: [(&str, &dyn Fn(&mut Report)); 2] = [
+    let boundaries: [(&str, Edit<'_>); 2] = [
         (
             "a replacement's published checkpoint ahead of an unnamed record of the seeded generation",
             &fallen,
