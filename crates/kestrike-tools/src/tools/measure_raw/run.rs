@@ -10,12 +10,12 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use super::NAME;
+use super::bounded::{Unfinished, Watch, unfinished, within};
 use super::children::{self, Output, Patience, Step};
-use super::image::Image;
+use super::image::{Image, Taken};
 use super::inputs::Inputs;
 use super::record::{self, Collected, Facts, Held, Outcome};
 use super::state::{self, JOB, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
@@ -24,7 +24,7 @@ use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
-use crate::process::{self, INTERRUPT, Interrupt, POLL};
+use crate::process::{self, INTERRUPT, Interrupt};
 use crate::tools::lane_supervise::{GRACE, LAUNCH, PROBE, REAP, TIMED_OUT};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
@@ -41,6 +41,7 @@ const PATIENCE: Patience = Patience {
 };
 const STOP_S: u64 = PATIENCE.term.as_secs() + PATIENCE.kill.as_secs();
 const CLOSE_S: u64 = 10;
+const PUBLISH_S: u64 = 4;
 pub(super) const RESERVE_S: u64 = OVERHEAD_S + JUDGE_S + OVERHEAD_S + STOP_S + CLOSE_S;
 const SAID: Duration = Duration::from_secs(1);
 const SETTLE: Duration = REAP;
@@ -77,16 +78,20 @@ these variables, each UTF-8:
   KESTRIKE_CELL_TARGETS   the targets file, an absolute path whose last name is no symbolic
                           link, of at most 1 MiB, with the class candidate and no other
 The two numbers take leading zeros.
+Ahead of its first diagnostic, the one of exit 2 included, the command catches SIGXFSZ, so that
+a write past a file size limit is an error of that write. Where the catch fails, it blocks the
+signal, says so and exits 1.
 Admission, in order; each refusal of it writes no file and exits 1. The command refuses a
-KESTRIKE_CELL_LIMIT_S of 365 or less; catches SIGXFSZ, so that a write past a file size limit
-is an error of that write; records SIGINT, SIGTERM and SIGHUP from here on, SIGINT and SIGHUP
+KESTRIKE_CELL_LIMIT_S of 365 or less; records SIGINT, SIGTERM and SIGHUP from here on, SIGINT
+and SIGHUP
 each unless it is ignored at the command's start: such a signal stays ignored for the command
 and its children, is not recorded and stops no child; refuses a SIGCHLD that is ignored or set
 with SA_NOCLDWAIT, a SIGTERM that is ignored, which a supervisor would inherit and so take no
 stop from the command, and a kernel that opens no process descriptor; makes itself a child
 subreaper (PR_SET_CHILD_SUBREAPER), so that a process of the run whose parent exits becomes a
 child of the command, reaps each child it holds at its start that has ended and refuses a start
-at which one still runs; reads and fits the workload file; refuses a KESTRIKE_CELL_BYTES other
+at which one still runs, whatever exit signal the child was made with (each wait for any child
+passes __WALL); reads and fits the workload file; refuses a KESTRIKE_CELL_BYTES other
 than the span; refuses a limit whose seconds left, less 365, are not above the workload's timed
 sections, three of durations.steady_s and two of durations.saturation_s; requires the fio
 program and the device to stand; reads the targets file where one is given; opens the state
@@ -96,6 +101,10 @@ as a regular file, asks the kernel whether the command's user may execute the op
 (faccessat2 with X_OK on that descriptor), copies it into a sealed memory file and takes the
 SHA-256 of that copy; and holds the limit to the timed sections once more with the seconds then
 left. A signal recorded during the admission refuses the run there.
+The command opens the workload file and the targets file each as a path (O_PATH) with no link
+followed, requires a regular file through that descriptor and opens that file through it for
+the read. So a FIFO, a device or a link at the last name is refused with no open of it for a
+read.
 The 365 seconds are 120 for each step's supervisor beside its limit (its probe, launch, stop
 grace and reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the
 record, the lines and the command's last diagnostic.
@@ -111,11 +120,22 @@ limit, the names ./cell-workload, ./cell-job, ./cell-samples and ./cell-receipt,
 device as standard input. It refuses that start where those seconds are not above the
 workload's timed sections. fio-run writes cell-job, the job file, and cell-samples, fio's JSON
 output, and publishes cell-receipt; a stopped fio-run can leave cell-receipt.part. fio's own
-output goes to standard error. The command then starts measure-judge fio the same way over the
-copies, cell-samples and cell-receipt for at most 60 seconds, and fewer where fewer are left to
-its bound, and keeps its standard output, at most 65,536 bytes. A process that holds that
+output goes to standard error. Behind an exit 0 of fio-run the command reads cell-samples (at
+most 16 MiB) and cell-receipt (at most 1 MiB) once: it opens each through the held directory as
+a path (O_PATH) with no link followed, requires a regular file through that descriptor, opens
+that file through it for the read and syncs it. It copies the bytes of each into a sealed
+memory file of its own. It then starts measure-judge fio the same way over the copies of the
+workload and the targets and over those two memory files, which the judge's processes inherit
+and which the judge's words name as /proc/self/fd/<n>, for at most 60 seconds, and fewer where
+fewer are left to its bound, and keeps its standard output, at most 65,536 bytes. So the judge
+reads the bytes the command holds. A process that holds that
 output open 2 seconds behind the judge's exit refuses the run. No step starts behind a recorded
 signal.
+The command waits for the start of each step's supervisor on a thread of its own, up to the
+step's bound or a recorded signal. A start that has not returned by then refuses the run and
+stays on its thread. Where that start still hands back a supervisor, the thread opens the
+supervisor's process descriptor, requires it to answer as a child of the command, and stops the
+supervisor through it with SIGTERM, SIGKILL and the waits below.
 A step's exit 124 is its limit; 125 to 127 and 128 plus a signal's number can be the
 supervisor's own.
 The command holds each child it started to a bound of its own on the limit. At that bound, and
@@ -126,14 +146,16 @@ SIGTERM to the step's process group, up to 30 seconds, SIGKILL. The command sign
 children alone. Where the process descriptor of a child does not open at its start, the command
 stops that child by the process id its start returned, with SIGTERM, SIGKILL and the same
 waits, reaps it and refuses the run. SIGKILL to the command leaves its child to the child's own
-limit. A supervisor that ends behind the command's SIGKILL ends ahead of its own stop: its
-step's process group then got no signal and may run on.
+limit. A supervisor that ends behind the command's SIGKILL can leave its own stop of the step
+unfinished: the step's process group then got SIGTERM alone or no signal and may run on.
 Behind its steps, whatever their outcome, the command waits for every child it has: a
 supervisor it could not stop, and each process of the run that the kernel handed to it, such as
 one fio left outside the step's process group. It reaps each as it ends and sends none a
 signal, for it holds no descriptor of theirs. The wait ends once waitpid for any child reads
 ECHILD, and at the latest at the limit's last 10 seconds or 10 seconds behind the command's
-first reading there of a recorded signal. A process that still runs at that end refuses the
+first reading there of a recorded signal. The command reads that bound and the recorded signals
+behind each child it reaps and behind each wait that finds none ended. A process that still
+runs at that end refuses the
 run: the diagnostic names the count the command reaped and says that a process of the run
 outlived the bound, the record states exit 1 and the command exits 1. So an exit 0 means that
 no process of the run lives. The kernel hands the command a process whose parent has exited; a
@@ -141,14 +163,18 @@ process the run started through another service, such as a service manager, is o
 wait.
 Behind that wait the command requires the judge's lines to be MEASURE lines in the judge's form
 for the workload's kind, one for each raw target the run takes and no other: the seven raw
-targets, or for a candidate those the targets file names. It reads cell-samples (at most 16
-MiB) and cell-receipt (at most 1 MiB): it opens each through the held directory as a path
-(O_PATH) with no link followed, requires a regular file through that descriptor and opens that
-file through it for the read. It requires a receipt of form 1 with exactly that form's members,
+targets, or for a candidate those the targets file names. It reads cell-samples and
+cell-receipt once more, the same way, and requires each to hold the bytes of its memory file:
+the record takes its samples_sha256 and its receipt members from the bytes the judge read. A
+file that holds other bytes at that read refuses the run.
+It requires a receipt of form 1 with exactly that form's members,
 status 0, the SHA-256 of the samples, of the workload read and of the fio-job text it derives,
 KESTRIKE_CELL_DEVICE as its device, and as its arguments the six words of fio's command for
 this run: the fio program, the device's word, the span, the JSON format, ./cell-samples and
-./cell-job. Samples that state a global file name state the device's word. It syncs each file
+./cell-job. It parses the samples once, from their first brace, for their fio version and
+their global file name. Samples that state a global file name state the device's word, and
+samples whose file name does not read, because they do not parse or the name is no string,
+bind no receipt. It syncs each file
 it reads there. It requires both copies to hold their admitted bytes, cell-job to hold the
 fio-job text the workload derives, as read at that moment, no signal recorded and the limit's
 last 10 seconds unreached.
@@ -161,12 +187,23 @@ receipt's job_sha256, arguments, device, output_sha256 and status, fio_version (
 fio version), measures (the count of the judge's lines) and exit.
 A run refused behind its admission publishes the record with exit 1 and measures 0. Its
 samples_sha256 and fio_version are those of a cell-samples that reads, its five receipt members
-those of a cell-receipt that binds those samples, and each other one is null. Where those
+those of a cell-receipt that binds those samples, and each other one is null. Where the command
+read the two files for the judge, a file reads only if it holds the bytes of its memory file.
+Where a process of the
+run still runs at the end of the command's wait, the command reads neither file and states
+each of those members as null: such a process can still write them. Where those
 members put the record above 65,536 bytes, fio_version is null, and then the five receipt
 members as well.
-Where the directory sync or the check behind the rename fails, the command moves the record it
-installed to cell-record.withdrawn, removes it there where it is the file it wrote, says so,
-and exits 1. Where that removal or its sync fails in turn, it says that cell-record may stand.
+Where the directory sync or the check behind the rename fails, the command requires cell-record
+to hold the file it wrote, moves it to cell-record.withdrawn, removes it there where it is
+still that file, says so, and exits 1. Where that removal or its sync fails in turn, it says
+that cell-record may stand. It reads the identity of the entry at cell-record ahead of the
+directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that is
+another writer's stays as it is: the command moves and removes no such entry, says that the
+name holds another file and exits 1.
+The publication of a record of exit 0 reads the recorded signals ahead of each of its steps,
+the rename included. A signal it reads there removes the staged file, and the command publishes
+the record of exit 1 in its place.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
 last second. A signal recorded behind the record refuses the lines where the command reads it
@@ -175,11 +212,23 @@ cell-record states exit 0.
 The command makes each write to standard error, the two copies, the reads of the run's files,
 the record's publication and the write of the lines on a thread of its own and waits for that
 thread to a bound: 1 second for a diagnostic, which the command goes on without; the bound of
-fio-run for the copies; the limit's last 10 seconds for the reads behind the wait; and the
-limit's last second for a refused run's reads, for the publication and for the lines. A call
-that has not returned at its bound stays behind on its thread and ends with the command. The
+fio-run for the copies; the judge's bound for the one read ahead of the judge; the limit's last
+10 seconds for the reads behind the wait; the limit's last 5 seconds for a refused run's reads,
+which leaves that run's record 4 seconds; and the limit's last second for the publication and
+for the lines. A write of the lines that would start in that last second, or behind a recorded
+signal, is refused with no byte written. A call that has not returned at its bound stays
+behind on its thread. Ahead of each step it starts (an open, a read, a write, a sync, a
+rename) such a call reads whether the command has left it or its bound has passed, and starts
+no step from then on; the removal of a file the call itself made is the one step it still
+starts. A call that waits where a signal ends the wait, such as a write to a pipe that takes
+no byte, ends with the command. A call held in a wait of the kernel that takes no signal, such
+as a sync or an open on a file system or a device that does not answer, holds back the
+command's exit until it returns, which can be past the limit: the kernel ends a process once
+each of its threads has left such a wait, and no code of the command ends that wait. The
 run is then refused, a refused run whose reads stay behind states each member they would give
-as null, and a publication left behind can still install cell-record, as its diagnostic says.
+as null and says why behind its record's publication, a run whose reads behind the wait stay
+behind reads no file again, and a publication left behind can still install cell-record, as
+its diagnostic says.
 Exit 0 once the lines are written whole ahead of the limit's last second with no signal
 recorded and no process of the run alive. Exit 1 for a refusal, with standard output empty,
 and where the lines are not written whole inside the limit or a signal is recorded by the
@@ -195,6 +244,7 @@ pub(super) struct Budget {
     pub(super) fio: Duration,
     pub(super) judge: Duration,
     pub(super) close: Duration,
+    pub(super) reads: Duration,
     pub(super) last: Duration,
     pub(super) end: Duration,
 }
@@ -203,6 +253,7 @@ struct Bounds {
     fio: Instant,
     judge: Instant,
     close: Instant,
+    reads: Instant,
     last: Instant,
     end: Instant,
 }
@@ -223,14 +274,22 @@ struct Admitted {
 }
 
 type Closed = (String, Collected);
-type Unclosed = (String, Option<Box<Collected>>);
+type Unstepped = (String, Option<Arc<Pair>>);
 
-#[derive(Debug)]
-enum Unfinished {
-    Unstarted(io::Error),
-    Late,
-    Stopped,
-    Lost,
+struct Pair {
+    samples: Result<Taken, String>,
+    receipt: Result<Taken, String>,
+}
+
+enum Left {
+    Collected(Box<Collected>),
+    Unread,
+    Unknown,
+}
+
+enum Unpublished {
+    Refused(String),
+    Unsure(String),
 }
 
 pub(super) fn timed_s(workload: &Workload) -> u64 {
@@ -254,12 +313,14 @@ pub(super) fn budget(limit_s: u64, spent: Duration, timed_s: u64) -> Result<Budg
     let close = end.saturating_sub(Duration::from_secs(CLOSE_S));
     let judge = close.saturating_sub(Duration::from_secs(STOP_S));
     let fio = judge.saturating_sub(Duration::from_secs(JUDGE_S + OVERHEAD_S));
+    let last = end.saturating_sub(SAID);
     Ok(Budget {
         fio_s,
         fio,
         judge,
         close,
-        last: end.saturating_sub(SAID),
+        reads: last.saturating_sub(Duration::from_secs(PUBLISH_S)),
+        last,
         end,
     })
 }
@@ -269,6 +330,7 @@ fn bounds(begun: Instant, budget: &Budget) -> Option<Bounds> {
         fio: begun.checked_add(budget.fio)?,
         judge: begun.checked_add(budget.judge)?,
         close: begun.checked_add(budget.close)?,
+        reads: begun.checked_add(budget.reads)?,
         last: begun.checked_add(budget.last)?,
         end: begun.checked_add(budget.end)?,
     })
@@ -279,39 +341,10 @@ pub(super) fn allowed(left: Duration, cap: u64) -> u64 {
     left.as_secs().saturating_sub(OVERHEAD_S).min(cap)
 }
 
-fn within<T: Send + 'static>(
-    cutoff: Instant,
-    stop: &dyn Fn() -> bool,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Unfinished> {
-    let worker = thread::Builder::new()
-        .spawn(work)
-        .map_err(Unfinished::Unstarted)?;
-    let left = cutoff.saturating_duration_since(Instant::now());
-    let finished = || Ok(worker.is_finished().then_some(()));
-    match process::polled(left, POLL, stop, finished) {
-        Ok(Some(())) => worker.join().map_err(|_| Unfinished::Lost),
-        Ok(None) if stop() => Err(Unfinished::Stopped),
-        Ok(None) => Err(Unfinished::Late),
-        Err(error) => Err(Unfinished::Unstarted(error)),
-    }
-}
-
-fn unfinished(what: &str, cause: Unfinished) -> String {
-    match cause {
-        Unfinished::Unstarted(error) => format!("{what}: no thread runs it: {error}"),
-        Unfinished::Late => format!(
-            "{what} did not return by the bound the command holds it to, and the command left \
-             the call running"
-        ),
-        Unfinished::Stopped => format!("{what} did not return ahead of a recorded signal"),
-        Unfinished::Lost => format!("{what}: its thread ended with no answer"),
-    }
-}
-
-fn written(out: &mut File, bytes: &[u8]) -> io::Result<()> {
+fn written(out: &mut File, bytes: &[u8], watch: &Watch) -> io::Result<()> {
     let mut rest = bytes;
     while !rest.is_empty() {
+        watch.open()?;
         match out.write(rest) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => rest = rest.get(count..).unwrap_or_default(),
@@ -338,8 +371,8 @@ fn said_to(err: io::Result<OwnedFd>, line: String, end: Option<Instant>) {
     let cutoff = end.map_or(cutoff, |end| end.min(cutoff));
     if let Ok(owned) = err {
         let mut err = File::from(owned);
-        let _ = within(cutoff, &|| false, move || {
-            written(&mut err, line.as_bytes())
+        let _ = within(cutoff, &|| false, None, move |watch| {
+            written(&mut err, line.as_bytes(), watch)
         });
     }
 }
@@ -352,23 +385,32 @@ fn printed(
     out: io::Result<OwnedFd>,
     lines: Vec<u8>,
     last: Instant,
-    interrupt: &Interrupt,
+    interrupt: &'static Interrupt,
 ) -> Result<(), String> {
     let mut out = File::from(out.map_err(|error| error.to_string())?);
-    unsignalled(last, interrupt, move || written(&mut out, &lines))
+    unsignalled(last, interrupt, move |watch| {
+        written(&mut out, &lines, watch)
+    })
 }
 
 fn unsignalled(
     last: Instant,
-    interrupt: &Interrupt,
-    write: impl FnOnce() -> io::Result<()> + Send + 'static,
+    interrupt: &'static Interrupt,
+    write: impl FnOnce(&Watch) -> io::Result<()> + Send + 'static,
 ) -> Result<(), String> {
     let arrived = || Some(format!("signal {} arrived", interrupt.recorded()?));
     if let Some(reason) = arrived() {
         return Err(reason);
     }
+    if Instant::now() >= last {
+        return Err(format!(
+            "the write of the lines did not start ahead of the last {} s of \
+             KESTRIKE_CELL_LIMIT_S",
+            SAID.as_secs()
+        ));
+    }
     let stop = || interrupt.recorded().is_some();
-    let written = within(last, &stop, write);
+    let written = within(last, &stop, Some(interrupt), write);
     if let Some(reason) = arrived() {
         return Err(reason);
     }
@@ -425,8 +467,6 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
             inputs.limit_s()
         ));
     }
-    crate::stream::catch_file_size_signal()
-        .map_err(|error| format!("SIGXFSZ is not caught: {error}"))?;
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
     process::refuse_ignored_sigchld()?;
@@ -519,7 +559,47 @@ impl Admitted {
         }
     }
 
-    fn collected(&self, inputs: &Inputs) -> (Collected, Result<(), String>) {
+    fn sealed(&self, name: &str, limit: u64, watch: &Watch) -> Result<Taken, String> {
+        let bytes = self.state.read(name, limit, &|| watch.open())?;
+        Taken::of(bytes).map_err(|error| format!("{name}: its sealed copy is not made: {error}"))
+    }
+
+    fn given(&self, watch: &Watch) -> Pair {
+        Pair {
+            samples: self.sealed(SAMPLES, OUTPUT_MAX_BYTES, watch),
+            receipt: self.sealed(RECEIPT, FILE_MAX_BYTES, watch),
+        }
+    }
+
+    /// When `given` is `Some(Ok(taken))`, `last` accepts the final bytes of `name` only if they
+    /// match the bytes sealed for the judge.
+    fn last(
+        &self,
+        name: &str,
+        limit: u64,
+        given: Option<&Result<Taken, String>>,
+        watch: &Watch,
+    ) -> Result<Vec<u8>, String> {
+        let given = match given {
+            Some(Err(reason)) => return Err(reason.clone()),
+            Some(Ok(taken)) => Some(taken),
+            None => None,
+        };
+        let read = self.state.read(name, limit, &|| watch.open())?;
+        match given {
+            Some(taken) if taken.bytes() != read => Err(format!(
+                "{name} holds other bytes at the run's end than the judge was given"
+            )),
+            _ => Ok(read),
+        }
+    }
+
+    fn collected(
+        &self,
+        inputs: &Inputs,
+        pair: Option<&Pair>,
+        watch: &Watch,
+    ) -> (Collected, Result<(), String>) {
         let (output, job) = (at(SAMPLES), at(JOB));
         let held = Held {
             workload: &self.read,
@@ -529,8 +609,9 @@ impl Admitted {
             output: &output,
             job: &job,
         };
-        let samples = self.state.read(SAMPLES, OUTPUT_MAX_BYTES);
-        let receipt = self.state.read(RECEIPT, FILE_MAX_BYTES);
+        let given = pair.map(|pair| (&pair.samples, &pair.receipt)).unzip();
+        let samples = self.last(SAMPLES, OUTPUT_MAX_BYTES, given.0, watch);
+        let receipt = self.last(RECEIPT, FILE_MAX_BYTES, given.1, watch);
         Collected::of(
             samples.as_deref().map_err(String::clone),
             receipt.as_deref().map_err(String::clone),
@@ -538,8 +619,8 @@ impl Admitted {
         )
     }
 
-    fn copied(&self, name: &str, bytes: &[u8], digest: &str) -> Result<(), String> {
-        match self.state.copy(name, bytes)? == digest {
+    fn copied(&self, name: &str, bytes: &[u8], digest: &str, watch: &Watch) -> Result<(), String> {
+        match self.state.copy(name, bytes, &|| watch.open())? == digest {
             true => Ok(()),
             false => Err(format!(
                 "{name} holds another digest than the file admitted"
@@ -547,16 +628,16 @@ impl Admitted {
         }
     }
 
-    fn copies(&self) -> Result<(), String> {
-        self.copied(WORKLOAD, &self.workload, &self.workload_sha256)?;
+    fn copies(&self, watch: &Watch) -> Result<(), String> {
+        self.copied(WORKLOAD, &self.workload, &self.workload_sha256, watch)?;
         match &self.targets {
-            Some((bytes, digest)) => self.copied(TARGETS, bytes, digest),
+            Some((bytes, digest)) => self.copied(TARGETS, bytes, digest, watch),
             None => Ok(()),
         }
     }
 
-    fn unchanged(&self, name: &str, digest: &str) -> Result<(), String> {
-        match sha256::hex(&self.state.read(name, FILE_MAX_BYTES)?) == digest {
+    fn unchanged(&self, name: &str, digest: &str, watch: &Watch) -> Result<(), String> {
+        match sha256::hex(&self.state.read(name, FILE_MAX_BYTES, &|| watch.open())?) == digest {
             true => Ok(()),
             false => Err(format!(
                 "{name} holds other bytes behind the run than the run admitted"
@@ -564,31 +645,34 @@ impl Admitted {
         }
     }
 
-    fn kept(&self, lines: &[u8]) -> Result<usize, String> {
+    fn kept(&self, lines: &[u8], watch: &Watch) -> Result<usize, String> {
         let measures = record::lines(lines, &self.kind, &self.expected)?;
-        self.unchanged(WORKLOAD, &self.workload_sha256)?;
+        self.unchanged(WORKLOAD, &self.workload_sha256, watch)?;
         if let Some((_, digest)) = &self.targets {
-            self.unchanged(TARGETS, digest)?;
+            self.unchanged(TARGETS, digest, watch)?;
         }
-        self.unchanged(JOB, &self.job_sha256)?;
+        self.unchanged(JOB, &self.job_sha256, watch)?;
         Ok(measures)
     }
 
-    fn closing(&self, inputs: &Inputs, lines: &[u8]) -> Result<Closed, Unclosed> {
-        let measures = self.kept(lines).map_err(|reason| (reason, None))?;
-        let (collected, bound) = self.collected(inputs);
+    fn closing(
+        &self,
+        inputs: &Inputs,
+        lines: &[u8],
+        pair: &Pair,
+        watch: &Watch,
+    ) -> Result<Closed, (String, Left)> {
+        let measures = self
+            .kept(lines, watch)
+            .map_err(|reason| (reason, Left::Unread))?;
+        let (collected, bound) = self.collected(inputs, Some(pair), watch);
         let text = bound.and_then(|()| {
             record::text(&self.facts(inputs), &collected, Outcome::Judged(measures))
         });
         match text {
             Ok(text) => Ok((text, collected)),
-            Err(reason) => Err((reason, Some(Box::new(collected)))),
+            Err(reason) => Err((reason, Left::Collected(Box::new(collected)))),
         }
-    }
-
-    fn refusal(&self, inputs: &Inputs) -> Result<String, String> {
-        let (collected, _) = self.collected(inputs);
-        record::refusal(&self.facts(inputs), &collected)
     }
 
     fn stepped(
@@ -623,7 +707,8 @@ impl Admitted {
             output,
         };
         let home = self.state.home();
-        let started = children::started(&self.image, &self.top, &home, &step, &PATIENCE)?;
+        let held = (bound, &INTERRUPT);
+        let started = children::started(&self.image, &self.top, &home, &step, held, &PATIENCE)?;
         match children::ended(started, bound, &INTERRUPT, &PATIENCE)? {
             (0, kept) => Ok(kept),
             (TIMED_OUT, _) => Err(format!("{name} passed its {seconds} s and was stopped")),
@@ -649,20 +734,22 @@ impl Run {
         &self,
         what: &str,
         cutoff: Instant,
-        work: impl FnOnce(&Admitted, &Inputs) -> Result<T, String> + Send + 'static,
+        work: impl FnOnce(&Admitted, &Inputs, &Watch) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let (admitted, inputs) = (Arc::clone(&self.admitted), Arc::clone(&self.inputs));
-        within(cutoff, &|| false, move || work(&admitted, &inputs))
-            .map_err(|cause| unfinished(what, cause))?
+        let work = move |watch: &Watch| work(&admitted, &inputs, watch);
+        within(cutoff, &|| false, None, work).map_err(|cause| unfinished(what, cause))?
     }
 
-    fn stepped(&self) -> Result<Vec<u8>, String> {
+    fn collected(&self) -> Result<(), String> {
         let (admitted, inputs) = (&self.admitted, &self.inputs);
         let bounds = &admitted.bounds;
         let copies = "the write of the admitted copies";
-        self.held(copies, bounds.fio, |admitted, _| admitted.copies())?;
-        let (workload, targets) = (at(WORKLOAD), at(TARGETS));
-        let (job, samples, receipt) = (at(JOB), at(SAMPLES), at(RECEIPT));
+        self.held(copies, bounds.fio, |admitted, _, watch| {
+            admitted.copies(watch)
+        })?;
+        let (workload, job) = (at(WORKLOAD), at(JOB));
+        let (samples, receipt) = (at(SAMPLES), at(RECEIPT));
         let run = [
             "fio-run",
             "--workload",
@@ -681,6 +768,16 @@ impl Run {
         .map(OsStr::new);
         let fio = (u64::MAX, admitted.timed_s);
         admitted.stepped("fio-run", fio, bounds.fio, &run, Output::Passed)?;
+        Ok(())
+    }
+
+    fn judged(&self, pair: &Pair) -> Result<Vec<u8>, String> {
+        let admitted = &self.admitted;
+        let (samples, receipt) = match (&pair.samples, &pair.receipt) {
+            (Ok(samples), Ok(receipt)) => (samples.path(), receipt.path()),
+            (Err(reason), _) | (_, Err(reason)) => return Err(reason.clone()),
+        };
+        let (workload, targets) = (at(WORKLOAD), at(TARGETS));
         let mut judge = vec![
             "fio",
             "--workload",
@@ -694,20 +791,28 @@ impl Run {
             judge.extend(["--targets", &targets]);
         }
         let judge: Vec<&OsStr> = judge.into_iter().map(OsStr::new).collect();
-        admitted.stepped(
-            "the judge",
-            (JUDGE_S, 0),
-            bounds.judge,
-            &judge,
-            Output::Kept,
-        )
+        let bound = admitted.bounds.judge;
+        admitted.stepped("the judge", (JUDGE_S, 0), bound, &judge, Output::Kept)
     }
 
-    fn closed(&self, lines: &[u8]) -> Result<String, Option<Box<Collected>>> {
+    fn stepped(&self) -> Result<(Vec<u8>, Arc<Pair>), Unstepped> {
+        self.collected().map_err(|reason| (reason, None))?;
+        let read = "the read of the samples and the receipt for the judge";
+        let given = self.held(read, self.admitted.bounds.judge, |admitted, _, watch| {
+            Ok(admitted.given(watch))
+        });
+        let pair = Arc::new(given.map_err(|reason| (reason, None))?);
+        match self.judged(&pair) {
+            Ok(lines) => Ok((lines, pair)),
+            Err(reason) => Err((reason, Some(pair))),
+        }
+    }
+
+    fn closed(&self, lines: &[u8], pair: &Arc<Pair>) -> Result<Closed, Left> {
         let bounds = &self.admitted.bounds;
-        let failed = |reason: String, collected: Option<Box<Collected>>| {
+        let failed = |reason: String, left: Left| {
             self.say(&reason);
-            collected
+            left
         };
         let late = || {
             format!(
@@ -716,54 +821,87 @@ impl Run {
             )
         };
         if Instant::now() >= bounds.close {
-            return Err(failed(late(), None));
+            return Err(failed(late(), Left::Unread));
         }
-        let kept = lines.to_vec();
+        let (kept, given) = (lines.to_vec(), Arc::clone(pair));
         let read = "the read of the run's files";
-        let closing = self.held(read, bounds.close, move |admitted, inputs| {
-            Ok(admitted.closing(inputs, &kept))
+        let closing = self.held(read, bounds.close, move |admitted, inputs, watch| {
+            Ok(admitted.closing(inputs, &kept, &given, watch))
         });
         let (text, collected) = match closing {
             Ok(Ok(closed)) => closed,
-            Ok(Err((reason, collected))) => return Err(failed(reason, collected)),
-            Err(reason) => return Err(failed(reason, None)),
+            Ok(Err((reason, left))) => return Err(failed(reason, left)),
+            Err(reason) => return Err(failed(reason, Left::Unknown)),
         };
         if let Some(signal) = INTERRUPT.recorded() {
             let reason = format!("signal {signal} arrived ahead of the record");
-            return Err(failed(reason, Some(Box::new(collected))));
+            return Err(failed(reason, Left::Collected(Box::new(collected))));
         }
         match Instant::now() >= bounds.close {
-            true => Err(failed(late(), Some(Box::new(collected)))),
-            false => Ok(text),
+            true => Err(failed(late(), Left::Collected(Box::new(collected)))),
+            false => Ok((text, collected)),
         }
     }
 
-    fn refusal(&self, collected: Option<Box<Collected>>) -> Result<String, String> {
+    fn refusal(
+        &self,
+        left: Left,
+        pair: Option<Arc<Pair>>,
+    ) -> (Result<String, String>, Option<String>) {
         let facts = self.admitted.facts(&self.inputs);
-        if let Some(collected) = collected {
-            return record::refusal(&facts, &collected);
-        }
         let read = "the read of the refused run's files";
-        let collected = self.held(read, self.admitted.bounds.last, |admitted, inputs| {
-            admitted.refusal(inputs)
-        });
-        collected.or_else(|reason| {
-            self.say(&reason);
-            record::refusal(&facts, &Collected::default())
-        })
+        let (collected, unread) = match left {
+            Left::Collected(collected) => (*collected, None),
+            Left::Unknown => (Collected::default(), None),
+            Left::Unread => {
+                let reads = self.admitted.bounds.reads;
+                let collected = self.held(read, reads, move |admitted, inputs, watch| {
+                    Ok(admitted.collected(inputs, pair.as_deref(), watch).0)
+                });
+                match collected {
+                    Ok(collected) => (collected, None),
+                    Err(reason) => (Collected::default(), Some(reason)),
+                }
+            }
+        };
+        (record::refusal(&facts, &collected), unread)
     }
 
-    fn published(&self, text: String) -> Result<(), String> {
+    fn published(
+        &self,
+        text: String,
+        heard: Option<&'static Interrupt>,
+    ) -> Result<(), Unpublished> {
         let admitted = Arc::clone(&self.admitted);
-        let publish = move || admitted.state.publish(RECORD, text.as_bytes());
-        match within(self.admitted.bounds.last, &|| false, publish) {
-            Ok(published) => published,
-            Err(Unfinished::Unstarted(error)) => Err(format!("no thread writes it: {error}")),
-            Err(cause) => Err(format!(
+        let publish = move |watch: &Watch| {
+            admitted
+                .state
+                .publish(RECORD, text.as_bytes(), &|| watch.open())
+        };
+        match within(self.admitted.bounds.last, &|| false, heard, publish) {
+            Ok(published) => published.map_err(Unpublished::Refused),
+            Err(Unfinished::Unstarted(error)) => Err(Unpublished::Refused(format!(
+                "no thread writes it: {error}"
+            ))),
+            Err(cause) => Err(Unpublished::Unsure(format!(
                 "{}, so {RECORD} may stand",
                 unfinished("its publication", cause)
-            )),
+            ))),
         }
+    }
+
+    fn refused(&self, left: Left, pair: Option<Arc<Pair>>) -> u8 {
+        let (text, unread) = self.refusal(left, pair);
+        let published = text
+            .map_err(Unpublished::Refused)
+            .and_then(|text| self.published(text, None));
+        if let Some(reason) = unread {
+            self.say(&reason);
+        }
+        if let Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) = published {
+            self.say(&format!("{RECORD} is not published: {reason}"));
+        }
+        1
     }
 
     fn printed(&self, lines: Vec<u8>) -> Result<(), String> {
@@ -773,7 +911,10 @@ impl Run {
 
     fn finished(&self) -> u8 {
         let bounds = &self.admitted.bounds;
-        let lines = self.stepped().map_err(|reason| self.say(&reason));
+        let stepped = self.stepped().map_err(|(reason, pair)| {
+            self.say(&reason);
+            pair
+        });
         let alone = match children::alone(bounds.close, &INTERRUPT, SETTLE) {
             Ok(0) => true,
             Ok(count) => {
@@ -788,21 +929,27 @@ impl Run {
                 false
             }
         };
-        let judged = match lines {
-            Ok(lines) if alone => self.closed(&lines).map(|text| (text, lines)),
-            _ => Err(None),
+        let (lines, pair) = match (stepped, alone) {
+            (Ok(stepped), true) => stepped,
+            (Err(pair), true) => return self.refused(Left::Unread, pair),
+            (Ok((_, pair)), false) => return self.refused(Left::Unknown, Some(pair)),
+            (Err(pair), false) => return self.refused(Left::Unknown, pair),
         };
-        let (text, lines) = match judged {
-            Ok((text, lines)) => (Ok(text), Some(lines)),
-            Err(collected) => (self.refusal(collected), None),
+        let (text, collected) = match self.closed(&lines, &pair) {
+            Ok(closed) => closed,
+            Err(left) => return self.refused(left, Some(pair)),
         };
-        if let Err(reason) = text.and_then(|text| self.published(text)) {
-            self.say(&format!("{RECORD} is not published: {reason}"));
-            return 1;
+        match self.published(text, Some(&INTERRUPT)) {
+            Ok(()) => {}
+            Err(Unpublished::Refused(reason)) if INTERRUPT.recorded().is_some() => {
+                self.say(&format!("{RECORD} of exit 0 is not published: {reason}"));
+                return self.refused(Left::Collected(Box::new(collected)), Some(pair));
+            }
+            Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) => {
+                self.say(&format!("{RECORD} is not published: {reason}"));
+                return 1;
+            }
         }
-        let Some(lines) = lines else {
-            return 1;
-        };
         match self.printed(lines) {
             Ok(()) => 0,
             Err(reason) => {
@@ -818,6 +965,11 @@ impl Run {
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let begun = Instant::now();
+    if let Err(error) = crate::stream::catch_file_size_signal() {
+        let _ = crate::stream::block_file_size_signal();
+        said(format!("{NAME}: SIGXFSZ is not caught: {error}\n"), None);
+        return 1;
+    }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let inputs = match input::admit(os, arch, args, read) {
         Ok(inputs) => Arc::new(inputs),

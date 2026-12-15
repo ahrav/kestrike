@@ -149,6 +149,7 @@ fn a_refused_run_keeps_the_members_its_samples_and_receipt_give() {
 
 #[test]
 fn the_samples_give_their_fio_version_from_their_first_brace() {
+    let version = |samples: &[u8]| stated(samples).0;
     let refused = |samples: &[u8]| version(samples).expect_err("the samples are refused");
     assert_eq!(version(SAMPLES), Ok("fio-3.32".to_owned()));
     assert_eq!(
@@ -520,4 +521,37 @@ fn samples_that_name_another_device_than_the_receipt_s_word_leave_the_receipt_un
     assert_eq!(kept.receipt, None);
     assert_eq!(kept.samples_sha256.as_deref(), Some(digest.as_str()));
     assert_eq!(kept.fio_version.as_deref(), Some("fio-3.32"));
+}
+
+#[test]
+fn samples_whose_global_file_name_does_not_read_leave_the_receipt_unbound() {
+    let unbound = |samples: &str, fault: &str| {
+        let digest = sha256::hex(samples.as_bytes());
+        let (kept, refusal) = collected(samples.as_bytes(), &receipt(&digest));
+        let refusal = refusal.expect_err("the samples are refused");
+        assert!(refusal.starts_with(fault), "{samples}: {refusal}");
+        assert_eq!(kept.receipt, None, "{samples}");
+        assert_eq!(kept.samples_sha256.as_deref(), Some(digest.as_str()));
+        kept.fio_version
+    };
+    let other = "{\"fio version\" : \"fio-3.32\", \"global options\" : {\"filename\" : \
+                 \"/dev/nvme2n1\"}, \"jobs\" : []}\n";
+    let noticed = format!("a line no job file of the workload predicts\n{other}");
+    let version = unbound(
+        &noticed,
+        "the samples' global file name \"/dev/nvme2n1\" is not the receipt's device word",
+    );
+    assert_eq!(version.as_deref(), Some("fio-3.32"));
+    let numbered = "{\"fio version\" : \"fio-3.32\", \"global options\" : {\"filename\" : 7}}\n";
+    let version = unbound(numbered, "the samples' global file name is no string");
+    assert_eq!(version.as_deref(), Some("fio-3.32"));
+    let listed = "{\"fio version\" : \"fio-3.32\", \"global options\" : []}\n";
+    let version = unbound(listed, "the samples' global options are no JSON object");
+    assert_eq!(version.as_deref(), Some("fio-3.32"));
+    assert_eq!(
+        unbound("[1, 2, 3]\n", "the samples hold no JSON object"),
+        None
+    );
+    let cut = "{\"fio version\" : \"fio-3.32\", \"global options\" : {\"filename\" : \"/dev/nvme";
+    assert_eq!(unbound(cut, "the samples are unreadable: byte "), None);
 }

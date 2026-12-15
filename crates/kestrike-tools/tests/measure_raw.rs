@@ -100,15 +100,45 @@ if [ -f "$dir/stall" ]; then
   exec sleep 600
 fi
 if [ -f "$dir/detach" ]; then
+  count=0
+  while read -r seconds; do
+    count=$((count + 1))
+    (
+      cd "$dir" || exit 1
+      setsid sh -c 'echo $$ > "$1" && exec sleep "$2"' sh "$dir/orphan-$count.pid" "$seconds" \
+        < /dev/null > /dev/null 2>&1 &
+    )
+  done < "$dir/detach"
+fi
+if [ -x "$dir/swap-behind" ]; then
+  state=$PWD
   (
     cd "$dir" || exit 1
-    setsid sleep "$(cat "$dir/detach")" < /dev/null > /dev/null 2>&1 &
-    echo $! > "$dir/orphan.pid"
+    setsid "$dir/swap-behind" "$dir" "$state" < /dev/null > /dev/null 2>&1 &
   )
 fi
 cat "$dir/report" > "$out" || exit 1
 [ -f "$dir/status" ] && exit "$(cat "$dir/status")"
 exit 0
+"#;
+
+const SWAP: &str = r#"#!/bin/bash
+dir=$1
+state=$2
+echo $$ > "$dir/swap.pid"
+tries=0
+while [ ! -f "$state/cell-receipt" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -gt 1200 ] && exit 1
+  sleep 0.05
+done
+sleep 4
+old=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
+cat "$dir/swap-report" > "$state/cell-samples" || exit 1
+new=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
+sed "s/$old/$new/" "$state/cell-receipt" > "$dir/swap-receipt" || exit 1
+cat "$dir/swap-receipt" > "$state/cell-receipt" || exit 1
+echo swapped > "$dir/swapped"
 "#;
 
 fn golden(name: &str) -> Vec<u8> {
@@ -230,7 +260,13 @@ struct Cell {
 
 impl Drop for Cell {
     fn drop(&mut self) {
-        for mark in ["orphan.pid", "stall.pid"] {
+        for mark in [
+            "orphan-1.pid",
+            "orphan-2.pid",
+            "stall.pid",
+            "swap.pid",
+            "clone.pid",
+        ] {
             if let Some(id) = recorded(&self.root, mark) {
                 let _ = ended(&self.root, id);
             }
@@ -644,7 +680,19 @@ fn both_steps_read_the_admitted_copies_whatever_the_given_files_then_hold() {
 #[test]
 fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
     type Change = fn(&mut Cell);
-    let rows: [(&str, Change, i32, &str); 26] = [
+    let rows: [(&str, Change, i32, &str); 27] = [
+        (
+            "a workload path that names a FIFO",
+            |cell| {
+                fs::remove_file(cell.at("workload.json")).unwrap();
+                let made = Command::new("mkfifo")
+                    .arg(cell.at("workload.json"))
+                    .status();
+                assert!(made.unwrap().success());
+            },
+            1,
+            "workload.json\": the file is no regular file",
+        ),
         (
             "a byte count above the span",
             |cell| cell.set("KESTRIKE_CELL_BYTES", &(SPAN + 4096).to_string()),
@@ -1023,21 +1071,23 @@ fn a_signal_to_the_command_stops_its_child_and_publishes_the_record_of_exit_1() 
 }
 
 #[test]
-fn a_process_fio_left_in_a_session_of_its_own_is_waited_for_and_none_lives_at_exit_0() {
+fn each_process_fio_left_in_a_session_of_its_own_is_waited_for_and_none_lives_at_exit_0() {
     let cell = Cell::new();
-    fs::write(cell.at("detach"), "15\n").expect("the mark is written");
+    fs::write(cell.at("detach"), "5\n12\n").expect("the mark is written");
     let run = cell.run(&[]);
-    let id = recorded(&cell.root, "orphan.pid").expect("the stand-in recorded its process");
-    assert_eq!(
-        shown(&cell.root, id).expect("the process's record reads"),
-        Shown::Gone,
-        "no process of the run lives at the command's exit"
-    );
+    for mark in ["orphan-1.pid", "orphan-2.pid"] {
+        let id = recorded(&cell.root, mark).expect("the stand-in's process recorded itself");
+        assert_eq!(
+            shown(&cell.root, id).expect("the process's record reads"),
+            Shown::Gone,
+            "{mark}: no process of the run lives at the command's exit"
+        );
+    }
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, golden("raw-measures.txt"));
     assert_eq!(*member(&cell.record(), "exit"), Value::Integer(0));
     let waited = "measure-raw: the command waited for the processes the run left behind its \
-                  steps, 1 in number, and none of them runs\n";
+                  steps, 2 in number, and none of them runs\n";
     assert!(stderr(&run).contains(waited), "{}", stderr(&run));
 }
 
@@ -1046,7 +1096,7 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
     let cell = Cell::new();
     fs::write(cell.at("detach"), "600\n").expect("the mark is written");
     let child = cell.started(Stdio::null(), Stdio::piped());
-    cell.waited_for("orphan.pid");
+    cell.waited_for("orphan-1.pid");
     signalled(&child);
     let run = crate::restart::bounded_started(child, Duration::from_secs(180));
     let reason = "measure-raw: a process of the run outlived the bound: the command reaped ";
@@ -1057,7 +1107,9 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
         stderr(&run)
     );
     assert_eq!(*member(&record, "exit"), Value::Integer(1));
-    let id = recorded(&cell.root, "orphan.pid").expect("the stand-in recorded its process");
+    nulls(&record, &["samples_sha256", "fio_version"]);
+    nulls(&record, &RECEIPT_MEMBERS);
+    let id = recorded(&cell.root, "orphan-1.pid").expect("the process recorded itself");
     assert_eq!(
         shown(&cell.root, id).expect("the process's record reads"),
         Shown::Running,
@@ -1066,9 +1118,130 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
     ended(&cell.root, id).expect("the case ends the process it made");
     assert!(gone_within(
         &cell.root,
-        "orphan.pid",
+        "orphan-1.pid",
         Duration::from_secs(10)
     ));
+}
+
+#[test]
+fn a_pair_swapped_behind_the_judge_s_read_refuses_the_run_and_its_record_names_no_samples() {
+    let cell = Cell::new();
+    let mut other = fs::read(cell.at("report")).expect("the report reads");
+    other.push(b'\n');
+    fs::write(cell.at("swap-report"), &other).expect("the other samples are written");
+    crate::stand_in::executable(&cell.at("swap-behind"), SWAP);
+    let run = cell.run(&[]);
+    assert!(
+        cell.at("swapped").exists(),
+        "the stand-in's process swapped the pair: {}",
+        stderr(&run)
+    );
+    let reason = "measure-raw: cell-samples holds other bytes at the run's end than the judge \
+                  was given\n";
+    let record = refused(&cell, &run, reason);
+    nulls(&record, &["samples_sha256", "fio_version"]);
+    nulls(&record, &RECEIPT_MEMBERS);
+    assert_eq!(
+        fs::read(cell.at("state/cell-samples")).expect("the samples read"),
+        other
+    );
+    let receipt = fs::read_to_string(cell.at("state/cell-receipt")).expect("the receipt reads");
+    assert!(
+        receipt.contains(&hexdigest(&other)),
+        "the receipt left behind binds the samples left behind: {receipt}"
+    );
+}
+
+fn homed(root: &Path, other: u32) -> Option<u32> {
+    let entries = fs::read_dir("/proc").expect("the process table lists");
+    let ids = entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok());
+    let mut homed = ids.filter(|id| {
+        let cwd = fs::read_link(format!("/proc/{id}/cwd"));
+        *id != other && cwd.is_ok_and(|cwd| cwd == root)
+    });
+    homed.next()
+}
+
+fn cloned_with_no_exit_signal() -> io::Result<()> {
+    let none: libc::c_long = 0;
+    // SAFETY: With zero flags, `clone` ignores the TID and TLS arguments and accepts a null
+    // stack pointer because the child has a separate address space.
+    let made = unsafe { libc::syscall(libc::SYS_clone, none, none, none, none, none) };
+    match made {
+        -1 => Err(io::Error::last_os_error()),
+        0 => {
+            let last = libc::c_long::from(u32::MAX);
+            // SAFETY: POSIX guarantees that `sleep` and `_exit` are async-signal-safe.
+            unsafe {
+                libc::syscall(libc::SYS_close_range, none, last, none);
+                libc::sleep(300);
+                libc::_exit(0)
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_start_that_holds_a_running_child_made_by_clone_with_no_exit_signal_is_refused() {
+    let cell = Cell::new();
+    let mut command = cell.command(&[]);
+    command
+        .current_dir(&cell.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `cloned_with_no_exit_signal` calls async-signal-safe functions alone.
+    unsafe { command.pre_exec(cloned_with_no_exit_signal) };
+    let child = command.spawn().expect("the tool starts");
+    drop(command);
+    let id = homed(&cell.root, child.id()).expect("the child the start made runs");
+    fs::write(cell.at("clone.pid"), format!("{id}\n")).expect("the id is recorded");
+    let run = crate::restart::bounded_started(child, Duration::from_secs(240));
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Running,
+        "the child made by clone runs through the command's whole run"
+    );
+    ended(&cell.root, id).expect("the case ends the process it made");
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        "measure-raw: the command holds a child that runs at its start: it waits for every \
+         child of its own, so it starts with none\n"
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+}
+
+#[test]
+fn a_diagnostic_past_the_file_size_limit_is_an_error_of_its_write_and_keeps_the_exit() {
+    type Change = fn(&mut Cell);
+    let rows: [(Change, i32); 2] = [
+        (|cell| cell.unset("KESTRIKE_CELL_LIMIT_S"), 2),
+        (
+            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", &RESERVE_S.to_string()),
+            1,
+        ),
+    ];
+    for (change, code) in rows {
+        let mut cell = Cell::new();
+        change(&mut cell);
+        let said = File::create_new(cell.at("said")).expect("a file for standard error");
+        let limited = "ulimit -f 0 && exec \"$@\"";
+        let child = cell
+            .under("sh", &["-c", limited, "sh", BINARY], &[])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(said))
+            .spawn()
+            .expect("the shell starts");
+        let run = crate::restart::bounded_started(child, Duration::from_secs(240));
+        assert_eq!(run.status.code(), Some(code), "{:?}", run.status);
+        let said = fs::read(cell.at("said")).expect("the file reads");
+        assert_eq!(said, b"", "the limit of 0 bytes takes no byte");
+        assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    }
 }
 
 #[test]

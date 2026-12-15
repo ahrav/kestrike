@@ -191,20 +191,39 @@ pub(super) fn bound(
     Ok([job, arguments, device, output, status].map(written))
 }
 
-fn version(samples: &[u8]) -> Result<String, String> {
-    let from = samples
+/// `stated` parses one JSON object starting at the first `{` and returns separate results for
+/// `fio version` and `global options.filename`.
+fn stated(samples: &[u8]) -> (Result<String, String>, Result<Option<String>, String>) {
+    let parsed = samples
         .iter()
         .position(|byte| *byte == b'{')
-        .ok_or("the samples hold no JSON object")?;
-    let output = reader::parse(&samples[from..])
-        .map_err(|fault| format!("the samples are unreadable: {fault}"))?;
-    let Value::Object(root) = &output else {
-        return Err("the samples are no JSON object".to_owned());
+        .ok_or("the samples hold no JSON object".to_owned())
+        .and_then(|from| {
+            reader::parse(&samples[from..])
+                .map_err(|fault| format!("the samples are unreadable: {fault}"))
+        });
+    let root = match &parsed {
+        Ok(Value::Object(root)) => root,
+        Ok(_) => {
+            let fault = "the samples are no JSON object".to_owned();
+            return (Err(fault.clone()), Err(fault));
+        }
+        Err(fault) => return (Err(fault.clone()), Err(fault.clone())),
     };
-    match member(root, "fio version") {
+    let version = match member(root, "fio version") {
         Some(Value::Text(version)) => Ok(version.clone()),
         _ => Err("the samples hold no string fio version".to_owned()),
-    }
+    };
+    let name = match member(root, "global options") {
+        None => Ok(None),
+        Some(Value::Object(global)) => match member(global, "filename") {
+            None => Ok(None),
+            Some(Value::Text(name)) => Ok(Some(name.clone())),
+            Some(_) => Err("the samples' global file name is no string".to_owned()),
+        },
+        Some(_) => Err("the samples' global options are no JSON object".to_owned()),
+    };
+    (version, name)
 }
 
 impl Collected {
@@ -219,33 +238,33 @@ impl Collected {
     ) -> (Collected, Result<(), String>) {
         let mut kept = Collected::default();
         let mut faults = Vec::new();
-        let output = match samples {
+        let named = match samples {
             Ok(bytes) => {
                 kept.samples_sha256 = Some(sha256::hex(bytes));
-                match version(bytes) {
+                let (version, name) = stated(bytes);
+                match version {
                     Ok(version) => kept.fio_version = Some(version),
                     Err(fault) => faults.push(fault),
                 }
-                Some(bytes)
+                Some(name)
             }
             Err(fault) => {
                 faults.push(fault);
                 None
             }
         };
-        match (receipt, output.zip(kept.samples_sha256.as_deref())) {
-            (Ok(bytes), Some((output, digest))) => {
-                let named = bound(bytes, digest, held).and_then(|members| {
-                    let word = fio::device_word(held.device);
-                    match fio::global_name(held.workload, output) {
-                        Some(name) if Some(&name) != word.as_ref() => Err(format!(
-                            "the samples' global file name {name:?} is not the receipt's \
-                             device word"
-                        )),
-                        _ => Ok(members),
-                    }
+        match (receipt, named.zip(kept.samples_sha256.as_deref())) {
+            (Ok(bytes), Some((name, digest))) => {
+                let word = fio::device_word(held.device);
+                let bound = bound(bytes, digest, held).and_then(|members| match name {
+                    Ok(Some(name)) if Some(&name) != word.as_ref() => Err(format!(
+                        "the samples' global file name {name:?} is not the receipt's device \
+                         word"
+                    )),
+                    Ok(_) => Ok(members),
+                    Err(fault) => Err(fault),
                 });
-                match named {
+                match bound {
                     Ok(members) => kept.receipt = Some(members),
                     Err(fault) => faults.push(fault),
                 }

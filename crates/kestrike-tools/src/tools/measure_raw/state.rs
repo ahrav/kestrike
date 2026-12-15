@@ -38,6 +38,8 @@ pub(super) struct State {
 
 type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
 
+pub(super) type Go<'g> = &'g dyn Fn() -> io::Result<()>;
+
 fn named(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
@@ -46,30 +48,52 @@ fn procfs_name(held: &File) -> String {
     format!("/proc/self/fd/{}", held.as_raw_fd())
 }
 
-pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let unread = |error: io::Error| error.to_string();
-    let longer = || format!("the file is longer than {limit} bytes");
+/// Callers must open `pinned` with `O_PATH` so `read_through` can verify the file type before
+/// the open for reading.
+fn read_through(
+    pinned: &File,
+    subject: &str,
+    limit: u64,
+    go: Go<'_>,
+) -> Result<(File, Vec<u8>), String> {
+    let unread = |error: io::Error| format!("{subject}: {error}");
+    let meta = pinned.metadata().map_err(unread)?;
+    if !meta.is_file() {
+        return Err(format!("{subject} is no regular file"));
+    }
+    go().map_err(unread)?;
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(procfs_name(pinned))
         .map_err(unread)?;
-    let meta = file.metadata().map_err(unread)?;
-    if !meta.is_file() {
-        return Err("the path names no regular file".to_owned());
-    }
-    if meta.len() > limit {
-        return Err(longer());
+    let read = file.metadata().map_err(unread)?;
+    if !read.is_file() || (read.dev(), read.ino()) != (meta.dev(), meta.ino()) {
+        return Err(format!(
+            "{subject} opens as another file than the one checked"
+        ));
     }
     let mut bytes = Vec::new();
-    let read = (&file)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(unread)?;
-    match read as u64 > limit {
-        true => Err(longer()),
-        false => Ok(bytes),
+    let read = match meta.len() > limit {
+        true => limit.saturating_add(1),
+        false => (&file)
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(unread)? as u64,
+    };
+    match read > limit {
+        true => Err(format!("{subject} holds more than {limit} bytes")),
+        false => Ok((file, bytes)),
     }
+}
+
+pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let pinned = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    read_through(&pinned, "the file", limit, &|| Ok(())).map(|(_, bytes)| bytes)
 }
 
 /// If `name` names a symlink, `identity` identifies the link itself.
@@ -211,7 +235,8 @@ impl State {
         procfs_name(&self.held)
     }
 
-    fn create(&self, name: &str, mode: u32) -> io::Result<File> {
+    fn create(&self, name: &str, mode: u32, go: Go<'_>) -> io::Result<File> {
+        go()?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         let file = opened(&self.held, name, flags, mode)?;
         let Err(error) = file.set_permissions(Permissions::from_mode(mode)) else {
@@ -223,45 +248,37 @@ impl State {
         })
     }
 
-    pub(super) fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+    pub(super) fn read(&self, name: &str, limit: u64, go: Go<'_>) -> Result<Vec<u8>, String> {
+        self.synced_read(name, limit, go, &File::sync_all)
+    }
+
+    fn synced_read(
+        &self,
+        name: &str,
+        limit: u64,
+        go: Go<'_>,
+        synced: Synced<'_>,
+    ) -> Result<Vec<u8>, String> {
         let unread = |error: io::Error| format!("{name}: {error}");
+        go().map_err(unread)?;
         let pinned = opened(&self.held, name, libc::O_PATH, 0).map_err(unread)?;
-        let meta = pinned.metadata().map_err(unread)?;
-        if !meta.is_file() {
-            return Err(format!("{name} is no regular file"));
-        }
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(procfs_name(&pinned))
-            .map_err(unread)?;
-        let read = file.metadata().map_err(unread)?;
-        if !read.is_file() || (read.dev(), read.ino()) != (meta.dev(), meta.ino()) {
-            return Err(format!("{name} opens as another file than the one checked"));
-        }
-        let mut bytes = Vec::new();
-        let read = match meta.len() > limit {
-            true => limit.saturating_add(1),
-            false => (&file)
-                .take(limit.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map_err(unread)? as u64,
-        };
-        if read > limit {
-            return Err(format!("{name} holds more than {limit} bytes"));
-        }
-        file.sync_all()
-            .map_err(|error| format!("{name} is not synced: {error}"))?;
+        let (file, bytes) = read_through(&pinned, name, limit, go)?;
+        let unsynced = |error: io::Error| format!("{name} is not synced: {error}");
+        go().map_err(unsynced)?;
+        synced(&file).map_err(unsynced)?;
         Ok(bytes)
     }
 
-    pub(super) fn copy(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+    pub(super) fn copy(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<String, String> {
         let unmade = |error: io::Error| format!("{name}: {error}");
-        let mut file = self.create(name, COPY_MODE).map_err(unmade)?;
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        let mut file = self.create(name, COPY_MODE, go).map_err(unmade)?;
+        let written = go()
+            .and_then(|()| file.write_all(bytes))
+            .and_then(|()| go())
+            .and_then(|()| file.sync_all());
         let copied = written
             .map_err(unmade)
-            .and_then(|()| self.read(name, bytes.len() as u64))
+            .and_then(|()| self.read(name, bytes.len() as u64, go))
             .and_then(|read| {
                 match own(&self.held, name, &file).map_err(unmade)? && read == bytes {
                     true => Ok(sha256::hex(&read)),
@@ -275,6 +292,11 @@ impl State {
     }
 
     fn retire(&self, name: &str, file: &File) -> io::Result<()> {
+        if !own(&self.held, name, file)? {
+            return Err(io::Error::other(format!(
+                "{name} holds another file than the one written, and that entry stays as it is"
+            )));
+        }
         let aside = format!("{name}.withdrawn");
         renamed(&self.held, name, &aside)?;
         let taken = match own(&self.held, &aside, file) {
@@ -288,38 +310,59 @@ impl State {
         }))
     }
 
-    pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.published(name, bytes, &File::sync_all)
+    pub(super) fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
+        self.published(name, bytes, &File::sync_all, go)
     }
 
-    fn published(&self, name: &str, bytes: &[u8], synced: Synced<'_>) -> Result<(), String> {
+    fn published(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        synced: Synced<'_>,
+        go: Go<'_>,
+    ) -> Result<(), String> {
         self.stands()?;
         let staging = format!("{name}.tmp");
-        let mut file = self
-            .create(&staging, RECORD_MODE)
+        let file = self
+            .create(&staging, RECORD_MODE, go)
             .map_err(|error| format!("{staging}: {error}"))?;
         let held = &self.held;
-        let installed = file
-            .write_all(bytes)
+        let unstaged = |error: io::Error| match self.retire(&staging, &file) {
+            Ok(()) => format!("{name}: {error}"),
+            Err(left) => format!("{name}: {error}; {staging} is not removed: {left}"),
+        };
+        let written = go()
+            .and_then(|()| (&file).write_all(bytes))
+            .and_then(|()| go())
             .and_then(|()| file.sync_all())
-            .and_then(|()| match own(held, &staging, &file)? {
-                true => renamed(held, &staging, name),
-                false => Err(io::Error::other("the staging name holds another file")),
-            });
-        if let Err(error) = installed {
-            return Err(match self.retire(&staging, &file) {
-                Ok(()) => format!("{name}: {error}"),
-                Err(left) => format!("{name}: {error}; {staging} is not removed: {left}"),
-            });
+            .and_then(|()| own(held, &staging, &file));
+        match written {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(format!(
+                    "{name}: {staging} holds another file than the one written, and that \
+                     entry stays as it is"
+                ));
+            }
+            Err(error) => return Err(unstaged(error)),
         }
-        let another = || io::Error::other("the name holds another file than the one written");
+        go().and_then(|()| renamed(held, &staging, name))
+            .map_err(unstaged)?;
+        let foreign = || {
+            format!("{name} holds another file than the one written, and that entry stays as it is")
+        };
         let confirmed = match own(held, name, &file) {
-            Ok(true) => synced(held).and_then(|()| self.stands().map_err(io::Error::other)),
-            Ok(false) => Err(another()),
+            Ok(true) => go()
+                .and_then(|()| synced(held))
+                .and_then(|()| self.stands().map_err(io::Error::other))
+                .and_then(|()| own(held, name, &file)),
+            Ok(false) => return Err(foreign()),
             Err(error) => Err(error),
         };
-        let Err(error) = confirmed else {
-            return Ok(());
+        let error = match confirmed {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err(foreign()),
+            Err(error) => error,
         };
         let unsynced =
             |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));

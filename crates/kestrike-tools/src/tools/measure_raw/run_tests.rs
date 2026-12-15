@@ -29,6 +29,11 @@ fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
     ));
     assert_eq!(SAID.as_secs(), 1);
     assert!(USAGE.contains("1 second for a diagnostic"));
+    assert_eq!(CLOSE_S - SAID.as_secs() - PUBLISH_S, 5);
+    assert!(USAGE.contains(
+        "the limit's last 5 seconds for a refused run's reads,\nwhich leaves that run's record \
+         4 seconds"
+    ));
     assert!(USAGE.contains("So an exit 0 means that\nno process of the run lives."));
 }
 
@@ -73,6 +78,8 @@ fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() 
     assert_eq!(split.end, seconds(1_000));
     assert_eq!(split.close + seconds(CLOSE_S), split.end);
     assert_eq!(split.last + SAID, split.end);
+    assert_eq!(split.reads + seconds(PUBLISH_S), split.last);
+    assert!(split.close < split.reads, "{split:?}");
     assert_eq!(split.judge + seconds(STOP_S), split.close);
     assert_eq!(split.fio + seconds(JUDGE_S + OVERHEAD_S), split.judge);
     assert!(spent + seconds(split.fio_s + OVERHEAD_S) <= split.fio);
@@ -125,13 +132,17 @@ fn full_pipe() -> (io::PipeReader, OwnedFd) {
     (reader, OwnedFd::from(writer))
 }
 
+fn quiet() -> &'static Interrupt {
+    Box::leak(Box::new(Interrupt::new()))
+}
+
 #[test]
 fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a_signal() {
     let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
     let (reader, writer) = full_pipe();
     let begun = Instant::now();
     let last = begun + Duration::from_millis(300);
-    let reason = printed(Ok(writer), lines.clone(), last, &Interrupt::new());
+    let reason = printed(Ok(writer), lines.clone(), last, quiet());
     assert_eq!(
         reason,
         Err(
@@ -147,7 +158,7 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
     drop(reader);
 
     let (reader, writer) = full_pipe();
-    let interrupt = Interrupt::new();
+    let interrupt = quiet();
     let begun = Instant::now();
     let far = begun + Duration::from_secs(600);
     let pause = Duration::from_millis(200);
@@ -156,7 +167,7 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
             std::thread::sleep(pause);
             interrupt.record(libc::SIGTERM);
         });
-        printed(Ok(writer), lines.clone(), far, &interrupt)
+        printed(Ok(writer), lines.clone(), far, interrupt)
     });
     assert_eq!(reason, Err("signal 15 arrived".to_owned()));
     let took = begun.elapsed();
@@ -165,40 +176,54 @@ fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a
 
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
     let far = Instant::now() + Duration::from_secs(600);
-    let written = printed(
-        Ok(OwnedFd::from(writer)),
-        lines.clone(),
-        far,
-        &Interrupt::new(),
-    );
+    let written = printed(Ok(OwnedFd::from(writer)), lines.clone(), far, quiet());
     assert_eq!(written, Ok(()));
     let mut read = Vec::new();
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, lines);
 
-    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
     let past = Instant::now();
     std::thread::sleep(Duration::from_millis(20));
-    let late = printed(
-        Ok(OwnedFd::from(writer)),
-        lines.clone(),
-        past,
-        &Interrupt::new(),
+    let late = printed(Ok(OwnedFd::from(writer)), lines.clone(), past, quiet());
+    assert_eq!(
+        late,
+        Err(
+            "the write of the lines did not start ahead of the last 1 s of \
+             KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
     );
-    let late = late.expect_err("a write behind its bound is refused");
-    assert!(
-        late.ends_with("the last 1 s of KESTRIKE_CELL_LIMIT_S"),
-        "{late}"
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(
+        read, b"",
+        "a write behind its bound puts a byte into the pipe"
     );
-    drop(reader);
 
     let closed = printed(
         Err(io::Error::from_raw_os_error(libc::EBADF)),
         lines,
         far,
-        &Interrupt::new(),
+        quiet(),
     );
     assert!(closed.is_err());
+}
+
+#[test]
+fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let mut out = File::from(OwnedFd::from(writer));
+    let cutoff = Instant::now() + Duration::from_millis(100);
+    let written = within(cutoff, &|| false, None, move |watch| {
+        let first = written(&mut out, b"first\n", watch);
+        std::thread::sleep(Duration::from_millis(300));
+        (first, written(&mut out, b"second\n", watch))
+    });
+    assert!(matches!(written, Err(Unfinished::Late)), "{written:?}");
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"first\n");
 }
 
 #[test]
@@ -208,21 +233,21 @@ fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them(
     let refused: Result<(), String> = Err("signal 15 arrived".to_owned());
 
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
-    let ahead = Interrupt::new();
+    let ahead = quiet();
     ahead.record(libc::SIGTERM);
     let writer = Ok(OwnedFd::from(writer));
-    assert_eq!(printed(writer, lines, far, &ahead), refused);
+    assert_eq!(printed(writer, lines, far, ahead), refused);
     let mut read = Vec::new();
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, b"", "the pipe holds a byte of a line");
 
     static DURING: Interrupt = Interrupt::new();
-    let during = unsignalled(far, &DURING, || {
+    let during = unsignalled(far, &DURING, |_| {
         DURING.record(libc::SIGTERM);
         Ok(())
     });
     assert_eq!(during, refused);
-    assert_eq!(unsignalled(far, &Interrupt::new(), || Ok(())), Ok(()));
+    assert_eq!(unsignalled(far, quiet(), |_| Ok(())), Ok(()));
 }
 
 #[test]
@@ -250,32 +275,4 @@ fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bou
     let mut read = Vec::new();
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, b"a line\n");
-}
-
-#[test]
-fn a_call_that_does_not_return_by_its_cutoff_is_left_on_its_thread() {
-    let begun = Instant::now();
-    let cutoff = begun + Duration::from_millis(200);
-    let slow = within(cutoff, &|| false, || {
-        std::thread::sleep(Duration::from_secs(5));
-    });
-    assert!(matches!(slow, Err(Unfinished::Late)), "{slow:?}");
-    let took = begun.elapsed();
-    assert!(
-        took >= Duration::from_millis(200) && took < Duration::from_secs(4),
-        "{took:?}"
-    );
-    let far = Instant::now() + Duration::from_secs(600);
-    let stopped = within(far, &|| true, || {
-        std::thread::sleep(Duration::from_secs(5));
-    });
-    assert!(matches!(stopped, Err(Unfinished::Stopped)), "{stopped:?}");
-    let quick = within(far, &|| false, || 7_u8);
-    assert!(matches!(quick, Ok(7)), "{quick:?}");
-    let late = unfinished("its publication", Unfinished::Late);
-    assert_eq!(
-        late,
-        "its publication did not return by the bound the command holds it to, and the command \
-         left the call running"
-    );
 }

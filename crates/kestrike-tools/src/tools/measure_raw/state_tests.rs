@@ -1,4 +1,7 @@
 use std::os::unix::fs::symlink;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::*;
 use crate::paths::tests::Scratch;
@@ -18,6 +21,10 @@ fn names(path: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+fn free() -> io::Result<()> {
+    Ok(())
 }
 
 fn refused(path: &Path) -> String {
@@ -101,23 +108,25 @@ fn a_copy_is_a_new_file_of_mode_0400_whose_bytes_read_back_under_their_digest() 
     let scratch = Scratch::new("measure-raw-state-copy");
     let path = directory(&scratch, "state", 0o700);
     let state = State::admitted(&path).expect("the directory is admitted");
-    let digest = state.copy(WORKLOAD, b"admitted bytes\n").expect("the copy");
+    let digest = state
+        .copy(WORKLOAD, b"admitted bytes\n", &free)
+        .expect("the copy");
     assert_eq!(digest, sha256::hex(b"admitted bytes\n"));
     let meta = fs::symlink_metadata(path.join(WORKLOAD)).expect("the copy's status reads");
     assert!(meta.is_file());
     assert_eq!(meta.mode() & 0o7777, 0o400);
     assert_eq!(
-        state.read(WORKLOAD, 64).expect("the copy reads"),
+        state.read(WORKLOAD, 64, &free).expect("the copy reads"),
         b"admitted bytes\n"
     );
-    let taken = state.copy(WORKLOAD, b"a second writer's\n");
+    let taken = state.copy(WORKLOAD, b"a second writer's\n", &free);
     assert!(taken.is_err_and(|reason| reason.contains("File exists")));
     assert_eq!(
         fs::read(path.join(WORKLOAD)).expect("the copy reads"),
         b"admitted bytes\n"
     );
     symlink(scratch.0.join("elsewhere"), path.join(TARGETS)).expect("the link is made");
-    let linked = state.copy(TARGETS, b"targets\n");
+    let linked = state.copy(TARGETS, b"targets\n", &free);
     assert!(linked.is_err_and(|reason| reason.contains("File exists")));
     assert!(!scratch.0.join("elsewhere").exists());
 }
@@ -128,26 +137,32 @@ fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
     let path = directory(&scratch, "state", 0o700);
     let state = State::admitted(&path).expect("the directory is admitted");
     fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
-    assert_eq!(state.read(SAMPLES, 10), Ok(b"0123456789".to_vec()));
+    assert_eq!(state.read(SAMPLES, 10, &free), Ok(b"0123456789".to_vec()));
     assert_eq!(
-        state.read(SAMPLES, 9),
+        state.read(SAMPLES, 9, &free),
         Err("cell-samples holds more than 9 bytes".to_owned())
     );
     fs::write(scratch.0.join("outside"), b"outside").expect("the file is written");
     symlink(scratch.0.join("outside"), path.join(RECEIPT)).expect("the link is made");
-    let linked = state.read(RECEIPT, 64).expect_err("a link is refused");
+    let linked = state
+        .read(RECEIPT, 64, &free)
+        .expect_err("a link is refused");
     assert_eq!(linked, "cell-receipt is no regular file");
     let fifo = CString::new(path.join(TARGETS).into_os_string().into_encoded_bytes())
         .expect("the path holds no NUL");
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let piped = state.read(TARGETS, 64).expect_err("a FIFO is refused");
+    let piped = state
+        .read(TARGETS, 64, &free)
+        .expect_err("a FIFO is refused");
     assert_eq!(piped, "cell-targets is no regular file");
     fs::create_dir(path.join(JOB)).expect("the directory is made");
-    let other = state.read(JOB, 64).expect_err("a directory is refused");
+    let other = state
+        .read(JOB, 64, &free)
+        .expect_err("a directory is refused");
     assert_eq!(other, "cell-job is no regular file");
     let absent = state
-        .read(RECORD, 64)
+        .read(RECORD, 64, &free)
         .expect_err("an absent name is refused");
     assert!(absent.contains("No such file or directory"), "{absent}");
 }
@@ -158,7 +173,7 @@ fn publish_leaves_one_private_file_of_the_bytes_and_no_staging_name() {
     let path = directory(&scratch, "state", 0o700);
     let state = State::admitted(&path).expect("the directory is admitted");
     state
-        .publish(RECORD, b"{\"exit\": 0}\n")
+        .publish(RECORD, b"{\"exit\": 0}\n", &free)
         .expect("the record is published");
     assert_eq!(names(&path), [RECORD]);
     assert_eq!(
@@ -177,7 +192,7 @@ fn publish_keeps_an_entry_that_stands_at_the_name_or_at_the_staging_name() {
     let state = State::admitted(&path).expect("the directory is admitted");
     fs::write(path.join(RECORD), b"another writer's\n").expect("the entry is made");
     let reason = state
-        .publish(RECORD, b"own\n")
+        .publish(RECORD, b"own\n", &free)
         .expect_err("a taken name is refused");
     assert!(reason.contains("File exists"), "{reason}");
     assert_eq!(names(&path), [RECORD]);
@@ -189,7 +204,7 @@ fn publish_keeps_an_entry_that_stands_at_the_name_or_at_the_staging_name() {
     let staging = path.join(format!("{RECORD}.tmp"));
     symlink(scratch.0.join("elsewhere"), &staging).expect("the link is made");
     let reason = state
-        .publish(RECORD, b"own\n")
+        .publish(RECORD, b"own\n", &free)
         .expect_err("a taken staging name is refused");
     assert!(reason.contains("File exists"), "{reason}");
     assert_eq!(names(&path), [format!("{RECORD}.tmp")]);
@@ -204,11 +219,13 @@ fn the_state_s_entries_follow_the_held_directory_and_a_replaced_path_refuses_the
     let moved = scratch.0.join("moved");
     fs::rename(&path, &moved).expect("the directory is moved");
     directory(&scratch, "state", 0o700);
-    state.copy(WORKLOAD, b"bytes\n").expect("the copy is made");
-    assert_eq!(state.read(WORKLOAD, 64), Ok(b"bytes\n".to_vec()));
+    state
+        .copy(WORKLOAD, b"bytes\n", &free)
+        .expect("the copy is made");
+    assert_eq!(state.read(WORKLOAD, 64, &free), Ok(b"bytes\n".to_vec()));
     assert_eq!(names(&moved), [WORKLOAD]);
     let reason = state
-        .publish(RECORD, b"own\n")
+        .publish(RECORD, b"own\n", &free)
         .expect_err("the replaced path is refused");
     assert!(
         reason.contains("names another directory than the one admitted"),
@@ -260,16 +277,13 @@ fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_n
     assert_eq!(file(&path, 10), Ok(b"0123456789".to_vec()));
     assert_eq!(
         file(&path, 9),
-        Err("the file is longer than 9 bytes".to_owned())
+        Err("the file holds more than 9 bytes".to_owned())
     );
+    let other = Err("the file is no regular file".to_owned());
     let link = scratch.0.join("link");
     symlink(&path, &link).expect("the link is made");
-    let looped = io::Error::from_raw_os_error(libc::ELOOP).to_string();
-    assert_eq!(file(&link, 10), Err(looped));
-    assert_eq!(
-        file(&scratch.0, 10),
-        Err("the path names no regular file".to_owned())
-    );
+    assert_eq!(file(&link, 10), other);
+    assert_eq!(file(&scratch.0, 10), other);
     let absent = file(&scratch.0.join("absent"), 10).expect_err("an absent path is refused");
     assert!(absent.contains("No such file or directory"), "{absent}");
 }
@@ -288,7 +302,7 @@ fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
         }
     };
     let reason = state
-        .published(RECORD, b"own\n", &first)
+        .published(RECORD, b"own\n", &first, &free)
         .expect_err("the record is withdrawn");
     let failed = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
@@ -300,7 +314,7 @@ fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
 
     let every = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
     let reason = state
-        .published(RECORD, b"own\n", &every)
+        .published(RECORD, b"own\n", &every, &free)
         .expect_err("the record is withdrawn");
     assert_eq!(
         reason,
@@ -321,7 +335,7 @@ fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
         held.sync_all()
     };
     let reason = state
-        .published(RECORD, b"own\n", &swapped)
+        .published(RECORD, b"own\n", &swapped, &free)
         .expect_err("the record is withdrawn");
     assert!(
         reason.ends_with("; the installed entry is removed again"),
@@ -329,4 +343,187 @@ fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
     );
     assert!(names(&moved).is_empty(), "{:?}", names(&moved));
     assert_eq!(names(&path), ["kept"]);
+}
+
+fn replaced(record: &Path) -> (u64, i64, i64) {
+    fs::remove_file(record).expect("the installed record is removed");
+    fs::write(record, b"another writer's\n").expect("another entry takes the name");
+    let meta = fs::symlink_metadata(record).expect("the entry's status reads");
+    (meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+#[test]
+fn another_writer_s_entry_at_the_record_s_name_is_left_untouched_by_a_withdrawal() {
+    let scratch = Scratch::new("measure-raw-state-foreign");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let record = path.join(RECORD);
+    let stamp = std::cell::Cell::new(None);
+    let failed = |_: &File| {
+        stamp.set(Some(replaced(&record)));
+        std::thread::sleep(Duration::from_millis(50));
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let reason = state
+        .published(RECORD, b"own\n", &failed, &free)
+        .expect_err("the sync fails");
+    assert!(
+        reason.contains(
+            "cell-record holds another file than the one written, and that entry stays as it is"
+        ),
+        "{reason}"
+    );
+    assert_eq!(names(&path), [RECORD], "no .withdrawn entry stands");
+    assert_eq!(
+        fs::read(&record).expect("the entry reads"),
+        b"another writer's\n"
+    );
+    let meta = fs::symlink_metadata(&record).expect("the entry's status reads");
+    assert_eq!(
+        Some((meta.ino(), meta.ctime(), meta.ctime_nsec())),
+        stamp.get(),
+        "a rename of the entry sets its status change time"
+    );
+}
+
+#[test]
+fn a_record_replaced_during_its_directory_sync_is_refused_and_the_replacement_stays() {
+    let scratch = Scratch::new("measure-raw-state-replaced-in-sync");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let record = path.join(RECORD);
+    let synced = |held: &File| {
+        replaced(&record);
+        held.sync_all()
+    };
+    let reason = state
+        .published(RECORD, b"own\n", &synced, &free)
+        .expect_err("the name holds another writer's entry behind the sync");
+    assert_eq!(
+        reason,
+        "cell-record holds another file than the one written, and that entry stays as it is"
+    );
+    assert_eq!(names(&path), [RECORD]);
+    assert_eq!(
+        fs::read(&record).expect("the entry reads"),
+        b"another writer's\n"
+    );
+}
+
+#[test]
+fn a_staging_name_that_holds_another_writer_s_entry_is_left_as_it_is() {
+    let scratch = Scratch::new("measure-raw-state-staging");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let staging = path.join(format!("{RECORD}.tmp"));
+    let calls = std::cell::Cell::new(0_u32);
+    let go = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 3 {
+            replaced(&staging);
+        }
+        Ok(())
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &go)
+        .expect_err("the staging name holds another writer's entry");
+    assert_eq!(
+        reason,
+        "cell-record: cell-record.tmp holds another file than the one written, and that entry \
+         stays as it is"
+    );
+    assert_eq!(names(&path), [format!("{RECORD}.tmp")]);
+    assert_eq!(
+        fs::read(&staging).expect("the entry reads"),
+        b"another writer's\n"
+    );
+}
+
+#[test]
+fn a_publication_refused_ahead_of_a_step_starts_none_from_there_and_installs_no_record() {
+    let scratch = Scratch::new("measure-raw-state-left");
+    for allowed in 0..=5_u32 {
+        let path = directory(&scratch, &format!("state-{allowed}"), 0o700);
+        let state = State::admitted(&path).expect("the directory is admitted");
+        let calls = std::cell::Cell::new(0_u32);
+        let go = || {
+            calls.set(calls.get() + 1);
+            match calls.get() > allowed {
+                true => Err(io::Error::other("left at its bound")),
+                false => Ok(()),
+            }
+        };
+        let published = state.publish(RECORD, b"own\n", &go);
+        if allowed == 5 {
+            assert_eq!(published, Ok(()));
+            assert_eq!(names(&path), [RECORD]);
+            continue;
+        }
+        let reason = published.expect_err("the publication is refused at a step");
+        assert!(reason.contains("left at its bound"), "{allowed}: {reason}");
+        assert!(names(&path).is_empty(), "{allowed}: {:?}", names(&path));
+    }
+}
+
+#[test]
+fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
+    let scratch = Scratch::new("measure-raw-state-left-read");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    let left = || Err(io::Error::other("left at its bound"));
+    let copied = state.copy(WORKLOAD, b"bytes\n", &left);
+    assert_eq!(copied, Err("cell-workload: left at its bound".to_owned()));
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
+    let read = state.read(SAMPLES, 10, &left);
+    assert_eq!(read, Err("cell-samples: left at its bound".to_owned()));
+}
+
+#[test]
+fn a_read_whose_file_sync_fails_is_refused() {
+    let scratch = Scratch::new("measure-raw-state-read-sync");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path).expect("the directory is admitted");
+    fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
+    let failed = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let reason = state
+        .synced_read(SAMPLES, 10, &free, &failed)
+        .expect_err("the sync fails");
+    let error = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(reason, format!("cell-samples is not synced: {error}"));
+}
+
+#[test]
+fn an_input_path_that_names_a_fifo_is_refused_with_no_open_that_meets_its_writer() {
+    let scratch = Scratch::new("measure-raw-state-fifo");
+    let path = scratch.0.join("workload.json");
+    let fifo = CString::new(path.clone().into_os_string().into_encoded_bytes())
+        .expect("the path holds no NUL");
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let met = Arc::new(AtomicBool::new(false));
+    let (seen, named) = (Arc::clone(&met), path.clone());
+    let writer = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&named);
+        seen.store(true, Ordering::Release);
+        opened.map(drop)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        file(&path, 10),
+        Err("the file is no regular file".to_owned())
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !met.load(Ordering::Acquire),
+        "an open of the FIFO for a read met its writer"
+    );
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("the case's own reader opens the FIFO");
+    let opened = writer.join().expect("the writer's thread ends");
+    opened.expect("the writer's open returns behind the case's reader");
+    drop(reader);
 }

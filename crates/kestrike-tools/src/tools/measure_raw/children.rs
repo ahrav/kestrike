@@ -3,17 +3,19 @@
 //! reparents the descendant to the command if the command is its nearest living ancestor
 //! subreaper.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Child, Stdio};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::image::Image;
 use crate::environ::Environ;
-use crate::process::{self, FIRST_PAUSE, Interrupt, POLL};
+use crate::process::{self, FIRST_PAUSE, Held, Interrupt, POLL};
 use crate::tools::{lane_supervise, measure_judge};
 
 const IMAGE: &str = "/proc/self/exe";
@@ -41,14 +43,14 @@ pub(super) struct Started {
     child: Child,
     handle: OwnedFd,
     reader: Option<io::Result<Reader>>,
+    /// The thread that forked `child` lives until this sender drops.
+    alive: Option<Sender<()>>,
 }
 
 type Open<'o> = &'o dyn Fn(u32) -> io::Result<OwnedFd>;
 type Signal<'s> = &'s dyn Fn() -> io::Result<()>;
 
 impl Started {
-    /// `child` must retain its PID until `process::pidfd` returns so that a successful lookup
-    /// identifies `child`.
     pub(super) fn of(child: Child, name: &str, patience: &Patience) -> Result<Started, String> {
         Started::opened(child, name, patience, &process::pidfd)
     }
@@ -81,6 +83,7 @@ impl Started {
             child,
             handle,
             reader,
+            alive: None,
         })
     }
 }
@@ -92,35 +95,133 @@ pub(super) struct Step<'s> {
     pub(super) output: Output,
 }
 
+enum Slot {
+    Waiting,
+    Handed(io::Result<Child>),
+    Left,
+}
+
+/// The any-child wait of `alone` can reap `child` and free its id for another process, so a
+/// signal goes through the descriptor only once `waitid` answers for it as a child of the
+/// command.
+fn stopped_late(mut child: Child, name: &str, patience: &Patience) {
+    let Ok(handle) = process::pidfd(child.id()) else {
+        return;
+    };
+    let Ok(through) = libc::id_t::try_from(handle.as_raw_fd()) else {
+        return;
+    };
+    let held = process::answered(libc::P_PIDFD, through, libc::WNOHANG);
+    if matches!(held, Ok(Held::Running | Held::Ended(_))) {
+        let (term, kill) = (|| termed(&handle), || process::killed_through(&handle));
+        let _ = stopped(&mut child, name, patience, &term, &kill);
+    }
+}
+
+/// A worker runs `start`; the caller waits for its result until `bound` or a recorded signal.
+/// If the caller sets `Slot::Left` before the worker hands off the child, the worker passes
+/// the child to `stopped_late`.
+fn launched(
+    start: impl FnOnce() -> io::Result<Child> + Send + 'static,
+    name: &str,
+    bound: Instant,
+    interrupt: &Interrupt,
+    patience: &Patience,
+) -> Result<(Child, Sender<()>), String> {
+    let unstarted = |error: io::Error| format!("the supervisor of {name} does not start: {error}");
+    let slot = Arc::new(Mutex::new(Slot::Waiting));
+    let (alive, ended) = mpsc::channel::<()>();
+    let (handed, label, late) = (Arc::clone(&slot), name.to_owned(), *patience);
+    thread::Builder::new()
+        .spawn(move || {
+            let started = start();
+            let mut slot = handed.lock().unwrap_or_else(PoisonError::into_inner);
+            match (&*slot, started) {
+                (Slot::Left, Ok(child)) => {
+                    drop(slot);
+                    stopped_late(child, &label, &late);
+                }
+                (_, started) => {
+                    *slot = Slot::Handed(started);
+                    drop(slot);
+                    let _ = ended.recv();
+                }
+            }
+        })
+        .map_err(unstarted)?;
+    let taken = |leave: bool| {
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = match leave {
+            true => Slot::Left,
+            false => Slot::Waiting,
+        };
+        match std::mem::replace(&mut *slot, next) {
+            Slot::Handed(started) => Some(started),
+            _ => None,
+        }
+    };
+    let left = bound.saturating_duration_since(Instant::now());
+    let recorded = || interrupt.recorded().is_some();
+    let waited = process::polled(left, POLL, &recorded, || Ok(taken(false)));
+    let started = match waited {
+        Ok(Some(started)) => Some(started),
+        Ok(None) => taken(true),
+        Err(error) => return Err(unstarted(error)),
+    };
+    match started {
+        Some(Ok(child)) => Ok((child, alive)),
+        Some(Err(error)) => Err(unstarted(error)),
+        None => {
+            let cause = match interrupt.recorded() {
+                Some(signal) => format!("ahead of signal {signal}"),
+                None => format!("by the bound the command holds {name} to"),
+            };
+            Err(format!(
+                "the start of the supervisor of {name} did not return {cause}; the command \
+                 left the start on its thread, which stops a supervisor that the start still \
+                 hands back"
+            ))
+        }
+    }
+}
+
 pub(super) fn started(
     image: &Image,
     top: &Path,
     home: &str,
     step: &Step<'_>,
+    (bound, interrupt): (Instant, &Interrupt),
     patience: &Patience,
 ) -> Result<Started, String> {
     let environ: Environ = std::env::vars_os().collect();
     let name = step.name;
-    let child = crate::git::spawned(&environ, image.path(), |command| {
-        command
-            .arg(top)
-            .arg(lane_supervise::NAME)
-            .arg("--drain")
-            .arg(step.seconds.to_string())
-            .arg(IMAGE)
-            .arg(top)
-            .arg(measure_judge::NAME)
-            .args(step.words)
-            .current_dir(home)
-            .stdin(Stdio::null());
-        match step.output {
-            Output::Kept => command.stdout(Stdio::piped()),
-            Output::Passed => command.stdout(Stdio::from(io::stderr())),
-        };
-        Ok(())
-    })
-    .map_err(|error| format!("the supervisor of {name} does not start: {error}"))?;
-    Started::of(child, name, patience)
+    let (program, top, home) = (image.path(), top.to_owned(), home.to_owned());
+    let (seconds, output) = (step.seconds.to_string(), step.output);
+    let words: Vec<OsString> = step.words.iter().map(|word| (*word).to_owned()).collect();
+    let start = move || {
+        crate::git::spawned(&environ, &program, |command| {
+            command
+                .arg(&top)
+                .arg(lane_supervise::NAME)
+                .arg("--drain")
+                .arg(&seconds)
+                .arg(IMAGE)
+                .arg(&top)
+                .arg(measure_judge::NAME)
+                .args(&words)
+                .current_dir(&home)
+                .stdin(Stdio::null());
+            match output {
+                Output::Kept => command.stdout(Stdio::piped()),
+                Output::Passed => command.stdout(Stdio::from(io::stderr())),
+            };
+            Ok(())
+        })
+    };
+    let (child, alive) = launched(start, name, bound, interrupt, patience)?;
+    let mut started = Started::of(child, name, patience)?;
+    started.alive = Some(alive);
+    Ok(started)
 }
 
 fn termed(handle: &OwnedFd) -> io::Result<()> {
@@ -171,8 +272,8 @@ fn stopped(
     kill().map_err(|error| format!("SIGKILL is not sent to {name}: {error}; it may still run"))?;
     match process::exited_within(child, patience.kill, None).map_err(unread)? {
         Some(_) => Ok(
-            "its supervisor ended behind SIGKILL, so the step got no signal from it and may \
-             still run",
+            "its supervisor ended behind the command's SIGKILL, so the supervisor's own stop of \
+             the step may be unfinished and the step may still run",
         ),
         None => Err(format!(
             "{name} still runs {} s behind its SIGKILL",
@@ -217,21 +318,37 @@ pub(super) fn adopting() -> io::Result<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Reaped,
+    Running,
+    Childless,
+}
+
+/// `__WALL` includes children that `clone` creates with any exit signal.
+fn any_child() -> io::Result<Wait> {
+    let mut status: libc::c_int = 0;
+    let options = libc::WNOHANG | libc::__WALL;
+    // SAFETY: `status` is a live `c_int` that `waitpid` writes for a child it reaps.
+    match unsafe { libc::waitpid(-1, &mut status, options) } {
+        0 => Ok(Wait::Running),
+        -1 => {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => Ok(Wait::Childless),
+                _ => Err(error),
+            }
+        }
+        _ => Ok(Wait::Reaped),
+    }
+}
+
 pub(super) fn childless() -> io::Result<bool> {
     loop {
-        let mut status: libc::c_int = 0;
-        // SAFETY: `status` is a live `c_int` that `waitpid` writes for a child it reaps.
-        match unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } {
-            0 => return Ok(false),
-            -1 => {
-                let error = io::Error::last_os_error();
-                match error.raw_os_error() {
-                    Some(libc::ECHILD) => return Ok(true),
-                    Some(libc::EINTR) => {}
-                    _ => return Err(error),
-                }
-            }
-            _ => {}
+        match any_child()? {
+            Wait::Childless => return Ok(true),
+            Wait::Running => return Ok(false),
+            Wait::Reaped => {}
         }
     }
 }
@@ -241,30 +358,28 @@ pub(super) fn alone(
     interrupt: &Interrupt,
     grace: Duration,
 ) -> Result<usize, String> {
+    reaped_to(bound, interrupt, grace, &mut any_child)
+}
+
+fn reaped_to(
+    bound: Instant,
+    interrupt: &Interrupt,
+    grace: Duration,
+    wait: &mut dyn FnMut() -> io::Result<Wait>,
+) -> Result<usize, String> {
     let (mut reaped, mut cutoff, mut signal) = (0_usize, bound, None);
     let mut pause = FIRST_PAUSE;
     loop {
-        let mut status: libc::c_int = 0;
-        // SAFETY: `status` is a live `c_int` that `waitpid` writes for a child it reaps.
-        match unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) } {
-            0 => {}
-            -1 => {
-                let error = io::Error::last_os_error();
-                match error.raw_os_error() {
-                    Some(libc::ECHILD) => return Ok(reaped),
-                    Some(libc::EINTR) => {}
-                    _ => {
-                        return Err(format!(
-                            "the wait for the run's processes failed: {error}; the command \
-                             reaped {reaped} of them, and a process of the run may still run"
-                        ));
-                    }
-                }
-            }
-            _ => {
-                reaped = reaped.saturating_add(1);
-                continue;
-            }
+        let found = wait().map_err(|error| {
+            format!(
+                "the wait for the run's processes failed: {error}; the command reaped \
+                 {reaped} of them, and a process of the run may still run"
+            )
+        })?;
+        match found {
+            Wait::Childless => return Ok(reaped),
+            Wait::Reaped => reaped = reaped.saturating_add(1),
+            Wait::Running => {}
         }
         if signal.is_none() {
             signal = interrupt.recorded();
@@ -273,6 +388,15 @@ pub(super) fn alone(
         }
         let left = cutoff.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            let last = match found {
+                Wait::Reaped => wait().ok(),
+                _ => None,
+            };
+            match last {
+                Some(Wait::Childless) => return Ok(reaped),
+                Some(Wait::Reaped) => reaped = reaped.saturating_add(1),
+                _ => {}
+            }
             let cause = match signal {
                 Some(signal) => format!("{} s behind signal {signal}", grace.as_secs()),
                 None => "at the end of the wait that KESTRIKE_CELL_LIMIT_S leaves".to_owned(),
@@ -283,8 +407,10 @@ pub(super) fn alone(
                  holds no descriptor for them and sent them no signal"
             ));
         }
-        std::thread::sleep(pause.min(left));
-        pause = pause.saturating_mul(2).min(POLL);
+        if found == Wait::Running {
+            std::thread::sleep(pause.min(left));
+            pause = pause.saturating_mul(2).min(POLL);
+        }
     }
 }
 

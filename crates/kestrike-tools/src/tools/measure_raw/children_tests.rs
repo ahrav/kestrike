@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
 use crate::paths::tests::Scratch;
@@ -97,8 +99,9 @@ fn a_child_that_ignores_sigterm_gets_sigkill_through_the_same_descriptor() {
     let reason = ended(own, soon(), &Interrupt::new(), &patience).expect_err("the bound");
     assert_eq!(
         reason,
-        "own passed the bound the command holds it to; its supervisor ended behind SIGKILL, so \
-         the step got no signal from it and may still run"
+        "own passed the bound the command holds it to; its supervisor ended behind the command's \
+         SIGKILL, so the supervisor's own stop of the step may be unfinished and the step may still \
+         run"
     );
     assert!(begun.elapsed() >= Duration::from_millis(300), "{reason}");
 }
@@ -144,8 +147,9 @@ fn a_child_whose_process_descriptor_does_not_open_is_stopped_by_its_id_and_reape
     };
     assert!(
         reason.ends_with(
-            "so the command stopped it by its id: its supervisor ended behind SIGKILL, so the \
-             step got no signal from it and may still run"
+            "so the command stopped it by its id: its supervisor ended behind the command's \
+             SIGKILL, so the supervisor's own stop of the step may be unfinished and the step \
+             may still run"
         ),
         "{reason}"
     );
@@ -210,4 +214,138 @@ fn a_standard_output_above_its_bound_is_refused() {
     let own = own(shell(script, &[], Stdio::piped()));
     let reason = ended(own, later(), &Interrupt::new(), &PATIENT).expect_err("the output is long");
     assert_eq!(reason, "own wrote more than 65536 bytes to standard output");
+}
+
+#[test]
+fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_hands_back() {
+    let made = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&made);
+    let start = move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let child = Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .spawn()?;
+        seen.store(child.id(), Ordering::Release);
+        Ok(child)
+    };
+    let begun = Instant::now();
+    let Err(reason) = launched(start, "own", soon(), &Interrupt::new(), &PATIENT) else {
+        panic!("a start behind its bound is refused");
+    };
+    let took = begun.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(
+        reason,
+        "the start of the supervisor of own did not return by the bound the command holds own \
+         to; the command left the start on its thread, which stops a supervisor that the start \
+         still hands back"
+    );
+    let reaped = || {
+        let id = made.load(Ordering::Acquire);
+        let gone = id != 0 && process::held(id).expect("the kernel answers") == Held::Gone;
+        Ok(gone.then_some(()))
+    };
+    let stopped = process::polled(Duration::from_secs(60), POLL, &|| false, reaped);
+    assert_eq!(
+        stopped.expect("the poll runs"),
+        Some(()),
+        "the child the late start handed back is stopped and reaped"
+    );
+}
+
+#[test]
+fn a_start_is_cut_by_a_recorded_signal_and_one_inside_its_bound_hands_its_child_over() {
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(300));
+        Err(io::Error::from_raw_os_error(libc::ENOENT))
+    };
+    let begun = Instant::now();
+    let Err(reason) = launched(slow, "own", later(), &interrupt, &PATIENT) else {
+        panic!("a start behind a recorded signal is refused");
+    };
+    assert!(begun.elapsed() < Duration::from_millis(250), "{reason}");
+    assert!(
+        reason.starts_with("the start of the supervisor of own did not return ahead of signal 15"),
+        "{reason}"
+    );
+
+    let quick = || Command::new("true").stdin(Stdio::null()).spawn();
+    let Ok((mut child, alive)) = launched(quick, "own", later(), &Interrupt::new(), &PATIENT)
+    else {
+        panic!("a start inside its bound hands its child over");
+    };
+    assert!(child.wait().expect("the child is reaped").success());
+    drop(alive);
+
+    let absent = || Err(io::Error::from_raw_os_error(libc::ENOENT));
+    let Err(reason) = launched(absent, "own", later(), &Interrupt::new(), &PATIENT) else {
+        panic!("a start that fails is refused");
+    };
+    let error = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        reason,
+        format!("the supervisor of own does not start: {error}")
+    );
+}
+
+#[test]
+fn the_last_wait_reads_its_bound_and_the_recorded_signals_behind_each_reap() {
+    let calls = std::cell::Cell::new(0_u32);
+    let mut stream = || {
+        calls.set(calls.get() + 1);
+        assert!(calls.get() < 1_000, "the wait passed its bound");
+        Ok(Wait::Reaped)
+    };
+    let past = Instant::now();
+    let reason = reaped_to(past, &Interrupt::new(), Duration::ZERO, &mut stream)
+        .expect_err("a child still ends at the bound");
+    assert!(
+        reason.starts_with(
+            "a process of the run outlived the bound: the command reaped 2 of the processes"
+        ),
+        "{reason}"
+    );
+    assert_eq!(calls.get(), 2, "one reap, and one more wait at the bound");
+
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let begun = Instant::now();
+    let grace = Duration::from_millis(100);
+    calls.set(0);
+    let mut stream = || {
+        calls.set(calls.get() + 1);
+        assert!(
+            begun.elapsed() < Duration::from_secs(30),
+            "the wait passed the signal's grace"
+        );
+        Ok(Wait::Reaped)
+    };
+    let reason =
+        reaped_to(later(), &interrupt, grace, &mut stream).expect_err("the grace ends the wait");
+    assert!(
+        reason.contains(" still run 0 s behind signal 15; "),
+        "{reason}"
+    );
+    assert!(begun.elapsed() >= grace, "{:?}", begun.elapsed());
+
+    let mut ended = [Wait::Reaped, Wait::Childless].into_iter();
+    let mut last = || Ok(ended.next().expect("no wait behind the childless answer"));
+    let alone = reaped_to(past, &Interrupt::new(), Duration::ZERO, &mut last);
+    assert_eq!(alone, Ok(1), "the last child ended at the bound");
+
+    let mut waits = [Wait::Running, Wait::Reaped, Wait::Running, Wait::Childless].into_iter();
+    let mut quiet = || Ok(waits.next().expect("no wait behind the childless answer"));
+    let alone = reaped_to(later(), &Interrupt::new(), Duration::ZERO, &mut quiet);
+    assert_eq!(alone, Ok(1));
+
+    let mut failed = || Err(io::Error::from_raw_os_error(libc::EINVAL));
+    let reason = reaped_to(later(), &Interrupt::new(), Duration::ZERO, &mut failed)
+        .expect_err("a failed wait is refused");
+    assert!(
+        reason.starts_with("the wait for the run's processes failed: "),
+        "{reason}"
+    );
 }

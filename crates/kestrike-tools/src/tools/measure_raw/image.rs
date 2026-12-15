@@ -1,9 +1,10 @@
-//! `Image` holds a copy of the tools binary in an anonymous memory file. The seals
-//! `F_SEAL_WRITE`, `F_SEAL_GROW`, `F_SEAL_SHRINK` and `F_SEAL_SEAL` fix the copy's bytes for
-//! every descriptor.
+//! `Image` holds a copy of the tools binary in an anonymous memory file, and `Taken` holds a
+//! copy of bytes the command read. The seals `F_SEAL_WRITE`, `F_SEAL_GROW`, `F_SEAL_SHRINK` and
+//! `F_SEAL_SEAL` fix each copy's bytes for every descriptor.
 
+use std::ffi::CStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
@@ -22,13 +23,20 @@ pub(super) struct Image {
     sha256: String,
 }
 
-fn created(flags: libc::c_uint) -> io::Result<File> {
+/// A child inherits the descriptor of `sealed` at the same number, so `path` names the copy in
+/// each process of a step.
+pub(super) struct Taken {
+    bytes: Vec<u8>,
+    sealed: File,
+}
+
+fn created(name: &CStr, flags: libc::c_uint) -> io::Result<File> {
     let unused: Word = 0;
-    // SAFETY: `memfd_create` dereferences only the pointer to the NUL-terminated name literal.
+    // SAFETY: `memfd_create` dereferences only the pointer to the NUL-terminated `name`.
     let made = unsafe {
         libc::syscall(
             libc::SYS_memfd_create,
-            c"raw-tools".as_ptr() as Word,
+            name.as_ptr() as Word,
             flags as Word,
             unused,
             unused,
@@ -49,8 +57,18 @@ fn created(flags: libc::c_uint) -> io::Result<File> {
 /// execute right, so `memory_file` then asks once more with the two other flags.
 fn memory_file() -> io::Result<File> {
     let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
-    match created(flags | libc::MFD_EXEC) {
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => created(flags),
+    match created(c"raw-tools", flags | libc::MFD_EXEC) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => created(c"raw-tools", flags),
+        made => made,
+    }
+}
+
+/// A kernel older than `MFD_NOEXEC_SEAL` refuses the flag with `EINVAL`, so `inherited_file`
+/// retries with `MFD_ALLOW_SEALING` alone.
+fn inherited_file() -> io::Result<File> {
+    let flags = libc::MFD_ALLOW_SEALING;
+    match created(c"raw-read", flags | libc::MFD_NOEXEC_SEAL) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => created(c"raw-read", flags),
         made => made,
     }
 }
@@ -163,6 +181,29 @@ impl Image {
 
     pub(super) fn sha256(&self) -> &str {
         &self.sha256
+    }
+}
+
+impl Taken {
+    pub(super) fn of(bytes: Vec<u8>) -> io::Result<Taken> {
+        let mut copy = inherited_file()?;
+        copy.write_all(&bytes)?;
+        sealed(&copy)?;
+        match copy.metadata()?.len() == bytes.len() as u64 {
+            true => Ok(Taken {
+                bytes,
+                sealed: copy,
+            }),
+            false => Err(io::Error::other("the sealed copy holds another length")),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(super) fn path(&self) -> String {
+        format!("/proc/self/fd/{}", self.sealed.as_raw_fd())
     }
 }
 

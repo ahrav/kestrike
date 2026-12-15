@@ -11,6 +11,12 @@ pub const NAME: &str = "measure-raw";
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod bounded;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod children;
 #[cfg(all(
     target_os = "linux",
