@@ -255,6 +255,10 @@ fn a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves
             // SAFETY: `pipe2` writes two descriptor numbers into `ends`.
             let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
             assert_eq!(made, 0, "the child makes a pipe");
+            assert!(
+                ends.iter().all(|&end| end > 0),
+                "the pipe's ends stand above descriptor 0: {ends:?}"
+            );
             let held = b"held";
             // SAFETY: `write` reads `held.len()` bytes of `held`; `dup2` and
             // `close` take descriptor numbers by value.
