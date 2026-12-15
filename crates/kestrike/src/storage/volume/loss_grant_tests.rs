@@ -21,14 +21,15 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::writes as accepted_writes;
 use super::super::volume_fixture::{BUFFER, Device, ample_io, device_with, fixture_format};
 use super::bootstrap_tests::{arena as plain_arena, attach, attach_with, run, writes};
-use super::fence::gated;
+use super::fence::{GateRefusal, gated};
 use super::gate_fixture::{
-    Latching, OwnerClock, Registry, Strategy, ZeroClock, arena as reserving_arena,
+    Latching, OwnerClock, Registry, Reserving, Strategy, ZeroClock, arena as reserving_arena,
     attach_reserving, bounds_with, foreign, limits, own, storage as reserving_storage, ticks,
 };
 use super::metadata::Phase;
 use super::volume_tests::{TestVolume, storage as plain_storage};
 use super::{Basis, Fenced, ServingAuthority};
+use crate::failover::evidence::Pair;
 use crate::failover::serving::{self, Machine, Outcome};
 
 /// The serving window of a record-basis tenure.
@@ -93,6 +94,34 @@ enum ReportLatch {
     Deadline,
 }
 
+/// A zero completion budget keeps the periodic Report submitted at `REPORTED` pending, so the caller can arm its
+/// latch before completion.
+fn periodic_report_pending(
+    volume: &mut super::Volume<'_, '_, TestPlatform, Reserving>,
+    control: &SimControl,
+    registry: &RefCell<Registry>,
+    now: &Cell<u64>,
+) {
+    ticks(volume, control, 16);
+    assert!(
+        volume.authority.report.is_none() && volume.serving_window().0 == Some(10),
+        "premise: the gate's Report renewed the window and no Report is outstanding"
+    );
+    registry.borrow_mut().budget = Some(0);
+    now.set(REPORTED);
+    for _ in 0..8 {
+        if volume.authority.report.is_some() {
+            break;
+        }
+        ticks(volume, control, 1);
+    }
+    assert!(
+        volume.authority.report.is_some(),
+        "premise: a periodic Report within eight ticks"
+    );
+    now.set(CERTIFIED);
+}
+
 fn report_renewal(latch: ReportLatch) -> Renewal {
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
@@ -105,25 +134,7 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
         armed: Rc::clone(&armed),
         readings: Rc::clone(&readings),
     }));
-    ticks(&mut volume, &control, 16);
-    assert!(
-        volume.authority.report.is_none() && volume.serving_window().0 == Some(10),
-        "premise: the gate's Report renewed the window and no Report is outstanding"
-    );
-    // A zero completion budget keeps the periodic Report pending so the latched case can arm `gone_at_pick` before completion.
-    registry.borrow_mut().budget = Some(0);
-    now.set(REPORTED);
-    for _ in 0..8 {
-        if volume.authority.report.is_some() {
-            break;
-        }
-        ticks(&mut volume, &control, 1);
-    }
-    assert!(
-        volume.authority.report.is_some(),
-        "premise: a periodic Report within eight ticks"
-    );
-    now.set(CERTIFIED);
+    periodic_report_pending(&mut volume, &control, &registry, &now);
     match latch {
         ReportLatch::Clear => {}
         ReportLatch::Pick => registry.borrow_mut().gone_at_pick = Some((control.clone(), false)),
@@ -157,6 +168,7 @@ struct UnwoundReport {
     window: Window,
     machine: serving::State,
     withdrawal: Option<serving::Cause>,
+    flip: bool,
     reads_lost: bool,
 }
 
@@ -165,6 +177,7 @@ enum ReportKind {
     Renewing,
     Failed,
     Deposing,
+    Unheld,
 }
 
 /// When `unwinds` is set, the periodic Report terminal's loss query unwinds. The poll behind the delivering pick asks
@@ -177,24 +190,7 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
         attach_reserving(&storage, &arena, ServingAuthority::fixture());
     let now = Rc::new(Cell::new(10));
     volume.set_serving_clock(exact(&now));
-    ticks(&mut volume, &control, 16);
-    assert!(
-        volume.authority.report.is_none() && volume.serving_window().0 == Some(10),
-        "premise: the gate's Report renewed the window and no Report is outstanding"
-    );
-    registry.borrow_mut().budget = Some(0);
-    now.set(REPORTED);
-    for _ in 0..8 {
-        if volume.authority.report.is_some() {
-            break;
-        }
-        ticks(&mut volume, &control, 1);
-    }
-    assert!(
-        volume.authority.report.is_some(),
-        "premise: a periodic Report within eight ticks"
-    );
-    now.set(CERTIFIED);
+    periodic_report_pending(&mut volume, &control, &registry, &now);
     {
         let mut registry = registry.borrow_mut();
         match kind {
@@ -210,6 +206,11 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
                     entry.holder = entry.pair == foreign();
                 }
             }
+            ReportKind::Unheld => {
+                for entry in &mut registry.entries {
+                    entry.holder = false;
+                }
+            }
         }
         registry.budget = None;
         if unwinds {
@@ -217,17 +218,21 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
         }
     }
     let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1))).is_err();
+    registry.borrow_mut().lost_unwinds_at = None;
     assert!(
         volume.authority.report.is_none()
-            && registry.borrow().lost_unwinds_at.is_none()
+            && (kind == ReportKind::Failed
+                || matches!(volume.authority.polled, Ok((at, ..)) if at == REPORTED))
             && !volume.table.recorded_loss(),
         "premise: {kind:?}, unwinds {unwinds}: the tick consumed the Report, and its poll recorded no loss"
     );
+    let report = volume.authority_report();
     UnwoundReport {
         unwound,
         window: volume.serving_window(),
         machine: volume.authority.machine.state(),
-        withdrawal: volume.authority_report().withdrawal,
+        withdrawal: report.withdrawal,
+        flip: report.flip.is_some(),
         reads_lost: volume.is_lost(),
     }
 }
@@ -573,11 +578,33 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
         }
         match latched {
             false => {
+                let renewing = unwound_report(ReportKind::Renewing, false);
+                rows.check(
+                    row("1 Report renewal through the unwind fixture", kind),
+                    (renewing.unwound, renewing.window),
+                    (false, (Some(REPORTED), Some(u64::MAX), None)),
+                );
                 let deposed = unwound_report(ReportKind::Deposing, false);
                 rows.check(
                     row("1 Report deposing the holder", kind),
                     (deposed.unwound, deposed.machine, deposed.withdrawal),
                     (false, serving::State::Withdrawn, foreign_holder),
+                );
+                let unheld = unwound_report(ReportKind::Unheld, false);
+                rows.check(
+                    row("1 Report that shows the reservation unheld", kind),
+                    (
+                        unheld.unwound,
+                        unheld.machine,
+                        unheld.withdrawal,
+                        unheld.flip,
+                    ),
+                    (
+                        false,
+                        serving::State::Withdrawn,
+                        Some(serving::Cause::Unheld),
+                        false,
+                    ),
                 );
                 let failed = unwound_report(ReportKind::Failed, false);
                 rows.check(
@@ -617,6 +644,27 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                         deposed.reads_lost,
                     ),
                     (true, serving::State::Withdrawn, foreign_holder, true),
+                );
+                let unheld = unwound_report(ReportKind::Unheld, true);
+                rows.check(
+                    row(
+                        "1 Report that shows the reservation unheld, its loss query unwinding",
+                        kind,
+                    ),
+                    (
+                        unheld.unwound,
+                        unheld.machine,
+                        unheld.withdrawal,
+                        unheld.flip,
+                        unheld.reads_lost,
+                    ),
+                    (
+                        true,
+                        serving::State::Withdrawn,
+                        Some(serving::Cause::Unheld),
+                        false,
+                        true,
+                    ),
                 );
             }
         }
@@ -980,20 +1028,7 @@ struct Gate {
     medium: bool,
 }
 
-fn restart_gate(latched: bool) -> Gate {
-    let (arena, storage) = (reserving_arena(), reserving_storage());
-    let mut authority = ServingAuthority::fixture();
-    authority.pending_fence = Some(Fenced::assumed());
-    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
-    if latched {
-        registry.borrow_mut().gone_at_reach = Some(control.clone());
-    }
-    ticks(&mut volume, &control, 8);
-    let registry = registry.borrow();
-    assert!(
-        registry.gone_at_reach.is_none() && volume.authority.pending_fence.is_none(),
-        "premise: the gate step took the pending value, and its reach query took the latch"
-    );
+fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: &Registry) -> Gate {
     Gate {
         admissions: registry.admissions.len(),
         outcome: volume.metadata_outcome(),
@@ -1005,23 +1040,37 @@ fn restart_gate(latched: bool) -> Gate {
     }
 }
 
+/// The gate step consumes `pending_fence`; when `latched` is true, its reach query consumes `gone_at_reach`.
+fn restart_gate(pending: Pair, latched: bool) -> Gate {
+    let (arena, storage) = (reserving_arena(), reserving_storage());
+    let mut authority = ServingAuthority::fixture();
+    authority.pending_fence = Some(Fenced::assumed_for(pending));
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    if latched {
+        registry.borrow_mut().gone_at_reach = Some(control.clone());
+    }
+    ticks(&mut volume, &control, 8);
+    let registry = registry.borrow();
+    assert!(
+        registry.gone_at_reach.is_none() && volume.authority.pending_fence.is_none(),
+        "premise: the gate step took the pending value, and its reach query took the latch"
+    );
+    gate_seen(&volume, &registry)
+}
+
 /// When `latched` is true, the reach query for the gate's `Report` verdict consumes `gone_at_reach`.
 fn judged_gate(latched: bool) -> Gate {
-    use super::super::device::ReservationCommand;
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
         attach_reserving(&storage, &arena, ServingAuthority::fixture());
-    let reported = |registry: &Registry| {
-        (registry.log.iter()).any(|command| matches!(command, ReservationCommand::Report { .. }))
-    };
     for _ in 0..16 {
-        if reported(&registry.borrow()) {
+        if registry.borrow().reports() > 0 {
             break;
         }
         ticks(&mut volume, &control, 1);
     }
     assert!(
-        reported(&registry.borrow())
+        registry.borrow().reports() > 0
             && volume.authority.machine.state() == serving::State::PreBoundary,
         "premise: the gate submitted its Report before the crossing"
     );
@@ -1034,15 +1083,7 @@ fn judged_gate(latched: bool) -> Gate {
         registry.gone_at_reach.is_none() && volume.authority.report.is_none(),
         "premise: the gate's Report was judged, and its verdict's reach query took the latch"
     );
-    Gate {
-        admissions: registry.admissions.len(),
-        outcome: volume.metadata_outcome(),
-        readiness: volume.readiness(),
-        machine: volume.authority.machine.state(),
-        basis: volume.window_basis(),
-        latched: volume.lost,
-        medium: registry.medium > 0,
-    }
+    gate_seen(&volume, &registry)
 }
 
 struct GoneAtPhysicalRead {
@@ -1137,49 +1178,55 @@ fn publication(latch: Latch) -> Published {
 fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
     let mut rows = Rows::default();
     for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
-        let expected = match latched {
-            false => Gate {
-                admissions: 1,
-                outcome: MetadataOutcome::Unformatted,
-                readiness: State::Loading,
-                machine: serving::State::Withdrawn,
-                basis: Some(Basis::Report),
-                latched: false,
-                medium: true,
-            },
-            true => Gate {
-                admissions: 0,
-                outcome: MetadataOutcome::Bootstrapping,
-                readiness: State::Withheld,
-                machine: serving::State::PreBoundary,
-                basis: None,
-                latched: true,
-                medium: false,
-            },
+        let refused = || Gate {
+            admissions: 0,
+            outcome: MetadataOutcome::Bootstrapping,
+            readiness: State::Withheld,
+            machine: serving::State::PreBoundary,
+            basis: None,
+            latched: true,
+            medium: false,
         };
-        rows.check(row("7 gate", kind), restart_gate(latched), expected);
-        rows.check(
-            row("7 gate judged by its own Report", kind),
-            judged_gate(latched),
-            match latched {
+        for (site, seen, healthy) in [
+            (
+                "7 gate",
+                restart_gate(own(), latched),
+                serving::State::Withdrawn,
+            ),
+            (
+                "7 gate judged by its own Report",
+                judged_gate(latched),
+                serving::State::Recovering,
+            ),
+        ] {
+            let expected = match latched {
                 false => Gate {
                     admissions: 1,
                     outcome: MetadataOutcome::Unformatted,
                     readiness: State::Loading,
-                    machine: serving::State::Recovering,
+                    machine: healthy,
                     basis: Some(Basis::Report),
                     latched: false,
                     medium: true,
                 },
-                true => Gate {
+                true => refused(),
+            };
+            rows.check(row(site, kind), seen, expected);
+        }
+        rows.check(
+            row("7 gate whose pending value names another pair", kind),
+            restart_gate(foreign(), latched),
+            match latched {
+                false => Gate {
                     admissions: 0,
-                    outcome: MetadataOutcome::Bootstrapping,
+                    outcome: MetadataOutcome::Unfenced(GateRefusal::NotHolder),
                     readiness: State::Withheld,
                     machine: serving::State::PreBoundary,
                     basis: None,
-                    latched: true,
+                    latched: false,
                     medium: false,
                 },
+                true => refused(),
             },
         );
         if !latched {
