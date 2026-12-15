@@ -379,6 +379,13 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         unpublished,
         "a capture read through a history row that holds another shard's record"
     );
+    let mut misfiled = legal.clone();
+    misfiled.evidence.histories[FAULTED].1[0].shard = other;
+    assert_eq!(
+        hosts::checkpoint_outcome(&misfiled),
+        unpublished,
+        "a drop read through a history row that holds another shard's record"
+    );
     for (name, landed) in [
         ("no capture row", None),
         ("a capture row with no landing", Some(None)),
@@ -1011,18 +1018,47 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
     let mut doubled = legal.clone();
     let again = doubled.evidence.histories[FAULTED].clone();
     doubled.evidence.histories.push(again);
+    let receipt = legal.evidence.drops[0];
+    let mut twice = doubled.clone();
+    twice.evidence.drops.push(receipt);
+    let stored = &legal.evidence.shard_versions[FAULTED].1;
+    assert_eq!(stored[2], receipt.version, "the clear's store version");
     assert_eq!(
-        hosts::checkpoint_outcome(&doubled),
-        failed,
-        "two history rows of one shard beside one recorded drop"
+        versions(&legal)[3].checkpoint,
+        versions(&legal)[2].checkpoint
     );
-    let receipt = doubled.evidence.drops[0];
-    doubled.evidence.drops.push(receipt);
-    assert_eq!(
-        hosts::checkpoint_outcome(&doubled),
-        failed,
-        "two history rows of one shard beside the same drop recorded twice"
-    );
+    let mut strayed = doubled.clone();
+    strayed.evidence.drops.push(Dropped {
+        version: stored[3],
+        ..receipt
+    });
+    let mut seeded = legal.clone();
+    let (id, seed) = (legal.evidence.histories[FAULTED].0, versions(&legal)[0]);
+    seeded.evidence.histories.push((id, vec![seed]));
+    let reports = [
+        (
+            "two history rows of one shard beside one recorded drop",
+            &doubled,
+        ),
+        (
+            "two history rows of one shard beside the same drop recorded twice",
+            &twice,
+        ),
+        (
+            "two history rows of one shard beside its drop and a receipt at a version that cleared nothing",
+            &strayed,
+        ),
+        (
+            "a second history row of the shard that holds its seed alone, beside one recorded drop",
+            &seeded,
+        ),
+    ];
+    let mut passed = Vec::new();
+    for (name, report) in reports {
+        let judged = hosts::checkpoint_outcome(report);
+        passed.extend(Some((name, judged)).filter(|(_, judged)| *judged != failed));
+    }
+    assert!(passed.is_empty(), "{passed:#?}");
 }
 
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
