@@ -1576,16 +1576,16 @@ const SIZE: u64 = 1 << 20;
 fn near_its_size_limit(room: u64) -> OwnedFd {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-    let file = rustix::fs::memfd_create("watcher-limit", rustix::fs::MemfdFlags::CLOEXEC)
-        .expect("a file on tmpfs is made");
-    rustix::fs::ftruncate(&file, SIZE - room).expect("the file is sized");
-    let end = rustix::fs::seek(&file, rustix::fs::SeekFrom::End(0));
-    assert_eq!(end.expect("the offset moves"), SIZE - room);
     let limit = Rlimit {
         current: Some(SIZE),
         ..getrlimit(Resource::Fsize)
     };
     setrlimit(Resource::Fsize, limit).expect("the file size limit is set");
+    let file = rustix::fs::memfd_create("watcher-limit", rustix::fs::MemfdFlags::CLOEXEC)
+        .expect("a file on tmpfs is made");
+    rustix::fs::ftruncate(&file, SIZE - room).expect("the file is sized");
+    let end = rustix::fs::seek(&file, rustix::fs::SeekFrom::End(0));
+    assert_eq!(end.expect("the offset moves"), SIZE - room);
     file
 }
 
