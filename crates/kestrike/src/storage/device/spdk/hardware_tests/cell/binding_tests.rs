@@ -1989,8 +1989,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let measure_copy: &[&str] = &[
         r#"staged="$(mktemp -u "$kind/measure.XXXXXX")""#,
         r#"set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C"#,
+        r#"test ! -f /dev/fd/7 || made="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"fresh "$staged" 7"#,
-        r#"made="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"cp -- "$measured" /dev/fd/7"#,
         mode,
         "exec 7< /dev/fd/7",
@@ -2003,8 +2003,8 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
     let binder_copy: &[&str] = &[
         r#"paired="$(mktemp -u "$kind/bind.XXXXXX")""#,
         r#"set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C"#,
+        r#"test ! -f /dev/fd/8 || mated="$(stat -L -c %d:%i /dev/fd/8)""#,
         r#"fresh "$paired" 8"#,
-        r#"mated="$(stat -L -c %d:%i /dev/fd/8)""#,
         r#"cp -- "$binder" /dev/fd/8"#,
         bound,
         "exec 8< /dev/fd/8",
@@ -2015,11 +2015,11 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  seeded="$(mktemp -u "$kind/start-form.XXXXXX")""#,
         r#"  closure="$(mktemp -u "$kind/closure.XXXXXX")""#,
         r#"  set -C; mask="$(umask)"; umask 077; exec 7> "$seeded"; umask "$mask"; set +C"#,
+        r#"  test ! -f /dev/fd/7 || sown="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"  fresh "$seeded" 7"#,
-        r#"  sown="$(stat -L -c %d:%i /dev/fd/7)""#,
         r#"  set -C; mask="$(umask)"; umask 077; exec 8> "$closure"; umask "$mask"; set +C"#,
+        r#"  test ! -f /dev/fd/8 || noted="$(stat -L -c %d:%i /dev/fd/8)""#,
         r#"  fresh "$closure" 8"#,
-        r#"  noted="$(stat -L -c %d:%i /dev/fd/8)""#,
         "  cp Cargo.lock /dev/fd/7",
         r#"  whole="$(sha256sum < Cargo.lock)""#,
         r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
@@ -2157,15 +2157,15 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"plain "$copy" "$kept" "$pair" "$copy.units""#,
         r#"summed="$(mktemp -u "$kind/pair.XXXXXX")""#,
         r#"set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C"#,
+        r#"test ! -f /dev/fd/6 || filed="$(stat -L -c %d:%i /dev/fd/6)""#,
         r#"fresh "$summed" 6"#,
-        r#"filed="$(stat -L -c %d:%i /dev/fd/6)""#,
         r#"printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6"#,
         "chmod 0644 /dev/fd/6",
         "exec 6< /dev/fd/6",
         r#"counted="$(mktemp -u "$kind/units.XXXXXX")""#,
         r#"set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C"#,
+        r#"test ! -f /dev/fd/5 || tallied="$(stat -L -c %d:%i /dev/fd/5)""#,
         r#"fresh "$counted" 5"#,
-        r#"tallied="$(stat -L -c %d:%i /dev/fd/5)""#,
         COUNTED,
         "chmod 0644 /dev/fd/5",
         "exec 5< /dev/fd/5",
@@ -2391,8 +2391,16 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "staged=\"$(mktemp \"$kind/measure.XXXXXX\")\"",
             key,
         ),
-        ("made=\"$(stat -L -c %d:%i /dev/fd/7)\"\n", "", key),
-        ("mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\n", "", key),
+        (
+            "test ! -f /dev/fd/7 || made=\"$(stat -L -c %d:%i /dev/fd/7)\"\n",
+            "",
+            key,
+        ),
+        (
+            "test ! -f /dev/fd/8 || mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\n",
+            "",
+            key,
+        ),
         (
             "digest=\"$(sha256sum < /dev/fd/7)\"\n",
             "digest=\"$(sha256sum < /dev/fd/7)\"\nchmod 0755 \"$staged\"\n",
@@ -3132,14 +3140,14 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  sown=\"$(stat -L -c %d:%i /dev/fd/7)\"\n",
+            "  test ! -f /dev/fd/7 || sown=\"$(stat -L -c %d:%i /dev/fd/7)\"\n",
             "",
             key,
         ),
         (
             first,
             true,
-            "  noted=\"$(stat -L -c %d:%i /dev/fd/8)\"\n",
+            "  test ! -f /dev/fd/8 || noted=\"$(stat -L -c %d:%i /dev/fd/8)\"\n",
             "",
             key,
         ),
@@ -3161,28 +3169,28 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "filed=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
+            "test ! -f /dev/fd/6 || filed=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
             "",
             key,
         ),
         (
             later,
             false,
-            "filed=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
+            "test ! -f /dev/fd/6 || filed=\"$(stat -L -c %d:%i /dev/fd/6)\"\n",
             "",
             key,
         ),
         (
             first,
             true,
-            "tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
+            "test ! -f /dev/fd/5 || tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
             "",
             key,
         ),
         (
             later,
             false,
-            "tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
+            "test ! -f /dev/fd/5 || tallied=\"$(stat -L -c %d:%i /dev/fd/5)\"\n",
             "",
             key,
         ),
@@ -5769,10 +5777,10 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ".sha256\"\n",
         "staged= paired= earlier= summed= counted= made= mated=\ntrap undo EXIT\n",
         "staged=\"$(mktemp -u \"$kind/measure.XXXXXX\")\"\nset -C; mask=\"$(umask)\"; umask 077; exec 7> \"$staged\"; umask \"$mask\"; set +C\n",
-        "made=\"$(stat -L -c %d:%i /dev/fd/7)\"\necho \"$BUILD-measure\" >&7\nexec 7< /dev/fd/7\n",
+        "test ! -f /dev/fd/7 || made=\"$(stat -L -c %d:%i /dev/fd/7)\"\necho \"$BUILD-measure\" >&7\nexec 7< /dev/fd/7\n",
         "digest=\"$(sha256sum < /dev/fd/7)\"\n",
         "paired=\"$(mktemp -u \"$kind/bind.XXXXXX\")\"\nset -C; mask=\"$(umask)\"; umask 077; exec 8> \"$paired\"; umask \"$mask\"; set +C\n",
-        "mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\necho \"$BUILD-binder\" >&8\nexec 8< /dev/fd/8\n",
+        "test ! -f /dev/fd/8 || mated=\"$(stat -L -c %d:%i /dev/fd/8)\"\necho \"$BUILD-binder\" >&8\nexec 8< /dev/fd/8\n",
         "second=\"$(sha256sum < /dev/fd/8)\"\n",
     );
     let helpers = [
@@ -10498,6 +10506,86 @@ fn fresh_refuses_a_fifo_and_a_name_whose_one_read_shows_another_entry_at_each_pu
 
 const REPLACED: &str = "rm -f -- \"$name\" && : > \"$name\"";
 
+#[test]
+fn a_staged_file_that_fresh_refuses_for_its_mode_is_removed_by_the_trap_at_each_staging_name() {
+    let [first, later] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let line = |block: &str, start: &str| {
+        let found = block.lines().find(|line| line.starts_with(start));
+        [found.unwrap_or_else(|| panic!("{start}")), "\n"].concat()
+    };
+    let unnarrowed = concat!(
+        "umask 0002\numask() {\n  case \"$*\" in 077) skipped=$((skipped + 1)); ",
+        "test \"$skipped\" != \"$SKIP\" || return 0 ;; esac\n  builtin umask \"$@\"\n}\n",
+    );
+    let named = "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" pair=\"$KIND/pair-t-h.sha256\"\n";
+    let mut rows = Vec::new();
+    for (at, block) in [first, later].into_iter().enumerate() {
+        let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+        let helpers = [
+            function(block, "fresh"),
+            function(block, "owned"),
+            function(block, "undo"),
+        ]
+        .concat();
+        for (name, fd) in [("staged", 7), ("paired", 8), ("summed", 6), ("counted", 5)] {
+            let staging = between(
+                block,
+                &format!("\n{name}=\"$(mktemp "),
+                &format!("\nfresh \"${name}\" {fd}\n"),
+            );
+            let script = [
+                options,
+                &helpers,
+                unnarrowed,
+                named,
+                &line(block, "staged= paired= earlier= "),
+                &line(block, "trap undo EXIT"),
+                staging,
+            ]
+            .concat();
+            rows.push((format!("block {at}, `${name}`"), script, "1"));
+        }
+    }
+    let options = between(first, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+    let helpers = [function(first, "fresh"), function(first, "owned")].concat();
+    for (name, fd, skip) in [("seeded", 7, "1"), ("closure", 8, "2")] {
+        let staging = between(
+            first,
+            "\n  seeded=\"$(mktemp ",
+            &format!("\n  fresh \"${name}\" {fd}\n"),
+        );
+        let script = [
+            options,
+            &helpers,
+            unnarrowed,
+            "kind=\"$KIND\"\n",
+            &line(first, "  seeded= closure="),
+            &line(first, "  trap 'owned \"$seeded\" "),
+            staging,
+        ]
+        .concat();
+        rows.push((format!("block 0, `${name}`"), script, skip));
+    }
+    for (row, (how, script, skip)) in rows.into_iter().enumerate() {
+        let kind = dir.join(format!("kind-{row}"));
+        std::fs::create_dir(&kind).unwrap();
+        let set = [("KIND", kind.as_os_str()), ("SKIP", os(skip))];
+        let (ended, output) = ran(dir, &script, &set);
+        let refused = |line: &str| {
+            line.contains(&kind.display().to_string()) && line.ends_with(REFUSED_CHECK)
+        };
+        assert_eq!(
+            (ended, output.lines().any(refused), held_by(&kind)),
+            (Some(1), true, Vec::new()),
+            "{how}, created under a umask the block cannot narrow: `fresh` ends the block on the mode \
+             and the trap removes the empty file the open created, by the device and inode the block \
+             recorded ahead of the check: {output}"
+        );
+    }
+}
+
 const ONCE: &str = concat!(
     "stat() {\n  local name=\"${!#}\" seen=0\n  if [ \"${name#/dev/fd/}\" = \"$name\" ]; then\n",
     "    if grep -q -x -F -- \"$name\" \"$READS\" 2>/dev/null; then seen=1; fi\n",
@@ -10802,8 +10890,8 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
         };
         let (keep, made, mated) = (
             line("test ! -e \"$copy\" || { aside="),
-            line("made=\"$(stat "),
-            line("mated=\"$(stat "),
+            line("test ! -f /dev/fd/7 || made="),
+            line("test ! -f /dev/fd/8 || mated="),
         );
         let renames = [line("mv -f -T \"$staged\" "), line("mv -f -T \"$paired\" ")];
         let held = [made, "\n", mated, "\n", keep, "\n"].concat();
@@ -11072,9 +11160,9 @@ fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
         ];
         let held = [
             "exec 6< \"$summed\"\n".to_owned(),
-            line(block, "filed=\"$(stat "),
+            line(block, "test ! -f /dev/fd/6 || filed="),
             "exec 5< \"$counted\"\n".to_owned(),
-            line(block, "tallied=\"$(stat "),
+            line(block, "test ! -f /dev/fd/5 || tallied="),
         ];
         let script = [
             options,
@@ -11094,8 +11182,8 @@ fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
     let seeding = [
         line(first, "  trap 'owned \"$seeded\" "),
         staged.to_owned(),
-        line(first, "  sown=\"$(stat "),
-        line(first, "  noted=\"$(stat "),
+        line(first, "  test ! -f /dev/fd/7 || sown="),
+        line(first, "  test ! -f /dev/fd/8 || noted="),
         upto(first, "  mv -T \"$closure\" ", "  trap - EXIT\n").to_owned(),
     ];
     let script = [
@@ -11175,12 +11263,12 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         ];
         let held = [
             staged.to_owned(),
-            line(block, "made=\"$(stat "),
-            line(block, "mated=\"$(stat "),
+            line(block, "test ! -f /dev/fd/7 || made="),
+            line(block, "test ! -f /dev/fd/8 || mated="),
             "exec 6< \"$summed\"\n".to_owned(),
-            line(block, "filed=\"$(stat "),
+            line(block, "test ! -f /dev/fd/6 || filed="),
             "exec 5< \"$counted\"\n".to_owned(),
-            line(block, "tallied=\"$(stat "),
+            line(block, "test ! -f /dev/fd/5 || tallied="),
         ];
         let renames = between(
             block,
@@ -11259,7 +11347,7 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
             between(
                 block,
                 "staged= paired= earlier= ",
-                "\nmade=\"$(stat -L -c %d:%i /dev/fd/7)\"\n",
+                "\ntest ! -f /dev/fd/7 || made=\"$(stat -L -c %d:%i /dev/fd/7)\"\n",
             ),
         ]
         .concat();
@@ -11296,8 +11384,8 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
         line(first, "  trap 'owned \"$seeded\" "),
         "seeded=\"$KIND/start-form.held\" closure=\"$KIND/closure.held\"\n".to_owned(),
         "exec 7< \"$seeded\" 8< \"$closure\"\n".to_owned(),
-        line(first, "  sown=\"$(stat "),
-        line(first, "  noted=\"$(stat "),
+        line(first, "  test ! -f /dev/fd/7 || sown="),
+        line(first, "  test ! -f /dev/fd/8 || noted="),
         upto(first, "  mv -T \"$closure\" ", "  trap - EXIT\n").to_owned(),
     ]
     .concat();
@@ -11434,10 +11522,10 @@ fn the_final_check_reads_each_final_name_s_identity_and_the_bytes_through_the_bl
         let helpers = [function(block, "owned"), function(block, "undo")].concat();
         let held = [
             staged.to_owned(),
-            line(block, "made=\"$(stat "),
-            line(block, "mated=\"$(stat "),
-            line(block, "filed=\"$(stat "),
-            line(block, "tallied=\"$(stat "),
+            line(block, "test ! -f /dev/fd/7 || made="),
+            line(block, "test ! -f /dev/fd/8 || mated="),
+            line(block, "test ! -f /dev/fd/6 || filed="),
+            line(block, "test ! -f /dev/fd/5 || tallied="),
         ]
         .concat();
         let from = block

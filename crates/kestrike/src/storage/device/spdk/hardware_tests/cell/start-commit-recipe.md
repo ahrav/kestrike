@@ -562,11 +562,11 @@ else
   seeded="$(mktemp -u "$kind/start-form.XXXXXX")"
   closure="$(mktemp -u "$kind/closure.XXXXXX")"
   set -C; mask="$(umask)"; umask 077; exec 7> "$seeded"; umask "$mask"; set +C
+  test ! -f /dev/fd/7 || sown="$(stat -L -c %d:%i /dev/fd/7)"
   fresh "$seeded" 7
-  sown="$(stat -L -c %d:%i /dev/fd/7)"
   set -C; mask="$(umask)"; umask 077; exec 8> "$closure"; umask "$mask"; set +C
+  test ! -f /dev/fd/8 || noted="$(stat -L -c %d:%i /dev/fd/8)"
   fresh "$closure" 8
-  noted="$(stat -L -c %d:%i /dev/fd/8)"
   cp Cargo.lock /dev/fd/7
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
@@ -609,8 +609,8 @@ staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
+test ! -f /dev/fd/7 || made="$(stat -L -c %d:%i /dev/fd/7)"
 fresh "$staged" 7
-made="$(stat -L -c %d:%i /dev/fd/7)"
 cp -- "$measured" /dev/fd/7
 chmod 0755 /dev/fd/7
 exec 7< /dev/fd/7
@@ -621,8 +621,8 @@ binder="$(CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo build --locked --release -
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp -u "$kind/bind.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
+test ! -f /dev/fd/8 || mated="$(stat -L -c %d:%i /dev/fd/8)"
 fresh "$paired" 8
-mated="$(stat -L -c %d:%i /dev/fd/8)"
 cp -- "$binder" /dev/fd/8
 chmod 0755 /dev/fd/8
 exec 8< /dev/fd/8
@@ -641,15 +641,15 @@ fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
+test ! -f /dev/fd/6 || filed="$(stat -L -c %d:%i /dev/fd/6)"
 fresh "$summed" 6
-filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
 exec 6< /dev/fd/6
 counted="$(mktemp -u "$kind/units.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+test ! -f /dev/fd/5 || tallied="$(stat -L -c %d:%i /dev/fd/5)"
 fresh "$counted" 5
-tallied="$(stat -L -c %d:%i /dev/fd/5)"
 printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
@@ -926,8 +926,8 @@ staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
+test ! -f /dev/fd/7 || made="$(stat -L -c %d:%i /dev/fd/7)"
 fresh "$staged" 7
-made="$(stat -L -c %d:%i /dev/fd/7)"
 cp -- "$measured" /dev/fd/7
 chmod 0755 /dev/fd/7
 exec 7< /dev/fd/7
@@ -938,8 +938,8 @@ binder="$(cargo build --locked --release -p kestrike --bin kestrike-bind \
   --message-format=json-render-diagnostics | bound)"
 paired="$(mktemp -u "$kind/bind.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 8> "$paired"; umask "$mask"; set +C
+test ! -f /dev/fd/8 || mated="$(stat -L -c %d:%i /dev/fd/8)"
 fresh "$paired" 8
-mated="$(stat -L -c %d:%i /dev/fd/8)"
 cp -- "$binder" /dev/fd/8
 chmod 0755 /dev/fd/8
 exec 8< /dev/fd/8
@@ -957,15 +957,15 @@ fi
 plain "$copy" "$kept" "$pair" "$copy.units"
 summed="$(mktemp -u "$kind/pair.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 6> "$summed"; umask "$mask"; set +C
+test ! -f /dev/fd/6 || filed="$(stat -L -c %d:%i /dev/fd/6)"
 fresh "$summed" 6
-filed="$(stat -L -c %d:%i /dev/fd/6)"
 printf '%s  %s\n' "${digest%% *}" "${copy##*/}" "${second%% *}" "${kept##*/}" >&6
 chmod 0644 /dev/fd/6
 exec 6< /dev/fd/6
 counted="$(mktemp -u "$kind/units.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 5> "$counted"; umask "$mask"; set +C
+test ! -f /dev/fd/5 || tallied="$(stat -L -c %d:%i /dev/fd/5)"
 fresh "$counted" 5
-tallied="$(stat -L -c %d:%i /dev/fd/5)"
 printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
@@ -1607,7 +1607,11 @@ as no pair.
   form's `bash` prints `Terminated` and exits with status 143, and the final names stand as they stood. A
   `TERM` sent to the run form's `bash` ends that process alone, and the subshell goes on waiting at the
   open with the kind's lock held. Both were observed in runs of the run form with a FIFO at the binder's
-  staging name, on one aarch64 Linux host under bash 5.2.15. The function `fresh` then ends the block with
+  staging name, on one aarch64 Linux host under bash 5.2.15. Behind each open and ahead of `fresh`, where
+  the descriptor holds a regular file, which the open under `set -C` gives a file it created and no entry
+  it found, the block records the device and inode of that file from its descriptor, for the rollback and
+  for the trap's removal of the staging names, so a block that `fresh` ends removes the file its open
+  created; a FIFO or a device the open admitted gets no record and stays. The function `fresh` then ends the block with
   the message `<name> is not the file this block staged` where the descriptor's file is no regular file,
   which a FIFO or a device the open admitted is, where the staging name, read once without following a
   link, names another entry than the descriptor's file, or where that file has a second name, a byte or
@@ -1620,8 +1624,7 @@ as no pair.
   mode the block opens each again through `/dev/fd/<N>`, read-only, on the same descriptor, which closes
   its open for writing; the measure copy needs that close, since Linux refuses to execute a file that a
   descriptor holds open for writing.
-  Behind `fresh` it records the device and inode of each file it stages from the file's descriptor, for the
-  rollback and for the trap's removal of the staging names; it lists and probes the measure copy as
+  It lists and probes the measure copy as
   `/dev/fd/7` and takes both copies' SHA-256 through `/dev/fd/7` and `/dev/fd/8`, so the probes and the
   digests read the files the block wrote whatever entry the staging names then hold. The pair file stays
   on descriptor 6 and the count file on descriptor 5, each opened again read-only through `/dev/fd/<N>`
