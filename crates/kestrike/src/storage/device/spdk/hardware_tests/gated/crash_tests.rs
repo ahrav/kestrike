@@ -25,8 +25,8 @@ use super::super::cell::units::{Live, Units};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Reused, Signals, Timing, checking, filled, filling, kill_run, kill_words, misses,
-    reusing, ruled, settled, unreached,
+    Interrupted, Recovered, Reused, Signals, Timing, checking, filled, filling, kill_run,
+    kill_words, misses, reusing, ruled, settled, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -35,20 +35,20 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-const KEYS: u64 = 8;
+pub(super) const KEYS: u64 = 8;
 const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
 /// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
 /// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
-    acts: Acts,
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
+    pub(super) acts: Acts,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
@@ -74,17 +74,17 @@ impl Cycle {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -96,16 +96,16 @@ impl Cycle {
         }
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
 
-    fn record(&self, ordinal: u64) -> Option<Record> {
+    pub(super) fn record(&self, ordinal: u64) -> Option<Record> {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    fn report(&self, ordinal: u64) -> Value {
+    pub(super) fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -138,9 +138,9 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 
 /// `tenure` runs the tenure of start `ordinal` on the calling thread under the watch of `given`'s instant, while
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
-/// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
-/// how often the owner parked.
-fn tenure<T: Send>(
+/// as a kill does; the end of `commands` asks for its stop. The first tenure of a lane instant runs a threaded
+/// lane. It returns the tenure, what `commands` returned and how often the owner parked.
+pub(super) fn tenure<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
@@ -181,6 +181,7 @@ fn tenure<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            threaded: ordinal == 1 && given.instant.is_some_and(Instant::lane),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -198,7 +199,7 @@ fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     (exit, String::from_utf8(out).unwrap())
 }
 
-fn check(exercise: &Exercise) -> (i32, String) {
+pub(super) fn check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
         boot: None,
         host_time: false,
@@ -211,7 +212,7 @@ fn check(exercise: &Exercise) -> (i32, String) {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -718,9 +719,15 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     );
 }
 
-const SESSION: u64 = (1 << 32) | 2;
+pub(super) const SESSION: u64 = (1 << 32) | 2;
 
-fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
+/// A last start that opened warm and wrote no loaded record, as every cycle of a held instant or a stream.
+const WARM: Recovered = Recovered {
+    open: Opened::Warm,
+    loaded: None,
+};
+
+pub(super) fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
         seq,
         op,
@@ -805,7 +812,7 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
     );
 }
 
-fn armed(word: &str, rounds: Option<u64>) -> Armed {
+pub(super) fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
@@ -916,7 +923,8 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
         let read = (&ledger, (1, 1));
-        let (report, verdict) = ruled(&interrupted, reused, read, &missed, (result, report));
+        let cycle = (&interrupted, &WARM);
+        let (report, verdict) = ruled(cycle, reused, read, &missed, (result, report));
         let reason = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
         (reason, report)
     };
@@ -959,7 +967,13 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
     let read = (&ledger, (1, 1));
-    let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
+    let (report, verdict) = ruled(
+        (&held, &WARM),
+        Some(&ended),
+        read,
+        &missed,
+        (result, report),
+    );
     assert_eq!(
         verdict.map(|result| result["reason_code"].clone()),
         Ok(json!("check:1")),

@@ -115,6 +115,11 @@ impl Instant {
     pub(crate) fn pass(self) -> bool {
         !self.held() && self != Self::Streaming
     }
+
+    /// Whether the instant holds the lane thread at the pass's Publish.
+    pub(crate) fn lane(self) -> bool {
+        matches!(self, Self::PublishSubmitted | Self::PublishCommitted)
+    }
 }
 
 impl TryFrom<String> for Instant {
