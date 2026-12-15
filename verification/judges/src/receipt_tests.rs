@@ -205,8 +205,8 @@ fn an_evidence_directory_that_cannot_sync_or_was_replaced_leaves_no_receipt() {
 
 #[test]
 fn a_directory_sync_that_fails_after_the_link_removes_the_receipt_again() {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     fn first(dir: &File) -> io::Result<()> {
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         match CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
             0 => Err(io::Error::other("a failed sync")),
             _ => dir.sync_all(),
@@ -233,6 +233,50 @@ fn a_directory_sync_that_fails_after_the_link_removes_the_receipt_again() {
     assert!(
         !file.exists(),
         "no receipt stands beside the judge's refusal"
+    );
+    assert_eq!(
+        CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the removal synced"
+    );
+}
+
+static REPLACED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+#[test]
+fn a_rollback_leaves_a_file_that_replaced_the_receipt() {
+    fn replacing(_: &File) -> io::Result<()> {
+        let path = REPLACED
+            .lock()
+            .map_err(|_| io::Error::other("a poisoned lock"))?
+            .clone();
+        if let Some(path) = path {
+            let staged = path.with_extension("other");
+            fs::write(&staged, "another\n")?;
+            fs::rename(&staged, &path)?;
+        }
+        Err(io::Error::other("a failed sync"))
+    }
+    let scratch = fresh();
+    let root = scratch.path().join("root");
+    fs::create_dir(&root).expect("a root");
+    let file = scratch.path().join("replaced.json");
+    let stood = target(&root, &file).expect("a target");
+    *REPLACED.lock().expect("the lock") = Some(file.clone());
+    let syncs = Syncs {
+        dir: replacing,
+        ..SYNCS
+    };
+    let detail = published(&stood, &json!({"key": 1}), syncs)
+        .expect_err("an unsynced directory")
+        .detail;
+    assert!(
+        detail.contains("another file stands at its name"),
+        "{detail}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).expect("the replacement"),
+        "another\n"
     );
 }
 
