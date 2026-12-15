@@ -213,7 +213,8 @@ fn canary_on_basic() -> (Gate, World, Action) {
 /// The canary's shard left the zone and its removal is accepted, so the first gate holds color A at `moved` with
 /// no member, no kept baseline and no action in flight. The records it hands on carry the canary. A successor
 /// holds color A the same way and refuses color B `order`, and another release id is installed under a canary of
-/// its own.
+/// its own. The successor here is the second gate opened in a row with no install between, so the canary passes
+/// through a gate that holds no wave.
 #[test]
 fn a_successor_takes_a_canary_short_of_full_evidence() {
     let (mut earlier, mut world, canary) = canary_on_basic();
@@ -266,7 +267,11 @@ fn a_successor_takes_a_canary_short_of_full_evidence() {
         ),
         (start(A, release(2, NEW)), Decision::Accepted, Some(DONE)),
     ] {
-        let mut gate = successor(&earlier, &world);
+        let second = successor(&earlier, &world);
+        let again = second.members().unwrap();
+        assert_eq!((again.canary, again.colors.len()), (Some(short), 0));
+        let mut gate = successor(&second, &world);
+        assert_eq!(gate.members().unwrap().canary, Some(short));
         assert_eq!(gate.unreleased().count(), 0);
         assert_eq!(
             gate.deliverable(canary.id, &world.observation()),

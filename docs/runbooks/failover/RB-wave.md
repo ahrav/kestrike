@@ -127,9 +127,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   names a moved host owner, or a view without that host, lapses the host's move, and the tick stamps no move
   (`Gate::read_moves`); and an action's exit that a fresh report reads resumed in place, and a handoff's write
   that it reads refused or its target that it reads as a takeover, stand against that action on the ticks
-  behind (`Latched::against`). It latches the halt its view shows, as any tick does, but three that the first
-  tick that grades and compares reads again: a takeover, an action past the progress bound and a second resume
-  (`Reason::stands`). `Gate::deliverable` reads both bounds on the view it is given, so a view past
+  behind (`Latched::against`). It latches the first halt its view shows other than three that the first
+  tick that grades and compares reads again, and it reads past each of those to the inputs behind it: a
+  takeover, an action past the progress bound and a second resume
+  (`Gate::passing`). `Gate::deliverable` reads both bounds on the view it is given, so a view past
   one that no tick has read sends no request either. The gate's ticks go on once a listing or
   an accepted removal leaves 4,096 or fewer. A rebuild that would leave the gate more than 8,192 recorded
   owners is refused `Length`; where the gate's own readings ahead of its first rebuild cause it, open the

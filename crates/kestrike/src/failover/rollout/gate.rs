@@ -72,9 +72,9 @@
 //!   and records no listed owner. It keeps each reading against what the gate holds: it marks each baseline the
 //!   view omits as kept, reads the tick's names (NAMED, SUPERSEDED), lapses a standing move on a reading against
 //!   it and stamps none (OUTSIDE), keeps a resume in place and a transfer's refusal or takeover that the
-//!   tick's reports show ([`Latched::against`]), and latches the halt its view shows, but a takeover, an action
-//!   past its progress bound and a second resume, which the first tick that grades and compares reads again
-//!   ([`Reason::stands`]). It decides a `Removed` as any tick does and answers a copy of a
+//!   tick's reports show ([`Latched::against`]), and latches the first halt its view shows ([`Gate::passing`])
+//!   other than a takeover, an action past its progress bound and a second resume, which the first tick that
+//!   grades and compares reads again ([`Reason::stands`]). It decides a `Removed` as any tick does and answers a copy of a
 //!   command as any tick does ([`Gate::replayed`]): a `Handoff` under an id the gate holds, the installed `Start`
 //!   or `Rollback` and one of an earlier color of the installed release, a standing `HostMove`, an ended
 //!   `HostMoved`, and an `Abandon` of an action that is no longer unverified. It refuses every other command
@@ -491,8 +491,8 @@ pub enum Reason {
 impl Reason {
     /// Whether a tick behind this one reads the halt again by itself: a takeover stands in the shard record until
     /// a tick compares it, and an action past its progress bound or resumed twice stands in the gate's own rows.
-    /// A tick refused at the bound latches every other halt its view shows, and leaves these three to the first
-    /// tick that grades and compares (KEPT).
+    /// A tick refused at the bound latches the first other halt its view shows ([`Gate::passing`]), and leaves
+    /// these three to the first tick that grades and compares (KEPT).
     fn stands(self) -> bool {
         matches!(
             self,
@@ -1342,7 +1342,7 @@ impl Gate {
                 }
                 self.actions = actions;
                 if !self.seeded {
-                    self.recovered = members.filter(|members| !members.colors.is_empty());
+                    self.recovered = members;
                 }
                 self.rebuilt = true;
                 self.seeded = true;
@@ -1764,8 +1764,7 @@ impl Gate {
             }
         }
         if self.rebuilt && self.halt.is_none() {
-            let (_, reason) = self.halted(observation);
-            self.halt = reason.filter(|reason| !reason.stands());
+            self.halt = self.passing(observation);
         }
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
@@ -1841,7 +1840,7 @@ impl Gate {
     /// What a successor takes of the gate's release beside the action log (COMPLETE): the incomplete members of
     /// the installed wave while its color is not recorded done, the owed members a rebuild restored for other
     /// colors of that release, and the release's canary where [`Canary`] describes it. `None` when the gate holds
-    /// no unfinished color and no restored member.
+    /// no unfinished color, no restored member and no such canary.
     pub fn members(&self) -> Option<Members> {
         let unsettled = self.wave.as_ref().filter(|started| !started.settled());
         let recovered = self.recovered.as_ref();
@@ -1850,6 +1849,7 @@ impl Gate {
         let mut colors = (recovered.filter(|owed| owed.release == release))
             .map(|owed| owed.colors.clone())
             .unwrap_or_default();
+        colors.retain(|(_, owed)| !owed.is_empty());
         if let Some(started) = unsettled {
             let color = started.authorization.wave.color;
             let restarted = self.restarted(release);
@@ -1869,7 +1869,8 @@ impl Gate {
             let action = row.action;
             Some(Canary { action, abandoned })
         });
-        Some(Members {
+        let owes = unsettled.is_some() || !colors.is_empty() || canary.is_some();
+        owes.then_some(Members {
             release,
             colors,
             canary,
@@ -1960,24 +1961,17 @@ impl Gate {
     /// a record, and writes the record's `(owner, generation, attempts)` into `owners`. When
     /// `reason == Some(Reason::Takeover)` and `compared > 0`, the consumed prefix has `compared - 1` entries.
     /// `latch` returns the shard at that index if present.
-    /// The tick's first halt reason and the number of shard records the scan compared ahead of it: an action's
-    /// halt, else a zone-wide input, on a gate that holds an unfinished wave or an unreleased action, and the
-    /// comparison of the kept shards the view lists on any other gate.
-    fn halted(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
-        match self.engaged() {
+    fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
+        if !self.rebuilt || self.halt.is_some() {
+            return None;
+        }
+        let (compared, reason) = match self.engaged() {
             true => match self.action_halt(observation) {
                 Some(reason) => (0, Some(reason)),
                 None => self.halt_input(observation),
             },
             false => self.returned(observation),
-        }
-    }
-
-    fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
-        if !self.rebuilt || self.halt.is_some() {
-            return None;
-        }
-        let (compared, reason) = self.halted(observation);
+        };
         self.halt = reason;
         let taken = compared > 0 && reason == Some(Reason::Takeover);
         let consumed = compared.saturating_sub(usize::from(taken));
@@ -2089,27 +2083,8 @@ impl Gate {
         };
         let mut compared = 0;
         for fact in &observation.shards {
-            let held = fact.state == ShardState::ReplacementHeld
-                || fact.blocker == Some(Blocker::CorrelatedHold);
-            if held {
-                return (compared, Some(Reason::ReplacementHeld));
-            }
-            let refused = fact.state == ShardState::RetirementRequested
-                || matches!(
-                    fact.blocker,
-                    Some(
-                        Blocker::RestartHeld
-                            | Blocker::RecordedHolderHold
-                            | Blocker::DeviceFailureHold
-                    )
-                );
-            #[cfg(test)]
-            let refused = refused
-                && !super::tests::replaces(super::tests::Plant::RefusalUnread, || {
-                    acted(fact.shard)
-                });
-            if refused && acted(fact.shard) {
-                return (compared, Some(Reason::RestartRefused));
+            if let Some(reason) = shard_halt(fact, &acted) {
+                return (compared, Some(reason));
             }
             compared += 1;
             if self.taken(fact) {
@@ -2117,6 +2092,29 @@ impl Gate {
             }
         }
         (compared, self.host_halt(observation))
+    }
+
+    /// The first halt the view shows that no later tick reads again by itself, on a gate that holds an
+    /// unfinished wave or an unreleased action: an unhealthy grade of a watched action, a shard's held
+    /// replacement or refused restart, the store client's alarm, a withdrawal or a build the release refuses. It
+    /// leaves out the three halts of [`Reason::stands`], and reads past each to the inputs behind it. A tick
+    /// refused at the bound latches this (KEPT).
+    fn passing(&self, observation: &Observation<'_>) -> Option<Reason> {
+        if !self.engaged() {
+            return None;
+        }
+        let unhealthy =
+            |admitted: &Admitted| match grade(&admitted.action, observation, &self.bounds) {
+                Grade::Unhealthy(reason) if !reason.stands() => Some(reason),
+                _ => None,
+            };
+        let acted = |shard: Shard| {
+            (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
+        };
+        let mut shards = observation.shards.iter();
+        (self.watched(observation).find_map(unhealthy))
+            .or_else(|| shards.find_map(|fact| shard_halt(fact, &acted)))
+            .or_else(|| self.host_halt(observation))
     }
 
     fn host_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
@@ -3544,6 +3542,25 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
         return Err(Reason::Roll);
     }
     Ok(())
+}
+
+/// The halt a shard's own state shows: a held replacement, or a held restart, a hold or a retirement request on a
+/// shard of a watched action, which `acted` tells.
+fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Reason> {
+    let held =
+        fact.state == ShardState::ReplacementHeld || fact.blocker == Some(Blocker::CorrelatedHold);
+    if held {
+        return Some(Reason::ReplacementHeld);
+    }
+    let refused = fact.state == ShardState::RetirementRequested
+        || matches!(
+            fact.blocker,
+            Some(Blocker::RestartHeld | Blocker::RecordedHolderHold | Blocker::DeviceFailureHold)
+        );
+    #[cfg(test)]
+    let refused = refused
+        && !super::tests::replaces(super::tests::Plant::RefusalUnread, || acted(fact.shard));
+    (refused && acted(fact.shard)).then_some(Reason::RestartRefused)
 }
 
 /// A serving owner entry with nothing withheld and no refusal.

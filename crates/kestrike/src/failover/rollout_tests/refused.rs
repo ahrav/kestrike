@@ -259,7 +259,8 @@ fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
 /// The store client's alarm stands on a refused tick alone. The gate latches that halt on the tick, and reads
 /// halted on the fitting tick behind it until a `Resume`. A refused tick with no alarm latches nothing. An action
 /// past its progress bound on a refused tick latches nothing either: the refused tick verified nothing, and the
-/// first tick that grades reads the action again.
+/// first tick that grades reads the action again. With the alarm on that same refused tick the gate latches the
+/// alarm, which stands behind the action's halt in a tick's order.
 #[test]
 fn a_refused_tick_latches_the_halt_its_view_shows() {
     for alarmed in [true, false] {
@@ -276,19 +277,29 @@ fn a_refused_tick_latches_the_halt_its_view_shows() {
         assert_eq!(fitting == [halted], alarmed, "{fitting:?}");
         assert_eq!(gate.halt().is_some(), alarmed);
     }
-    let (mut gate, mut world, extra) = crowded();
-    let canary = gate.unreleased().next().copied().unwrap();
-    world.omitted.clone_from(&extra);
-    world.later(20_000);
-    let late = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&late), HELD);
-    assert_eq!(gate.halt(), None);
-    world.omitted.clear();
-    world.later(20);
-    world.complete(&canary);
-    let graded = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.halt(), None, "{graded:?}");
-    assert_eq!(admitted_pairs(&graded), [(1, 5)], "the canary verified");
+    for alarmed in [false, true] {
+        let (mut gate, mut world, extra) = crowded();
+        let canary = gate.unreleased().next().copied().unwrap();
+        world.omitted.clone_from(&extra);
+        world.inputs.store_alarm = alarmed;
+        world.later(20_000);
+        let late = tick(&mut gate, &mut world, Vec::new());
+        let alarm = alarmed.then_some(Reason::StoreRegression);
+        assert_eq!(
+            gate.halt(),
+            alarm,
+            "an alarm behind an action past its bound"
+        );
+        assert_eq!(read(&late) == HELD, !alarmed, "{late:?}");
+        world.inputs.store_alarm = false;
+        world.omitted.clear();
+        world.later(20);
+        world.complete(&canary);
+        let graded = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), alarm, "{graded:?}");
+        let admitted = if alarmed { vec![] } else { vec![(1, 5)] };
+        assert_eq!(admitted_pairs(&graded), admitted, "the canary verified");
+    }
 }
 
 /// On a refused tick a copy of a standing `HostMove` and a copy of an ended move's `HostMoved` read `Accepted`,

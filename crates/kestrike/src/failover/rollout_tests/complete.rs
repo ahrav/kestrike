@@ -449,6 +449,19 @@ fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
         let command = removal(&world, 5);
         let removed = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(removed.decisions, [expected], "{names} names");
+        let mut world = naming(names);
+        let member = owed(A, &[(9, 1)]);
+        let mut reopened = Gate::new(bounds());
+        reopened
+            .rebuild([], [], [], Some(member.clone()), world.now_us)
+            .unwrap();
+        tick(&mut reopened, &mut world, Vec::new());
+        world.later(20);
+        let command = removal(&world, 9);
+        let removed = tick(&mut reopened, &mut world, vec![command]);
+        assert_eq!(removed.decisions, [expected], "a member with no baseline");
+        let left = (expected == refused).then_some(member);
+        assert_eq!(reopened.members(), left, "{names} names");
     }
 }
 
