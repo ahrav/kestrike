@@ -1530,6 +1530,77 @@ fn each_failing_input_of_a_directory_gets_its_own_filing() {
     assert_eq!(findings(&plan.root).len(), 2);
 }
 
+#[test]
+fn a_failed_comparison_of_a_workers_file_holds_intake_with_its_claim_in_place() {
+    use crate::step::{Outcome, Step};
+    let files = [
+        ("crash-1", "a"),
+        ("crash-2", "b"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    let read = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "merge", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        assert_eq!(filed.expect("the filing returns").unwrap().key, "a claim");
+        assert_eq!(names(&artifacts), ["crash-2"]);
+        let read = reached.iter().rposition(|step| *step == Step::Read);
+        let read = read.expect("the copy's bytes are read");
+        assert_eq!(
+            reached[read - 2..=read],
+            [Step::Open, Step::Stat, Step::Read]
+        );
+        read
+    };
+    for (at, errno) in [(read - 1, libc::ENOENT), (read, libc::EIO)] {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "merge", &files);
+        let fault = [(at, Outcome::Errno(errno))];
+        let (held, _) = crate::store::fixture::scripted(fault, || filed(&session, &artifacts));
+        let held = held.expect("the filing returns");
+        assert!(
+            held.is_err(),
+            "{errno}: the comparison's fault holds intake: {held:?}"
+        );
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{errno}");
+        let again = filed(&session, &artifacts).unwrap();
+        assert_eq!(again.key, "a claim", "{errno}");
+        assert_eq!(count(&plan.root, "a claim"), Some(2), "{errno}");
+        assert_eq!(names(&artifacts), ["crash-2"], "{errno}");
+        let other = filed(&session, &artifacts).unwrap();
+        assert_eq!(other.key, "libfuzzer: crash", "{errno}");
+        let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
+        assert_eq!(
+            std::fs::read(stored.join("input")).unwrap(),
+            b"b",
+            "{errno}"
+        );
+        assert!(names(&artifacts).is_empty(), "{errno}");
+        assert_eq!(findings(&plan.root).len(), 2, "{errno}");
+    }
+}
+
+#[test]
+fn a_workers_file_that_is_no_regular_file_holds_intake_with_the_files_kept() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "a"),
+    ];
+    let artifacts = left(&session, "merge", &files);
+    std::fs::create_dir(artifacts.join("crash-1")).unwrap();
+    let filed = filed(&session, &artifacts);
+    assert!(
+        matches!(filed, Err(Error::Unreadable(Unreadable::NotRegular))),
+        "{filed:?}"
+    );
+    assert_eq!(
+        names(&artifacts),
+        ["crash-1", "first-failure.claim", "first-failure.input"]
+    );
+}
+
 /// A claim is paired with the worker's kept input alone. A kill between
 /// the removal of a filed input and of its claim leaves the claim beside
 /// another input's libFuzzer file: the claim is then a repeat with no

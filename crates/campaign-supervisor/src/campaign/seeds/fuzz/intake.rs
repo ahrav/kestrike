@@ -358,7 +358,9 @@ pub(super) fn caught(base: &Path, filed: &Filed) -> Result<bool, Error> {
 /// directory are passed over; a corpus that is no directory or cannot be
 /// listed, a corpus entry that cannot be read, or an `artifacts` that is
 /// no directory any more holds the intake before it removes an artifact
-/// file.
+/// file. A failed read in an artifact's comparison holds the intake too.
+/// Every comparison resolves before the first removal of a worker's file,
+/// so a comparison error preserves every worker artifact.
 fn discarded(
     base: &Path,
     artifacts: &Path,
@@ -395,17 +397,19 @@ fn discarded(
         }
     }
     present(artifacts, true).map_err(held)?;
-    let own = |file: &&PathBuf| {
-        KEPT.iter().any(|kept| file.ends_with(kept))
-            || found.input.as_ref() == Some(*file)
-            || same(file).unwrap_or(false)
-    };
-    let removed = found
-        .files
-        .iter()
-        .filter(own)
-        .try_for_each(|file| crate::store::remove_host(file));
-    removed.map_err(held)
+    let mut owned = Vec::new();
+    for file in &found.files {
+        if KEPT.iter().any(|kept| file.ends_with(kept))
+            || found.input.as_ref() == Some(file)
+            || same(file)?
+        {
+            owned.push(file);
+        }
+    }
+    owned
+        .into_iter()
+        .try_for_each(|file| crate::store::remove_host(file))
+        .map_err(held)
 }
 
 /// Publishes the failure staged by [`Session::staged`], appends its
