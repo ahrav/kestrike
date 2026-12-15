@@ -2469,9 +2469,11 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     let (begun, reached) = super::owner_tests::scripted(unsynced(), observe, begin);
     let refused = begun.unwrap_err();
     assert!(!refused.is_marked(), "{refused:?}");
-    assert!(refused.why().starts_with("cell-unstopped: "), "{refused:?}");
-    let told = refused.why().ends_with("; cell-unstopped stays: Other");
-    assert!(told, "the cleanup that left another file: {refused:?}");
+    assert_eq!(
+        refused.why(),
+        "cell-unstopped: Other",
+        "the identity check behind the failed sync reads another file: {refused:?}"
+    );
     assert_eq!(unlinks(&reached), 0, "another file: {reached:?}");
     let kept = std::fs::read_to_string(&marker).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
@@ -3929,24 +3931,47 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
 fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_write_of_state() {
     use crate::oracle::guard_tests::tokens;
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn measured(").unwrap()..];
-    let command = tokens(&command[..command.find("\n}\n").unwrap()]).concat();
-    let at = |text: &str| {
-        assert_eq!(command.matches(text).count(), 1, "{text}");
-        command.find(text).unwrap()
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find("\n}\n").unwrap()]).concat()
     };
+    let ordered = |body: &str, texts: &[&str]| {
+        let places: Vec<usize> = (texts.iter())
+            .map(|text| {
+                assert_eq!(body.matches(text).count(), 1, "{text}");
+                body.find(text).unwrap()
+            })
+            .collect();
+        assert!(
+            places.windows(2).all(|pair| pair[0] < pair[1]),
+            "{places:?}"
+        );
+        places
+    };
+    let command = body("fn measured(");
     let gate = [
-        "kind(Binder::new(host,inputs.state.clone()))",
-        "binder.attached(&workload.kind)",
-        "letbinder=matchbinder{Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};",
+        concat!(
+            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
+            "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
+            "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
+            "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
+        ),
         "settled(&inputs.state,0)",
     ];
-    let places: Vec<usize> = gate.iter().map(|text| at(text)).collect();
-    assert!(
-        places.windows(2).all(|pair| pair[0] < pair[1]),
-        "{places:?}"
-    );
-    assert_eq!(command[..places[3]].matches("publish").count(), 0);
+    let places = ordered(&command, &gate);
+    assert_eq!(command[..places[1]].matches("publish").count(), 0);
+    let root = "usage(\"measure runs as root in the host's PID namespace\")";
+    assert_eq!(source.matches(root).count(), 1, "{root}");
+    let steps = [
+        "binding::without_eni(var)",
+        "kind(Binder::new(host,state.to_owned()))",
+        "binder.attached(word)",
+        ".map_err(|reason|usage(&reason))",
+    ];
+    let gate = body("\npub(crate) fn kind_gate(");
+    ordered(&gate, &steps);
+    assert_eq!(gate.matches("publish").count(), 0, "{gate}");
+    assert_eq!(source.matches("kind_gate(").count(), 2, "measure.rs");
 }
 
 struct Told<'h> {
@@ -4064,9 +4089,12 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
 
     let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let measure = squashed(include_str!("measure.rs"));
-    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
-                 letserial=handed_serial(&device.serial,wrote);release(serial,whole,&*binder,||limit_us)";
+    let keyed = "letSome(whole)=held_to(device.step,device.bound.as_ref(),wrote)else{\
+                 returnErr(UNHELD_BIND.to_owned());};\
+                 letserial=handed_serial(&device.serial,wrote);release(serial,Some(whole),binder,||limit_us)";
     assert_eq!(measure.matches(keyed).count(), 1);
+    let unwound = "released:unwound(&device,standing,&*binder,limit_us)";
+    assert_eq!(measure.matches(unwound).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
     let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";

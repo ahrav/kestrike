@@ -2883,6 +2883,10 @@ fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() 
     assert_eq!(load, super::GuardedLoad::Warm(outside(&entries, 1)));
 }
 
+/// Resealing unit 2 after setting its last row's reserved byte to 1 keeps its sector stamps, identity and crc
+/// valid. When both units land in one window, the load keeps only unit 1's entries warm. With both units intact the
+/// guard refuses the load because the units share slots. Routing a unit 2 row to a shared slot would trigger the
+/// same refusal.
 #[test]
 fn a_sealed_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};

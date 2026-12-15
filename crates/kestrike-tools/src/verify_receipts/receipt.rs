@@ -2,7 +2,8 @@
 //! committed inventory: the lane's completion, its selection verdict, the names its run executed
 //! and failed, its execution count, and the SHA-256 of every evidence file and committed file the
 //! judgment reads. [`build_receipt`] opens each evidence file whose digest the receipt binds by
-//! name and rejects a symbolic link at the last component.
+//! its name below the evidence directory and rejects a symbolic link at that name. The caller
+//! keeps every other writer out of the evidence directory during the call.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -212,7 +213,7 @@ pub fn selection_args(
 /// the name.
 fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
     let path = named(evidence, name);
-    match opened(&path)? {
+    match opened(evidence, name)? {
         Some(file) => read_open(file, &path, limit).map(Some),
         None => Ok(None),
     }

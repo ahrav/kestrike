@@ -17,10 +17,10 @@ use super::envelope::{
     Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
-use super::evidence::{named, opened, read_once};
+use super::evidence::{opened, read_once};
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::{READ_LIMIT, spelled};
+use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -212,8 +212,11 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-fn bound(path: &Path, digest: &Value) -> Option<Vec<u8>> {
-    read_once(&spelled(path), READ_LIMIT)
+/// `bound` returns `Some(bytes)` when `read_once` reads a regular file at `name` below `holder`
+/// within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`. Otherwise,
+/// `bound` returns `None`, including when a component of `name` is a symbolic link.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Option<Vec<u8>> {
+    read_once(holder, name, READ_LIMIT)
         .ok()
         .filter(|bytes| is_text(digest, &python::hexdigest(bytes)))
 }
@@ -239,7 +242,8 @@ struct Judged {
 /// then each name of `inputs` that is no input of the lane or whose file differs from its
 /// digest. A name is no input of the lane where it is absolute, holds a `..` component, or
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
-/// with a `/` stand below the lane's `top`, and every other name in its evidence directory.
+/// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
+/// name with a symbolic link at one of its components is refused as a file that differs.
 fn input_refusals(
     lane: &Lane<'_>,
     inputs: &Object,
@@ -282,9 +286,7 @@ fn input_refusals(
         } else {
             lane.evidence
         };
-        let read = name
-            .to_os()
-            .and_then(|name| bound(&holder.join(name), digest));
+        let read = name.to_os().and_then(|name| bound(holder, &name, digest));
         if read.is_none() {
             refusals.refuse(
                 "unbound-input",
@@ -437,7 +439,7 @@ fn provenance_gap(
         Read::Bound(bytes) => evidence_text(evidence, "pins.txt", bytes)?,
         Read::Refused => return Ok(None),
         Read::Unnamed => {
-            let stands = opened(&named(evidence, "pins.txt"))?.is_some();
+            let stands = opened(evidence, "pins.txt")?.is_some();
             return Ok(stands.then_some("the receipt binds no digest of the lane's pins.txt"));
         }
     };
@@ -594,6 +596,11 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///
 /// `credit` refuses an input as changed if `read_once` cannot read its file within
 /// [`READ_LIMIT`].
+///
+/// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
+/// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
+/// a walk that holds each directory of the name open, and a directory that a writer renames
+/// during the read keeps resolving its entries at its new place.
 ///
 /// # Errors
 ///

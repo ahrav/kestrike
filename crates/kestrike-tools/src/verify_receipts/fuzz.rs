@@ -279,7 +279,7 @@ struct Files<'a>(&'a Path);
 
 impl Logs for Files<'_> {
     fn read(&mut self, name: &str, limit: u64) -> Result<Cow<'_, [u8]>, Fault> {
-        read_once(&named(self.0, name), limit).map(Cow::Owned)
+        read_once(self.0, name, limit).map(Cow::Owned)
     }
 }
 
