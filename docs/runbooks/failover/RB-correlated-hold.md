@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -273,7 +273,8 @@ pending receipt step 2 admits, does not wait for it.
   attaches, names and flips nothing, and three acts still run: it retires a created volume that itself reads lost
   on a complete view over the loss run and opens the next attempt, it retires one whose attachment listing
   it rejected, and it repeats the receipt's move of an abandon whose retirement it committed and whose receipt
-  write failed, whatever the retired volume then reads ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2).
+  write failed, whatever the retired volume then reads, while it keeps that abandon's entry in memory
+  ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2).
   Otherwise read the receipt as step 2 does and go by its phase.
   At `Open` one of five holds: the released receipt waits for a free in-flight unit
   (`replacements_inflight_max`), which a receipt behind a `RetirementRequested` row that reads `held: false` and is
@@ -321,7 +322,11 @@ pending receipt step 2 admits, does not wait for it.
   [RB-orphan-cleanup](RB-orphan-cleanup.md) reads: a rejection, which waits for the operator, or an abandon
   whose receipt write has not landed. The loop process that retired the volume repeats that write from the entry
   it keeps in memory, on a tick that leaves the step a write and behind a receipt read that equals the survey's;
-  the records show no entry, and a restarted loop keeps none and reads the receipt as a rejection's. The step
+  the records show no entry, and a restarted loop keeps none and reads the receipt as a rejection's. One
+  retirement leaves the running loop no entry either: a retired-state write that returned unknown and committed
+  behind the next survey's read of the volume's record. That survey read the record short of retired and ended
+  the entry, so the loop makes no repeat and reads the receipt as a rejection's, which waits for the operator
+  until the volume reads lost on a complete view over the loss run. The step
   attaches, names and flips nothing under either. Read the volume's
   state, attachments, `Size` and `Tags`
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`) and escalate
@@ -390,7 +395,8 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   the view and its run suffice, the retirement of a rejected volume, and the repeat of the receipt write of an
   abandon whose retirement this loop process committed. That repeat needs the entry the loop keeps in memory,
   a write of the tick's budget and a receipt that reads as the survey read it; the records show no entry, and a
-  restarted loop keeps none. Under a hold the plan gives the
+  restarted loop keeps none, nor does a loop whose retired-state write committed behind the next survey's read
+  of the volume's record (step 5's Deviation). Under a hold the plan gives the
   row of a volume lost alone no replace step, so the step takes none of these acts: `replacements` puts the
   operator hold and the zone host hold ahead of the arm of a loss not confirmed on a complete view, and `plan`
   returns ahead of `replacements` under the warm-up hold (`failover/zone_loop/plan.rs`). `Replacing` with `phase`

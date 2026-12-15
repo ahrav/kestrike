@@ -131,16 +131,25 @@
 //!   same receipt read (ABANDON-OWED).
 //! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. From its write spend the loop
 //!   keeps an entry under the shard for the receipt's request, attempt and created volume, and the entry takes the
-//!   retirement's witness once a retirement step returns it. While the entry fits the survey's receipt, the shard's
-//!   `Replace` step goes to the abandon ahead of its reads of the volume's health, the kept rejections and the
-//!   volume's listing row, and behind the receipt's hold and a due latch (CORRELATED-HOLD). With the witness kept,
-//!   the step reads the receipt and sends the receipt's write alone. With no witness, as behind a retirement that
-//!   returned an error, the step resumes where the survey read the volume's record retired: the retirement steps
-//!   then make the settling shard write alone and return the witness. Where the survey read that record short of
-//!   retired, the entry ends and the step judges the volume by its listing. The entry also ends when the receipt's
-//!   write returns `Ok`, when a survey reads the shard's records with another pending attempt, another created
-//!   volume or no pending receipt, and when an admitted directory omits the shard (`ZoneLoop::forget`); a listed
-//!   shard whose records the survey left unread keeps it. The loop keeps at most `OWED_MAX` entries: with
+//!   retirement's witness once a retirement step returns it. An entry stands on a survey when it fits the survey's
+//!   receipt and either holds the witness or the survey reads the volume's record retired (`Owing::stands`).
+//!   While the entry stands, the shard's `Replace` step goes to the abandon ahead of its reads of the volume's
+//!   health, the kept rejections and the volume's listing row, and behind the receipt's hold and a due latch
+//!   (CORRELATED-HOLD). With the witness kept, the step reads the receipt and sends the receipt's write alone.
+//!   With the record retired and no witness, the retirement steps make the settling shard write alone and return
+//!   the witness. An entry that fails `Owing::stands` on a survey's records of its shard ends at that survey's
+//!   actuation, ahead of every step. A witnessless entry over a record short of retired therefore ends under a
+//!   hold, a due latch or a spent budget, and the step judges the volume by its listing. The
+//!   entry also ends when the receipt's write returns `Ok` and when an admitted directory omits the shard; a
+//!   listed shard whose records the survey left unread keeps it. A retirement that returns an error keeps its
+//!   entry where `Unsettled::retires` reads true (`failover::reconcile`): the judged record read retired, the
+//!   retired-state write returned `StoreError::Unknown`, `Log` or `Regression`, or the settling write failed.
+//!   Any other error ends the entry with the call, which retired nothing, so a retired state that another
+//!   reconciler's rejection then writes reads as that rejection. A retired-state write that returned
+//!   `StoreError::Unknown` can commit after the next survey reads the record. That survey reads the record
+//!   short of retired and ends the entry, and this loop then reads the receipt over its own retirement as a
+//!   rejection, which waits for the operator until the volume reads lost on a complete loss run
+//!   (ABANDON-ENTRY). The loop keeps at most `OWED_MAX` entries: with
 //!   `OWED_MAX` kept and none of them the shard's, an abandon raises `Reason::Owed` after
 //!   `Reconciler::judge_spare` and ahead of its spend and its writes, and every entry stays. An attempt at
 //!   `u32::MAX` has no successor, so its abandon raises `Reason::Attempts` ahead of the retirement. The invariant:
@@ -167,7 +176,8 @@
 //! retirement an earlier process committed ahead of a failed receipt write reads as a rejection to a restarted loop:
 //! the receipt takes the ordinary `Created` path, which raises `Reason::Foreign` where the step reaches its read of
 //! the retired record, until the volume reads lost on a complete loss run, when ABANDON-ENTRY moves the receipt, or
-//! until the operator settles the shard.
+//! until the operator settles the shard. In a running loop, a retired-state write that returns
+//! `StoreError::Unknown` can commit after the next survey reads the record (ABANDON-OWED).
 
 use std::collections::BTreeMap;
 
@@ -188,7 +198,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{ZoneView, debtor};
+use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, retired,
     unissuable,
@@ -262,6 +272,14 @@ impl Owing {
     pub(super) fn fits(&self, receipt: &Receipt) -> bool {
         let kept = (self.request, self.attempt, Phase::Created(self.volume));
         (receipt.request, receipt.attempt, receipt.phase) == kept
+    }
+
+    /// An ABANDON-OWED entry stands when it fits the pending receipt of `held` and either holds the retirement
+    /// witness or `held` shows its volume's record as retired. The shard's `Replace` step calls `abandon` when
+    /// the entry stands.
+    pub(super) fn stands(&self, held: &ShardRecords) -> bool {
+        let fits = pending(held).is_some_and(|receipt| self.fits(receipt));
+        fits && (self.retired.is_some() || retired(held))
     }
 }
 
@@ -414,12 +432,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED
-        let owed = (self.owed.get(&shard)).filter(|owing| owing.fits(&receipt));
-        if let Some(witnessed) = owed.map(|owing| owing.retired.is_some()) {
-            if witnessed || retired(records) {
-                return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
-            }
-            self.owed.remove(&shard);
+        if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
@@ -934,7 +948,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.rejected.remove(&volume);
                 (Verdict::Alarm(Reason::Foreign), Some(Replaced::Rejected))
             }
-            Err(error) => (self.failed(error), None),
+            Err(unsettled) => (self.failed(unsettled.error), None),
         }
     }
 
@@ -1073,8 +1087,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Reconciler::judge_spare`, the bound of ABANDON-OWED, the step's write spend, the entry for `observed`
     /// with no witness, and the writes of `Reconciler::retire_judged`, in that order. With [`OWED_MAX`] entries
     /// kept and none of them `shard`'s, it returns `Alarm(Reason::Owed)` ahead of the spend and of every write.
-    /// A retirement that returns an error leaves the entry with no witness, which the shard's later steps
-    /// resume by the surveyed record (ABANDON-OWED).
+    /// On error, `retire_lost` retains the unwitnessed entry when `unsettled.retires` is true. When
+    /// `unsettled.retires` is false, `retire_lost` removes the shard's entry.
     fn retire_lost(
         &mut self,
         (shard, target): (Shard, Target),
@@ -1107,7 +1121,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.rejected.remove(&volume);
                 Ok(retired)
             }
-            Err(error) => Err(self.failed(error)),
+            Err(unsettled) => {
+                if !unsettled.retires {
+                    self.owed.remove(&shard);
+                }
+                Err(self.failed(unsettled.error))
+            }
         }
     }
 }

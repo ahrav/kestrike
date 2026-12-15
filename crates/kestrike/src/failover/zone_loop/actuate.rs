@@ -75,12 +75,15 @@
 //!   gives the created volume: available, impaired, lost or unread. A survey that reads another health than the
 //!   mark's ends the mark, so the retirement of a lost volume that failed holds back no attach request once the
 //!   volume lists available again, and a survey that leaves the health unread keeps the mark. While the loop
-//!   keeps a rejection of the created volume (VERIFY-BEFORE-NAMING in `zone_loop::replace`) or an entry of its
-//!   abandon that fits the survey's receipt (ABANDON-OWED, same module), the stage holds that the loop keeps one
-//!   of the two and holds the attachment and the health as unread. No reading of the row or of the health then
-//!   ends the mark, so a retirement or a receipt write that fails on every tick keeps its mark while the
-//!   volume's row alternates; a survey that reads another receipt, recorded state or hold, or the loop keeping
-//!   neither, ends it. The bound counts a `Replace` step again for each stage the surveys read of it, and for a
+//!   retains a created-volume rejection (VERIFY-BEFORE-NAMING in `zone_loop::replace`) or an owed abandon
+//!   satisfying `Owing::stands` (ABANDON-OWED, same module), the stage sets `Staged::kept` and treats
+//!   attachment and health as unread. The mark survives changes to the row or health, so a retirement or a
+//!   receipt write that fails on every tick keeps its mark while the volume's row alternates. A survey that
+//!   reads another receipt, recorded state, hold or `Staged::kept` ends the mark. A witnessless owed abandon
+//!   fails `Owing::stands` when the survey reads a pre-retirement state. The stage of a retirement that
+//!   committed nothing then holds the survey's attachment and health, so its mark stands while the volume
+//!   reads lost and ends once the volume lists available.
+//!   The bound counts a `Replace` step again for each stage the surveys read of it, and for a
 //!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
 //!   of those ticks.
@@ -626,7 +629,7 @@ pub(crate) type Stage = Option<Staged>;
 /// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
 /// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
 /// the step's effect is the hold's write. `kept` holds whether the loop keeps a rejection of the created volume or
-/// keeps an entry of its abandon (ABANDON-OWED in `zone_loop::replace`); either condition determines the step's
+/// an owed abandon that satisfies `replace::Owing::stands`; either condition determines the step's
 /// write, and the stage reads `landed` and `health` as `None`. `landed` holds the attachment reading for the
 /// created volume ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the
 /// reading of the listing that step read. `health` holds the health the loop's listing memory gives the created
@@ -684,7 +687,7 @@ fn stage(
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let flags = [receipt.held, receipt.released, named];
-    let owing = owed.get(&shard).is_some_and(|owing| owing.fits(receipt));
+    let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
     let listed = made.filter(|_| !kept);
     Some(Staged {
@@ -1523,9 +1526,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// volume whose record marks the entry gone or omits it.
     /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
-    /// The loop drops a shard's owed abandon (ABANDON-OWED in `zone_loop::replace`) when `view` reads the shard's
-    /// records with another pending attempt, another created volume or no pending receipt, and when `view` omits
-    /// the shard. A shard that `view` lists with no records keeps its owed abandon.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1572,7 +1572,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
         self.owed
             .retain(|shard, owing| match records(view, *shard) {
-                Some(held) => pending(held).is_some_and(|receipt| owing.fits(receipt)),
+                Some(held) => owing.stands(held),
                 None => listed.contains(shard),
             });
     }
