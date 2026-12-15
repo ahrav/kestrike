@@ -52,6 +52,8 @@ const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7c
 "#;
 
 const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+/// The SHA-256 of [`PLAN_TEXT`], as `sha256sum` prints it for a file of those bytes.
+const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GIB: u64 = 1 << 30;
 
@@ -88,6 +90,7 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
         (read.steady_s, read.saturation_s, read.raw_flush),
         (1, 1, false)
     );
+    assert_eq!(read.sha256, PLAN_SHA256);
     let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
     assert!(Plan::read(&flushed).unwrap().raw_flush);
     let spans = PLAN_TEXT.replace("steady_s 1", "steady_s 7");
@@ -899,7 +902,7 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
     for (transfer, large) in [(256u32 << 10, 1usize), (128 << 10, 2)] {
         let (text, submits) = scripted_run(transfer);
         let header = format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large}}}}}"
+            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{PLAN_SHA256}\"}}}}"
         );
         assert_eq!(text.lines().next(), Some(header.as_str()));
         let blocks = transfer / 512;
@@ -1425,6 +1428,39 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The header's `facts` end with the SHA-256 of the plan's text as the case read it. Two plans that give the
+/// same block, transfer and commands of the longest object, the fixture's and one whose first class holds 8,000
+/// bytes, give two headers, which differ in that digest alone; each digest is the one `sha256sum` prints for a
+/// file of the plan's bytes. A plan of the same figures in other bytes, here without its last line feed, has
+/// another digest.
+#[test]
+fn the_header_states_the_digest_of_the_plan_the_case_read() {
+    let other_sha256 = "b90e100db5a38e8b44ed941b009b62272f4d876dc8969c9cfd93b03590bdf2c4";
+    let other = PLAN_TEXT.replace("object_bytes 8192 ", "object_bytes 8000 ");
+    let other = Plan::read(&other).unwrap();
+    assert_eq!(
+        (plan().sha256.as_str(), other.sha256.as_str()),
+        (PLAN_SHA256, other_sha256)
+    );
+    let unended = Plan::read(PLAN_TEXT.trim_end()).unwrap();
+    assert_eq!(unended.object_bytes, plan().object_bytes);
+    assert_ne!(unended.sha256, PLAN_SHA256);
+    let (arena, mut disk) = scripted("digest", 256 << 10);
+    let header = |plan: &Plan| {
+        let mut out = Vec::new();
+        ran((&mut disk, &arena), plan, 300_000, &stepped(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines().next().unwrap().to_owned()
+    };
+    let headers = [&plan(), &other].map(header);
+    let stated = |digest: &str| {
+        format!(
+            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{digest}\"}}}}"
+        )
+    };
+    assert_eq!(headers, [stated(PLAN_SHA256), stated(other_sha256)]);
+}
+
 /// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
 /// reporting a volatile write cache where `cached` is set and none where it is not.
 fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
@@ -1520,7 +1556,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     assert_eq!(mode & 0o777, 0o600);
     let text = std::fs::read_to_string(&samples).unwrap();
     let header = format!(
-        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1}}}}"
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\"}}}}"
     );
     assert_eq!(text.lines().next(), Some(header.as_str()));
     let written = parts(&text);
@@ -1716,12 +1752,12 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     }
 }
 
-/// The `use` items of `text` that open with `crate` or `super`, at any depth, each with its whitespace dropped.
-fn crate_uses(text: &str) -> Vec<String> {
+/// The `use` items of `text` that reach outside `std`, at any depth, each with its whitespace dropped.
+fn outer_uses(text: &str) -> Vec<String> {
     let (mut items, mut item) = (Vec::new(), String::new());
     for line in text.lines() {
         let begun = line.trim_start();
-        let opens = begun.starts_with("use crate::") || begun.starts_with("use super::");
+        let opens = begun.starts_with("use ") && !begun.starts_with("use std::");
         if item.is_empty() && !opens {
             continue;
         }
@@ -1733,25 +1769,26 @@ fn crate_uses(text: &str) -> Vec<String> {
     items
 }
 
-/// RAW-NO-CACHE: the case's file reaches the crate through its `use` items alone, which name the parent's attach
-/// and teardown, the private-directory check, the seeded generator and the driver's own types: no type of the
-/// cache's volume, storage, owner, client or session, and no command table, stands between the case and the
-/// driver.
+/// RAW-NO-CACHE: the case's file reaches outside `std` through its `use` items alone, which name the SHA-256 that
+/// digests the plan's text, the parent's attach and teardown, the private-directory check, the seeded generator
+/// and the driver's own types: no type of the cache's volume, storage, owner, client or session, and no command
+/// table, stands between the case and the driver.
 #[test]
 fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
-    let named = "use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+    let named = "use sha2::{Digest, Sha256};
+use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
 use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, completion_is_durable};
 ";
-    assert_eq!(crate_uses(text), crate_uses(named));
+    assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
     let code = text
         .lines()
         .filter(|line| !line.trim_start().starts_with("//") && !line.starts_with("use "));
     for line in code {
-        let reaches = ["crate::", "super::", "::*"];
+        let reaches = ["crate::", "super::", "sha2::", "::*"];
         assert!(
             !reaches.iter().any(|path| line.contains(path)),
             "raw_volume.rs reaches the crate outside its use items: {line}"
