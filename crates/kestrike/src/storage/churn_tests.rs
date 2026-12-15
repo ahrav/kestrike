@@ -1511,7 +1511,7 @@ impl Churn {
     /// write is held keeps its extent charged through service. Where two or
     /// more writes are held, a draw first fails one of them, so its failed
     /// terminal arrives beside the held ones; the extent then stays charged
-    /// as before and returns at the last terminal.
+    /// as before, and service returns it once the last terminal arrived.
     fn abort_with_held_write(
         &mut self,
         mut fill: WritableFill<'static, 'static, TestPlatform>,
