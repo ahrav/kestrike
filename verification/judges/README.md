@@ -89,7 +89,10 @@ A live or a mutant run:
 
 `--evidence DIR` runs nothing: it reads `DIR/record.json`, refuses a record
 of another row or command, and decides again from the phases recorded in
-`DIR`, with the mode `replay`.
+`DIR`, with the mode `replay`. A `tlc` or `quint` plan records the sha256 of
+each file of the tree it reads (the declaration, the case module); a live
+run and a replay are refused where the inputs of the copy or of the record
+do not hold that sha256.
 
 Each tool gets `PATH`, `HOME`, `TMPDIR`, `RUSTUP_HOME`, `CARGO_HOME` and
 `SPDK_PKG_CONFIG_PATH` from the judge, the lane's variables and

@@ -1,7 +1,6 @@
 #![doc = include_str!("tlc.md")]
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::Path;
 
 use serde_json::Value;
@@ -127,27 +126,6 @@ impl Selectors {
     }
 }
 
-fn jar(env: &Environ) -> Judged<String> {
-    let named = tools::named(env, "JUDGE_TLA_TOOLS_JAR", "tla2tools.jar")?;
-    if named.contains('/') {
-        return Ok(named);
-    }
-    let path = tools::search_path(env)?;
-    let Ok(found) = tools::located(&named, Some(OsStr::new(&path)), false) else {
-        return Ok(named);
-    };
-    found
-        .to_str()
-        .filter(|_| found.is_absolute())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            refuse(format!(
-                "{} on PATH is no absolute UTF-8 path",
-                found.display()
-            ))
-        })
-}
-
 pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
     let bytes = ledger::read(&root.join(DECLARATION))?;
     let declaration = ledger::parse(&bytes, Path::new(DECLARATION))?;
@@ -156,10 +134,12 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         .get("jar")
         .and_then(|jar| jar.get("sha256"))
         .and_then(Value::as_str)
-        .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|sha| {
+            sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
         .ok_or_else(|| refuse(format!("{DECLARATION} declares no jar.sha256")))?;
-    let java = tools::named(env, "JUDGE_JAVA", "java")?;
-    let jar = jar(env)?;
+    let java = tools::tool(env, "JUDGE_JAVA", "java", true)?;
+    let jar = tools::tool(env, "JUDGE_TLA_TOOLS_JAR", "tla2tools.jar", false)?;
     let probes = vec![
         Probe {
             name: "java-version",

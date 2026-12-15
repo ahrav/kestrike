@@ -174,6 +174,7 @@ impl Fixture {
             &self.root,
             self.words(id, selectors, &tail),
             &AtomicI32::new(0),
+            &unset,
         );
         let written = ledger::json(&receipt).expect("the receipt is written");
         let key = written["key"].clone();
@@ -439,7 +440,12 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
         let fixture = Fixture::new();
         let receipt = fixture.scratch.path().join("receipt.json");
         let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
-        let refused = prepare(lane, &fixture.root, fixture.words(id, &selectors, &tail));
+        let refused = prepare(
+            lane,
+            &fixture.root,
+            fixture.words(id, &selectors, &tail),
+            &unset,
+        );
         let found = refused
             .err()
             .map(|verdict| verdict.detail)
@@ -450,6 +456,7 @@ fn a_row_outside_the_lanes_items_is_refused_with_no_receipt() {
             &fixture.root,
             fixture.words(id, &selectors, &tail),
             &AtomicI32::new(0),
+            &unset,
         );
         assert_eq!(code, 2, "{id}");
         assert!(!receipt.exists(), "{id} wrote a receipt");
@@ -647,10 +654,12 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
         .to_str()
         .expect("a UTF-8 path")
         .to_owned();
+    let java = bin.join("java").to_str().expect("a UTF-8 path").to_owned();
+    assert_eq!(plan.probes[0].argv[0], java);
     assert_eq!(plan.probes[1].digested(), jar);
     let found = starts(&plan, Some(path.clone())).expect("the starts");
     let expected = BTreeMap::from([
-        ("java".to_owned(), tree::sha256(b"java")),
+        (java.clone(), tree::sha256(b"java")),
         (jar, tree::sha256(b"jar")),
     ]);
     assert_eq!(found, expected);
@@ -658,7 +667,24 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
     let detail = starts(&plan, Some(path.clone()))
         .expect_err("no executable java")
         .detail;
+    assert_eq!(detail, format!("{java} is no executable regular file"));
+    let unplanned = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &env)
+        .expect("a plan");
+    assert_eq!(unplanned.probes[0].argv[0], "java");
+    let detail = starts(&unplanned, Some(path.clone()))
+        .expect_err("no executable java")
+        .detail;
     assert_eq!(detail, "no java on PATH");
+    let relative =
+        |asked: &str| (asked == "PATH").then(|| OsString::from(format!("bin:{}", bin.display())));
+    let skipped = fixture
+        .plan(&TLC, DEVICE_ROW, &device("ServedWhereWritten"), &relative)
+        .expect("a plan");
+    assert_eq!(
+        skipped.probes[1].digested(),
+        bin.join("tla2tools.jar").to_str().expect("a UTF-8 path")
+    );
     let node = |asked: &str| match asked {
         "JUDGE_NODE" => Some(bin.join("node").into_os_string()),
         _ => None,
@@ -669,5 +695,158 @@ fn a_live_run_hashes_each_tool_on_the_lanes_path_and_the_jar_as_a_file() {
         .plan(&QUINT, KEYOPS_ROW, quint::tests::KEYOPS, &node)
         .expect("a plan");
     let found = starts(&plan, None).expect("the starts on the plan's own PATH");
+    assert_eq!(plan.probes[1].argv[0], "quint");
     assert_eq!(found["quint"], tree::sha256(b"quint"));
+}
+
+fn replay_after(
+    fixture: &Fixture,
+    lane: &Lane,
+    id: &str,
+    selectors: &str,
+    phases: &[Phased],
+    change: impl Fn(),
+) -> (i32, Value) {
+    let plan = fixture.plan(lane, id, selectors, &unset).expect("a plan");
+    let dir = fixture.evidence(lane, &plan, id, phases, b"jar");
+    change();
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let tail = [
+        "--evidence",
+        dir.to_str().expect("a UTF-8 path"),
+        "--receipt",
+        receipt.to_str().expect("a UTF-8 path"),
+    ];
+    let code = judge(
+        lane,
+        &fixture.root,
+        fixture.words(id, selectors, &tail),
+        &AtomicI32::new(0),
+        &unset,
+    );
+    let key = ledger::json(&receipt).expect("the receipt is written")["key"].clone();
+    (code, key)
+}
+
+#[test]
+fn a_replay_against_another_declaration_or_case_is_refused() {
+    let fixture = Fixture::new();
+    let selectors = device("ServedWhereWritten");
+    let passed = (tlc::tests::SANY_PASSED, "exit 0\n");
+    let checked = tlc::tests::checked();
+    let phases = tlc_case(passed, (&checked, "", "exit 0\n"));
+    let changed = declaration().replace("Identity.tla", "Other.tla");
+    let declared = fixture.root.join(tlc::DECLARATION);
+    let (code, key) = replay_after(&fixture, &TLC, DEVICE_ROW, &selectors, &phases, || {
+        fs::write(&declared, &changed).expect("a changed declaration")
+    });
+    assert_eq!(code, 2, "{}", detail(&key));
+    assert!(
+        detail(&key).starts_with("the plan read verification/tlc/expected.json at sha256"),
+        "{}",
+        detail(&key)
+    );
+    assert_eq!(key["inputs"], Fixture::inputs(&TLC));
+    let fixture = Fixture::new();
+    let passed = format!("{}{}", quint::tests::EXAMPLE, quint::tests::PASSED_RUN);
+    let phases = quint_case((&passed, "", "exit 0\n"));
+    let case = fixture.root.join(quint::tests::CASE);
+    let (code, key) = replay_after(
+        &fixture,
+        &QUINT,
+        KEYOPS_ROW,
+        quint::tests::KEYOPS,
+        &phases,
+        || fs::write(&case, "module keyopsSafety { val x = 1 }\n").expect("a changed case"),
+    );
+    assert_eq!(code, 2, "{}", detail(&key));
+    assert!(
+        detail(&key).starts_with("the plan read verification/statements/keyops-safety.qnt"),
+        "{}",
+        detail(&key)
+    );
+}
+
+const JAVA_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in
+  -version) printf 'openjdk version "21.0.12.1" 2026-08-18 LTS\n' >&2 ;;
+  -m) mkdir -p META-INF && printf 'Manifest-Version: 1.0\r\nImplementation-Version: 2.0 2026-10-06\r\n\r\n' > META-INF/MANIFEST.MF ;;
+  -cp) case "$PWD" in */tree/tla) ;; *) exit 9 ;; esac
+       printf 'Semantic processing of module DeviceMC\n' ;;
+  -Xmx4g) case "$PWD" in */tree/tla) ;; *) exit 9 ;; esac
+          grep -qx 'INVARIANTS TypeOK ServedWhereWritten' Device.judge.cfg || exit 8
+          printf 'Model checking completed. No error has been found.\n7 states generated, 5 distinct states found, 0 states left on queue.\n' ;;
+  *) exit 7 ;;
+esac
+"#;
+
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .expect("git runs");
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn a_live_tlc_run_judges_the_rewritten_configuration_in_the_copys_models() {
+    let fixture = Fixture::new();
+    let tla = fixture.root.join("tla");
+    fs::create_dir(&tla).expect("the models' directory");
+    fs::write(tla.join("Device.cfg"), tlc::tests::DEVICE_CFG).expect("the configuration");
+    fs::write(tla.join("Device.tla"), "---- MODULE Device ----\n====\n").expect("a model");
+    fs::write(
+        tla.join("DeviceMC.tla"),
+        "---- MODULE DeviceMC ----\n====\n",
+    )
+    .expect("a model");
+    git(&fixture.root, &["init", "--quiet"]);
+    git(&fixture.root, &["add", "--all"]);
+    let bin = fixture.scratch.path().join("bin");
+    fs::create_dir(&bin).expect("a tool directory");
+    fs::write(bin.join("java"), JAVA_STAND_IN).expect("a stand-in");
+    fs::set_permissions(bin.join("java"), fs::Permissions::from_mode(0o755)).expect("its mode");
+    fs::write(bin.join("tla2tools.jar"), "jar").expect("a jar");
+    let path = bin.clone().into_os_string();
+    let env = |asked: &str| (asked == "PATH").then(|| path.clone());
+    let receipt = fixture.scratch.path().join("receipt.json");
+    let selectors = device("ServedWhereWritten");
+    let tail = ["--receipt", receipt.to_str().expect("a UTF-8 path")];
+    let code = judge(
+        &TLC,
+        &fixture.root,
+        fixture.words(DEVICE_ROW, &selectors, &tail),
+        &AtomicI32::new(0),
+        &env,
+    );
+    let key = ledger::json(&receipt).expect("the receipt is written")["key"].clone();
+    assert_eq!(code, 0, "{}", detail(&key));
+    assert_eq!(
+        detail(&key),
+        "TLC checked TypeOK and ServedWhereWritten over 5 distinct states"
+    );
+    assert_eq!(
+        key["inputs"][tlc::DECLARATION],
+        tree::sha256(declaration().as_bytes())
+    );
+    assert_eq!(
+        key["inputs"]["tla/Device.cfg"],
+        tree::sha256(tlc::tests::DEVICE_CFG.as_bytes())
+    );
+    assert_eq!(key["tool"]["tla2tools"]["sha256"], tree::sha256(b"jar"));
+    let evidence = fixture.scratch.path().join("receipt.json.evidence");
+    let manifest = evidence.join("jar-manifest.dir").join(tlc::MANIFEST);
+    assert!(
+        manifest.is_file(),
+        "the manifest stands in the probe's own directory"
+    );
+    assert_eq!(
+        fs::read_to_string(tla.join("Device.cfg")).expect("the tree's file"),
+        tlc::tests::DEVICE_CFG
+    );
+    assert!(
+        !tla.join("Device.judge.cfg").exists(),
+        "the rewrite stands in the copy alone"
+    );
 }

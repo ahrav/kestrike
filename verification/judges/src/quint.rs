@@ -181,10 +181,11 @@ pub fn quint_version(out: &str) -> Option<(&str, &str)> {
 pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> Judged<Plan> {
     let selectors = Selectors::parse(selected, root)?;
     let case = tree::sha256(&ledger::read(&root.join(&selectors.case))?);
-    let node = tools::named(env, "JUDGE_NODE", "node")?;
-    let quint = tools::named(env, "JUDGE_QUINT", "quint")?;
-    let path = if node.contains('/') {
-        vec![("PATH".to_owned(), search(&node, &tools::search_path(env)?)?)]
+    let node = tools::tool(env, "JUDGE_NODE", "node", true)?;
+    let quint = tools::tool(env, "JUDGE_QUINT", "quint", true)?;
+    let overrides = if node.contains('/') {
+        let path = tools::search_path(env)?.unwrap_or_default();
+        vec![("PATH".to_owned(), search(&node, &path)?)]
     } else {
         Vec::new()
     };
@@ -197,7 +198,7 @@ pub fn plan(selected: &BTreeMap<String, String>, root: &Path, env: &Environ) -> 
         artifact: None,
     };
     Ok(Plan {
-        env: path,
+        env: overrides,
         read: vec![(selectors.case.clone(), case)],
         probes: vec![
             probe("node-version", "node", &node, node_version),

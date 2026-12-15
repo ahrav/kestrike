@@ -23,11 +23,25 @@ pub fn named(env: &Environ, variable: &str, name: &str) -> Judged<String> {
     }
 }
 
-pub fn search_path(env: &Environ) -> Judged<String> {
-    match env("PATH") {
-        None => Ok(String::new()),
-        Some(path) => path.into_string().map_err(|_| refuse("PATH is not UTF-8")),
+pub fn search_path(env: &Environ) -> Judged<Option<String>> {
+    env("PATH")
+        .map(|path| path.into_string().map_err(|_| refuse("PATH is not UTF-8")))
+        .transpose()
+}
+
+pub fn tool(env: &Environ, variable: &str, name: &str, executable: bool) -> Judged<String> {
+    let named = named(env, variable, name)?;
+    if named.contains('/') {
+        return Ok(named);
     }
+    let path = search_path(env)?;
+    let Ok(found) = located(&named, path.as_deref().map(OsStr::new), executable) else {
+        return Ok(named);
+    };
+    found
+        .into_os_string()
+        .into_string()
+        .map_err(|_| refuse(format!("the {name} on PATH has no UTF-8 path")))
 }
 
 pub fn located(name: &str, path: Option<&OsStr>, executable: bool) -> Judged<PathBuf> {
@@ -44,6 +58,7 @@ pub fn located(name: &str, path: Option<&OsStr>, executable: bool) -> Judged<Pat
     }
     path.iter()
         .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
         .find(|candidate| fits(candidate))
         .ok_or_else(|| refuse(format!("no {name} on PATH")))

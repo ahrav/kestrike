@@ -87,7 +87,9 @@ fn install() {
 pub fn main(lane: &Lane) -> i32 {
     install();
     let code = std::panic::catch_unwind(|| match std::env::current_dir() {
-        Ok(root) => judge(lane, &root, std::env::args_os(), &STOP),
+        Ok(root) => judge(lane, &root, std::env::args_os(), &STOP, &|key| {
+            std::env::var_os(key)
+        }),
         Err(error) => {
             eprintln!("{}: the current directory: {error}", lane.name);
             Outcome::ToolFailure.code()

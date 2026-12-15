@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::lanes::{Lane, Plan, Probe, Stream};
+use crate::lanes::{Environ, Lane, Plan, Probe, Stream};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
 use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tools, tree, verdict};
@@ -93,7 +93,7 @@ fn bound(plan: &Plan, inputs: &Value) -> Judged<()> {
     Ok(())
 }
 
-fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
+fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>, env: &Environ) -> Judged<Prepared> {
     let words = words::parse(lane.selectors, args)?;
     let row = ledger::row(&root.join(LEDGER), &words.row)?;
     let launcher = format!("verification/judges/{}-judge", lane.name);
@@ -112,7 +112,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
             "the words `{own}` differ from row {id}'s judge words"
         )));
     }
-    let plan = (lane.plan)(&words.selected, root, &|key| std::env::var_os(key))?;
+    let plan = (lane.plan)(&words.selected, root, env)?;
     let tools: Vec<&str> = plan.probes.iter().map(|probe| probe.tool).collect();
     let pins = ledger::pins(&root.join(PROJECT), &tools)?;
     let target = receipt::target(root, &words.receipt)?;
@@ -121,7 +121,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
         if words.mode == Mode::Mutant && row.mutant.is_none() {
             return Err(refuse(format!("row {} has no mutant", words.row)));
         }
-        started = starts(&plan, std::env::var_os("PATH"))?;
+        started = starts(&plan, env("PATH"))?;
         receipt::reserve(&target)?;
     }
     Ok(Prepared {
@@ -326,8 +326,8 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
             "the evidence record lacks its mode, inputs or starts",
         ));
     };
-    bound(&prepared.plan, inputs)?;
     ran.inputs = inputs.clone();
+    bound(&prepared.plan, inputs)?;
     ran.starts = starts.clone();
     let (starts, lines) = (&ran.starts, &mut ran.lines);
     decide(lane, prepared, dir, starts, lines, &mut |_, _, _, _| Ok(()))
@@ -370,6 +370,7 @@ pub fn judge(
     root: &Path,
     args: impl IntoIterator<Item = OsString>,
     stop: &AtomicI32,
+    env: &Environ,
 ) -> i32 {
     let args: Vec<OsString> = args.into_iter().collect();
     let name = match args.get(1) {
@@ -379,7 +380,7 @@ pub fn judge(
     let prepared = root
         .canonicalize()
         .map_err(|error| refuse(format!("the root {}: {error}", root.display())))
-        .and_then(|root| Ok((prepare(lane, &root, args)?, root)));
+        .and_then(|root| Ok((prepare(lane, &root, args, env)?, root)));
     let (prepared, root) = match prepared {
         Ok(prepared) => prepared,
         Err(verdict) => {

@@ -137,7 +137,9 @@ impl Fixture {
             .map(OsString::from)
             .chain(words.iter().map(OsString::from))
             .chain(tail.iter().map(OsString::from));
-        judge(lane, &self.root, args, &AtomicI32::new(0))
+        judge(lane, &self.root, args, &AtomicI32::new(0), &|key| {
+            std::env::var_os(key)
+        })
     }
 }
 
@@ -439,7 +441,9 @@ fn refused(fixture: &Fixture, lane: &Lane, words: &[String], tail: &[&str], reas
     let mut tail = tail.to_vec();
     let shown = receipt.to_str().expect("a UTF-8 path");
     tail.extend(["--receipt", shown]);
-    let prepared = prepare(lane, &fixture.root, launched(words, &tail));
+    let prepared = prepare(lane, &fixture.root, launched(words, &tail), &|key| {
+        std::env::var_os(key)
+    });
     let detail = prepared
         .err()
         .map(|verdict| verdict.detail)
@@ -533,6 +537,7 @@ fn a_receipt_path_that_exists_or_lies_in_the_root_is_refused() {
         &WORKSPACE,
         &fixture.root,
         launched(&workspace_words(), &tail),
+        &|key| std::env::var_os(key),
     );
     assert!(
         taken
@@ -548,6 +553,7 @@ fn a_receipt_path_that_exists_or_lies_in_the_root_is_refused() {
         &WORKSPACE,
         &fixture.root,
         launched(&workspace_words(), &tail),
+        &|key| std::env::var_os(key),
     );
     assert!(
         prepared
@@ -563,6 +569,7 @@ fn a_receipt_path_that_exists_or_lies_in_the_root_is_refused() {
         &WORKSPACE,
         &fixture.root,
         launched(&workspace_words(), &tail),
+        &|key| std::env::var_os(key),
     );
     assert!(
         prepared

@@ -47,11 +47,14 @@ hold them.
 | `node` | `node --version`, its one line less the leading `v` | `node` |
 | `quint` | `quint --version`, its one line, under the probed `node` | `quint` |
 
-`JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths; where one is unset, the phases
-start `node` or `quint` from `PATH`. The receipt records the sha256 of each, the file that
-`quint`'s link names for `quint`.
+`JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths. Where one is unset, the judge
+takes the first executable `node` or `quint` in an absolute directory of `PATH`; with none
+found, the plan keeps the bare name, which a replay reads and a live run refuses where it takes
+the tool's sha256. A `PATH` that is not UTF-8 is refused. The receipt records the sha256 of
+each, the file that `quint`'s link names for `quint`.
 
 ## Receipt inputs
 
 The sha256 of the case module, of every tracked `.qnt` file under `quint/`, and of
-`verification/quint/package-lock.json`.
+`verification/quint/package-lock.json`. The case module the plan reads must stand among the copy's inputs with
+the same sha256, so an untracked or changed case module is refused.
