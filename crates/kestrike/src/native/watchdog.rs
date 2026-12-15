@@ -150,6 +150,37 @@ impl Watchdog {
         )
     }
 
+    /// Starts the worker of a deadline that [`Reserved::begin`] starts
+    /// later, so the thread exists before the work the deadline bounds.
+    ///
+    /// # Errors
+    ///
+    /// The OS error when the watchdog thread cannot start.
+    pub(crate) fn reserve(
+        deadline: Duration,
+        supervisor: Arc<dyn Supervisor>,
+    ) -> std::io::Result<Reserved> {
+        Self::reserve_with(deadline, supervisor, Monotonic(Instant::now()))
+    }
+
+    /// # Errors
+    ///
+    /// The OS error when the watchdog thread cannot start.
+    pub(crate) fn reserve_with(
+        deadline: Duration,
+        supervisor: Arc<dyn Supervisor>,
+        timer: impl Timer,
+    ) -> std::io::Result<Reserved> {
+        Self::start(
+            "teardown-watchdog",
+            deadline,
+            supervisor,
+            Arc::new(timer),
+            false,
+        )
+        .map(Reserved)
+    }
+
     /// Spawns the worker thread `name`. With `armed`, the deadline starts at
     /// the timer's current reading; otherwise the worker idles until a
     /// rearm.
@@ -240,9 +271,42 @@ impl Watchdog {
 
     #[cfg(test)]
     pub(crate) fn running(&self) -> bool {
-        let state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        !state.done && !state.expired
+        running(&self.shared)
     }
+}
+
+/// A watchdog worker that idles until [`begin`](Self::begin) starts its
+/// deadline. Dropping it ends the worker.
+pub(crate) struct Reserved(Watchdog);
+
+impl Reserved {
+    /// `begin` stamps the deadline's start under the state lock and wakes
+    /// the existing worker.
+    pub(crate) fn begin(self) -> Watchdog {
+        let (lock, wake) = &*self.0.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.armed = Some(self.0.timer.now());
+        drop(state);
+        wake.notify_all();
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> Shared {
+        self.0.shared()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn running(shared: &Shared) -> bool {
+    let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    state.armed.is_some() && !state.done && !state.expired
+}
+
+#[cfg(test)]
+pub(crate) fn begun(shared: &Shared) -> bool {
+    let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    state.armed.is_some()
 }
 
 /// One watchdog worker that every recovery episode reuses by rearming its

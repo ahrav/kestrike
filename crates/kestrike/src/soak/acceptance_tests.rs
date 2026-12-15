@@ -8,15 +8,15 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, armed, attach,
-    concluded, exit_status, limits, moved, printed, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, attach, concluded,
+    exit_status, limits, moved, printed, reserved, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
-use crate::native::watchdog_tests::{Scripted as Clocked, scripted_for};
-use crate::native::{Environment, Watchdog, registration_tests};
+use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
+use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{HELD, Inspected, TEARDOWN, Within, stop, teardown_watchdog};
 use crate::storage::device::{
@@ -165,6 +165,17 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn Sink) -> Ran {
 
 /// [`run`], with `hook` run once the script is set up and ahead of the step.
 fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOnce()) -> Ran {
+    reserving(row, live, bdf, out, hook, reserved)
+}
+
+fn reserving(
+    row: usize,
+    live: Live,
+    bdf: &str,
+    out: &mut dyn Sink,
+    hook: impl FnOnce(),
+    reserve: impl Fn(Deadline) -> Result<Reserved, String>,
+) -> Ran {
     let setup = recorded_attach(row, live, bdf);
     hook();
     let mappings = setup.lock.mappings().unwrap();
@@ -193,7 +204,7 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
         &nvme,
         limits().unwrap(),
         out,
-        armed,
+        reserve,
     )
     .unwrap();
     let maps = mapped();
@@ -246,7 +257,7 @@ fn attaching<'l>(
     nvme: &NvmeBinding,
     limits: crate::storage::ReservationLimits,
 ) -> Result<Inspected<'l, Scripted>, SpdkAttachError> {
-    let deadline = armed(Deadline::Attach).unwrap();
+    let deadline = reserved(Deadline::Attach).unwrap().begin();
     let mut claim = None;
     let within = Within {
         deadline: &deadline,
@@ -459,32 +470,46 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
     );
 }
 
-#[derive(Default)]
 struct Counting {
     bytes: Vec<u8>,
-    threads: Vec<usize>,
+    /// At each print, the process's thread count and the step's running deadlines.
+    seen: Vec<(usize, Vec<Deadline>)>,
+    deadlines: Deadlines,
+    /// The thread count between the step's phases: the case's own threads and two reserved workers.
+    between: usize,
 }
 
 impl Sink for Counting {
     fn print(&mut self, record: String) -> std::io::Result<()> {
-        self.threads.push(threads().unwrap());
+        // The step joined the attach's worker just ahead of the print, and a joined thread can stay listed.
+        let settling = Instant::now();
+        let mut count = threads().unwrap();
+        while count > self.between && settling.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+            count = threads().unwrap();
+        }
+        let running = [Deadline::Attach, Deadline::Stop, Deadline::Teardown]
+            .into_iter()
+            .filter(|deadline| clocked(&self.deadlines, *deadline, Clocked::running))
+            .collect();
+        self.seen.push((count, running));
         direct(&mut self.bytes, &record)
     }
 }
 
 #[test]
-fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
+fn each_print_runs_under_no_deadline_beside_the_two_workers_reserved_for_the_stop() {
     child(
-        "each_print_ends_before_the_step_starts_its_teardown_watchdog",
+        "each_print_runs_under_no_deadline_beside_the_two_workers_reserved_for_the_stop",
         || {
             let alone = threads().unwrap();
-            let watchdog = crate::storage::device::connect::teardown_watchdog().unwrap();
+            let worker = crate::storage::device::connect::teardown_reserved().unwrap();
             assert_eq!(
                 threads().unwrap(),
                 alone + 1,
-                "an armed watchdog runs one thread"
+                "a reserved worker runs one thread"
             );
-            drop(watchdog);
+            drop(worker);
             let cases = [
                 (0, Live::Recorded, "0000:5c:16.0", Judged::Accepted),
                 (1, Live::Recorded, "0000:5c:16.1", Judged::Refused),
@@ -505,13 +530,26 @@ fn each_print_ends_before_the_step_starts_its_teardown_watchdog() {
                     );
                     std::thread::yield_now();
                 }
-                let mut out = Counting::default();
-                let ran = run(row, live, bdf, &mut out);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mut out = Counting {
+                    bytes: Vec::new(),
+                    seen: Vec::new(),
+                    deadlines: deadlines.clone(),
+                    between: alone + 2,
+                };
+                let reserve = arming(deadlines, supervisor.clone());
+                let ran = reserving(row, live, bdf, &mut out, || {}, reserve);
                 assert!(!out.bytes.is_empty(), "{bdf}: the step printed");
                 assert_eq!((ran.printed, ran.judged), (Ok(()), judged), "{bdf}");
                 assert!(ran.armed, "{bdf}: the step returned a running watchdog");
-                assert_eq!(out.threads, [alone], "{bdf}: the threads at the print");
+                assert_eq!(
+                    out.seen,
+                    [(alone + 2, Vec::new())],
+                    "{bdf}: the threads and the running deadlines at the print"
+                );
                 assert_eq!(ran.log, TORN, "{bdf}");
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{bdf}");
             }
         },
     );
@@ -798,7 +836,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     mappings.nvme.as_ref().unwrap(),
                     limits().unwrap(),
                     out,
-                    armed,
+                    reserved,
                 );
                 let prefix = if closed {
                     "standard output: broken pipe; unregister: "
@@ -1116,7 +1154,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut Closed,
-                armed,
+                reserved,
             );
             assert_eq!(
                 stepped.err(),
@@ -1175,7 +1213,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     mappings.nvme.as_ref().unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
-                    armed,
+                    reserved,
                 ));
             });
             let attaching = Instant::now();
@@ -1355,7 +1393,7 @@ fn stepping(
         checked,
         limits().unwrap(),
         &mut out,
-        armed,
+        reserved,
     )
     .unwrap();
     (out, ended(env, arena, stepped))
@@ -1409,7 +1447,7 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 let record = match attached {
                     Ok(disk) => {
                         let record = disk.acceptance().clone();
-                        let deadline = armed(Deadline::Stop).unwrap();
+                        let deadline = reserved(Deadline::Stop).unwrap().begin();
                         disk.stop(registration, SMOKE.patience, &deadline, teardown_watchdog)
                             .unwrap();
                         record
@@ -1826,7 +1864,7 @@ fn a_finalizer_that_crosses_the_deadline_ahead_of_the_owner_s_disarm_ends_in_con
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
 }
 
-/// The deadlines a step armed over scripted clocks, in the order it armed them.
+/// The deadlines a step reserved over scripted clocks, in the order it reserved them.
 type Deadlines = Arc<Mutex<Vec<(Deadline, Clocked)>>>;
 
 fn allowed(deadline: Deadline) -> Duration {
@@ -1838,13 +1876,13 @@ fn allowed(deadline: Deadline) -> Duration {
 
 /// # Panics
 ///
-/// If the step armed no `deadline`.
+/// If the step reserved no `deadline`.
 fn clocked<R>(deadlines: &Deadlines, deadline: Deadline, on: impl FnOnce(&Clocked) -> R) -> R {
-    let armed = deadlines.lock().unwrap();
-    let (_, clock) = armed
+    let reserved = deadlines.lock().unwrap();
+    let (_, clock) = reserved
         .iter()
         .find(|(which, _)| *which == deadline)
-        .unwrap_or_else(|| panic!("the step armed {deadline:?}"));
+        .unwrap_or_else(|| panic!("the step reserved {deadline:?}"));
     on(clock)
 }
 
@@ -1853,11 +1891,40 @@ fn clocked<R>(deadlines: &Deadlines, deadline: Deadline, on: impl FnOnce(&Clocke
 fn arming(
     deadlines: Deadlines,
     supervisor: Arc<Contained>,
-) -> impl Fn(Deadline) -> Result<Watchdog, String> {
+) -> impl Fn(Deadline) -> Result<Reserved, String> {
     move |deadline| {
-        let (watchdog, clock) = scripted_for(allowed(deadline), supervisor.clone());
+        let (reserved, clock) = reserved_for(allowed(deadline), supervisor.clone());
         deadlines.lock().unwrap().push((deadline, clock));
-        Ok(watchdog)
+        Ok(reserved)
+    }
+}
+
+fn began(deadlines: &Deadlines) -> Vec<Deadline> {
+    let reserved = deadlines.lock().unwrap();
+    [Deadline::Attach, Deadline::Stop, Deadline::Teardown]
+        .into_iter()
+        .filter(|deadline| {
+            reserved
+                .iter()
+                .any(|(which, clock)| which == deadline && clock.begun())
+        })
+        .collect()
+}
+
+/// A reserve seam whose `nth` use, counted from one, answers the error a thread that cannot start gives.
+fn refusing(
+    nth: usize,
+    deadlines: Deadlines,
+    supervisor: Arc<Contained>,
+) -> impl Fn(Deadline) -> Result<Reserved, String> {
+    let (uses, reserve) = (std::cell::Cell::new(0), arming(deadlines, supervisor));
+    move |deadline| {
+        uses.set(uses.get() + 1);
+        if uses.get() == nth {
+            Err(format!("watchdog: no thread for {deadline:?}"))
+        } else {
+            reserve(deadline)
+        }
     }
 }
 
@@ -1985,13 +2052,12 @@ impl Stalled {
     /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
     /// inside its call.
     fn contains_at(&self, which: Deadline, bound: Duration) {
+        assert_eq!(allowed(which), bound, "the bound of {which:?}");
         let deadlines = self.deadlines.lock().unwrap();
-        let (asked, deadline) = deadlines.last().expect("the step armed a deadline");
-        assert_eq!(
-            (*asked, allowed(*asked)),
-            (which, bound),
-            "the deadline the step armed last"
-        );
+        let (_, deadline) = deadlines
+            .iter()
+            .find(|(reserved, _)| *reserved == which)
+            .expect("the step reserved the deadline");
         assert!(
             !deadline.wake_at(bound - Duration::from_nanos(1)),
             "the deadline runs one nanosecond short of {bound:?}"
@@ -2050,19 +2116,15 @@ fn a_native_admin_poll_that_never_returns_ends_the_step_in_containment_at_30_sec
             let log = step.entered();
             assert_eq!(log.last(), Some(&Call::Admin), "{log:?}");
             assert!(log.contains(&Call::Disconnect), "the stop began: {log:?}");
-            {
-                let deadlines = step.deadlines.lock().unwrap();
-                let armed: Vec<_> = deadlines.iter().map(|(which, _)| *which).collect();
-                assert_eq!(
-                    armed,
-                    [Deadline::Attach, Deadline::Stop],
-                    "one deadline for each phase"
-                );
-                assert!(
-                    !deadlines[0].1.pass(),
-                    "the attach's return ended the attach's deadline"
-                );
-            }
+            assert_eq!(
+                began(&step.deadlines),
+                [Deadline::Attach, Deadline::Stop],
+                "one deadline began for each phase"
+            );
+            assert!(
+                !clocked(&step.deadlines, Deadline::Attach, Clocked::pass),
+                "the attach's return ended the attach's deadline"
+            );
             assert_eq!(PHASE, Duration::from_secs(30));
             step.contains_at(Deadline::Stop, Duration::from_secs(30));
             assert_eq!(step.written(), accepted_ebs(BDF), "the record printed once");
@@ -2082,7 +2144,7 @@ fn a_native_connect_that_never_returns_ends_the_step_in_containment_at_30_second
             let log = step.entered();
             assert_eq!(log, [Call::ConnectOptions, Call::Connect]);
             step.contains_at(Deadline::Attach, Duration::from_secs(30));
-            assert_eq!(step.deadlines.lock().unwrap().len(), 1);
+            assert_eq!(began(&step.deadlines), [Deadline::Attach]);
             assert_eq!(step.written(), "", "the stalled attach printed nothing");
         },
     );
@@ -2134,12 +2196,13 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     claimed(&locks, bdf),
                     "{phase}: the device lock stays held behind the late detach"
                 );
-                let (armed, out) = (deadlines.lock().unwrap().len(), String::from_utf8(out));
+                let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
-                    assert_eq!((armed, out.as_deref()), (1, Ok("")));
+                    assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
                     assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
                 } else {
-                    assert_eq!((armed, out), (3, Ok(accepted_ebs(bdf))));
+                    let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
+                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
                 }
             }
         },
@@ -2229,7 +2292,7 @@ fn a_connect_that_returns_at_the_attach_s_deadline_parks_the_owner_ahead_of_the_
                 );
                 assert_eq!(log, [Call::ConnectOptions, Call::Connect], "{how}");
                 assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
-                assert_eq!(step.deadlines.lock().unwrap().len(), 1, "{how}");
+                assert_eq!(began(&step.deadlines), [Deadline::Attach], "{how}");
             }
         },
     );
@@ -2275,10 +2338,81 @@ fn a_stop_stage_that_returns_at_the_stop_s_deadline_parks_the_owner_ahead_of_the
                     "{how}: the disable was proven: {log:?}"
                 );
                 assert!(!log.contains(&Call::Detach), "{how}: {log:?}");
-                let deadlines = step.deadlines.lock().unwrap();
-                let named: Vec<_> = deadlines.iter().map(|(which, _)| *which).collect();
-                assert_eq!(named, armed, "{how}: the deadlines the step armed");
+                assert_eq!(
+                    began(&step.deadlines),
+                    armed,
+                    "{how}: the deadlines that began"
+                );
                 assert_eq!(step.written(), accepted_ebs(bdf), "{how}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call() {
+    child(
+        "a_worker_that_cannot_start_refuses_the_step_ahead_of_its_first_native_call",
+        || {
+            let order = [Deadline::Teardown, Deadline::Attach, Deadline::Stop];
+            for (nth, which) in order.into_iter().enumerate() {
+                let bdf = format!("0000:5d:05.{nth}");
+                let setup = recorded_attach(0, Live::Recorded, &bdf);
+                let (deadlines, supervisor) =
+                    (Deadlines::default(), Arc::new(Contained::default()));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    mappings.nvme.as_ref().unwrap(),
+                    limits().unwrap(),
+                    &mut out,
+                    refusing(nth + 1, deadlines.clone(), supervisor.clone()),
+                );
+                assert_eq!(calls(), [], "{which:?}: the step made no native call");
+                assert!(!scripted_attached(&bdf), "{which:?}");
+                assert!(out.is_empty(), "{which:?}: the step printed nothing");
+                let error = format!("watchdog: no thread for {which:?}");
+                match stepped {
+                    Err(refused) => {
+                        assert_eq!((nth, refused), (0, error), "the teardown's worker");
+                        let (watchdog, _clock) =
+                            crate::native::watchdog_tests::scripted(supervisor.clone());
+                        let finished = env.finish_with(&watchdog, |finalizer| {
+                            panic!("{finalizer:?} ran with the registration live")
+                        });
+                        assert!(
+                            matches!(finished, Err(crate::native::Unfinished::Registered(_, 1))),
+                            "the registration stays live"
+                        );
+                    }
+                    Ok(stepped) => {
+                        assert!(nth > 0, "{which:?}: a phase's worker");
+                        assert_eq!(began(&deadlines), [Deadline::Teardown], "{which:?}");
+                        let ended = ended(env, arena, stepped);
+                        assert_eq!(
+                            (ended.judged, ended.printed),
+                            (Judged::Refused, Err(error.clone())),
+                            "{which:?}"
+                        );
+                        assert_eq!(ended.log, TORN, "{which:?}");
+                        assert_eq!(
+                            exit_status(ended.outcome),
+                            (2, Some(format!("kestrike-soak: {error}"))),
+                            "{which:?}"
+                        );
+                    }
+                }
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 0, "{which:?}");
             }
         },
     );
@@ -2821,7 +2955,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut out,
-                armed,
+                reserved,
             );
             assert_eq!(
                 stepped.err(),

@@ -8,7 +8,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::watchdog::{self, Disarm, Rearmable, Shared, State, Supervisor, Timer, Watchdog};
+use super::watchdog::{
+    self, Disarm, Rearmable, Reserved, Shared, State, Supervisor, Timer, Watchdog,
+};
 use crate::exact_child::{self, ExactChild, Outcome};
 
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -65,6 +67,16 @@ impl Script {
     /// Sets the clock without waking the worker.
     fn advance(&self, now: Duration) {
         *self.now.lock().unwrap() = now;
+    }
+
+    /// Blocks until the worker has entered a wait for a running deadline, whose timeout is shorter than an idle
+    /// worker's `Duration::MAX`.
+    fn until_timing(&self) {
+        let waits = self.waits.lock().unwrap();
+        let idle = |waits: &mut Vec<Duration>| waits.iter().all(|wait| *wait == Duration::MAX);
+        let (waits, timeout) = self.waited.wait_timeout_while(waits, BOUND, idle).unwrap();
+        assert!(!timeout.timed_out(), "the worker timed a running deadline");
+        drop(waits);
     }
 }
 
@@ -176,7 +188,32 @@ pub(crate) fn scripted_for(
     (watchdog, scripted)
 }
 
+/// [`scripted_for`] with the worker started idle: the deadline starts at the scripted clock's reading when
+/// [`Reserved::begin`] runs.
+pub(crate) fn reserved_for(
+    deadline: Duration,
+    supervisor: Arc<dyn Supervisor>,
+) -> (Reserved, Scripted) {
+    let script = Arc::new(Script::default());
+    let reserved = Watchdog::reserve_with(deadline, supervisor, script.clone()).unwrap();
+    let shared = reserved.shared();
+    let scripted = Scripted {
+        script,
+        shared,
+        deadline,
+    };
+    (reserved, scripted)
+}
+
 impl Scripted {
+    pub(crate) fn running(&self) -> bool {
+        watchdog::running(&self.shared)
+    }
+
+    pub(crate) fn begun(&self) -> bool {
+        watchdog::begun(&self.shared)
+    }
+
     /// Waits up to `BOUND` in real time until `settled` holds, and fails the test when it does not.
     fn until(&self, settled: impl Fn() -> bool, what: &str) {
         let start = Instant::now();
@@ -201,7 +238,7 @@ impl Scripted {
     /// stays in that wait with the clock it read at the arm, and the next reader of the clock finds the deadline
     /// reached.
     pub(crate) fn cross(&self) {
-        self.script.until_waiting(1);
+        self.script.until_timing();
         self.script.advance(self.deadline);
     }
 
@@ -209,7 +246,7 @@ impl Scripted {
     /// recorded expiry or entered a wait for the rest of the deadline from `now`. Returns whether it recorded
     /// expiry.
     pub(crate) fn wake_at(&self, now: Duration) -> bool {
-        self.script.until_waiting(1);
+        self.script.until_timing();
         self.script.advance_and_wake(&self.shared, now);
         let left = self.deadline.saturating_sub(now);
         self.until(
@@ -393,6 +430,71 @@ fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once
         *script.waits.lock().unwrap(),
         [DEADLINE],
         "the worker entered no wait behind its first"
+    );
+}
+
+#[test]
+fn a_due_check_leaves_a_running_deadline_armed_and_latches_one_at_its_bound() {
+    let (watchdog, script, observer) = armed(None);
+    assert_eq!(script.until_waiting(1), [DEADLINE]);
+    script.advance(DEADLINE - Duration::from_nanos(1));
+    assert!(!watchdog.due(), "a deadline with time left is not due");
+    assert!(watchdog.running(), "the check left the deadline running");
+    assert_eq!(watchdog.disarm(), Disarm::Ended);
+    drop(watchdog);
+    assert_eq!(observer.entries(), 0);
+
+    let (watchdog, script, observer) = armed(None);
+    assert_eq!(script.until_waiting(1), [DEADLINE]);
+    script.advance(DEADLINE);
+    assert!(!watchdog.expired(), "the worker published no expiry");
+    assert!(watchdog.due(), "the check latched the expiry");
+    assert!(watchdog.expired(), "the check published the expiry");
+    assert!(watchdog.due(), "a second check returns the latched expiry");
+    assert_eq!(watchdog.disarm(), Disarm::Expired);
+    drop(watchdog);
+    assert_eq!(observer.entries(), 1, "the worker contained once");
+    assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
+    assert_eq!(
+        *script.waits.lock().unwrap(),
+        [DEADLINE],
+        "the worker entered no wait behind its first"
+    );
+}
+
+#[test]
+fn a_reserved_worker_idles_until_its_begin_and_times_a_full_deadline_from_that_reading() {
+    let script = Arc::new(Script::default());
+    let observer = Observer::new(None);
+    let reserved = Watchdog::reserve_with(DEADLINE, observer.clone(), script.clone()).unwrap();
+    observer.watched.set(reserved.shared());
+    assert_eq!(script.until_waiting(1), [Duration::MAX]);
+    script.advance_and_wake(&reserved.shared(), DEADLINE * 3);
+    assert_eq!(script.until_waiting(2), [Duration::MAX; 2]);
+    assert_eq!(observer.entries(), 0, "an idle worker contains nothing");
+    let watchdog = reserved.begin();
+    assert_eq!(script.until_waiting(3)[2], DEADLINE);
+    let short = DEADLINE * 4 - Duration::from_nanos(1);
+    script.advance_and_wake(&watchdog.shared(), short);
+    assert_eq!(script.until_waiting(4)[3], Duration::from_nanos(1));
+    assert_eq!(observer.entries(), 0);
+    script.advance_and_wake(&watchdog.shared(), DEADLINE * 4);
+    observer.until_entered();
+    assert_eq!(watchdog.disarm(), Disarm::Expired);
+    drop(watchdog);
+    assert_eq!(observer.entries(), 1);
+    assert_eq!(*observer.expired_at_entry.lock().unwrap(), [true]);
+
+    let script = Arc::new(Script::default());
+    let observer = Observer::new(None);
+    let reserved = Watchdog::reserve_with(DEADLINE, observer.clone(), script.clone()).unwrap();
+    script.until_waiting(1);
+    script.advance(DEADLINE * 2);
+    drop(reserved);
+    assert_eq!(
+        observer.entries(),
+        0,
+        "a worker dropped idle contains nothing"
     );
 }
 

@@ -19,7 +19,9 @@ use super::native::Native;
 use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
-use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Unregistered, Watchdog};
+use crate::native::{
+    ArenaRegistration, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+};
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
     SubmitRefusal,
@@ -422,6 +424,18 @@ pub(crate) fn parking_watchdog(
     expired: &'static str,
 ) -> Result<Watchdog, String> {
     Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(|error| format!("watchdog: {error}"))
+}
+
+pub(crate) fn teardown_reserved() -> Result<Reserved, String> {
+    parking_reserved(TEARDOWN, "the teardown watchdog expired")
+}
+
+pub(crate) fn parking_reserved(
+    deadline: Duration,
+    expired: &'static str,
+) -> Result<Reserved, String> {
+    Watchdog::reserve(deadline, Arc::new(Park(expired)))
+        .map_err(|error| format!("watchdog: {error}"))
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table
