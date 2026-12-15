@@ -285,7 +285,7 @@ pub(crate) fn unmarked<E>(
 ) -> Result<(OwnerLock, E), Untenured> {
     let refused = |refused: Refused| Untenured::refused(refused.code);
     let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
-    read(lock.0.state_dir(), boot).map_err(Untenured::marked)?;
+    read(&super::binding::held_state(&lock), boot).map_err(Untenured::marked)?;
     let env = start(&nvme).map_err(refused)?;
     Ok((lock, env))
 }
@@ -330,6 +330,7 @@ pub(crate) fn attachable(
     binding: &Recorded,
 ) -> Result<(OwnerLock, Recorded), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
+    super::binding::state_held(Some(&lock), state).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = host
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
@@ -470,6 +471,11 @@ impl<'b> Sessions<'b> {
         held_dir(self.lock, dir)
     }
 
+    pub(crate) fn held(&self) -> Option<PathBuf> {
+        let held = super::binding::held_state(self.lock);
+        (held != self.lock.0.state_dir()).then_some(held)
+    }
+
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if every refusal of the first draw has reason [`MARKED`] or [`RECORDS_REFUSED`].
     ///
     /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself. A first draw whose store opener refuses the state directory returns `Cut::new(STATE_REFUSED)` ahead of the removal, and a second draw so refused returns the same `Cut`.
@@ -548,6 +554,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
+            limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
         let Spdk {
@@ -566,6 +573,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         self.sessions.admits(dir)
+    }
+
+    fn held(&self) -> Option<PathBuf> {
+        self.sessions.held()
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -612,6 +623,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
+    pub(crate) limits: Option<ReservationLimits>,
 }
 
 /// What admits a started driver's reads and writes. Under `Canary` the start reads the canary from the device.
@@ -708,7 +720,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
-        let limits = limits()?;
+        let limits = self.limits.map_or_else(limits, Ok)?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)

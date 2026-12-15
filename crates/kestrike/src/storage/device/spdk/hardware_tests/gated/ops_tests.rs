@@ -398,15 +398,19 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
     assert_eq!(stamped(&seen[1], false), Some(&bytes(2, 1, class)[..]));
 }
 
+fn judged_error(replied: &Replied) -> bool {
+    matches!(replied, Replied::Hit { version: 0, bytes, judged_error: true, .. } if bytes.is_empty())
+}
+
 #[test]
-fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
+fn a_get_naming_a_smaller_class_reads_a_judged_error_for_the_whole_object_of_a_larger_class() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let class = largest_class();
     let smaller = usize::from(class == 0);
-    let requests = [fill(15, 1, class), get(15, smaller)];
+    let requests = [fill(15, 1, class), get(15, smaller), get(15, class)];
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
         Run::of(1),
@@ -416,7 +420,39 @@ fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
     assert_eq!(told[0], Replied::Acked, "{told:?}");
-    assert_eq!(hit(&told[1]), Some(&bytes(15, 1, class)[..]), "{told:?}");
+    assert!(judged_error(&told[1]), "{told:?}");
+    assert_eq!(hit(&told[2]), Some(&bytes(15, 1, class)[..]), "{told:?}");
+}
+
+#[test]
+fn a_hit_whose_manifest_splits_the_class_s_bytes_otherwise_reads_a_judged_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let pair = |metadata, body| Class { metadata, body };
+    let split = Shape {
+        classes: vec![pair(64, 4096), pair(65, 4095)],
+        ..shape()
+    };
+    let run = Run {
+        shape: split.clone(),
+        pattern: Pattern {
+            fills: 1,
+            invalidations: 0,
+        },
+        ..Run::of(1)
+    };
+    let requests = [fill(4, 1, 0), get(4, 1), get(4, 0)];
+    let served_by = (&mut rig, &mut doubled, &setup);
+    let (tenured, replies) = served(served_by, run, Plant::default(), &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    let same = content(SEED, 4, 1, split.classes[1].staged());
+    assert_eq!(same, content(SEED, 4, 1, split.classes[0].staged()));
+    assert!(judged_error(&told[1]), "{told:?}");
+    assert_eq!(hit(&told[2]), Some(&same[..]), "{told:?}");
 }
 
 #[test]

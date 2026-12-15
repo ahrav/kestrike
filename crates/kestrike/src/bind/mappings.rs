@@ -96,10 +96,10 @@ pub(crate) enum Unconfirmed {
     /// Ahead of the rename the staging name linked another file. The write made no rename: the record's name and
     /// the entry at the staging name stand as they stood. The error's kind is `InvalidData`.
     Staging,
-    /// Behind the rename the record's name linked another file than the one written: the rename installed an
-    /// entry that took the staging name behind the staging match, or another entry took the record's name behind
-    /// the rename. That entry stands at the record's name and the record the rename replaced is gone. The
-    /// error's kind is `Other`.
+    /// The post-rename check found that the record's name referred to a different file than the one written. The
+    /// rename may have installed an entry that took the staging name after the staging check, or another entry
+    /// may have taken the record's name after the rename. The write reports this cause in an error of kind
+    /// `Other`.
     Installed,
 }
 
@@ -129,6 +129,28 @@ impl std::fmt::Display for Unconfirmed {
 }
 
 impl std::error::Error for Unconfirmed {}
+
+#[derive(Debug)]
+pub(crate) struct Unsynced(io::Error);
+
+impl Unsynced {
+    #[cfg(test)]
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+
+    fn error(failed: io::Error) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed))
+    }
+}
+
+impl std::fmt::Display for Unsynced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unsynced {}
 
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
@@ -370,7 +392,12 @@ impl Mappings {
     /// recording no device, a value that would forge a field, or a record
     /// [`Mappings::read`] would refuse or read as another. A failure
     /// before the rename leaves `path` unchanged. If the write fails after
-    /// creating its temporary file, the writer removes that file. A failed
+    /// creating its staging file and before its rename call succeeds, the
+    /// writer compares the staging name's entry with the created file and,
+    /// on a match, unlinks the name in a second call and ignores the
+    /// unlink's error. If another entry takes the staging name between the
+    /// two calls, a successful unlink removes the entry occupying the
+    /// staging name at unlink time. A failed
     /// directory open or sync after the rename leaves the
     /// new file in place and visible, its durability unconfirmed. A failed
     /// unlink of a stale temporary file is ignored, and the exclusive
@@ -381,8 +408,7 @@ impl Mappings {
     /// the rename, the write returns `InvalidData`, and `path` and that
     /// file stay. Where `path` links another file than the one written
     /// behind the rename, the write runs the directory sync and returns an
-    /// error of kind `Other`: that entry stays at `path`, and the record
-    /// the rename replaced is gone.
+    /// error of kind `Other`.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         Self::write_bytes(path, self.encoded()?.as_bytes())
     }
@@ -476,9 +502,8 @@ impl Mappings {
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
-    /// a rename that took effect and a run of the directory sync, whose own error it outranks: the entry that
-    /// stands at `path` is the one the look found, and the earlier record is gone. An entry that takes the
-    /// record's name behind that look is not seen.
+    /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
+    /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (directory, name) = HeldDirectory::containing(path)?;
         let file = Self::installed_in(&directory, name, bytes)?;
@@ -486,7 +511,7 @@ impl Mappings {
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
         }));
-        Self::confirmed(installed, synced)?;
+        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
     }
 
