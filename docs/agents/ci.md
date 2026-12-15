@@ -2858,7 +2858,7 @@ beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook runs them for a push that changes a
-source under the cell's directory, a file under
+path at or under the cell's directory, a file under
 `crates/kestrike-tools/tests/cell_start_scan/` or
 `crates/kestrike/src/exact_child.rs`, as
 [the pre-push checks](#pre-push-checks) list.
@@ -3348,9 +3348,9 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the game-day
-judge, host stop controller, suite tool, links, TLC runner and judge, or cell start scan cases. Every
-check of that tip runs there. The Linux-only rows are skipped on another host.
+A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the chaos
+libraries', game-day judge, host stop controller, suite tool, links, TLC runner and judge, or cell
+start scan cases. Every check of that tip runs there. The Linux-only rows are skipped on another host.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
@@ -4070,16 +4070,17 @@ require:
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
   process start there that their read of the source's syntax credits neither
   to a live spawn guard of its function nor to the cache crate's spawner
-  written by its whole path, which the cell's own tests do not check. A
+  written by its whole path, a check the cell's own tests leave to these cases. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the
-  weakened-test scan reports the removal. A change at or under the cell's
+  weakened-test scan blocks the removal. A change at or under the cell's
   directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
   guarded spawner, which the cases read beside the cell's sources, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
   The hook's worktree of a tip takes a fresh name for each push, so the row
-  builds the tools crate's `tools` test executable there for each push that
+  builds the tools crate's `tools` test executable into `target/tools` from
+  that worktree for each push that
   selects it; the entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md`
   records its time and the reason it runs. On a host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing.
