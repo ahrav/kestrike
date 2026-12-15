@@ -14,12 +14,13 @@
 //! lifecycle and poisoned-gate phases, and requires the whole witness set
 //! of the ordinary corpus with the fixture occupancy across the seeds. The
 //! geometry run churns every seed on each larger geometry and requires,
-//! per geometry, the occupancy and the reserve and fragmentation witnesses
-//! of the ordinary larger-geometry test.
+//! per geometry, the occupancy, the reserve and fragmentation witnesses
+//! of the ordinary larger-geometry test and the write custody across a
+//! failed terminal, each from that geometry's own members.
 
 use super::{
-    Churn, Geometry, Member, Situation, Witnesses, lifecycle_faults, poisoned_gate, run_on,
-    turnovers,
+    Churn, Geometry, Member, SITUATIONS, Situation, Witnesses, lifecycle_faults, poisoned_gate,
+    run_on, turnovers,
 };
 
 /// One scaled run: the action count of every member and the seeds
@@ -138,8 +139,9 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
 /// # Errors
 ///
 /// A member below its occupancy or turnover, a geometry under the fixture
-/// occupancy, or a reserve or fragmentation witness a geometry never
-/// fired, each named.
+/// occupancy, or a reserve or fragmentation witness or the write custody
+/// across a failed terminal that a geometry never fired, each named, a
+/// situation by its table name.
 pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for geometry in Geometry::LARGER {
@@ -151,9 +153,11 @@ pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
             Situation::ReserveEquality,
             Situation::ReserveOneShortRefusal,
             Situation::FragmentedNoFitAboveReserve,
+            Situation::WriteCustodyAcrossFailedTerminal,
         ] {
             if w.situations[situation as usize] == 0 {
-                return Err(format!("{name}: {situation:?} never fired"));
+                let situation = SITUATIONS[situation as usize].1;
+                return Err(format!("{name}: {situation} never fired"));
             }
         }
         for member in [

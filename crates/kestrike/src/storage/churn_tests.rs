@@ -1621,18 +1621,22 @@ impl Churn {
         );
     }
 
-    /// While a write of an aborted fill is outstanding, the slot counts the
-    /// fill's write right and service leaves its extent charged.
+    /// While a write of an aborted fill is outstanding, service leaves the
+    /// fill's extent charged and the slot counts the fill's write right.
+    /// The count is sampled ahead of service, which consults it, and
+    /// asserted behind the state reading, so a count at zero fails by the
+    /// extent that service then frees.
     fn custody_under_held_writes(&self, slot: usize) {
-        assert!(
-            self.storage.live_pool().unwrap().refs(slot) > 0,
-            "a slot's count read zero under an outstanding write"
-        );
+        let count = self.storage.live_pool().unwrap().refs(slot);
         self.service_every_slot();
         assert_ne!(
             self.storage.slot_state(SlotIndex(slot)).unwrap().0,
             SlotState::Free,
             "an extent freed under an outstanding write"
+        );
+        assert!(
+            count > 0,
+            "a slot's count read zero under an outstanding write"
         );
     }
 
@@ -3178,9 +3182,10 @@ fn plant_zero_count(churn: &Churn, slot: usize) {
 /// The control of the write right across a failed terminal: one write of
 /// an aborted fill fails beside its held siblings, the slot's count is
 /// planted to zero, as a release at the failed terminal would leave it,
-/// and the custody reading fails by the count.
+/// slot service frees the extent, and the custody reading fails by the
+/// slot's state.
 #[test]
-#[should_panic(expected = "a slot's count read zero under an outstanding write")]
+#[should_panic(expected = "an extent freed under an outstanding write")]
 fn a_count_planted_to_zero_beside_held_writes_fails_the_custody_reading() {
     let (churn, slot, _held) = failed_beside_held_writes();
     plant_zero_count(&churn, slot);
@@ -3190,9 +3195,9 @@ fn a_count_planted_to_zero_beside_held_writes_fails_the_custody_reading() {
 /// The same plant one terminal later: behind the failed terminal a second
 /// write ends beside the last held one, where the reading passes; a count
 /// planted to zero there, as a release at that terminal would leave it,
-/// fails the reading by the count.
+/// fails the reading by the slot's state.
 #[test]
-#[should_panic(expected = "a slot's count read zero under an outstanding write")]
+#[should_panic(expected = "an extent freed under an outstanding write")]
 fn a_count_planted_to_zero_behind_a_sibling_s_terminal_fails_the_custody_reading() {
     let (mut churn, slot, mut held) = failed_beside_held_writes();
     let token = held.pop().unwrap();
