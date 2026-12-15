@@ -1023,11 +1023,10 @@ when the step's test selection or the nightly pin changes.
   The runner's install is the portable sanitized one, built with
   `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
   by [the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
-  a provisioning account that runs no job builds into the directory root made for it
-  (`mkdir -m 0755 /opt/spdk-v25.05.1-asan && chown <user> /opt/spdk-v25.05.1-asan`), and root takes
-  the tree back once `build` exits 0 (`chown -hR root:root /opt/spdk-v25.05.1-asan`) and checks, as
-  the route gives it, that no account that runs jobs can write the install before the registration
-  takes jobs. `build` configures under the prefix as spelled, and the record's header digest was
+  a provisioning account that runs no job builds into the directory root made for it, root takes
+  the tree back once `build` exits 0, and the registration takes jobs once the checks of the
+  route's step 4 pass on the install. The route holds each command of root, and this guide repeats
+  none. `build` configures under the prefix as spelled, and the record's header digest was
   taken from an install configured with that prefix, so the command names
   `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
@@ -5477,7 +5476,11 @@ barrier job and the arm64 hardware leg keep the native install under `/usr/local
 [the route for a PREFIX under a directory of root](tools.md#the-route-for-a-prefix-under-a-directory-of-root):
 a provisioning account that runs no job builds into a directory of its own that root made for it,
 at the path the record's install was configured with, and root takes the tree back and checks that
-no account that runs jobs can write it before the registration takes jobs. The install under
+no account that runs jobs can write it before the registration takes jobs. An install under `/opt`
+made another way, by hand from the SPDK tree with the commands of `crates/spdk-sys/src/lib.rs`,
+passes the checks of step 4 of that route before a registration takes jobs, as root runs them on
+the install of a `build`: the lanes link whatever stands at that path, and the committed records
+hold no archive digest. The install under
 `/usr/local` is outside that route: `build` refuses `/usr/local`, which holds other entries, as
 occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
 Build native

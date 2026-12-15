@@ -436,40 +436,78 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive
 /// digest that would catch a rewritten archive. The tools guide therefore routes a build under a
-/// directory of root through a root step that creates the directory exclusively, so root changes the
-/// owner of no entry that stood there, and through root's return of the tree, so no account that runs
-/// jobs can write it. The CI guide's two sites point at that route and give no handover of their own.
+/// directory of root through a reading of the directories above PREFIX, a root step that creates
+/// the directory exclusively and changes the owner of that entry alone, and root's return of the
+/// resolved install directory with its checks, which hold for an install made by hand as well.
+/// The CI guide's two sites point at that route and repeat no command of root.
 #[test]
 fn the_guides_route_a_controlled_build_under_root_through_an_exclusive_start_and_a_return_to_root()
 {
     let tools = read("docs/agents/tools.md");
-    let (_, behind) = tools
+    let (_, route) = tools
         .split_once("### The route for a PREFIX under a directory of root\n")
         .expect("the tools guide holds the route");
-    let (route, _) = behind
-        .split_once("\n`arm-part FILE` reads")
-        .expect("the route ends ahead of the word `arm-part`");
+    assert!(
+        !route.contains("\n## ") && !route.contains("\n### "),
+        "the route is the last part of the tool's section"
+    );
     for step in [
         "a provisioning account that runs no job of a runner",
-        "`mkdir -m 0755 PREFIX && chown <user> PREFIX`",
-        "`chown -hR root:root PREFIX`",
-        "`find PREFIX ! -user root`",
+        "`sudo -u <account> test -w <checkout>` fails",
+        "`namei -l <parent of PREFIX>`",
+        "`mkdir -m 0755 PREFIX && chown -h <user> PREFIX`",
+        "`real=$(realpath -e PREFIX)`",
+        "`chown -hR root:root \"$real\"`",
+        "`find \"$real\" ! -user root`",
+        "`find \"$real\" ! -type l -perm /022`",
+        "`find \"$real\" -type l -exec realpath -e {} +`",
         "`sudo -u <account> test -w PREFIX`",
         "`sudo -u <account> test -w PREFIX/lib`",
+        "Where a check\n   fails, no registration takes a job that reads PREFIX",
+        "an install made by hand from the SPDK tree",
         "`build` refuses PREFIX as occupied",
+        "Every registration that\nreads PREFIX takes no job, on this guest and on each that shares the install",
+        "`mv -T PREFIX PREFIX.replaced`",
+        "`rm -rf --one-file-system PREFIX.replaced`",
         "`install.sh record PREFIX`",
+        "`SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`",
         "`/usr/local`",
     ] {
         assert!(route.contains(step), "the route holds no {step}:\n{route}");
     }
+    let ahead = route.find("`namei -l <parent of PREFIX>`");
+    let made = route.find("`mkdir -m 0755 PREFIX && chown -h <user> PREFIX`");
+    assert!(
+        ahead < made,
+        "the route reads the directories above PREFIX ahead of root's chown"
+    );
+    for command in [
+        "chown -hR root:root PREFIX",
+        "find PREFIX ",
+        "chown <user> PREFIX",
+    ] {
+        assert!(
+            !route.contains(command),
+            "the route holds `{command}`, which acts on a link at PREFIX's last name or follows one"
+        );
+    }
     let ci = read("docs/agents/ci.md");
     let link = "(tools.md#the-route-for-a-prefix-under-a-directory-of-root)";
     assert_eq!(ci.matches(link).count(), 2, "the CI guide's two sites");
-    assert!(ci.contains("`chown -hR root:root /opt/spdk-v25.05.1-asan`"));
+    assert!(
+        ci.contains("passes the checks of step 4 of that route before a registration takes jobs"),
+        "the CI guide holds an install made by hand to the route's checks"
+    );
     for (name, guide) in [("tools.md", &tools), ("ci.md", &ci)] {
         assert!(
             !guide.contains("install -d -o"),
             "{name} hands a directory over with `install -d`, which changes the owner of one that stands"
+        );
+    }
+    for command in ["chown -hR root:root", "chown <user>", "chown -h <user>"] {
+        assert!(
+            !ci.contains(command),
+            "ci.md repeats the route's `{command}`; the route alone holds root's commands"
         );
     }
 }
