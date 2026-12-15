@@ -6938,7 +6938,17 @@ fn a_directory_that_takes_the_destination_at_the_sync_behind_a_rename_is_refused
         let admitted = held_at(dir, from);
         let replaced = held_at(dir, live).filter(|_| recovery);
         let substitute = held_at(dir, "other-store");
-        let observe = substituted(dir, to, place);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (state, notes) = (dir.to_path_buf(), opened.clone());
+        let (mut swap, mut at) = (substituted(dir, to, place), 0);
+        let observe = Box::new(move |step| {
+            if at + 1 == place || at == place {
+                let on = super::device_tests::descriptors_on(&state);
+                notes.borrow_mut().push(on);
+            }
+            at += 1;
+            swap(step);
+        });
         let call = || match recovery {
             true => owner::recover_store(dir),
             false => owner::keep_store(dir),
@@ -6947,6 +6957,16 @@ fn a_directory_that_takes_the_destination_at_the_sync_behind_a_rename_is_refused
         let swapped = reached.get(place).map(|(step, _)| *step);
         let sync = Some(RecordStep::DirectorySync);
         assert_eq!(swapped, sync, "premise: the swap's step: {case}");
+        let opened = opened.take();
+        let [ahead, held] = &opened[..] else {
+            panic!("the observer read {} steps: {case}", opened.len());
+        };
+        let added = held.iter().filter(|number| !ahead.contains(number));
+        assert_eq!(
+            added.count(),
+            1,
+            "the descriptors the sync's open added on the state directory: {case}"
+        );
         let refused = format!("{to} is another directory than the admitted store");
         assert_eq!(done, Err(Cut::new(refused)), "{case}");
         assert_eq!(reached.len(), steps, "{case}");

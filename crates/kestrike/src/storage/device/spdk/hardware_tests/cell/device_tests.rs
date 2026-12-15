@@ -2199,7 +2199,7 @@ fn steps_of(reached: Vec<(RecordStep, Option<Scripted>)>) -> Vec<RecordStep> {
     reached.into_iter().map(|(step, _)| step).collect()
 }
 
-fn descriptors_on(dir: &Path) -> Vec<std::ffi::OsString> {
+pub(crate) fn descriptors_on(dir: &Path) -> Vec<std::ffi::OsString> {
     let held = std::fs::metadata(dir).unwrap();
     let on = |meta: std::fs::Metadata| (meta.dev(), meta.ino()) == (held.dev(), held.ino());
     let open = std::fs::read_dir("/proc/thread-self/fd").unwrap();
