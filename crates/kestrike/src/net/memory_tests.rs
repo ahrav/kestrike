@@ -1436,7 +1436,7 @@ fn a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it() {
     assert_eq!(free_buffers(&shared), 1, "the refused count took no buffer");
 }
 
-/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; the pool claimed by a device mempool refuses 8 at the first acquire with nothing allocated; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
+/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; an injected refusal of the first acquire refuses 8 with nothing allocated; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
 #[test]
 fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     const POOL: u32 = 8;
@@ -1449,16 +1449,14 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
         Some(SourcesError::Count)
     );
     assert_eq!(budget, before, "a refused count charges nothing");
-    // A kind that a device mempool claims has every buffer free, so it passes the count; the first acquire
-    // refuses it, before the build allocates.
+    // An injected refusal: no public constructor claims `ReadResponse`, so the case sets the claim a device
+    // mempool sets on a packet kind. Every buffer stays free and the count passes; the arena refuses the first
+    // acquire, before the build allocates.
     let claimed = shared.pools().pool(PoolKind::ReadResponse);
-    assert!(
-        claimed.claim_served(),
-        "premise: no mempool serves the kind"
-    );
+    assert!(claimed.claim_served(), "premise: the kind was unclaimed");
     let quiet = crate::instrument::allocations();
     let refused = sources(&shared, POOL, &mut budget).err();
-    assert_eq!(crate::instrument::allocations(), quiet, "a claimed kind");
+    assert_eq!(crate::instrument::allocations(), quiet, "a refused acquire");
     claimed.end_served();
     assert_eq!((refused, budget), (Some(SourcesError::Exhausted), before));
     let unbuilt = crate::instrument::allocated_bytes();
