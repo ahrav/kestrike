@@ -132,39 +132,39 @@
     },
     {
       "item": "d-standing-buffer-obligation-sets-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of the decision contracts the record names. Verus is verify-only in the formal binary. Record buffer-obligation-sets-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names. Verus is verify-only in the formal binary. Record buffer-obligation-sets-verified, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-command-table-custody-decisions-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of the decision contracts the record names. Verus is verify-only in the formal binary. Record command-table-custody-decisions-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names. Verus is verify-only in the formal binary. Record command-table-custody-decisions-verified, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-durable-prefix-release-orders-persistence-before-reuse",
-      "why": "Held by the repository's loom lane, class bounded check, one kernel over the production advance and reusable at preemption bound 4, admission open. loom is no backend of the formal binary. Record durable-prefix-release-orders-persistence-before-reuse, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's loom lane, class bounded check, one kernel over the production advance and reusable at preemption bound 4, admission open, with the writer, the block's persistence, the extent's return and service with its load as stand-ins inside the kernel. loom is no backend of the formal binary. Record durable-prefix-release-orders-persistence-before-reuse, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-extent-plan-decisions-and-owner-map-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of the items the record names, over the ghost unit map. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the items the record names, over the ghost unit map. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-grace-sc-points-protect-pinned-reader",
-      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets. loom is no backend of the formal binary. Record grace-sc-points-protect-pinned-reader, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels. loom is no backend of the formal binary. Record grace-sc-points-protect-pinned-reader, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-mc-cas-result-reclamation",
-      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets. loom is no backend of the formal binary. Record mc-cas-result-reclamation, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel. loom is no backend of the formal binary. Record mc-cas-result-reclamation, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-persisted-prefix-advances-only-over-gapless-completions-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of durable::advance. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input of durable::advance with a prefix below u64::MAX, which its requires clause admits; the proof judges the contract alone, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; the model frees a quarantined unit inside a tenure only at its barrier, while the code runs no in-tenure barrier, the case that the hypothesis d-stale-payload-attempt-lands-on-reused-unit holds open. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/ledger.json."
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of durable::reusable and durable::position. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the durable-prefix condition of reusable binds a slot whose retirement waits on a recorded removal, and a slot with no record returns at zero rights whatever the prefix; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/ledger.json."
     }
   ]
 }
