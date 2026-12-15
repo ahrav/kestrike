@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "system": "kestrike",
+  "rows": [],
+  "excluded": [
+    {
+      "property": "d: A buffer frees only once its last obligation and its last device reference ended, and a completion or a cancel reaches only the command record that holds exactly its token.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record command-table-custody-decisions-verified and buffer-obligation-sets-verified of verification/obligations.json; lane verus; class proven; bound: every input of the decision contracts the two records name; control: the lane's verdict and the trust reconcile; assumptions: none."
+    },
+    {
+      "property": "d: A checkpoint slot that this tenure wrote and that left the possibly named set stays out of reuse for the rest of the tenure.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record checkpoint-publication-reserved-quarantined of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests over the store double; control: the 2 controls the record names; assumptions: for the slot's freedom at the next tenure's start: END-self where that tenure is a restart of the same host, END-foreign where it is a takeover or a restart's lineage arm; the deployment assumption HOST-GATE."
+    },
+    {
+      "property": "d: A claim installs its owner on free units only, and a return frees exactly the units of its record.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record extent-plan-decisions-and-owner-map-verified of verification/obligations.json; lane verus; class proven; bound: every input of the items the record names, over the ghost unit map; control: the lane's verdict and the trust reconcile; assumptions: the ghost unit map stands for the allocator's tables."
+    },
+    {
+      "property": "d: A deposed tenure's medium commands end at its successor's fence, and each recovered cut equals its tenure's fenced durable cut.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record takeover-history-ownership-monitor-judges-device-effects-and-recovery-cuts of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests: scripted histories over the simulated device and the store double; control: the 5 controls the record names; assumptions: NEW-EXCLUSION, which the fixture supplies as a scripted reservation conflict; END-foreign; the deployment assumption HOST-GATE."
+    },
+    {
+      "property": "d: A pinned reader never observes a released anchor or a reused slot.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record grace-sc-points-protect-pinned-reader of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the record's kernels within the preemption bounds the module sets; control: the 9 controls the record names; assumptions: loom's model of threads and atomics; the weak-memory orderings rest on the records genmc-grace-one-reader, genmc-grace-two-readers and rc11-grace-fence-shapes-match-the-declared-matrix."
+    },
+    {
+      "property": "d: A read or a write that times out on the real device keeps its buffer in the command table's custody until its late terminal, on the aarch64 hardware.",
+      "reason": "no-lane",
+      "detail": "The fis profiles of scripts/hardware-profiles.json hold the statement on the x86_64 platform and read excluded on both aarch64 platforms. A row also needs a one-line mutant, and no lane runs a mutated build on a real device. The standing x86_64 runs carry the statement as a simulation result."
+    },
+    {
+      "property": "d: A reader's payload read precedes the slot's reuse, and the slot returns once for each incarnation.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record mc-cas-result-reclamation of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the record's kernels within the preemption bounds the module sets; control: the 4 controls the record names; assumptions: loom's model of threads and atomics; for the anchor-last reuse, the one reuse the GenMC grace kernel explores, behind the readers' intervals, the weak-memory orderings rest on the records genmc-grace-one-reader, genmc-grace-two-readers and rc11-grace-fence-shapes-match-the-declared-matrix; for the reuse from a count sighted behind the last right's release no GenMC case and no RC11 shape stands, and the orderings rest on loom's model of threads and atomics with the record's own two controls of that reuse, the right released Relaxed and the service sighting read Relaxed."
+    },
+    {
+      "property": "d: A removed entry's slot returns only after the block that records its removal persisted.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record durable-prefix-release-orders-persistence-before-reuse and reuse-needs-no-refs-and-a-durable-retire-verified of verification/obligations.json, whose controls and proof reject an early return, then record suffix-activation-records-before-acknowledgment, whose tests exercise the rule over media and whose one control rejects another clause; lane loom, module durable_prefix_model, lane verus and lane workspace, in the records' order; class simulation result; bound: the first two records' bounds as their own entries of excluded give them, and the suffix record's tests over the simulated device and the store double; control: the 2 controls the record durable-prefix-release-orders-persistence-before-reuse names and, for the record reuse-needs-no-refs-and-a-durable-retire-verified, the lane's verdict and the trust reconcile; assumptions: DURABLE; the deployment assumption HOST-GATE. The rule is evidence of invariant 2 after a crash."
+    },
+    {
+      "property": "d: A slot's return on the durable prefix it loaded follows its block's persistence.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record durable-prefix-release-orders-persistence-before-reuse of verification/obligations.json; lane loom, module durable_prefix_model; class bounded check; bound: one kernel over the production advance and reusable at preemption bound 4, admission open; control: the 2 controls the record names; assumptions: the writer and the block's persistence are stand-ins inside the kernel."
+    },
+    {
+      "property": "d: A successful Preempt-and-Abort with a confirming Report ends every write attempt that a preempted registration queued (the premise END).",
+      "reason": "no-lane",
+      "detail": "A premise about the volume's reservation service, which no lane of the repository can state or check. It stands as an external assumption, and each row and each entry that rests on it names it."
+    },
+    {
+      "property": "d: A write that the owner issued before its kill and that lands on the volume after the kill leaves unchanged what the restarted owner's recovery reads, on the real device.",
+      "reason": "no-lane",
+      "detail": "The hardware profile pk1-process-kill holds the exercise and reads pending on every platform. No lane runs a mutated build on a real device. The exercise on the real device carries the statement as a simulation result."
+    },
+    {
+      "property": "d: Each exit of a path that holds a claim returns its claims once, and the held extents, free runs and ledger counts stay conserved.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record each-claim-holding-exit-ends-in-the-rule of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests; no listed test reaches the exits that only a forged table reaches, the fill reservation's IndexFull at a chain's depth bound or on an empty overflow stack, the Contended of PlacingFill::reserve_storage that only follows a caught unwind, and publication's refusal at the capture's pool gate try; control: the 1 control the record names; assumptions: none. Coverage of the clause that each buffer and each extent has one owner at every step, and of no invariant."
+    },
+    {
+      "property": "d: No earlier write attempt reverts a reused payload unit, row unit or journal block: a quarantined unit becomes free only at a completed barrier.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record preserve-barrier-gated-reuse-model of verification/obligations.json; lane quint; class bounded check; bound: quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks; control: the 15 controls the record names; assumptions: END-self, END-foreign, NEW-EXCLUSION, DURABLE, EXPIRY-CLOCK, and RESTORE for the rollbacks the free scheduler reaches; the durable lineage registrant set, which is a premise of the fence; the all-registrant refinement: the model's fence ends every lineage registration, while the code preempts only the Report holder key and retains other recorded registrants; the model is written by hand and no conformance check links it to the code."
+    },
+    {
+      "property": "d: No payload write overlaps an extent that another slot holds.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record payload-write-guard-names-an-overlap-with-another-slots-held-extent of verification/obligations.json; lane workspace; class simulation result; bound: the record's tests, within the record's own limits: its rule judges payload writes against the direct extents the slot table names, and a pass says nothing about swept campaigns or about writes the device executed without a delivered completion; control: the 2 controls the record names; assumptions: for its three takeover histories and its second control, the deployment assumption HOST-GATE, END and NEW-EXCLUSION, since the rule judges a write against the writing tenure's own slot table and a deposed tenure's write onto a successor's extent is outside it; for its eight unit tests and its first control, none. Coverage of the clause that each buffer and each extent has one owner at every step, and of no invariant."
+    },
+    {
+      "property": "d: The durable prefix advances only over a gapless run of persisted blocks, and while admission is open a retired slot returns only with no right left and its removal inside the durable prefix.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record persisted-prefix-advances-only-over-gapless-completions-verified and reuse-needs-no-refs-and-a-durable-retire-verified of verification/obligations.json; lane verus; class proven; bound: every input of durable::advance, durable::reusable and durable::position; control: the lane's verdict and the trust reconcile; assumptions: DURABLE."
+    }
+  ]
+}
