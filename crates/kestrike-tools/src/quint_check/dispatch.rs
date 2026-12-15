@@ -286,11 +286,11 @@ impl Dispatch {
         self.load_chosen(source, &[] as &[&OsStr])
     }
 
-    /// `load_chosen` lists cases for the requested names; an empty `chosen` selects every case.
-    /// For an empty `chosen`, every witness read and close precedes generation.
+    /// `load_chosen` lists the cases of every module it generates, in module order.
+    /// For an empty `chosen`, it reads every witness model, and every read and close precedes generation.
     /// For a nonempty `chosen`, modules with `witness_model == None` generate before any witness read.
-    /// While a chosen name has no listed case, the load reads further witness models.
-    /// The listing holds the cases of the generated modules, in module order.
+    /// Each further round reads the witness models for the slot indices [`wanted`] returns.
+    /// An empty result ends the load.
     /// The loader reads and closes every witness file in a round before generating that round's cases.
     pub fn load_chosen(
         &self,
@@ -333,7 +333,7 @@ impl Dispatch {
             }
             for &at in &round {
                 if let ("session", Some(text)) = (slots[at].1, &texts[at]) {
-                    super::model_actions(text)?;
+                    super::judge::step_block(text)?;
                 }
             }
             for (at, &(_, name, family)) in slots.iter().enumerate() {
@@ -371,40 +371,45 @@ impl Dispatch {
 /// A registered group of [`ORDER`], its first registered family name and that family.
 type Slot<'d> = (&'static [&'static str], &'static str, &'d Family);
 
-/// `wanted` returns the unlisted slots that the next round of a load reads.
-/// Each committed witness family but `session` names its cases `<family>-...`, so the prefix picks its model.
+pub(super) fn named(case: &Case, name: &OsStr) -> bool {
+    OsStr::new(&case.fields().name) == name
+}
+
+/// `wanted` returns unread slot indices in module order for the next witness-read round.
+/// `wanted` selects an unread slot when its group contains the owner family of a listed case named by `chosen`.
+/// `wanted` selects an unread slot when one of its families followed by `-` starts a chosen name that lacks a listed case.
+/// For an unresolved chosen name with a registered `family-` prefix, listing the last matching slot completes the prefix search.
+/// When `round` is empty and an unresolved chosen name has no registered `family-` prefix, `wanted` selects the first unread slot, if any.
+/// The prefix search relies on each module alone generating the case names that start with one of its `family-` prefixes.
 fn wanted(
     slots: &[Slot<'_>],
     listed: &[Option<Vec<Case>>],
     chosen: &[impl AsRef<OsStr>],
 ) -> Vec<usize> {
     let cases = || listed.iter().flatten().flatten();
-    let open: Vec<&OsStr> = chosen
-        .iter()
-        .map(AsRef::as_ref)
-        .filter(|&name| !cases().any(|case| OsStr::new(&case.fields().name) == name))
-        .collect();
-    if open.is_empty() {
-        return Vec::new();
-    }
+    let chosen = || chosen.iter().map(AsRef::as_ref);
     let starts = |family: &str, name: &OsStr| {
         let rest = name.as_encoded_bytes().strip_prefix(family.as_bytes());
         rest.is_some_and(|rest| rest.starts_with(b"-"))
     };
-    let unread = || (0..slots.len()).filter(|&at| listed[at].is_none());
-    let named: Vec<usize> = unread()
-        .filter(|&at| {
-            let group = slots[at].0;
-            group
-                .iter()
-                .any(|family| open.iter().any(|name| starts(family, name)))
-        })
+    let prefixes = |at: usize, name: &OsStr| slots[at].0.iter().any(|family| starts(family, name));
+    let open: Vec<&OsStr> = chosen()
+        .filter(|&name| !cases().any(|case| named(case, name)))
         .collect();
-    if named.is_empty() {
-        unread().take(1).collect()
-    } else {
-        named
+    let owns = |at: usize| {
+        let picked = |case: &&Case| chosen().any(|name| named(case, name));
+        let owned = |case: &Case| slots[at].0.contains(&case.fields().family.as_str());
+        cases().filter(picked).any(owned)
+    };
+    let unread = || (0..slots.len()).filter(|&at| listed[at].is_none());
+    let round: Vec<usize> = unread()
+        .filter(|&at| owns(at) || open.iter().any(|name| prefixes(at, name)))
+        .collect();
+    let unprefixed = |name: &&OsStr| !(0..slots.len()).any(|at| prefixes(at, name));
+    if round.is_empty() && open.iter().any(unprefixed) {
+        return unread().take(1).collect();
     }
+    round
 }
 
 /// Returns the file at `path` as strict UTF-8 text with each CRLF and each lone CR read as LF. A

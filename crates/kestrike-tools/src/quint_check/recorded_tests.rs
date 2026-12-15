@@ -107,6 +107,29 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
+/// When `tree` equals the recorded model minus its final line feed, the first copy recreates the model.
+/// The extra space gives the second copy a blob ID distinct from `recorded`.
+pub(super) fn changed_copy(tree: &str, recorded: &str) -> String {
+    let differs = |copy: &String| blob_id::<sha1::Sha1>(copy.as_bytes()) != recorded;
+    let copies = [format!("{tree}\n"), format!("{tree} \n")];
+    let changed = copies.into_iter().find(differs);
+    changed.expect("two texts of different lengths have different blobs")
+}
+
+#[test]
+fn a_changed_copy_of_a_model_that_lost_its_last_line_feed_differs_from_the_recorded_blob() {
+    let recorded = "module made {\n}\n";
+    let id = blob_id::<sha1::Sha1>(recorded.as_bytes());
+    assert_eq!(changed_copy(recorded, &id), "module made {\n}\n\n");
+    let cut = recorded.strip_suffix('\n').unwrap();
+    assert_eq!(changed_copy(cut, &id), "module made {\n} \n");
+    for tree in [recorded, cut, ""] {
+        let copy = changed_copy(tree, &id);
+        assert_ne!(blob_id::<sha1::Sha1>(copy.as_bytes()), id, "{tree:?}");
+        assert!(copy.starts_with(tree) && copy != tree, "{tree:?}");
+    }
+}
+
 fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
     script_ids_hold(
         document,

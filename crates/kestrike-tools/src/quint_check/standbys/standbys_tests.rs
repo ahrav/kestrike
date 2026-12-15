@@ -16,7 +16,9 @@ use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, settings, text, texts};
 use crate::quint_check::forms::mutated;
-use crate::quint_check::recorded_tests::{self, blobs, frozen_modules_hold, other_blob, rows};
+use crate::quint_check::recorded_tests::{
+    self, blobs, changed_copy, frozen_modules_hold, other_blob, rows,
+};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
@@ -760,7 +762,7 @@ fn a_folded_module_declaration_is_refused_but_local_bindings_stay() {
 }
 
 #[test]
-fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_changed() {
+fn the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy() {
     let tree = fs::read_to_string(source().join("standbys.qnt")).unwrap();
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
@@ -769,7 +771,7 @@ fn the_model_gate_reads_true_on_the_recorded_model_and_false_with_one_byte_chang
         (*RECORDED_MODEL, model_gate(RECORDED, &source())),
         (holds, holds)
     );
-    let changed = format!("{tree}\n");
+    let changed = changed_copy(&tree, recorded);
     let copy = made_source("standbys-gate", &changed);
     assert!(!model_gate(RECORDED, &copy.0));
     let other = blob_id::<sha1::Sha1>(changed.as_bytes());

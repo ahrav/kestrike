@@ -2141,23 +2141,39 @@ static FREE: Family = Family {
 };
 static MIXED_DISPATCH: Dispatch = Dispatch(&[("board", &FREE), ("burst", &MADE)]);
 
-/// The exit, the standard error and the case calls of a run of `--case <chosen>` under
-/// `MIXED_DISPATCH`, with a named pipe at the witness model's name. Each call holds the case's
-/// name and whether the load read the witness model. `served` is the text a writer puts into the
-/// pipe once a reader opens it, and `None` leaves the pipe with no writer.
-fn piped_run(
-    chosen: &'static str,
-    served: Option<&'static str>,
+/// `Witness` selects the file type and contents at the witness model path for a `MIXED_DISPATCH` run.
+#[derive(Clone, Copy)]
+enum Witness {
+    /// With `Some(text)`, the writer sends `text` when a reader opens the pipe.
+    /// With `None`, a blocking read-open waits until the test deadline.
+    Pipe(Option<&'static str>),
+    File(&'static str),
+}
+
+/// `mixed_run` returns the exit, the standard error and the case calls of a `MIXED_DISPATCH` run with one `--case` per name of `chosen`.
+/// Each call holds the case's name and whether the load read the witness model.
+fn mixed_run(
+    chosen: &'static [&'static str],
+    witness: Witness,
 ) -> (u8, String, Vec<(String, bool)>) {
     let row = row("the-selection-keeps-the-cases-order");
-    within_deadline("a run beside a witness pipe", move || {
+    within_deadline("a run beside a witness model", move || {
         let (scratch, top, _) = laid_out(row);
         let model = top.0.join("quint").join(MODEL);
         fs::remove_file(&model).unwrap();
-        let name = CString::new(model.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
-        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-        assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+        let served = match witness {
+            Witness::Pipe(served) => {
+                let name = CString::new(model.as_os_str().as_bytes()).unwrap();
+                // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
+                let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+                assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+                served
+            }
+            Witness::File(text) => {
+                fs::write(&model, text).unwrap();
+                None
+            }
+        };
         let writer = served.map(|text| {
             std::thread::spawn(move || {
                 let mut pipe = fs::OpenOptions::new().write(true).open(&model).unwrap();
@@ -2174,8 +2190,9 @@ fn piped_run(
             interrupt: &interrupt,
         };
         let at = |arg: &str| OsString::from(arg.replace("{scratch}", scratch_text(&scratch)));
-        let args = ["--quint", "{scratch}/quint", "--case", chosen];
-        let args = args.into_iter().chain(["--output", "{scratch}/out"]);
+        let cases = chosen.iter().flat_map(|&name| ["--case", name]);
+        let args = ["--quint", "{scratch}/quint"].into_iter().chain(cases);
+        let args = args.chain(["--output", "{scratch}/out"]);
         let args: Vec<OsString> = args.map(at).collect();
         let mut calls = Vec::new();
         let mut run =
@@ -2196,12 +2213,41 @@ fn piped_run(
 #[test]
 fn a_run_that_names_no_case_of_a_witness_family_opens_no_witness_file() {
     // An open of a named pipe for reading waits for a writer, and this pipe has none.
-    let (exit, stderr, calls) = piped_run("free", None);
+    let (exit, stderr, calls) = mixed_run(&["free"], Witness::Pipe(None));
     assert_eq!(exit, 0, "{stderr}");
     assert_eq!(calls, [("free".to_owned(), false)]);
 
     // The control names a case of the witness family, and its load reads the pipe.
-    let (exit, stderr, calls) = piped_run("b", Some("a\nb\n"));
+    let (exit, stderr, calls) = mixed_run(&["b"], Witness::Pipe(Some("a\nb\n")));
     assert_eq!(exit, 0, "{stderr}");
     assert_eq!(calls, [("b".to_owned(), true)]);
+}
+
+#[test]
+fn a_misspelt_case_of_a_family_without_a_model_is_refused_and_opens_no_witness_file() {
+    // `board` lists only `free`.
+    // Opening the `burst` model pipe for reading would block until the test deadline.
+    let (exit, stderr, calls) = mixed_run(&["free", "board-typo"], Witness::Pipe(None));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['board-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_case_name_that_two_listed_modules_generate_is_refused_and_a_run_of_one_holder_runs_it() {
+    // The witness model and `board` both supply the case `free`.
+    let shared = Witness::File("free\nb\n");
+    for chosen in [&[][..], &["free", "b"]] {
+        let (exit, stderr, calls) = mixed_run(chosen, shared);
+        assert_eq!(exit, 1, "{chosen:?}: {stderr}");
+        assert!(
+            stderr.ends_with("duplicate case free\n"),
+            "{chosen:?}: {stderr}"
+        );
+        assert_eq!(calls, [], "{chosen:?}");
+    }
+    let (exit, stderr, calls) = mixed_run(&["free"], shared);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("free".to_owned(), false)]);
 }

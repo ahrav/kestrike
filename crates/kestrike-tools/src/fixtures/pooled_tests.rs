@@ -562,15 +562,14 @@ fn the_model_read_and_output_size_use_the_binding_limit() {
     let data = |len| {
         let mut object = Object::new();
         object.insert("p", Value::String("a".repeat(len).into()));
-        object
+        Value::Object(object)
     };
-    let overhead = json::dump(&Value::Object(data(0))).len();
-    assert_eq!(encoded(data(limit - overhead)).unwrap().len(), limit);
-    assert!(
-        encoded(data(limit - overhead + 1))
-            .unwrap_err()
-            .contains("exceeds")
-    );
+    let overhead = json::dump(&data(0)).len();
+    let most = data(limit - overhead);
+    assert_eq!(admitted(&most), Ok(()));
+    assert_eq!(json::dump(&most).len(), limit);
+    let past = admitted(&data(limit - overhead + 1));
+    assert_eq!(past, Err(format!("the file exceeds {FIXTURE_LIMIT} bytes")));
 }
 
 #[test]
@@ -734,18 +733,15 @@ fn escaping() -> String {
 fn an_encoding_past_the_output_limit_is_the_size_refusal_and_asks_for_no_text() {
     let mut data = Object::new();
     data.insert("p", Value::String(escaping().into()));
-    let (text, asked) = crate::heap::asked(|| encoded(data));
+    let data = Value::Object(data);
+    let (text, asked) = crate::heap::asked(|| admitted(&data));
     assert_eq!(text, Err(format!("the file exceeds {FIXTURE_LIMIT} bytes")));
     assert!(asked < 1 << 10, "the refusal asked for {asked} bytes");
 }
 
-#[test]
-fn a_trace_under_the_input_cap_whose_escaped_text_passes_the_output_limit_gets_the_size_refusal() {
+/// The stand-in Quint emits `raw`; `work` receives the job, the trace, and the trace's staging path.
+fn with_job<R>(raw: &str, work: impl FnOnce(&Job<'_>, &Trace, &Path) -> R) -> R {
     let scratch = Scratch::new("pooled-escaped");
-    let raw = format!(
-        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}"}}]}}"##,
-        escaping()
-    );
     assert!((raw.len() as u64) < FIXTURE_LIMIT, "the input cap");
     fs::write(scratch.0.join("raw.itf.json"), raw).unwrap();
     let quint = scratch.0.join("quint");
@@ -769,16 +765,89 @@ fn a_trace_under_the_input_cap_whose_escaped_text_passes_the_output_limit_gets_t
         validate: accept,
     };
     let trace = Trace::new("escaped".into(), 0, None, 0, |_, _| String::new(), vec![]);
-    // The thread's heap limit refuses each request of more than `FIXTURE_LIMIT` bytes.
-    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
-    let staged = crate::heap::limited(limit, || job.one(&trace).map(drop));
-    let stage = out.join("escaped/escaped.itf.json.new");
-    let refusal = format!(
-        "{}: the file exceeds {FIXTURE_LIMIT} bytes",
-        stage.display()
+    work(&job, &trace, &out.join("escaped/escaped.itf.json.new"))
+}
+
+fn refused(stage: &Path, reason: &str) -> Result<(), String> {
+    Err(format!("{}: {reason}", stage.display()))
+}
+
+#[test]
+fn a_trace_under_the_input_cap_whose_escaped_text_passes_the_output_limit_gets_the_size_refusal() {
+    let raw = format!(
+        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}"}}]}}"##,
+        escaping()
     );
-    assert_eq!(staged, Err(refusal));
-    assert!(!stage.exists(), "the writer stages no trace");
+    with_job(&raw, |job, trace, stage| {
+        // The thread's heap limit refuses each request of more than `FIXTURE_LIMIT` bytes.
+        let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+        let staged = crate::heap::limited(limit, || job.one(trace).map(drop));
+        let size = format!("the file exceeds {FIXTURE_LIMIT} bytes");
+        assert_eq!(staged, refused(stage, &size));
+        assert!(!stage.exists(), "the writer stages no trace");
+    });
+}
+
+/// The escaped contents of `extra` occupy `6 * (limit / 6)` bytes; those of `p` occupy `6 * states` bytes.
+fn outside(states: usize, held: &str) -> String {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let (extra, p) = ("\u{7f}".repeat(limit / 6), "\u{7f}".repeat(states));
+    format!(r##"{{"#meta":{{"format":"ITF"}},"extra":"{extra}","states":[{{"p":"{p}"{held}}}]}}"##)
+}
+
+#[test]
+fn a_trace_past_the_output_limit_outside_its_states_is_refused_ahead_of_its_states_key() {
+    let states = 1 << 20;
+    with_job(&outside(states, ""), |job, trace, stage| {
+        let raw = job.quint.with_file_name("raw.itf.json");
+        let (read, read_asked) = crate::heap::asked(|| read_trace(&raw).map(drop));
+        assert_eq!(read, Ok(()));
+        let (staged, asked) = crate::heap::asked(|| job.one(trace).map(drop));
+        let size = format!("the file exceeds {FIXTURE_LIMIT} bytes");
+        assert_eq!(staged, refused(stage, &size));
+        assert!(!stage.exists(), "the writer stages no trace");
+        // The escaped contents of `p` occupy `6 * states` bytes.
+        let past_read = asked.saturating_sub(read_asked);
+        assert!(
+            past_read < 6 * states,
+            "the job asked for {past_read} bytes past its read"
+        );
+    });
+}
+
+#[test]
+fn a_trace_past_the_output_limit_that_holds_a_non_finite_number_gets_the_non_finite_refusal() {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let inside = format!(
+        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}","q":NaN}}]}}"##,
+        escaping()
+    );
+    for raw in [outside(1, r#","q":NaN"#), inside] {
+        with_job(&raw, |job, trace, stage| {
+            let staged = crate::heap::limited(limit, || job.one(trace).map(drop));
+            let non_finite = "the trace contains a non-finite number";
+            assert_eq!(staged, refused(stage, non_finite));
+            assert!(!stage.exists(), "the writer stages no trace");
+        });
+    }
+}
+
+#[test]
+fn the_admission_walks_a_value_of_the_deepest_nesting_on_a_worker_s_stack() {
+    use crate::json::tests::{SHAPES, nested};
+    const WORKER_STACK: usize = 2 << 20;
+    for shape in SHAPES {
+        let text = nested(shape, json::MAX_DEPTH, "1");
+        let value = json::parse(&text).unwrap();
+        let walked = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().stack_size(WORKER_STACK);
+            let walk = || (admitted(&value), text_bytes(&value));
+            worker.spawn_scoped(scope, walk).unwrap().join()
+        });
+        let (admitted, bytes) = walked.expect("the walks return on a worker's stack");
+        assert_eq!(admitted, Ok(()), "{shape:?}");
+        assert_eq!(bytes, text.len(), "{shape:?}");
+    }
 }
 
 #[test]

@@ -109,18 +109,26 @@ macro_rules! refuse {
     };
 }
 
+/// `step_block` returns the lines between a line `  action step = any {` and the next line `  }`.
+///
+/// # Errors
+///
+/// `step_block` returns a `Refusal` when `text` holds no such block.
+pub(super) fn step_block(text: &str) -> Result<&str, Refusal> {
+    let refusal = || Refusal("the model has no `step` action".into());
+    let block = STEP.captures(text).ok_or_else(refusal)?;
+    Ok(block.get(1).map_or("", |lines| lines.as_str()))
+}
+
 /// `model_actions` returns `init` followed by the words of the `step` block in order, duplicates
 /// included. It removes the block's `nondet` lines, then each innermost parenthesized group in one pass,
 /// and skips the word `any`.
 ///
 /// # Errors
 ///
-/// `model_actions` returns a `Refusal` when no block runs from a line `  action step = any {` to a line
-/// `  }`.
+/// `model_actions` returns a `Refusal` when `text` lacks the block described by [`step_block`].
 pub fn model_actions(text: &str) -> Result<Vec<String>, Refusal> {
-    let refusal = || Refusal("the model has no `step` action".into());
-    let block = STEP.captures(text).ok_or_else(refusal)?;
-    let lines = NONDET.replace_all(&block[1], "");
+    let lines = NONDET.replace_all(step_block(text)?, "");
     let choices = CALL.replace_all(&lines, "");
     let words = NAME.find_iter(&choices).map(|m| m.as_str());
     let words = words.filter(|&name| name != "any").map(str::to_owned);

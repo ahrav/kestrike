@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::dispatch::named;
 use super::run::Runner;
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -430,10 +431,6 @@ fn before_publication<'a>(
 
 fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
-}
-
-pub(super) fn named(case: &Case, name: &OsStr) -> bool {
-    OsStr::new(&case.fields().name) == name
 }
 
 fn roster<'a>(loaded: &'a LoadedCases<'_>) -> Result<Vec<&'a Case>, Stop> {

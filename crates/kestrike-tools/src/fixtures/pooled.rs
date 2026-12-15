@@ -356,12 +356,6 @@ impl Job<'_> {
         write::check_length(trace, states.len())?;
         (self.validate)(&data, trace).map_err(|error| format!("{}: {error}", trace.name()))?;
         let path = directory.join(format!("{}.new", leaf(trace)));
-        let states = data.get("states").expect("read_trace checked the states");
-        // The trace embeds `states` in member order.
-        // Sorting members preserves the byte length of the encoded `states`.
-        // A sorted text past the limit therefore means a trace past the limit.
-        check_size(text_bytes(states)).map_err(at(&path))?;
-        let states = json::try_text_sorted(states).map_err(at(&path))?;
         let mut meta = Object::new();
         meta.insert("format", format);
         meta.insert(
@@ -369,7 +363,18 @@ impl Job<'_> {
             Value::Object(record(self.pool.style, &self.digest, trace)),
         );
         data.insert("#meta", Value::Object(meta));
-        let text = encoded(data).map_err(at(&path))?;
+        let data = Value::Object(data);
+        // The trace's text embeds the text of `states`, and sorting members preserves its byte length.
+        // A trace within the limit therefore has a sorted states text within the limit.
+        admitted(&data).map_err(at(&path))?;
+        let states = match &data {
+            Value::Object(members) => members.get("states"),
+            _ => None,
+        };
+        let states = states.expect("read_trace checked the states");
+        let states = json::try_text_sorted(states).map_err(at(&path))?;
+        let text = json::dump(&data);
+        check_size(text.len()).map_err(at(&path))?;
         write::stage(&path, mode, &text)?;
         Ok(Staged {
             states,
@@ -378,7 +383,9 @@ impl Job<'_> {
     }
 }
 
-fn encoded(data: Object) -> Result<String, String> {
+/// `admitted` counts the trailing line feed toward `FIXTURE_LIMIT`.
+/// The finiteness check runs first, so a trace with both faults gets the non-finite refusal.
+fn admitted(data: &Value) -> Result<(), String> {
     fn finite(value: &Value) -> bool {
         match value {
             Value::Float(number) => number.is_finite(),
@@ -387,14 +394,10 @@ fn encoded(data: Object) -> Result<String, String> {
             _ => true,
         }
     }
-    let data = Value::Object(data);
-    if !finite(&data) {
+    if !finite(data) {
         return Err("the trace contains a non-finite number".into());
     }
-    check_size(text_bytes(&data).saturating_add(1))?;
-    let text = json::dump(&data);
-    check_size(text.len())?;
-    Ok(text)
+    check_size(text_bytes(data).saturating_add(1))
 }
 
 /// `text_bytes` returns the byte count of the text `json::text` and `json::text_sorted` write for `value`.
