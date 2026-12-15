@@ -1140,7 +1140,14 @@ impl Index {
             .collect()
     }
 
+    /// An unparsed member's leading `cfg` decides whether its tokens are
+    /// evidence. Inside a macro's parsed input the tokens stay evidence,
+    /// since the macro decides what the attribute means and can emit the
+    /// member without it.
     fn verbatim_active(&mut self, tokens: &TokenStream) -> bool {
+        if !self.macro_names.is_empty() {
+            return true;
+        }
         let attrs = (|input: syn::parse::ParseStream<'_>| {
             let attrs = input.call(Attribute::parse_outer)?;
             input.parse::<TokenStream>()?;

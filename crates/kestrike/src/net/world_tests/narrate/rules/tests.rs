@@ -3060,3 +3060,37 @@ fn a_disabled_unparsed_member_supplies_no_evidence() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert!(!report.failures.is_empty(), "{report:?}");
 }
+
+/// An unparsed member inside a macro's parsed input stays evidence behind
+/// a leading `cfg`, since the macro can consume the attribute and emit the
+/// member without it. Outside macro input the `cfg` decides.
+#[test]
+fn a_cfg_on_an_unparsed_member_of_macro_input_keeps_its_evidence() {
+    let module = "const RULE_TEXT: &str = \"cataloged\";";
+    let declared = "opaque extract (unparsed syntax) can declare rule constant RULE_TEXT";
+    for (raise, end) in [
+        (
+            "fn raise() { extract! { trait Kind { #[cfg(any())] pub const RULE_TEXT: &str = \"uncataloged\"; } } Failure::Violation(0, RULE_TEXT); }",
+            declared,
+        ),
+        (
+            "fn raise() { extract! { trait Kind { pub const RULE_TEXT: &str = \"uncataloged\"; } } Failure::Violation(0, RULE_TEXT); }",
+            declared,
+        ),
+        (
+            "fn raise() { extract! { fn inner() { #[cfg(any())] static RULE_TEXT: &str; Failure::Violation(0, RULE_TEXT); } } }",
+            "opaque unparsed item can declare rule constant RULE_TEXT",
+        ),
+        (
+            "fn raise() { extract! { fn inner() { #[cfg(any())] become Failure::Violation(0, \"uncataloged\"); } } }",
+            "opaque unparsed expression can hide a rule sink or module declaration",
+        ),
+    ] {
+        let source = format!("{module}\n{raise}");
+        assert_one_failure(&ast_scan(&source), end);
+    }
+    let outside = format!(
+        "{module}\nfn raise() {{ fn inner() {{ #[cfg(any())] static RULE_TEXT: &str; Failure::Violation(0, RULE_TEXT); }} }}"
+    );
+    assert_ast_rules(ast_scan(&outside), &["cataloged"]);
+}
