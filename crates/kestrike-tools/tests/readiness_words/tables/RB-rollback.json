@@ -24,7 +24,7 @@
           "Last, behind the reads of the two lists and any return to step 1, make the current deployment check again",
           "The send: `TBD - BLOCKS EXECUTION`",
           "rollback is `Command::Rollback"],
-   "in": ["That stop follows a failed format comparison record check or current deployment check as it follows a stop on a list: RB-emergency-stop ends the controller's commands for the zone (its step 1) and, at the end of the wave's authorization, the wave's admission (its step 2, whose limit is that nothing at the gate stops admissions sooner). A request already delivered is not recalled.",
+   "in": ["That stop follows a failed format comparison record check or current deployment check as it follows a stop on a list. RB-emergency-stop ends the controller's commands for the zone (its step 1), which keeps the wave's authorization from renewal and suspends nothing at the gate: the installed wave goes on with no command.",
           "Last, behind the reads of the two lists and any return to step 1, make the current deployment check again for the command about to be sent, under the last deployment check rule of RB-activation step 11's per-release entry. Where the controller's evidence that the checked deployment holds through the tick that decides the command cannot be shown, withhold the send and take this step's end. Queue a command only once every check of this Action has passed. The send: `TBD - BLOCKS EXECUTION`"]},
   {"case": "a_committed_rollback_checks_the_format_record_for_each_release",
    "document": "docs/runbooks/failover/RB-rollback.md",

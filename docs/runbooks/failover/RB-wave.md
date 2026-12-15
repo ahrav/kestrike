@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs). The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log) and of the gate's host moves (`Gate::host_moves`), which the lost-reply rule, step 3 and step 7 need: `TBD - BLOCKS EXECUTION` (O-12). The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on retained shard format 4 needs, and its access: `TBD - BLOCKS EXECUTION`. The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs). The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log) and of the gate's host moves (`Gate::host_moves`), which the lost-reply rule, step 3 and step 7 need: `TBD - BLOCKS EXECUTION` (O-12). The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on retained shard format 4 needs, and its access: `TBD - BLOCKS EXECUTION`. The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. The act that suspends an installed wave's admissions and restart deliveries at the gate, with its readback, which the end of step 2 and of step 3 need for a wave they stop, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume and an abandon. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume and an abandon. |
@@ -467,10 +467,21 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   take this end: record the check and why it failed.
   Where a wave of this release is installed, it goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), and record each host it restarted toward the target. That stop
-  follows a failed format comparison record check or current deployment check as it follows a stop on a list:
-  RB-emergency-stop ends the controller's commands for the zone (its step 1) and, at the end of the wave's
-  authorization, the wave's admission (its step 2, whose limit is that nothing at the gate stops admissions
-  sooner). A request already delivered is not recalled. Where that end
+  follows a failed format comparison record check or current deployment check as it follows a stop on a list.
+  RB-emergency-stop ends the controller's commands for the zone (its step 1), which keeps the wave's
+  authorization from renewal and suspends nothing at the gate: the installed wave goes on with no command.
+  While its authorization stands and it reads neither `Halted` nor `Done`, each deploy phase can admit the
+  wave's next restart or a resumed restart's retry and deliver a restart's request (`Gate::advance`,
+  `Gate::deliverable` in `failover/rollout/gate.rs`), and a delivered request can restart its host onto the
+  target whose check failed or whose stop holds. The suspension of the installed wave's admissions and of its
+  restart deliveries at the gate, with the readback that it took effect: `TBD - BLOCKS EXECUTION`. The gate's
+  commands hold no halt and no suspension (`Command`), and a halt latches from the gate's inputs alone
+  (`Gate::latch`). The end of the wave's authorization is the end of that authorization and not the stop: up
+  to it the gate admits and delivers restarts toward the target, and RB-emergency-stop's step 2 states the
+  reading that shows it passed. While the gate can still admit a restart toward the target and no readback
+  shows the suspension, the wave is not stopped: escalate to `{escalation_owner}` at once, with the failed
+  check, the authorization's `until_us` and each host the wave restarted, and go on to no later step of this
+  runbook or of RB-emergency-stop. A request already delivered is not recalled. Where that end
   is met with the installed wave at `Done`, as on a return ahead of a later color, send no rollout command and
   move no host. `Done` settles the release's restarts and not the zone: an installed wave that reads `Done` holds
   no unreleased action of its release, and an unreleased `Handoff`, which belongs to no release and does not by
@@ -602,7 +613,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   completed, the installed wave stands past that end and can go on admitting restarts: stop it by
   [RB-emergency-stop](RB-emergency-stop.md), also where it reads `Done` and no host is in flight, record
   each host it restarted toward the target, keep the hold of step 2's action to its end and escalate to
-  `{escalation_owner}`, as step 2's end states for a failed pre-send check. The deployment check fails where it finds an owner the wave restarted onto a build other than the release's target, and it cannot be completed
+  `{escalation_owner}`, as step 2's end states for a failed pre-send check. That end's rule for the gate
+  holds here: RB-emergency-stop's stop of the controller's dispatch suspends nothing at the gate, the
+  suspension of the installed wave's admissions and of its restart deliveries at the gate, with the readback
+  that it took effect, is `TBD - BLOCKS EXECUTION`, and the end of the wave's authorization is the end of
+  that authorization and not the stop. While the gate can still admit a restart toward the target and no
+  readback shows the suspension, the wave is not stopped: go on to no later step of this runbook or of
+  RB-emergency-stop. The deployment check fails where it finds an owner the wave restarted onto a build other than the release's target, and it cannot be completed
   where the controller's evidence that the checked deployment holds until the move has ended cannot be
   shown. A report that is not fresh, a fresh report whose digest is absent or cannot be read, and a record that lacks a verified set for a reported digest keep the host in place and stop no wave by this step. That wait has a bound: where the report stays stale or without a readable digest, or the set unverified, past this step's timeout, counted from the check that first kept the host, or a verified set for its digest cannot arrive, record the move as withheld and the rollout as partial, with the host and the digest it last reported or that none could be read, and escalate to `{escalation_owner}`. From that record on the host is taken out of the hosts left for the controller to move outside the gate, which the end of the hold of step 2's action counts.
   Last of all, read again that the host still owns no shard, and hold that reading through the move as the
