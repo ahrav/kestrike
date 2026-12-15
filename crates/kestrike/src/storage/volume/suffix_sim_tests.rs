@@ -2290,23 +2290,12 @@ fn a_store_step_whose_extension_the_store_refuses_leaves_the_log_at_the_committe
     assert_eq!(storage.with_suffix(|log| log.recorded().end), Ok(3));
 }
 
-fn open_below_the_cut(
-    write: super::super::super::device::BlockWrite,
-    mine: Suffix,
-    pairs: (
-        (crate::net::ownership::Shard, u64),
-        (crate::net::ownership::Shard, u64),
-    ),
-) -> (Storage<TestPlatform>, Shared) {
-    open_below_the_cut_naming(write, mine, pairs, named())
-}
-
 fn named_by(derived: bool) -> NamedCheckpoint {
     let session = named().session - 2 * u64::from(derived);
     NamedCheckpoint { session, ..named() }
 }
 
-fn open_below_the_cut_naming(
+fn open_below_the_cut(
     write: super::super::super::device::BlockWrite,
     mine: Suffix,
     (attached, logged): (
@@ -2385,8 +2374,7 @@ fn an_opening_over_a_log_of_another_shard_session_or_generation_leaves_the_log_a
         let arm =
             format!("{write:?}: the log of {logged:?}, inherited {seeded}, derived {derived}");
         let checkpoint = named_by(derived);
-        let (storage, records) =
-            open_below_the_cut_naming(write, mine, (tenure, logged), checkpoint);
+        let (storage, records) = open_below_the_cut(write, mine, (tenure, logged), checkpoint);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
         let mut host = client(&records);
@@ -2450,8 +2438,12 @@ fn a_held_store_step_over_an_unsettled_set_clears_the_flag_and_keeps_the_capacit
         .flat_map(|write| [(write, false), (write, true)])
     {
         let arm = format!("{write:?}, settled {settled}");
-        let (storage, records) =
-            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            mine,
+            ((shard(), session), (shard(), session)),
+            named(),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         if !settled {
             let _ = possible.submit(Some(named().slot + 1));
@@ -2511,8 +2503,12 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
     };
     let slots = layout().entries as usize + 1;
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        let (storage, records) =
-            open_below_the_cut(write, mine, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            mine,
+            ((shard(), session), (shard(), session)),
+            named(),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let shard_key = super::super::super::store::Key::Shard(shard());
@@ -2596,8 +2592,12 @@ fn a_store_step_over_a_read_of_another_owners_target_leaves_the_flag_and_the_cap
             end: region,
             ..mine
         };
-        let (storage, records) =
-            open_below_the_cut(write, full, ((shard(), session), (shard(), session)));
+        let (storage, records) = open_below_the_cut(
+            write,
+            full,
+            ((shard(), session), (shard(), session)),
+            named(),
+        );
         let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(shard_key).unwrap();
@@ -2716,8 +2716,7 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
             "{write:?}: the storage of {attached:?}, the log of {logged:?}, inherited {seeded}, derived {derived}"
         );
         let checkpoint = named_by(derived);
-        let (storage, records) =
-            open_below_the_cut_naming(write, mine, (attached, logged), checkpoint);
+        let (storage, records) = open_below_the_cut(write, mine, (attached, logged), checkpoint);
         storage.with_suffix(|log| log.inherits(seeded)).unwrap();
         let mut host = client(&records);
         let read = host.read::<ShardRecord>(keys[0]).unwrap();
