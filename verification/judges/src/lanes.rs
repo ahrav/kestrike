@@ -87,7 +87,7 @@ fn versions() -> Vec<Probe> {
     ]
 }
 
-fn selected<'a>(chosen: &'a BTreeMap<String, String>, flag: &str) -> &'a str {
+pub fn selected<'a>(chosen: &'a BTreeMap<String, String>, flag: &str) -> &'a str {
     chosen.get(flag).map(String::as_str).unwrap_or_default()
 }
 

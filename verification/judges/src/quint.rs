@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::{Judged, Outcome, Verdict, refuse};
+use crate::{Judged, Outcome, Verdict, lanes, refuse};
 
 pub const STATEMENTS: &str = "verification/statements/";
 
@@ -63,7 +63,7 @@ fn case_file(case: &str) -> bool {
 impl Selectors {
     /// `--case` must name a regular file directly under `root/verification/statements/`.
     pub fn parse(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Selectors> {
-        let chosen = |flag: &str| selected.get(flag).map(String::as_str).unwrap_or_default();
+        let chosen = |flag: &str| lanes::selected(selected, flag);
         let (case, main, invariant) = (chosen("--case"), chosen("--main"), chosen("--invariant"));
         let (seed, samples, steps) = (
             chosen("--seed"),
@@ -145,6 +145,12 @@ impl Selectors {
 /// `quint` runs under the first `node` on `PATH`, so `search` puts the probed `node`'s
 /// directory first.
 pub fn search(node: &str, path: &str) -> Judged<String> {
+    let named = Path::new(node).file_name().and_then(|name| name.to_str());
+    if named != Some("node") {
+        return Err(refuse(format!(
+            "{node} is not named node, the name quint's #! line starts"
+        )));
+    }
     let dir = Path::new(node)
         .parent()
         .and_then(Path::to_str)
@@ -192,7 +198,7 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
             line.trim()
         ));
     }
-    let starts = |prefix: &str| out.lines().filter(|line| line.starts_with(prefix)).count();
+    let count = |prefix: &str| out.lines().filter(|line| line.starts_with(prefix)).count();
     let violated = err.lines().any(|line| line == VIOLATED);
     let witnesses: Vec<&str> = out
         .lines()
@@ -202,21 +208,27 @@ pub fn verdict(code: i32, out: &str, err: &str, selectors: &Selectors) -> Verdic
         [line] => witnessed(line, invariant),
         _ => None,
     };
-    match (code, starts(PASSED), starts(FOUND), violated, counted) {
-        (0, 1, 0, false, Some((_, explored))) if explored != samples => Verdict::new(
-            Outcome::Mismatch,
-            format!("Quint explored {explored} traces of {samples}"),
-        ),
-        (0, 1, 0, false, Some((hit, _))) if hit != samples => Verdict::new(
-            Outcome::Mismatch,
-            format!("Quint: {invariant} was witnessed in {hit} traces of {samples}"),
-        ),
-        (0, 1, 0, false, Some(_)) => Verdict::new(
-            Outcome::Credited,
-            format!(
-                "Quint: {invariant} was witnessed in {samples} trace(s) out of {samples} explored"
-            ),
-        ),
+    match (code, count(PASSED), count(FOUND), violated, counted) {
+        (0, 1, 0, false, Some((hit, explored))) => {
+            if explored != samples {
+                Verdict::new(
+                    Outcome::Mismatch,
+                    format!("Quint explored {explored} traces of {samples}"),
+                )
+            } else if hit != samples {
+                Verdict::new(
+                    Outcome::Mismatch,
+                    format!("Quint: {invariant} was witnessed in {hit} traces of {samples}"),
+                )
+            } else {
+                Verdict::new(
+                    Outcome::Credited,
+                    format!(
+                        "Quint: {invariant} was witnessed in {samples} trace(s) out of {samples} explored"
+                    ),
+                )
+            }
+        }
         (1, 0, 1, true, _) => Verdict::new(
             Outcome::Mismatch,
             format!("Quint: invariant {invariant} is violated"),

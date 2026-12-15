@@ -15,7 +15,10 @@ with exit 2.
 The judge writes `tla/<Model>.judge.cfg` in the copy: the configuration with its one
 `INVARIANT` or `INVARIANTS` line set to `INVARIANTS TypeOK NAME` and each `PROPERTY` or
 `PROPERTIES` line dropped, since a liveness property is another check. A configuration with no
-such line, with two, or with a section that continues on an indented line is refused. In
+such line, with two, or with a targeted section that continues past its header line is refused:
+the next line that is neither blank nor a `\* ` comment must start a configuration keyword
+(`CONSTANTS`, `SPECIFICATION`, `INVARIANTS` and the others of TLC's grammar) at its first
+column. In
 `tla/` of the copy the judge then runs, as its build phase and its run phase,
 
 ```text
@@ -34,7 +37,7 @@ lane's models on an aarch64 worker; the recorded cases of `tlc_tests.rs` hold th
 | --- | --- |
 | SANY exits 0 and prints `Semantic processing of module <Model>MC`, with no `*** Errors:` and no `Fatal errors` | TLC runs |
 | any other SANY run, such as `*** Errors: 1` after `Semantic errors:` at exit 0, or `***Parse Error***` at exit 255 | tool failure (2) |
-| `Error: Java ran out of memory.` on standard output, or `java.lang.OutOfMemoryError` on standard error | incomplete (3) |
+| `Error: Java ran out of memory.` on standard output, or `java.lang.OutOfMemoryError` on either stream, of SANY or TLC | incomplete (3) |
 | exit 0, `Model checking completed. No error has been found.` once, `G states generated, D distinct states found, 0 states left on queue.` once with D above 0, and no other line that starts `Error:` | credited (0) |
 | the same with D equal to 0 | mismatch (1): no state was checked |
 | exit 12 and the one error line `Error: Invariant X is violated.` or `Error: Invariant X is violated by the initial state:`, X being `TypeOK` or NAME | mismatch (1) naming X |
