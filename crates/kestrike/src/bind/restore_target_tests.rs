@@ -108,16 +108,17 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
 }
 
 /// Whether every command but the listings of the host's links and routes names the ENI by its
-/// interface index, the whole word behind `dev`, and one does. The listings that name no device are
-/// the link listing ahead of a replay's commands and the last two of the route read.
+/// interface index, the whole word behind `dev`, and one of them writes: a log of listings alone,
+/// the route read's listing by device among them, restores nothing. The listings that name no device
+/// are the link listing ahead of a replay's commands and the last two of the route read.
 fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
         words.nth(1) == Some("if6")
     };
     let of_the_host = |run: &String| *run == LISTING || ROUTE_READ[1..].contains(&run.as_str());
-    let mut writes = runs.iter().filter(|run| !of_the_host(run)).peekable();
-    writes.peek().is_some() && writes.all(on_if6)
+    let writes = |run: &String| !of_the_host(run) && *run != ROUTE_READ[0];
+    runs.iter().any(writes) && runs.iter().filter(|run| !of_the_host(run)).all(on_if6)
 }
 
 /// Two devices carry the recorded MAC on the recorded function, so no device is the
@@ -492,8 +493,9 @@ fn a_wait_that_is_no_whole_number_of_intervals_matches_no_count() {
     assert_eq!(whole_intervals(Duration::from_millis(101) * 49), u32::MAX);
 }
 
-/// The control for the first clause of `targets_only_if6`: a log of listings of the host alone holds
-/// no command on the ENI, so it does not count as targeting it.
+/// The control for the first clause of `targets_only_if6`: a log of listings alone holds no command
+/// that writes to the ENI, so it does not count as targeting it, whether or not it holds the route
+/// read's listing by the ENI's index.
 #[test]
 fn a_log_without_a_command_targets_no_device() {
     assert!(targets_only_if6(&[LISTING.to_owned(), MTU.to_owned()]));
@@ -503,6 +505,11 @@ fn a_log_without_a_command_targets_no_device() {
         ROUTE_READ[1].to_owned(),
         ROUTE_READ[2].to_owned()
     ]));
+    let read_only: Vec<String> = std::iter::once(LISTING)
+        .chain(ROUTE_READ)
+        .map(str::to_owned)
+        .collect();
+    assert!(!targets_only_if6(&read_only), "{read_only:?}");
     assert!(!targets_only_if6(&[]));
 }
 

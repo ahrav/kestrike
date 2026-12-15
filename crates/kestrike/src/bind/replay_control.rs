@@ -280,13 +280,29 @@ pub(super) fn driver_before(device: &str, file: &str, value: &str) -> Option<&'s
     Some(phase)
 }
 
+/// Whether the command line `line` is a listing `ip` prints: a `show` of
+/// its object, the word behind the object, which follows `ip`'s options. A
+/// command that writes is none, whatever word it carries, as
+/// `ip route replace 10.0.2.0/24 proto show dev if6` carries `show` as a
+/// protocol's name.
+pub(super) fn lists(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let mut command = (words.next() == Some("ip"))
+        .then_some(words)
+        .into_iter()
+        .flatten()
+        .skip_while(|word| word.starts_with('-'));
+    command.nth(1) == Some("show")
+}
+
 /// The step a release or a rollback runs the restoring command `line` as,
-/// or `None` for a listing a restore reads, which is no step of the binder
-/// model: the link listing before its first command and the `show` commands
-/// of the route read between its addresses and its routes. `None` as well
+/// or `None` for a listing a restore reads ([`lists`]), which is no step of
+/// the binder model: the link listing before its first command and the
+/// `show` commands of the route read between its addresses and its routes.
+/// `None` as well
 /// for a command of a bind and for a command of an unconnected thread.
 pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {
-    if !line.starts_with("ip ") || line.split_whitespace().any(|word| word == "show") {
+    if !line.starts_with("ip ") || lists(line) {
         return None;
     }
     match mode {

@@ -781,7 +781,7 @@ fn release_restores_what_the_record_holds() {
     let shown: Vec<&str> = runs
         .iter()
         .map(String::as_str)
-        .filter(|run| run.contains(" show"))
+        .filter(|run| super::replay_control::lists(run))
         .collect();
     assert_eq!(
         shown,
@@ -1235,6 +1235,32 @@ fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
     })
 }
 
+/// The devices of the main-table IPv4 routes to `destination` under
+/// `metric`, 0 for a route that lists none, and no type of service, in the
+/// order the kernel lists them: the routes of one key, first to last.
+fn holders(destination: &str, metric: u64) -> Vec<String> {
+    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
+    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
+        panic!("ip prints a JSON array: {output}");
+    };
+    let under_the_key = |route: &&Value| {
+        route.get("dst").and_then(Value::as_str) == Some(destination)
+            && route.get("metric").map_or(Some(0), Value::as_u64) == Some(metric)
+            && route.get("tos").is_none()
+    };
+    let device = |route: &Value| route.get("dev").and_then(Value::as_str).map(str::to_owned);
+    (routes.iter().filter(under_the_key))
+        .map(|route| device(route).unwrap_or_default())
+        .collect()
+}
+
+/// What `ip` prints on standard error for `command`, which must fail.
+fn ip_refuses(command: &str) -> String {
+    let output = output_quiet(Command::new("ip").args(command.split_whitespace())).unwrap();
+    assert!(!output.status.success(), "ip takes {command}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 /// A second round trip of the ENI `d0` in the namespace [`round_trip`]
 /// left, whose replay recorded `first`, beside routes another device holds
 /// under the keys of two of the ENI's recorded routes.
@@ -1255,7 +1281,16 @@ fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// over the second dummy's. A second replay of the record then finds the
 /// appended route on the ENI and must end `Ok` over the same two
 /// comparisons, as a release that runs again does.
+///
+/// The routes of each of the two keys are read by their parsed destination
+/// and metric, in the kernel's order: the second dummy's alone ahead of the
+/// replay, and behind each replay the second dummy's ahead of the ENI's.
+/// Behind the replays the kernel answers `File exists` to a replace of the
+/// ENI's prefix route and to an append of its route to `10.9.0.0/16`, the
+/// two answers the scripted cases of a release take from their fake
+/// kernel, and the routes of both keys stand as they stood.
 fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
+    const KEYS: [(&str, u64); 2] = [("10.0.1.0/24", 1003), ("10.9.0.0/16", 0)];
     let captured = snapshot("d0", true);
     let net = namespace.capture("d0").unwrap();
     assert!(
@@ -1278,15 +1313,11 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
         addr add 10.0.1.7/24 metric 1003 dev s0
         route add 10.9.0.0/16 via 10.0.1.1 dev s0");
     let (_, beside) = split_eni(snapshot("d0", false));
-    for held in [
-        [r#""dst":"10.0.1.0/24""#, r#""metric":1003"#],
-        [r#""dst":"10.9.0.0/16""#, r#""gateway":"10.0.1.1""#],
-    ] {
-        assert!(
-            beside.iter().any(|entry| {
-                entry.contains(r#""dev":"s0""#) && held.iter().all(|part| entry.contains(part))
-            }),
-            "premise: the second dummy holds a route of {held:?}: {beside:?}"
+    for (destination, metric) in KEYS {
+        assert_eq!(
+            holders(destination, metric),
+            ["s0"],
+            "premise: the second dummy alone holds a route to {destination} at metric {metric}: {beside:?}"
         );
     }
     let captured = split_eni(captured).0;
@@ -1300,6 +1331,31 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
         assert_eq!(
             beside, others,
             "every other device's state as it stood, behind {replay}"
+        );
+        for (destination, metric) in KEYS {
+            assert_eq!(
+                holders(destination, metric),
+                ["s0", "d0"],
+                "the ENI's route to {destination} at metric {metric} behind the second dummy's, \
+                 behind {replay}"
+            );
+        }
+    }
+    for refused in [
+        "route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev d0",
+        "route append 10.9.0.0/16 via 10.0.1.1 dev d0",
+    ] {
+        let answer = ip_refuses(refused);
+        assert!(
+            answer.contains("File exists"),
+            "premise of the scripted cases: the kernel answers `File exists` to ip {refused}: {answer}"
+        );
+    }
+    for (destination, metric) in KEYS {
+        assert_eq!(
+            holders(destination, metric),
+            ["s0", "d0"],
+            "a refused command changes no route to {destination} at metric {metric}"
         );
     }
 }

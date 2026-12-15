@@ -5317,6 +5317,13 @@ fn a_bind_moves_a_device_only_under_a_record_its_reader_admits() {
 /// second address, `10.0.3.5/24`, then releases, and returns the commands
 /// each `ip` process of the release read, processes and commands in order.
 fn released_processes(routes: &str) -> Vec<Vec<String>> {
+    released_processes_beside(routes, "")
+}
+
+/// [`released_processes`] with `host` as the complete route listing the
+/// release's route read prints, where the bind's captures listed no route
+/// of another device.
+fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
@@ -5329,6 +5336,10 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
     outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
     drop(outputs);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    if !host.is_empty() {
+        let mut outputs = binder.kernel.outputs.borrow_mut();
+        outputs.insert(ROUTE_READ[2].into(), Some(host.to_owned()));
+    }
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.release(&[]).expect("the release");
@@ -5344,7 +5355,8 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 
 /// The first route command, among the commands each `ip` process read, whose
 /// protocol, scope, realm or type of service `ip` writes as another value
-/// than the word names.
+/// than the word names. A route command is a `route replace` or a
+/// `route append`: `ip` reads both through one parser and one state.
 ///
 /// One `ip` process keeps, for each of those four attributes, the last name
 /// it resolved and one result slot. A name equal to the kept name returns
@@ -5366,7 +5378,7 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
         let mut kept: [Option<(&str, bool)>; 4] = [None; 4];
         commands.iter().find(|command| {
             let words: Vec<&str> = command.split(' ').collect();
-            let ["ip", "route", "replace", _, rest @ ..] = &words[..] else {
+            let ["ip", "route", "replace" | "append", _, rest @ ..] = &words[..] else {
                 return false;
             };
             let mut misread = false;
@@ -5433,6 +5445,46 @@ fn a_named_protocol_replayed_after_a_numbered_one_keeps_its_own_number() {
             "ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6",
         ],
         "release replays the three recorded routes"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// The same hazard through an appended route. Another device holds a route
+/// under the key of the numbered route at the release, so that route is
+/// appended, between the replaces of the two prefix routes. `ip` reads an
+/// append's words through the state a replace's leave, so the second
+/// `proto kernel` still starts a process of its own.
+#[test]
+fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes_beside(
+        &format!("{first}\n10.0.2.0/24 proto 250 scope link\n{second}\n"),
+        "10.0.2.0/24 dev ens7 proto static scope link \n",
+    );
+    let written: Vec<Vec<&String>> = processes
+        .iter()
+        .map(|commands| {
+            let routes = commands.iter().filter(|command| {
+                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
+            });
+            routes.collect::<Vec<_>>()
+        })
+        .filter(|routes| !routes.is_empty())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            vec![
+                "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+                "ip route append 10.0.2.0/24 proto 250 scope link dev if6",
+            ],
+            vec!["ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6"],
+        ],
+        "the route commands of each process that ran one"
     );
     let misread = first_misread_name(&processes);
     assert!(
@@ -5513,6 +5565,21 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         again.clone(),
     ]];
     assert_eq!(first_misread_name(&one_process), Some(&one_process[0][2]));
+    let appended = [vec![
+        kernel.clone(),
+        run("ip route append 10.0.2.0/24 proto 250 scope link dev if6"),
+        again.clone(),
+    ]];
+    assert_eq!(first_misread_name(&appended), Some(&appended[0][2]));
+    let appended_again = [vec![
+        kernel.clone(),
+        numbered_protocol.clone(),
+        run("ip route append 10.0.3.0/24 proto kernel scope link dev if6"),
+    ]];
+    assert_eq!(
+        first_misread_name(&appended_again),
+        Some(&appended_again[0][2])
+    );
     let apart = [
         vec![kernel.clone()],
         vec![numbered_protocol.clone()],

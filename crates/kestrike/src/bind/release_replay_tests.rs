@@ -193,3 +193,36 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
         "after the route read release replays the recorded routes and nothing else"
     );
 }
+
+/// The replay control counts every `ip` line of a restore as a step of the
+/// binder model except a listing, and a listing is a `show` of its object:
+/// the link listing ahead of the first command and the three lines of the
+/// route read. A command that writes is a step whatever word it carries,
+/// as a route whose protocol the host names `show` carries that word, and
+/// so is a listing's line with its `show` anywhere but behind the object.
+#[test]
+fn the_replay_control_passes_over_listings_alone_and_counts_every_write_as_a_step() {
+    use super::replay_control::{lists, network_phase};
+    let listings = std::iter::once("ip -o link show").chain(ROUTE_READ);
+    for listing in listings {
+        assert!(lists(listing), "{listing}");
+        for mode in ["release", "rollback"] {
+            assert_eq!(network_phase(mode, listing), None, "{mode}: {listing}");
+        }
+    }
+    for write in [
+        "ip link set dev if6 mtu 9001",
+        "ip addr replace 10.0.1.5/24 brd 10.0.1.255 dev if6",
+        "ip route replace 10.0.2.0/24 proto show scope link dev if6",
+        "ip route append 10.0.2.0/24 proto show scope link dev if6",
+        "ip route replace show dev if6",
+    ] {
+        assert!(!lists(write), "{write}");
+        assert_eq!(
+            ["release", "rollback", "bind"].map(|mode| network_phase(mode, write)),
+            [Some("networkBatch"), Some("rollbackNetworkBatch"), None],
+            "{write}"
+        );
+    }
+    assert!(!lists("show ip route"), "a line of another program");
+}

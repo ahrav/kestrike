@@ -26,6 +26,7 @@ use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed, with_secondary};
 use super::eni::HostRoutes;
 use super::fixture::{ENI_BDF, ROUTE_READ};
+use super::replay_control::lists;
 use super::tool::LIMITS;
 
 /// The route the fixture's bind records first: the prefix route of the
@@ -58,7 +59,8 @@ const LINK_LINES: &str = "5: ens5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qd
                           6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n\
                           7: ens7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:77:77:77:77:77 brd ff:ff:ff:ff:ff:ff\\    altname enp0s7\n";
 
-/// What one release showed: its answer, whether the record stayed, the
+/// What one release showed: its answer, whether the record stayed, whether
+/// it then holds the bytes the bind wrote, the
 /// ENI's driver behind it, every command line the fake kernel ran, the
 /// count of `ip` processes that ran them, and for each run the release
 /// asked for with a standard-output bound of its own, its command lines and
@@ -66,6 +68,7 @@ const LINK_LINES: &str = "5: ens5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qd
 struct Released {
     answer: Result<(), String>,
     kept: bool,
+    intact: bool,
     driver: Option<String>,
     runs: Vec<String>,
     processes: usize,
@@ -83,17 +86,19 @@ impl Released {
         self.runs
             .iter()
             .map(String::as_str)
-            .filter(|run| run.starts_with("ip route ") && !run.contains(" show"))
+            .filter(|run| run.starts_with("ip route ") && !lists(run))
             .collect()
     }
 
     /// Whether the release ended at the `network` step with the record
-    /// kept, behind its addresses and ahead of every route command.
+    /// kept as the bind wrote it, behind its addresses and ahead of every
+    /// route command.
     fn failed_ahead_of_the_routes(&self) -> bool {
         let network =
             (self.answer.as_ref()).is_err_and(|error| error.contains("step: \"network\""));
         network
             && self.kept
+            && self.intact
             && self.ran("ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6")
             && self.route_commands().is_empty()
     }
@@ -124,6 +129,8 @@ fn released_after(
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.kernel.wide.borrow_mut().clear();
+    let record = mappings_path(&fixture.state_dir());
+    let written = std::fs::read(&record).expect("premise: the bind wrote its record");
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
     let runs = binder.kernel.runs.borrow().clone();
     let starts = binder.kernel.processes.borrow().clone();
@@ -135,7 +142,8 @@ fn released_after(
         .collect();
     Released {
         answer,
-        kept: mappings_path(&fixture.state_dir()).exists(),
+        kept: record.exists(),
+        intact: std::fs::read(&record).is_ok_and(|kept| kept == written),
         driver: observed(&fixture, ENI_BDF).0,
         runs,
         processes: starts.len(),
@@ -405,7 +413,7 @@ fn a_line_of_the_eni_s_listing_the_strict_read_refuses_counts_as_no_identical_ro
     assert_eq!(
         (
             (seen.answer.as_ref()).is_err_and(|error| error.contains("step: \"network\"")),
-            seen.kept,
+            seen.kept && seen.intact,
             seen.route_commands()
         ),
         (true, true, vec![append.as_str()]),
@@ -445,6 +453,80 @@ fn an_appended_route_keeps_its_place_ahead_of_a_replaced_route_through_its_gatew
         ),
         "{:?}",
         seen.runs
+    );
+}
+
+/// A release that failed behind an append converges on its rerun. The
+/// record holds the prefix route, a gateway route whose key another device
+/// holds at the release, and a second gateway route. The first release
+/// appends the first gateway route, and the kernel refuses its replace of
+/// the second: it fails at `network` with the record kept. The ENI's own
+/// listing shows the appended route from then on, so the second release
+/// reads the routes again, runs no command for that route, replaces the
+/// second gateway route and removes the record. A release that kept its
+/// first read's verbs, or appended the route again, would be refused by the
+/// kernel there.
+#[test]
+fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends_nothing() {
+    const LATER_ROUTE: &str = "10.8.0.0/16 via 10.0.1.1";
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    binder.kernel.outputs.borrow_mut().insert(
+        CAPTURED_ROUTES.into(),
+        Some(format!(
+            "{PREFIX_ROUTE} \n{GATEWAY_ROUTE} \n{LATER_ROUTE} \n"
+        )),
+    );
+    bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+    let prefix = format!("{PREFIX_ROUTE} \n");
+    let appended = format!("{prefix}{GATEWAY_ROUTE} \n");
+    (binder.kernel.outputs.borrow_mut()).insert(
+        HOST_ROUTES.into(),
+        Some(format!("{OWN_PREFIX}10.9.0.0/16 via 10.0.2.1 dev ens7 \n")),
+    );
+    let mut queued = binder.kernel.queued.borrow_mut();
+    queued.insert(OWN_ROUTES.into(), [Some(prefix), Some(appended)].into());
+    queued.insert(route("replace", LATER_ROUTE), [None].into());
+    drop(queued);
+    let released = || {
+        binder.kernel.runs.borrow_mut().clear();
+        let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
+        let routes: Vec<String> = (binder.kernel.runs.borrow().iter())
+            .filter(|run| run.starts_with("ip route ") && !lists(run))
+            .cloned()
+            .collect();
+        let network = (answer.as_ref()).is_err_and(|error| error.contains("step: \"network\""));
+        (
+            answer.is_ok(),
+            network,
+            mappings_path(&fixture.state_dir()).exists(),
+            routes,
+        )
+    };
+    assert_eq!(
+        [released(), released()],
+        [
+            (
+                false,
+                true,
+                true,
+                vec![
+                    route("replace", PREFIX_ROUTE),
+                    route("append", GATEWAY_ROUTE),
+                    route("replace", LATER_ROUTE),
+                ]
+            ),
+            (
+                true,
+                false,
+                false,
+                vec![
+                    route("replace", PREFIX_ROUTE),
+                    route("replace", LATER_ROUTE)
+                ]
+            ),
+        ],
+        "(Ok, failed at network, the record kept, the route commands) of the two releases"
     );
 }
 

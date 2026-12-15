@@ -47,8 +47,10 @@ use crate::net::MAX_PEERS;
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
 /// Lookups release makes, `NETDEV_INTERVAL` apart, for the ENI's network
-/// device to return under its MAC, and the reruns of its network batch after
-/// the device's name changes.
+/// device to return under its MAC, and the reruns of its network replay
+/// after the device's name changes. One replay is the link listing, the
+/// batch of the MTU, the link state and the addresses, the route read and
+/// the batch of the routes.
 const NETDEV_RETURN: u32 = 50;
 const NETDEV_INTERVAL: Duration = Duration::from_millis(100);
 
