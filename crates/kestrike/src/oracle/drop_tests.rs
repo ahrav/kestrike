@@ -1806,6 +1806,63 @@ fn a_removal_the_tenures_clock_orders_ahead_of_an_overlapping_capture_ends_the_h
     assert!(matches!(evicted, Verdict::Pass(_)), "{evicted:?}");
 }
 
+/// The expiry overlaps the capture, and a miss that samples a later second responds before the capture, so the
+/// tenure's clock orders the expiry before the capture. With `restored_again`, a second restore follows the miss,
+/// so the same clock orders the expiry before that restore.
+fn captured_across_an_expiry_of_a_restored_member(restored_again: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let expiry = s.begin_expire(K, A, 1);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(2));
+    s.end_lookup(miss, MISSING, None);
+    if restored_again {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.close(expiry, None);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A removal that every legal order places before a hold leaves that hold standing at the capture.
+#[test]
+fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
+    let (served, hit) = captured_across_an_expiry_of_a_restored_member(false);
+    let expiry = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(expiry.invoked < capture.responded && capture.responded < expiry.responded);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (again, _) = captured_across_an_expiry_of_a_restored_member(true);
+    let restore = (again.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(1)
+        .expect("the second restore");
+    let expiry = (again.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (again.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+    assert!(miss.responded < restore.responded && expiry.sample() < miss.sample());
+    let held = check(&again);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
 /// `T1` retains the entries from its activation of `CUT`.
 #[test]
 fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {

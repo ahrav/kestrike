@@ -737,7 +737,7 @@ impl Member<'_> {
                     && self.names(removal)
                     && self.log.tag(removal) == tenure
                     && precedes(self.live, removal, capture, tenure, self.log)
-                    && removal.interval().1 >= hold.interval().0
+                    && !precedes(self.live, removal, hold, tenure, self.log)
             })
         };
         self.log.activations().iter().any(|recorder| {
