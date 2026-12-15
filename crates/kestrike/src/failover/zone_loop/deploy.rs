@@ -108,7 +108,7 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, MoveId, Observation as View,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, MoveId, Observation as View,
     Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
@@ -321,14 +321,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
+        kept: Vec<Kept>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, kept, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
         Some(rebuilt)
+    }
+
+    pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
+        self.deploy.as_ref().map(|deploy| deploy.gate.kept())
     }
 
     /// # Errors
@@ -533,11 +538,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         #[cfg(test)]
         let unreported = unreported
             && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
+        let retired = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired)
+            .filter_map(|host| host.report.as_deref())
+            .collect();
         View {
             now_us,
             zone: self.bounds.config().zone,
+            directory: view.directory.version(),
             hosts,
             shards,
+            retired,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,

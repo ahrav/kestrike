@@ -22,6 +22,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod baseline;
 mod changed;
+mod complete;
 mod gate;
 mod host_move;
 mod rules;
@@ -142,6 +143,10 @@ pub(crate) struct World {
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
     pub(crate) omitted: Vec<Shard>,
+    /// Hosts the directory retired: the view's `hosts` leaves them out and `retired` carries their reports.
+    pub(crate) retired: Vec<Host>,
+    /// The directory revision the view carries.
+    pub(crate) directory: u64,
     reports: Vec<HostReport>,
 }
 
@@ -218,6 +223,8 @@ impl World {
             unread: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
+            retired: Vec::new(),
+            directory: 1,
             reports: Vec::new(),
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
@@ -282,6 +289,7 @@ impl World {
             .collect();
         self.reports = reported.iter().map(|&number| self.report(number)).collect();
         let hosts = (self.hosts.iter())
+            .filter(|(number, _)| !self.retired.contains(number))
             .map(|(&number, hosted)| HostFact {
                 host: number,
                 placement: hosted.placement,
@@ -305,8 +313,12 @@ impl World {
         Observation {
             now_us: self.now_us,
             zone: ZONE,
+            directory: self.directory,
             hosts,
             shards,
+            retired: (self.reports.iter())
+                .filter(|report| self.retired.contains(&report.writer.host))
+                .collect(),
             inputs: self.inputs,
         }
     }
@@ -390,7 +402,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], 0).unwrap();
+    gate.rebuild([], [], [], 0).unwrap();
     gate
 }
 
