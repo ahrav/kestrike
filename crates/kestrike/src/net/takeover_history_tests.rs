@@ -1461,7 +1461,8 @@ struct Serving<'w> {
     /// The commands the deposed tenure's device completes with Reservation Conflict.
     conflicted: Vec<CommandToken>,
     /// Whether a deposed tenure's waiting commands complete with Reservation Conflict; the no-fence control, the
-    /// control of `deposed_commands` and the fleet world's plants clear it.
+    /// control of `deposed_commands`, the fleet world's stale-device-effect plant and its unfenced window step
+    /// clear it.
     scripts_conflict: bool,
     /// The world's ownership-step list.
     steps: Rc<RefCell<Steps>>,

@@ -62,7 +62,7 @@
 //! of the invalidated key, the write ends before D loads, and D's miss shows the exclusion of the invalidated entry
 //! alone.
 //!
-//! The sibling runs the procedure with an empty window, under one root, since no draw reaches a run whose window
+//! The sibling runs the procedure with an empty window, under one root, since no draw changes a run whose window
 //! holds no command: D serves all four objects, and C sent no refused write of the shard record. The control runs
 //! the history with the Reservation Conflict script cleared for the held write, as the standing no-fence control
 //! clears it: the write lands after the fence, and the judgment fails "a deposed tenure's medium command, accepted
@@ -614,14 +614,14 @@ fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
 /// D's three served.
 #[test]
 fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads() {
-    let drawn = ROOTS.map(Drawn::under);
-    let objects: BTreeSet<u8> = drawn.iter().map(|drawn| drawn.object).collect();
+    let draws = ROOTS.map(Drawn::under);
+    let objects: BTreeSet<u8> = draws.iter().map(|drawn| drawn.object).collect();
     let tightest = |drawn: &Drawn| (drawn.ahead, drawn.ceiling) == (WAIT - 1, CEILING);
     assert!(
-        objects.len() == ROOTS.len() && drawn.iter().any(tightest),
-        "each pinned root draws its own object, and one the earliest ceiling behind the longest wait: {drawn:?}"
+        objects.len() == ROOTS.len() && draws.iter().any(tightest),
+        "each pinned root draws its own object, and one the earliest ceiling behind the longest wait: {draws:?}"
     );
-    for (root, drawn) in ROOTS.into_iter().zip(drawn) {
+    for (root, drawn) in ROOTS.into_iter().zip(draws) {
         let _rooted = Rooted(root);
         let ran = run(drawn, Window::Fenced);
         let retained: Vec<u8> = (1..=OBJECTS).filter(|&n| n != drawn.object).collect();
@@ -633,7 +633,7 @@ fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_
     }
 }
 
-/// The sibling: the same procedure with no command of C in the window, under one root, since no draw reaches a
+/// The sibling: the same procedure with no command of C in the window, under one root, since no draw changes a
 /// run whose window is empty. D serves all four objects, C sent no request after its open, whose two shard-record
 /// writes committed, and the history passes with both tenures' four members served.
 #[test]
