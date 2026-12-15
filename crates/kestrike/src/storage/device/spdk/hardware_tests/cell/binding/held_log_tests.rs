@@ -128,10 +128,7 @@ fn a_hold_the_latch_refuses_leaves_the_live_flag_clear_and_a_live_hold_refuses_a
         )
     };
     let holds = std::cell::Cell::new(0);
-    let hold = || {
-        holds.set(holds.get() + 1);
-        true
-    };
+    let hold = || holds.set(holds.get() + 1);
     let unlocked = |_: &mut dyn FnMut()| -> bool { panic!("the hold took the lock") };
     let admitted = |install: &mut dyn FnMut()| {
         install();
@@ -167,41 +164,6 @@ fn a_hold_the_latch_refuses_leaves_the_live_flag_clear_and_a_live_hold_refuses_a
     };
     assert!(super::entered((live, installed), false, raced, hold));
     assert_eq!((read(), holds.get()), ((true, true), 3));
-}
-
-#[test]
-fn a_hold_the_shim_refuses_is_a_refused_entry_that_leaves_the_live_flag_clear() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let flags = (AtomicBool::new(false), AtomicBool::new(false));
-    let (live, installed) = (&flags.0, &flags.1);
-    let read = || {
-        (
-            live.load(Ordering::Acquire),
-            installed.load(Ordering::Acquire),
-        )
-    };
-    let asked = std::cell::Cell::new(0);
-    let refused = || {
-        asked.set(asked.get() + 1);
-        false
-    };
-    let admitted = |install: &mut dyn FnMut()| {
-        install();
-        true
-    };
-    let unlocked = |_: &mut dyn FnMut()| -> bool { panic!("the hold took the lock") };
-
-    assert!(!super::entered((live, installed), false, admitted, refused));
-    assert_eq!(
-        (read(), asked.get()),
-        ((false, false), 1),
-        "the install's hold"
-    );
-    installed.store(true, Ordering::Release);
-    assert!(!super::entered((live, installed), false, unlocked, refused));
-    assert_eq!((read(), asked.get()), ((false, true), 2), "a later hold");
-    assert!(super::entered((live, installed), true, unlocked, || true));
-    assert_eq!(read(), (true, true), "a hold behind the refusals");
 }
 
 fn dpdk_wrote(text: &str) {
@@ -368,99 +330,4 @@ fn a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_b
         assert_eq!((lines.lines().count(), refused), (2, 0), "{lines:?}");
         assert!(lines.ends_with(TOLD), "{lines:?}");
     });
-}
-
-const STALLED_FORWARD: &str = "KESTRIKE_CELL_CASE_STALLED_FORWARD";
-
-const FORWARDED: &str = "a DPDK line outside a hold\n";
-
-const AFTER: &str = "a DPDK line behind a refused hold\n";
-
-/// A `SYS_write` sample with fd 2 identifies the forwarding thread's stderr write.
-fn waits_in_write(tid: libc::pid_t, limit: Duration) -> bool {
-    let (began, path) = (
-        std::time::Instant::now(),
-        format!("/proc/self/task/{tid}/syscall"),
-    );
-    let write = format!("{} 0x2 ", libc::SYS_write);
-    while began.elapsed() < limit {
-        if std::fs::read_to_string(&path).is_ok_and(|call| call.starts_with(&write)) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    false
-}
-
-fn stalled_forward_child(root: &std::path::Path) {
-    let put = |name: &str, text: &str| {
-        super::super::super::owner_tests::put(&root.join(name), text.as_bytes()).unwrap();
-    };
-    put("held", "");
-    // SAFETY: this thread is the child's one caller of SPDK.
-    let first = unsafe { HeldLog::begin() };
-    if first.is_none() {
-        return put("answer", "uninstalled");
-    }
-    drop(first);
-    let (sent, tid) = std::sync::mpsc::channel();
-    let forward = std::thread::spawn(move || {
-        // SAFETY: `gettid` reads the calling thread's identity.
-        let _ = sent.send(unsafe { libc::gettid() });
-        dpdk_wrote(FORWARDED);
-    });
-    let tid = tid.recv_timeout(Duration::from_secs(10));
-    let waits = tid.is_ok_and(|tid| waits_in_write(tid, Duration::from_secs(10)));
-    // SAFETY: This `HeldLog::begin` call uses the callback and stream that the first hold installed before `forward` started.
-    let asked = unsafe { HeldLog::begin() };
-    let answer = match (waits, asked.is_some()) {
-        (false, _) => "unstalled",
-        (true, true) => "given",
-        (true, false) => "refused",
-    };
-    put("answer", answer);
-    drop(asked);
-    let joined = forward.join().is_ok();
-    dpdk_wrote(AFTER);
-    let unheld = taken() == (String::new(), 0);
-    // SAFETY: `forward` has ended, and this thread is the child's one caller of SPDK.
-    let later = unsafe { HeldLog::begin() }.is_some();
-    put("ended", &format!("{joined} {unheld} {later}"));
-}
-
-/// The parent waits for `refused` before draining stderr, so the child must answer while the forwarding write is still blocked.
-#[test]
-fn a_hold_asked_while_a_dpdk_line_outside_a_hold_waits_on_a_full_error_stream_is_refused() {
-    use super::super::super::commands_tests::{stalled, stalled_child_root};
-    if let Some(root) = stalled_child_root(STALLED_FORWARD) {
-        return stalled_forward_child(&root);
-    }
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding::held_log::tests::",
-        "a_hold_asked_while_a_dpdk_line_outside_a_hold_waits_on_a_full_error_stream_is_refused",
-    );
-    let scratch = super::super::super::owner_tests::Scratch::new();
-    let root = scratch.path();
-    let read = |name: &str| super::super::super::state::read(root, name);
-    let take = || match read("answer")?.as_deref() {
-        Some("refused") => Ok(()),
-        answer => Err(std::io::Error::other(format!(
-            "the hold's answer: {answer:?}"
-        ))),
-    };
-    let env = (STALLED_FORWARD, root);
-    let (text, ended) = stalled(case, env, take);
-    assert!(ended.success(), "{ended}");
-    assert_eq!(
-        text,
-        format!("{FORWARDED}{AFTER}"),
-        "the child's error stream behind the filler"
-    );
-    let behind = read("ended").unwrap();
-    let behind = behind.as_deref();
-    assert_eq!(
-        behind,
-        Some("true true true"),
-        "the forward's end, the unheld line behind the refusal and a later hold"
-    );
 }

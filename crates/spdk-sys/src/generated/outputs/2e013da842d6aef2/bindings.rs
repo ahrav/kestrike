@@ -10,7 +10,7 @@
 // Headers: native/bindings.h (spdk/env.h spdk/nvme.h spdk/nvme_spec.h rte_eal.h rte_errno.h
 // rte_lcore.h rte_memory.h rte_vfio.h rte_bus.h rte_ethdev.h rte_mbuf.h rte_mempool.h rte_ether.h
 // rte_ip4.h rte_udp.h rte_timer.h rte_version.h) and native/shim.h.
-// Generator digest: 1809310f09b67242b1c8d47b33d2ad9ac00f91ddf2a6fe42d06db0fbd4152254
+// Generator digest: 3787da7e91fdfa2d8b22b205d7a3e41a2617a71291c7c33e8d8183fc96fa20af
 // bindgen 0.73.2, clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4), rustfmt 1.10.0-stable (b940084d7e 2026-09-28).
 
 pub type __off_t = ::core::ffi::c_long;
@@ -24711,7 +24711,7 @@ unsafe extern "C" {
     pub fn rte_timer_manage() -> ::core::ffi::c_int;
     pub fn rte_version() -> *const ::core::ffi::c_char;
     pub fn spdk_sys_log_disable_syslog();
-    pub fn spdk_sys_log_hold() -> bool;
+    pub fn spdk_sys_log_hold();
     pub fn spdk_sys_log_release();
     pub fn spdk_sys_log_take(
         out: *mut ::core::ffi::c_char,

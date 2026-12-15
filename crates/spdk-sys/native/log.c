@@ -23,8 +23,6 @@
 static pthread_once_t installed = PTHREAD_ONCE_INIT;
 static pthread_mutex_t held_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool holding;
-/* forwarding counts the wrote_dpdk calls that write to stderr outside a hold. spdk_sys_log_hold gives a hold only while it is zero. */
-static size_t forwarding;
 static char held[HELD_BYTES];
 static size_t held_len;
 static uint64_t held_refused;
@@ -195,16 +193,6 @@ static void logged(int level, const char *file, const int line, const char *func
 	free(whole);
 }
 
-/* forwarded unlocks stderr and decrements forwarding both when printed returns and when thread cancellation interrupts printed. */
-static void forwarded(void *unused)
-{
-	(void)unused;
-	funlockfile(stderr);
-	pthread_mutex_lock(&held_lock);
-	forwarding--;
-	pthread_mutex_unlock(&held_lock);
-}
-
 static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 {
 	size_t at = 0;
@@ -213,24 +201,18 @@ static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
 	(void)cookie;
 	pthread_mutex_lock(&held_lock);
 	hold = holding;
-	if (hold) {
-		while (at < size) {
-			const char *end = memchr(text + at, '\n', size - at);
-			size_t len = end != NULL ? (size_t)(end - (text + at)) + 1 : size - at;
+	while (hold && at < size) {
+		const char *end = memchr(text + at, '\n', size - at);
+		size_t len = end != NULL ? (size_t)(end - (text + at)) + 1 : size - at;
 
-			appended(text + at, len);
-			at += len;
-		}
-	} else {
-		forwarding++;
+		appended(text + at, len);
+		at += len;
 	}
 	pthread_mutex_unlock(&held_lock);
-	/* The C library holds the DPDK stream lock until wrote_dpdk returns, so a stalled stderr write prolongs the lock. */
 	if (!hold) {
 		flockfile(stderr);
-		pthread_cleanup_push(forwarded, NULL);
 		printed(text, size);
-		pthread_cleanup_pop(1);
+		funlockfile(stderr);
 	}
 	return (ssize_t)size;
 }
@@ -261,21 +243,12 @@ FILE *spdk_sys_log_stream(void)
 	return stream;
 }
 
-/* spdk_sys_log_hold returns false when forwarding is nonzero. At zero, it gives the hold and installs the callback and the DPDK stream once, before it returns true. */
-bool spdk_sys_log_hold(void)
+void spdk_sys_log_hold(void)
 {
-	bool given;
-
 	pthread_mutex_lock(&held_lock);
-	given = forwarding == 0;
-	if (given) {
-		holding = true;
-	}
+	holding = true;
 	pthread_mutex_unlock(&held_lock);
-	if (given) {
-		pthread_once(&installed, install);
-	}
-	return given;
+	pthread_once(&installed, install);
 }
 
 void spdk_sys_log_release(void)

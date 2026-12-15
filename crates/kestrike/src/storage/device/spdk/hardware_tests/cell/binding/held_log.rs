@@ -14,7 +14,7 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 pub(crate) struct HeldLog(());
 
 impl HeldLog {
-    /// `begin` returns `None` if the process's live mark is set, `spdk_sys_log_hold` refuses the hold, or the environment's latch is set when the hold would install the callback.
+    /// `begin` returns `None` while another `HeldLog` of the process is live or draining. It also returns `None` for a hold that would install the callback while the environment's latch is set.
     ///
     /// # Safety
     ///
@@ -24,7 +24,7 @@ impl HeldLog {
         unsafe { Self::begin_at(Environment::latched()) }
     }
 
-    /// When a hold would install the callback, `begin_at` returns `None` if `latched` is true or the latch becomes set before `Environment::ahead` checks it. Where `spdk_sys_log_hold` refuses the hold, `begin_at` returns `None` and clears the live mark it set.
+    /// When a hold would install the callback, `begin_at` returns `None` if `latched` is true or the latch becomes set before `Environment::ahead` checks it.
     ///
     /// # Safety
     ///
@@ -48,23 +48,17 @@ fn entered(
     (live, installed): (&AtomicBool, &AtomicBool),
     latched: bool,
     ahead: impl FnOnce(&mut dyn FnMut()) -> bool,
-    hold: impl Fn() -> bool,
+    hold: impl Fn(),
 ) -> bool {
-    let given = || {
-        let answer = hold();
-        if !answer {
-            live.store(false, Ordering::Release);
-        }
-        answer
-    };
     if !installed.load(Ordering::Acquire) {
         if latched {
             return false;
         }
         let mut won = false;
         let clear = ahead(&mut || {
-            won = !live.swap(true, Ordering::AcqRel) && given();
+            won = !live.swap(true, Ordering::AcqRel);
             if won {
+                hold();
                 installed.store(true, Ordering::Release);
             }
         });
@@ -72,7 +66,11 @@ fn entered(
             return won;
         }
     }
-    !live.swap(true, Ordering::AcqRel) && given()
+    if live.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    hold();
+    true
 }
 
 fn drained(err: &mut impl Write) {
