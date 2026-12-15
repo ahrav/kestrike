@@ -4611,6 +4611,181 @@ fn an_eviction_that_a_current_fill_orders_ahead_of_the_capture_ends_the_hold() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    FilledAheadOfTheCapture,
+    PublishedInsideTheEnd,
+    Unfilled,
+    ByGraceEnd,
+    InsideAnExpiry,
+    BehindARestoredExpiry,
+    InsideAnotherEnd,
+}
+
+fn captured_inside_an_end_beside_a_fill(ending: Ending) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let restored = ending == Ending::BehindARestoredExpiry;
+    let cause = if ending == Ending::ByGraceEnd {
+        VisibilityCause::GraceEnd
+    } else {
+        VisibilityCause::Eviction
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    if restored {
+        s.close(first, Some(Outcome::Acknowledged));
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    } else {
+        s.close_custody(first, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), restored.then_some(THIRD_CUT));
+    if restored {
+        s.restore(K, A, THIRD_CUT);
+        s.expire(K, A, 1);
+        s.restore(K, A, THIRD_CUT);
+    } else {
+        let dated = s.begin_publish(K, A, BODY, Some(1));
+        s.close(dated, Some(Outcome::Acknowledged));
+    }
+    let expiry = (ending == Ending::InsideAnExpiry).then(|| s.begin_expire(K, A, 1));
+    let outer = (ending == Ending::InsideAnotherEnd).then(|| s.begin_ended(K, A, cause));
+    let end = s.begin_ended(K, A, cause);
+    let mut fill = (ending != Ending::Unfilled).then(|| s.fill(K, B, BODY));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    if ending == Ending::PublishedInsideTheEnd {
+        publish(&mut s, fill.take());
+    }
+    s.close(end, None);
+    for around in [expiry, outer].into_iter().flatten() {
+        s.close(around, None);
+    }
+    publish(&mut s, fill);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The key model refuses a visibility end by eviction of a resident label while a fill of the key is current,
+/// and accepts one that observes an earlier removal.
+#[test]
+fn a_visibility_end_by_eviction_that_a_current_fill_orders_ahead_of_the_capture_ends_the_hold() {
+    let beside = |ending: Ending| {
+        let (served, hit) = captured_inside_an_end_beside_a_fill(ending);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let end = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let ends = (rows.iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded)
+            .count();
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && log.tag(row) == T1_SECOND)
+            .collect();
+        assert_eq!(
+            end.is_logical_eviction(),
+            ending != Ending::ByGraceEnd,
+            "{ending:?}"
+        );
+        assert!(end.records_event() && !end.evidence.is_recovery());
+        assert_eq!((end.key(), end.label), (Some(K), Some(A)));
+        assert_eq!((log.tag(end), capture.cut), (T1_SECOND, Some(OTHER_CUT)));
+        assert!(end.invoked < capture.responded && capture.responded < end.responded);
+        assert!(!rows.iter().any(|row| row.kind == ActionKind::Evict));
+        assert_eq!(ends, 1 + usize::from(ending == Ending::InsideAnotherEnd));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            ending != Ending::Unfilled
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{ending:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{ending:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(log.tag(fill), T1_SECOND);
+            assert!(end.invoked < fill.invoked && fill.responded < capture.responded);
+            assert!(capture.responded < publication.invoked, "{ending:?}");
+            assert_eq!(
+                publication.responded < end.responded,
+                ending == Ending::PublishedInsideTheEnd,
+                "{ending:?}"
+            );
+        }
+        match ending {
+            Ending::InsideAnExpiry => {
+                let [expiry] = expiries[..] else {
+                    panic!("one expiry around the end: {expiries:?}");
+                };
+                assert_eq!(log.tag(expiry), T1_SECOND);
+                assert!(expiry.invoked < end.invoked && end.responded < expiry.responded);
+                assert!(restores.is_empty());
+            }
+            Ending::BehindARestoredExpiry => {
+                let ([expiry], [supplied, again]) = (&expiries[..], &restores[..]) else {
+                    panic!("an expiry between two restores: {expiries:?} {restores:?}");
+                };
+                assert_eq!(log.tag(expiry), T1_SECOND);
+                assert!(supplied.responded < expiry.responded);
+                assert!(expiry.responded < again.responded && again.responded < end.invoked);
+            }
+            Ending::InsideAnotherEnd => {
+                let outer = (rows.iter())
+                    .rfind(|row| row.kind == ActionKind::VisibilityEnded)
+                    .expect("the visibility end around the other");
+                assert!(outer.is_logical_eviction() && outer.records_event());
+                assert_eq!((outer.key(), outer.label), (Some(K), Some(A)));
+                assert!(outer.invoked < end.invoked && end.responded < outer.responded);
+                assert!(expiries.is_empty() && restores.is_empty());
+            }
+            _ => assert!(expiries.is_empty() && restores.is_empty(), "{ending:?}"),
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for selecting in [
+        Ending::FilledAheadOfTheCapture,
+        Ending::BehindARestoredExpiry,
+        Ending::InsideAnotherEnd,
+    ] {
+        let (served, hit) = beside(selecting);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{selecting:?}: {:?}", check(&served)));
+        }
+    }
+    for following in [
+        Ending::PublishedInsideTheEnd,
+        Ending::Unfilled,
+        Ending::ByGraceEnd,
+        Ending::InsideAnExpiry,
+    ] {
+        let held = check(&beside(following).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{following:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
 /// `T1` retains the entries from its activation of `CUT`.
 #[test]
 fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {

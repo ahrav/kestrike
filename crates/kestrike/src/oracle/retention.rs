@@ -885,7 +885,8 @@ impl Member<'_> {
     /// caused by eviction, collision collateral or grace end; or an
     /// invalidation that can cover the publication. A restore of the member
     /// in `tenure` that [`precedes`] orders after such a removal and before
-    /// `ended` makes the label resident again, so the removal counts only
+    /// `ended` makes the label resident again ([`Member::resupplied`]), so
+    /// the removal counts only
     /// for an end that some legal order places ahead of that restore. An
     /// invalidation that
     /// names the publication's version covers it when it may take effect in
@@ -903,23 +904,13 @@ impl Member<'_> {
                 floor <= tenure && tenure <= self.log.latest(row) && self.sampled_in(row, tenure)
             }
         };
-        let restored = |removal: &Row| {
-            self.live.iter().any(|restore| {
-                restore.kind == ActionKind::Restore
-                    && restore.records_event()
-                    && self.names(restore)
-                    && self.log.tag(restore) == tenure
-                    && precedes(self.live, removal, restore, tenure, self.log)
-                    && precedes(self.live, restore, ended, tenure, self.log)
-            })
-        };
         !self.live.iter().any(|row| {
             let sampled =
                 row.samples_clock() && admits(row) && expired(publication.deadline, row.clock);
             let removed = self.removes(row, tenure)
                 && !(row.kind == ActionKind::VisibilityEnded
                     && row.cause == Some(VisibilityCause::Expiry))
-                && !restored(row);
+                && !self.resupplied(row, ended, tenure);
             let covering = row.kind == ActionKind::Invalidate
                 && row.key() == publication.key()
                 && match row.covers {
@@ -936,6 +927,21 @@ impl Member<'_> {
             (sampled || removed || covering)
                 && !std::ptr::eq(*row, ended)
                 && !precedes(self.live, ended, row, tenure, self.log)
+        })
+    }
+
+    /// Whether a restore of the member recorded in `tenure` makes its label
+    /// resident again between `removal` and `bound` in every legal order:
+    /// [`precedes`] orders `removal` before the restore and the restore
+    /// before `bound`.
+    fn resupplied(&self, removal: &Row, bound: &Row, tenure: Tenure) -> bool {
+        self.live.iter().any(|restore| {
+            restore.kind == ActionKind::Restore
+                && restore.records_event()
+                && self.names(restore)
+                && self.log.tag(restore) == tenure
+                && precedes(self.live, removal, restore, tenure, self.log)
+                && precedes(self.live, restore, bound, tenure, self.log)
         })
     }
 
@@ -1118,14 +1124,43 @@ impl Member<'_> {
         any_held(recorders.map(|recorder| self.held_while(recorder, capture, &kept)))
     }
 
-    /// Whether an acknowledged fill of the member's key in `tenure` orders
-    /// `eviction`, an `Evict` row, before `capture`. The key model refuses
-    /// an eviction while a fill of the key is current. The eviction takes
-    /// effect before the fill when [`precedes`] orders it before each
+    /// Whether an acknowledged fill of the member's key orders the removal
+    /// selected or observed by `eviction`, an `Evict` row or a visibility
+    /// end by eviction recorded in `tenure`, before `capture`
+    /// ([`Member::ahead_of_fill`]). An `Evict` row selects the label
+    /// resident. A visibility end by eviction selects the label resident or
+    /// observes an earlier removal, and the key model accepts the
+    /// observation while a fill is current. When `eviction` records a
+    /// visibility end by eviction, for each other removal of the member
+    /// recorded in `tenure`, at least one condition must hold:
+    /// [`precedes`] orders the removal after the visibility end, a restore
+    /// resupplies the member between the removal and the visibility end
+    /// ([`Member::resupplied`]), or [`Member::ahead_of_fill`] orders the
+    /// removal before `capture` whenever that removal selects the member
+    /// resident.
+    fn filled_behind(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
+        let selects = |removal: &Row| {
+            std::ptr::eq(removal, eviction)
+                || !self.removes(removal, tenure)
+                || precedes(self.live, eviction, removal, tenure, self.log)
+                || self.resupplied(removal, eviction, tenure)
+                || self.ahead_of_fill(removal, capture, tenure)
+        };
+        self.ahead_of_fill(eviction, capture, tenure)
+            && (eviction.kind == ActionKind::Evict
+                || self.live.iter().all(|removal| selects(removal)))
+    }
+
+    /// Whether `eviction`, a logical eviction recorded in `tenure`, takes
+    /// effect before `capture` in every legal order in which `eviction`
+    /// selects the member resident. The key model refuses a logical
+    /// eviction of a resident label while a fill of the key is current.
+    /// `eviction` takes effect before an acknowledged fill of the member's
+    /// key in `tenure` when [`precedes`] orders `eviction` before each
     /// publication attempt of the fill and each invalidation that can clear
     /// the fill in `tenure`. The inference also requires [`precedes`] to
     /// order the fill before `capture`.
-    fn filled_behind(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
+    fn ahead_of_fill(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
         let key = self.entry.key();
         let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
         let ends = |fill: &Row, row: &Row| match row.kind {
@@ -1140,7 +1175,7 @@ impl Member<'_> {
             }
             _ => false,
         };
-        eviction.kind == ActionKind::Evict
+        eviction.is_logical_eviction()
             && self.live.iter().any(|fill| {
                 fill.kind == ActionKind::Fill
                     && fill.outcome == Some(Outcome::Acknowledged)
