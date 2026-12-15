@@ -26,7 +26,8 @@ const ARMED: [&str; 2] = [
 ];
 
 const RUN_LIMIT: Duration = Duration::from_secs(300);
-const OUTPUT_LIMIT: u64 = 65536;
+const OUTPUT_LIMIT: usize = 65536;
+const LISTING_LIMIT: usize = 64 << 20;
 
 const LOCK_LIMIT: Duration = Duration::from_secs(1800);
 
@@ -220,7 +221,7 @@ fn cargo(
 }
 
 fn probe(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(measure, &["--ignored", "--exact", PROBE])?;
+    let (status, said) = bounded(measure, &["--ignored", "--exact", PROBE], OUTPUT_LIMIT)?;
     if probed(status.success(), &said) {
         Ok(())
     } else {
@@ -240,7 +241,7 @@ pub(crate) fn probed(success: bool, said: &str) -> bool {
 }
 
 fn unarmed(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(measure, &["--list"])?;
+    let (status, said) = bounded(measure, &["--list"], LISTING_LIMIT)?;
     if !status.success() {
         return Err(format!("{} --list exited {status}", measure.display()));
     }
@@ -261,7 +262,11 @@ pub(crate) fn listed(said: &str) -> Result<(), String> {
     }
 }
 
-fn bounded(program: &Path, arguments: &[&str]) -> Result<(ExitStatus, String), String> {
+pub(crate) fn bounded(
+    program: &Path,
+    arguments: &[&str],
+    limit: usize,
+) -> Result<(ExitStatus, String), String> {
     let shown = format!("{} {}", program.display(), arguments.join(" "));
     let mut child = Command::new(program)
         .args(arguments)
@@ -272,9 +277,20 @@ fn bounded(program: &Path, arguments: &[&str]) -> Result<(ExitStatus, String), S
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
     let stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
-        let mut said = Vec::new();
-        let read = stdout.map(|stdout| stdout.take(OUTPUT_LIMIT).read_to_end(&mut said));
-        (read.transpose(), said)
+        let (mut said, mut above) = (Vec::new(), false);
+        let read = stdout.map(|mut stdout| -> io::Result<()> {
+            let mut chunk = [0u8; 8192];
+            loop {
+                let count = stdout.read(&mut chunk)?;
+                if count == 0 {
+                    return Ok(());
+                }
+                let room = limit.saturating_sub(said.len()).min(count);
+                said.extend_from_slice(&chunk[..room]);
+                above |= room < count;
+            }
+        });
+        (read.transpose(), said, above)
     });
     let deadline = Instant::now() + RUN_LIMIT;
     let status = loop {
@@ -289,10 +305,13 @@ fn bounded(program: &Path, arguments: &[&str]) -> Result<(ExitStatus, String), S
             Err(error) => return Err(format!("{shown}: cannot be waited on: {error}")),
         }
     };
-    let (read, said) = reader
+    let (read, said, above) = reader
         .join()
         .map_err(|_| format!("{shown}: the reader of its output panicked"))?;
     read.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
+    if above {
+        return Err(format!("{shown}: its output runs above {limit} bytes"));
+    }
     let said = String::from_utf8(said).map_err(|_| format!("{shown}: its output is not UTF-8"))?;
     Ok((status, said))
 }

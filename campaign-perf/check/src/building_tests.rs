@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use crate::building::{Link, Staged, assignments, executable, listed, probed, refused, unpublish};
+use crate::building::{
+    Link, Staged, assignments, bounded, executable, listed, probed, refused, unpublish,
+};
 
 /// Each case gets a fresh directory by exclusive create under the system's temporary directory.
 /// `Scratch` attempts to remove the directory and its contents on drop.
@@ -264,4 +266,22 @@ fn unpublishing_removes_the_three_names_and_refuses_a_directory() {
     assert!(!scratch.0.join("measure").exists() && !scratch.0.join("kestrike-tools").exists());
     fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
     assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
+}
+
+#[test]
+fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
+    let measure = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
+    let script = format!("seq 1 200000; echo '{measure}'");
+    let (status, said) =
+        bounded(Path::new("/bin/sh"), &["-c", &script], 16 << 20).expect("the listing is read");
+    assert!(status.success(), "{status}");
+    assert!(said.len() > 65536, "{}", said.len());
+    assert_eq!(listed(&said), Ok(()));
+}
+
+#[test]
+fn output_above_its_limit_is_drained_and_refused() {
+    let refusal = bounded(Path::new("/bin/sh"), &["-c", "seq 1 200000"], 65536)
+        .expect_err("the output passes its limit");
+    assert!(refusal.contains("above 65536 bytes"), "{refusal}");
 }
