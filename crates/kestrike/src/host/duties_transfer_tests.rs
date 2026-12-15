@@ -1585,7 +1585,7 @@ fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed
             crate::host::serve::tests::inline(|| handoff_cycles(1..=2, 3))
         });
         let Err(failure) = planted else {
-            panic!("object {object}: the flipped expectation equals what the tenure serves");
+            panic!("object {object}: the cycles passed under the flipped expectation");
         };
         assert!(
             failure.starts_with(opens) && failure.contains(holds),
