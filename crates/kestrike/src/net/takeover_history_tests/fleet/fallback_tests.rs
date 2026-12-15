@@ -714,17 +714,20 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         report.evidence.histories[FAULTED].1.extend(records);
         before
     };
-    let flip = |report: &mut Report| {
+    let flip_to = |report: &mut Report, generation| {
         let flipped = ShardRecord {
-            generation: next,
+            generation,
             attempts: 0,
             ..cold
         };
         append(report, &[flipped]);
+        flipped
     };
-    let drop_again = |report: &mut Report, cause: crate::oracle::LoadCause| {
+    let flip = |report: &mut Report| {
+        flip_to(report, next);
+    };
+    let drop_behind = |report: &mut Report, last: ShardRecord, cause: crate::oracle::LoadCause| {
         report.duties.plain.clear();
-        let last = *versions(report).last().expect("a record");
         let publisher = ShardRecord {
             attempts: last.attempts + 1,
             ..last
@@ -752,6 +755,10 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             version: before + 4,
             cause,
         });
+    };
+    let drop_again = |report: &mut Report, cause: crate::oracle::LoadCause| {
+        let last = *versions(report).last().expect("a record");
+        drop_behind(report, last, cause);
     };
     let saved = crate::oracle::LoadCause::Saved;
     let rule = |edit: &dyn Fn(&mut Report)| {
@@ -786,6 +793,54 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         None,
         "two conforming drops of a replacement generation"
     );
+    let third = crate::net::ownership::ShardGeneration::new(next.get() + 1);
+    let third = third.expect("a generation above the replacement's");
+    let flipped_after = |report: &mut Report| {
+        replaced(report);
+        flip_to(report, third);
+    };
+    assert_eq!(
+        rule(&flipped_after),
+        None,
+        "a conforming drop of a replacement generation ahead of a later flip"
+    );
+    let returned = |report: &mut Report| {
+        let replacement = flip_to(report, next);
+        flip_to(report, third);
+        drop_behind(report, replacement, saved);
+    };
+    let returned_unpublished = |report: &mut Report| {
+        let replacement = flip_to(report, next);
+        flip_to(report, third);
+        let session = (next.get() << 32) | 2;
+        let unpublished = crate::failover::records::NamedCheckpoint { session, ..seed };
+        let named = ShardRecord {
+            attempts: 1,
+            checkpoint: Some(unpublished),
+            ..replacement
+        };
+        let bumped = ShardRecord {
+            attempts: 2,
+            ..named
+        };
+        let cleared = hosts::emptied(&bumped);
+        let before = append(report, &[named, bumped, cleared]);
+        let clearing = tenure_of(&cleared);
+        let activated = &mut report.shards[FAULTED].activated;
+        activated.push((clearing, cleared.owner));
+        report.evidence.drops.push(Dropped {
+            shard: cleared.shard,
+            tenure: clearing,
+            checkpoint: unpublished,
+            version: before + 3,
+            cause: saved,
+        });
+    };
+    let behind_an_earlier_run = |report: &mut Report| {
+        flip_to(report, third);
+        append(report, &[cold]);
+        replaced(report);
+    };
     let clocked = |report: &mut Report| {
         flip(report);
         drop_again(report, crate::oracle::LoadCause::Clock);
@@ -826,7 +881,19 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
         report.evidence.drops.pop();
     };
     type Edit<'e> = &'e dyn Fn(&mut Report);
-    let edits: [(&str, Edit<'_>); 7] = [
+    let edits: [(&str, Edit<'_>); 10] = [
+        (
+            "a clear in a run behind a higher generation, its checkpoint published",
+            &returned,
+        ),
+        (
+            "a clear in a run behind a higher generation, its seed unpublished",
+            &returned_unpublished,
+        ),
+        (
+            "a clear in a run that follows a lower generation behind a higher one",
+            &behind_an_earlier_run,
+        ),
         ("a replacement's clear behind a clock refusal", &clocked),
         ("a replacement's clear with no recorded drop", &unrecorded),
         (
@@ -844,9 +911,11 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             &second_unrecorded,
         ),
     ];
+    let mut passed = Vec::new();
     for (name, edit) in edits {
-        assert_eq!(rule(edit), failed, "{name}");
+        passed.extend(Some((name, rule(edit))).filter(|(_, judged)| *judged != failed));
     }
+    assert!(passed.is_empty(), "{passed:#?}");
 }
 
 #[test]

@@ -2299,8 +2299,9 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         let admitted: Vec<Vec<usize>> = (runs.iter().zip(starts))
             .map(|(run, start)| {
                 let clears = (1..run.len()).filter(|&version| {
-                    let (named, cleared) = (&run[version - 1], &run[version]);
-                    drop_of((row, drops), named, cleared, stored_at(start + version)).is_some()
+                    let ahead = &versions[..start + version - 1];
+                    let pair = (ahead, &run[version - 1], &run[version]);
+                    drop_of((row, drops), pair, stored_at(start + version)).is_some()
                 });
                 clears.collect()
             })
@@ -3374,9 +3375,13 @@ pub(super) fn fallback_witnesses(
         let pair = &versions[at..at + 2];
         let version = stored.get(at + 1).copied();
         let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
-        drop_of((Some(shard), drops), &pair[0], &pair[1], version)
-            .filter(|_| of_seed)
-            .map(|drop| (at, drop))
+        drop_of(
+            (Some(shard), drops),
+            (&versions[..at], &pair[0], &pair[1]),
+            version,
+        )
+        .filter(|_| of_seed)
+        .map(|drop| (at, drop))
     };
     let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
     let drop = first
@@ -3434,8 +3439,7 @@ pub(super) fn fallback_witnesses(
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
-    named: &ShardRecord,
-    cleared: &ShardRecord,
+    (ahead, named, cleared): (&[ShardRecord], &ShardRecord, &ShardRecord),
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
     let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
@@ -3461,7 +3465,8 @@ fn drop_of<'d>(
         return None;
     };
     let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
-    (refused && matched && drop.cause.counts()).then_some(drop)
+    let newest = || (ahead.iter()).all(|record| record.generation <= cleared.generation);
+    (refused && matched && drop.cause.counts() && newest()).then_some(drop)
 }
 
 pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
