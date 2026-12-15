@@ -2259,6 +2259,10 @@ impl From<Refusal> for Stopped {
 /// In a run whose `recon.incarnations` is empty, `judge` keeps a settle row's failure and otherwise fails the
 /// settle verdict by `oracles::SETTLE_ROWS` when the sorted shard numbers of `evidence.settle` differ from
 /// `1..=config.shape.shards`.
+/// In every run `judge` keeps a retention row's failure and otherwise fails the retained-set verdict by
+/// `oracles::RETENTION_ROWS` when the sorted shard numbers of `evidence.retention` differ from
+/// `1..=config.shape.shards`. Credit evaluation reads every failed verdict in every scenario
+/// ([`Report::failures`]).
 fn judge(
     config: &Config,
     crashes: u32,
@@ -2282,7 +2286,11 @@ fn judge(
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
-        _ if !rostered.into_iter().eq(1..=config.shape.shards) => Verdict::Unrun(oracles::UNSWEPT),
+        _ if !rostered.iter().copied().eq(1..=config.shape.shards) => {
+            let shards = config.shape.shards;
+            let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
+            Verdict::Fail(oracles::RETENTION_ROWS, at)
+        }
         _ if !evidence.retention.iter().all(swept) => Verdict::Unrun(oracles::UNSWEPT),
         judged => judged,
     };

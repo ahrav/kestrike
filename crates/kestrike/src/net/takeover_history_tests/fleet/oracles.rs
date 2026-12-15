@@ -40,6 +40,8 @@ pub(crate) const INCONCLUSIVE: &str = "the history oracle decided nothing";
 pub(crate) const ACCOUNT: &str =
     "the history oracle's account of a swept tenure does not hold every object served";
 pub(crate) const UNSWEPT: &str = "the retained-set sweep did not run";
+pub(crate) const RETENTION_ROWS: &str =
+    "the retention rows are not one for each shard of the report's shape";
 /// A published cut's entries differ from the entries of its tenure at every point its pass can have walked
 /// (`World::note_capture`): the cut leaves out an entry the history holds live then, or holds one it does not.
 pub(crate) const OFF_WALK: &str = "a published cut's entries are not the entries live at its walk";

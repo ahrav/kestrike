@@ -232,12 +232,82 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         report.shards[other].recoveries[0].sweep = Some((9, 9));
     });
     assert_eq!(resized.evidence.retention[other].sweeps, [Some((8, 8))]);
-    let unbacked = [
+    let renumbered = altered(&|report| {
+        let beyond = report.config.shape.shards + 1;
+        let id = crate::net::ownership::Shard::new(beyond).expect("a shard id");
+        report.evidence.retention[other].shard = id;
+    });
+    let surplus = altered(&|report| {
+        let again = report.evidence.retention[third].clone();
+        report.evidence.retention.push(again);
+    });
+    assert_eq!(surplus.evidence.retention.len(), rows + 1);
+    let unrostered = |report: &Report| {
+        let rows = report.evidence.retention.iter();
+        let mut held: Vec<u32> = rows.map(|row| row.shard.get()).collect();
+        held.sort_unstable();
+        let shards = report.config.shape.shards;
+        let at = format!("retention rows of shards {held:?} in a shape of {shards}");
+        Verdict::Fail(oracles::RETENTION_ROWS, at)
+    };
+    let planned = run_shared(&Config::planned_handoff(1)).expect("a run that ends");
+    assert!(!planned.config.scenario.judges("retained set"));
+    assert_eq!(planned.verdicts.retained, Verdict::Pass);
+    assert_eq!(planned.credit(), Verdict::Pass);
+    let replanned = |edit: &dyn Fn(&mut Report)| {
+        let mut report = planned.clone();
+        report.evidence.retention[0].judged = Judged::Violated(NEVER_SERVED);
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let kept = replanned(&|_| ());
+    assert_eq!(kept.verdicts.retained.rule(), Some(NEVER_SERVED));
+    assert_eq!(kept.credit().rule(), Some(NEVER_SERVED));
+    let removed = replanned(&|report| {
+        report.evidence.retention.remove(0);
+    });
+    let overwritten = replanned(&|report| {
+        report.evidence.retention[0] = report.evidence.retention[1].clone();
+    });
+    let unjudged = [
+        ("a planned run's failing retention row removed", &removed),
+        (
+            "a planned run's failing retention row replaced by a copy of the next shard's row",
+            &overwritten,
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (name, report) in unjudged {
+        let required = (unrostered(report), unrostered(report));
+        let judged = (report.verdicts.retained.clone(), report.credit());
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
+    let misrostered = [
         ("no retention row of another shard", &unlisted),
         (
             "a copy of a third shard's passing row in another shard's place",
             &copied,
         ),
+        (
+            "another shard's passing row under an id above the shape's shards",
+            &renumbered,
+        ),
+        (
+            "a second copy of a third shard's passing row beside one row a shard",
+            &surplus,
+        ),
+    ];
+    let mut credited = Vec::new();
+    for (name, report) in misrostered {
+        assert_eq!(hosts::expected(report), Verdict::Pass, "{name}");
+        let required = (unrostered(report), unrostered(report));
+        let judged = (report.verdicts.retained.clone(), report.credit());
+        credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(credited.is_empty(), "{credited:#?}");
+    let unbacked = [
         (
             "a copy of a third shard's passing row under the id of another shard that holds no recovery",
             &relabeled,
@@ -278,12 +348,13 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         Verdict::Inconclusive(oracles::INCONCLUSIVE)
     );
     assert_eq!(hosts::expected(&undecided_unlisted), Verdict::Pass);
+    let unlisted = unrostered(&undecided_unlisted);
     assert_eq!(
         (
             undecided_unlisted.verdicts.retained.clone(),
             undecided_unlisted.credit()
         ),
-        (unswept.clone(), unswept),
+        (unlisted.clone(), unlisted),
         "no retention row of another shard beside a third shard's undecided history"
     );
 }
