@@ -80,7 +80,7 @@ case "$1 $2" in
     [ -z "${STUB_CONFIGURED:-}" ] || printf '{"paths":["/override"]}\n' > "$STUB_CONFIGURED"
     [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
-    [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
+    [ -z "${STUB_SLOW:-}" ] || trap 'echo term >> "$STUB_CALLS"; sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
 esac
@@ -311,6 +311,7 @@ fn a_runner_that_ends_at_its_term_ends_the_lane_inside_the_tools_grace() {
     signal(running.pid(), libc::SIGTERM);
     let (status, stdout, stderr) = running.wait(PASSED_OVER);
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(calls(&lane).ends_with("runner\nterm\n"), "{}", calls(&lane));
     assert!(absent(&directory), "the stopped lane removes its build");
 }
 

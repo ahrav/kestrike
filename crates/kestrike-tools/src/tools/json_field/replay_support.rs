@@ -245,6 +245,12 @@ const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60)
 /// returns `None`, so the test can continue with the open input pipe.
 /// When `restart::started_again(OPEN_INPUT)` returns `Some(_)`, the call first asserts that
 /// standard input is a FIFO.
+///
+/// # Panics
+///
+/// The first run panics where it cannot make or read the files of the second run's streams, where
+/// the test executable does not start, where a wait on the second run fails, and where the kill or
+/// the reap at `OPEN_INPUT_LIMIT` fails.
 pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
     use std::io::{Read as _, Seek as _};
     use std::os::fd::AsFd as _;

@@ -1,17 +1,19 @@
 //! The cases hold the text of `.github/workflows/agent-checks.yml` and `.github/workflows/hardware.yml`,
 //! with the files a case names beside them, to the rules of each lane's step and deadlines, the jobs'
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
-//! test's own process. On Linux, these cases also run child processes in a lane's scratch directory:
+//! test's own process. On Linux, these cases also run child processes, with a lane's scratch
+//! directory for their files:
 //!
 //! - `each_revision_step_reads_a_revision_that_holds_no_launcher`,
 //!   `each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher`,
 //!   `each_revision_step_keeps_every_file_of_the_revision` and
 //!   `the_gate_s_build_reads_no_cargo_configuration_of_the_revision` run the revision step of each
-//!   job of `.github/workflows/hardware.yml` under `bash`;
+//!   device job of `.github/workflows/hardware.yml`, `hardware` and `fis`, under `bash`, and the
+//!   last of the four then runs Cargo with an alias in the revision's top;
 //! - `each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first step of each of
 //!   those jobs under `bash` and `unshare`;
 //! - `a_tlc_startup_failure_clears_the_previous_run` and `a_refused_tlc_start_keeps_the_previous_evidence`
-//!   run `scripts/rust-lane.sh tlc` with stand-ins for its tools;
+//!   run `scripts/rust-lane.sh tlc` from the checkout's top with stand-ins for its tools;
 //! - `software_jobs_use_only_dedicated_build_runner_roles` runs the literal `run` block of the FIS
 //!   process-cases step under `bash` with a stand-in `cargo` first on `PATH`.
 //!
@@ -150,8 +152,7 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
 #[test]
 fn every_lane_step_execs_its_deadline() {
     let text = read(WORKFLOW) + &read(HARDWARE_WORKFLOW);
-    let commands = lane_commands(&text)
-        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"));
+    let commands = workflow::checkout_lane_commands();
     assert_eq!(sorted(commands.names()), sorted(LANES));
     for (lane, command) in commands.iter() {
         let step = compiled(&format!(
@@ -1826,7 +1827,7 @@ const STR_RULES: &str = concat!(
 );
 
 #[test]
-fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
+fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_synthetic_workflow() {
     let shard = concat!(
         "    steps:\n",
         "      - name: first\n",
@@ -1860,7 +1861,7 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
     );
     assert_eq!(
         lane_commands(SYNTHETIC).err().as_deref(),
-        Some("the step of the lane loom: the run block is no `>-` block")
+        Some("a run value calls the lane loom behind its first call")
     );
     let value = |text: &str, refusal| workflow::RunValue {
         text: text.to_owned(),
@@ -1889,7 +1890,9 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
     );
     let literal = "        run: |\n          bash scripts/rust-lane.sh loom\n";
     let broken = "\n\n           \tbash scripts/rust-lane.sh workspace\n";
+    let chained = "rust-lane.sh toolchains && bash scripts/rust-lane.sh loom";
     let sound = SYNTHETIC
+        .replacen(chained, "rust-lane.sh toolchains", 1)
         .replacen(literal, "        run: bash scripts/rust-lane.sh loom\n", 1)
         .replacen(
             broken,
@@ -1952,8 +1955,14 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
     );
 }
 
-/// `fis` returns the command that [`lane_commands`] reads for the lane `fis` from a job of two steps,
-/// whose first step's lines are `run`.
+/// The FIS step's `>-` block, its two lines, and the command the block folds to.
+const OPEN: &str = "        run: >-";
+const FIRST: &str = "          exec timeout --kill-after=900s 225m";
+const SECOND: &str = "          bash scripts/rust-lane.sh fis";
+const FOLDED: &str = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
+
+/// `fis` returns the command that [`lane_commands`] reads for the lane `fis` from a job of two
+/// steps, whose first step holds a name line and then the lines of `run`.
 fn fis(run: &[&str]) -> Result<Option<String>, String> {
     let head = "    steps:\n      - name: FIS qualification episodes\n";
     let job = format!("{head}{}\n      - name: Evidence\n", run.join("\n"));
@@ -1962,47 +1971,46 @@ fn fis(run: &[&str]) -> Result<Option<String>, String> {
 
 #[test]
 fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_refused() {
-    let (open, first, second) = (
-        "        run: >-",
-        "          exec timeout --kill-after=900s 225m",
-        "          bash scripts/rust-lane.sh fis",
-    );
-    let folded = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
     for sound in [
-        &[open, first, second][..],
-        &[open, first, second, "", "   "],
-        &[&format!("        run: {folded}")],
+        &[OPEN, FIRST, SECOND][..],
+        &[OPEN, FIRST, SECOND, "", "   "],
+        &[&format!("        run: {FOLDED}")],
+        &[&format!("        'run': {FOLDED}")],
+        &[&format!("        \"run\": {FOLDED}")],
     ] {
-        assert_eq!(fis(sound), Ok(Some(folded.to_owned())), "{sound:?}");
+        assert_eq!(fis(sound), Ok(Some(FOLDED.to_owned())), "{sound:?}");
     }
-    let deeper = format!("  {second}");
+    let deeper = format!("  {SECOND}");
+    let quoted = format!("        run: \"{FOLDED}\"");
+    let single = format!("        run: '{FOLDED}'");
+    let tagged = format!("        run: !!str {FOLDED}");
     for (refused, refusal) in [
         (
-            &[open, first, "", second][..],
+            &[OPEN, FIRST, "", SECOND][..],
             "a blank line stands inside the run block",
         ),
         (
-            &[open, first, "   ", second],
+            &[OPEN, FIRST, "   ", SECOND],
             "a blank line stands inside the run block",
         ),
         (
-            &[open, first, &deeper],
+            &[OPEN, FIRST, &deeper],
             "a continuation line is indented other than the block's first line",
         ),
         (
-            &[open, first, &second[1..]],
+            &[OPEN, FIRST, &SECOND[1..]],
             "a continuation line is indented other than the block's first line",
         ),
         (
-            &[open, first, "          \tbash scripts/rust-lane.sh fis"],
+            &[OPEN, FIRST, "          \tbash scripts/rust-lane.sh fis"],
             "a content line opens with whitespace behind the block's spaces",
         ),
         (
-            &[open, first, "          \u{a0}bash scripts/rust-lane.sh fis"],
+            &[OPEN, FIRST, "          \u{a0}bash scripts/rust-lane.sh fis"],
             "a content line opens with whitespace behind the block's spaces",
         ),
         (
-            &["        run: exec timeout --kill-after=900s 225m", second],
+            &["        run: exec timeout --kill-after=900s 225m", SECOND],
             "the run value continues on a deeper line",
         ),
         (
@@ -2014,17 +2022,32 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
             "the run value continues on a deeper line",
         ),
         (
-            &[&format!("        run: {folded}"), "         true"],
+            &[&format!("        run: {FOLDED}"), "         true"],
             "the run value continues on a deeper line",
         ),
         (
-            &["        run: |", first, second],
+            &["        run:", FIRST, SECOND],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &["        run: |", FIRST, SECOND],
             "the run block is no `>-` block",
         ),
         (
-            &["        run: >", first, second],
+            &["        run: >", FIRST, SECOND],
             "the run block is no `>-` block",
         ),
+        (
+            &[
+                "        run: >",
+                "          exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh",
+                "          fis",
+            ],
+            "the run block is no `>-` block",
+        ),
+        (&[&quoted], "the run value opens with a YAML indicator"),
+        (&[&single], "the run value opens with a YAML indicator"),
+        (&[&tagged], "the run value opens with a YAML indicator"),
     ] {
         assert_eq!(
             fis(refused),
@@ -2033,50 +2056,104 @@ fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_ref
         );
     }
     let other = [
-        open,
-        first,
+        OPEN,
+        FIRST,
         "          bash scripts/rust-lane.sh toolchains",
     ];
     assert_eq!(fis(&other), Ok(None));
     assert_eq!(
-        fis(&[open, first, second, open, first, second]),
+        fis(&[OPEN, FIRST, SECOND, OPEN, FIRST, SECOND]),
         Err("two run values start the lane fis".to_owned())
+    );
+    let chained = [
+        OPEN,
+        FIRST,
+        SECOND,
+        "      - run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh fis",
+    ];
+    assert_eq!(
+        fis(&chained),
+        Err("a run value calls the lane fis behind its first call".to_owned())
     );
 }
 
 #[test]
 fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_ascii_is_refused() {
-    let (open, first, second) = (
-        "        run: >-",
-        "          exec timeout --kill-after=900s 225m",
-        "          bash scripts/rust-lane.sh fis",
-    );
-    let folded = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
     let nested = [
-        open,
-        first,
-        second,
+        OPEN,
+        FIRST,
+        SECOND,
         "        env:",
         "          run: bash scripts/rust-lane.sh fis --planted",
     ];
-    assert_eq!(fis(&nested), Ok(Some(folded.to_owned())));
-    let dash = "      - run: bash scripts/rust-lane.sh fis";
-    assert_eq!(
-        lane_commands(&format!("    steps:\n{dash}\n"))
-            .expect("the step is sound")
-            .find("fis"),
-        Some("bash scripts/rust-lane.sh fis")
-    );
+    assert_eq!(fis(&nested), Ok(Some(FOLDED.to_owned())));
+    let listed = [
+        OPEN,
+        FIRST,
+        SECOND,
+        "        with:",
+        "          - run: bash scripts/rust-lane.sh fis --planted",
+    ];
+    assert_eq!(fis(&listed), Ok(Some(FOLDED.to_owned())));
+    let fis_of = |text: &str| {
+        lane_commands(text)
+            .expect("the steps are sound")
+            .find("fis")
+            .map(str::to_owned)
+    };
+    let command = Some("bash scripts/rust-lane.sh fis".to_owned());
+    for (form, text) in [
+        (
+            "a key behind the dash",
+            "    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "spaces behind the dash",
+            "    steps:\n      -   run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "a bare dash",
+            "    steps:\n      -\n        run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "items at the key's column",
+            "    steps:\n    - run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "a comment line between two steps",
+            "    steps:\n      - name: one\n  # note\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
+    ] {
+        assert_eq!(fis_of(text), command, "{form}");
+    }
     let edge = "a line of the run value starts or ends with white space outside ASCII";
     for refused in [
-        &[open, first, "          bash scripts/rust-lane.sh fis\u{a0}"][..],
+        &[OPEN, FIRST, "          bash scripts/rust-lane.sh fis\u{a0}"][..],
         &[
-            open,
-            "          exec timeout --kill-after=900s 225m\u{3000}",
-            second,
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0} ",
         ],
-        &[&format!("        run: {folded}\u{a0}")],
-        &[&format!("        run: \u{a0}{folded}")],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0}\t",
+        ],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{2028}",
+        ],
+        &[
+            OPEN,
+            "          exec timeout --kill-after=900s 225m\u{3000}",
+            SECOND,
+        ],
+        &[&format!("        run: {FOLDED}\u{a0}")],
+        &[&format!("        run: {FOLDED}\u{a0} ")],
+        &[&format!("        run: {FOLDED}\u{85}")],
+        &[&format!("        run: \u{a0}{FOLDED}")],
+        &[&format!("        run:  \u{a0}{FOLDED}")],
     ] {
         assert_eq!(
             fis(refused),

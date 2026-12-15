@@ -28,9 +28,7 @@ use crate::planted_support::{WORD, holding, note, token, url};
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
-use crate::rust_lane_workflows::workflow::{
-    HARDWARE_WORKFLOW, Keyed, WORKFLOW, lane_commands, read,
-};
+use crate::rust_lane_workflows::workflow::{Keyed, checkout_lane_commands};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -48,8 +46,7 @@ const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 fn commands() -> Keyed {
-    lane_commands(&format!("{}{}", read(WORKFLOW), read(HARDWARE_WORKFLOW)))
-        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"))
+    checkout_lane_commands()
 }
 
 fn lane_run(

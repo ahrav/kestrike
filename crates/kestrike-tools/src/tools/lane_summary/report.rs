@@ -76,16 +76,18 @@ pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, S
     captured(&shown, child)
 }
 
-/// `communicated` sets `status` to `None` where the wait failed with `ECHILD`, as under an ignored
-/// SIGCHLD, and `captured` reports that child's exit as 0.
+/// `captured` waits for `child` through `git::communicated` and returns its exit code and both of
+/// its streams as text, with `\r\n` and `\r` read as `\n`. `communicated` sets `status` to `None`
+/// where the wait failed with `ECHILD`, as under an ignored SIGCHLD, and `captured` reports that
+/// child's exit as 0.
 ///
 /// The caller defers spawning other children of this process until `captured` returns, as
 /// `communicated` requires of its caller where SIGCHLD is ignored or has `SA_NOCLDWAIT` set.
 ///
 /// # Errors
 ///
-/// `captured` returns an error if stream collection fails or the allocator refuses the joined copy,
-/// and for a stream that holds no UTF-8 text.
+/// `captured` refuses each error of `communicated`, a failed poll, read or wait and a refused
+/// reservation, and a stream that holds no UTF-8 text.
 pub(super) fn captured(shown: &dyn Display, child: Child) -> Result<Ran, Stop> {
     let ended = crate::git::communicated(child).map_err(|fault| match fault {
         Uncommunicated::Io(error) => {

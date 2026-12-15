@@ -2,7 +2,8 @@
 //! it beneath the held directory; resolution fails at a symbolic link and at a mount boundary. A
 //! `Tree` makes, replaces and removes an entry by one name in its held directory. A read returns
 //! the bytes of a regular file up to the caller's limit and rejects a longer file;
-//! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads.
+//! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads. An executable read also
+//! rejects a file whose owner may not execute it.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -208,9 +209,14 @@ impl Tree {
             .transpose()
     }
 
-    /// `program` reads `path` as [`Tree::optional`] does and refuses, through the descriptor of
-    /// that read, a file whose mode gives its owner no execute permission.
-    pub(crate) fn program(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    /// `optional_executable` reads `path` as [`Tree::optional`] does, with its refusals first, and
+    /// then refuses, through the descriptor of that read, a file whose mode gives its owner no
+    /// execute permission.
+    pub(crate) fn optional_executable(
+        &self,
+        path: &Path,
+        limit: u64,
+    ) -> io::Result<Option<Vec<u8>>> {
         let Some(held) = self.held(path)? else {
             return Ok(None);
         };
@@ -449,6 +455,47 @@ mod tests {
     }
 
     #[test]
+    fn an_executable_read_refuses_a_file_its_owner_may_not_execute_behind_the_read_s_refusals() {
+        use std::os::unix::fs::PermissionsExt;
+        let lane = Lane::new();
+        let tree = lane.tree();
+        assert!(
+            tree.optional_executable(Path::new("missing"), 4)
+                .unwrap()
+                .is_none()
+        );
+        for (mode, read) in [
+            (0o644, false),
+            (0o655, false),
+            (0o500, true),
+            (0o700, true),
+            (0o755, true),
+        ] {
+            let name = format!("mode-{mode:o}");
+            let file = tree.create_held(Path::new(&name), b"1234").unwrap();
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .unwrap();
+            let got = tree.optional_executable(Path::new(&name), 4);
+            match got {
+                Ok(bytes) => assert!(read && bytes.as_deref() == Some(&b"1234"[..]), "{mode:o}"),
+                Err(error) => assert_eq!(
+                    (read, error.to_string().as_str()),
+                    (false, "the file gives its owner no execute permission"),
+                    "{mode:o}"
+                ),
+            }
+        }
+        let long = tree.create_held(Path::new("long"), b"12345").unwrap();
+        long.set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let refused = tree.optional_executable(Path::new("long"), 4).err();
+        assert_eq!(
+            refused.map(|error| error.to_string()).as_deref(),
+            Some("expected a bounded regular file")
+        );
+    }
+
+    #[test]
     fn evidence_reads_refuse_links_fifos_and_values_over_the_cap() {
         if let Some(root) = std::env::var_os("STUB_READ_TREE") {
             let identity = std::env::var_os("STUB_READ_TREE_ID").expect("the tree's identity");
@@ -478,8 +525,8 @@ mod tests {
             .env("STUB_READ_TREE", tree.for_child())
             .env("STUB_READ_TREE_ID", tree.identity().unwrap());
         // `lane.run` bounds the restart by `LIMIT`, 60 seconds on the monotonic clock from a reading
-        // taken ahead of the start. The restart's exit ends the wait; at the bound the run sends the
-        // restart's process group SIGKILL and panics.
+        // taken ahead of the start. The wait ends once the restart has exited and both of its streams
+        // have ended; at the bound the run sends the restart's process group SIGKILL and panics.
         let run = lane.run(child);
         assert_eq!(run.code, Some(0), "{run:?}");
         assert!(run.stdout.contains("1 passed"), "{run:?}");

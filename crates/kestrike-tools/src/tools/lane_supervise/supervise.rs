@@ -1,11 +1,13 @@
-//! `supervised` starts one command and polls it for up to `request.limit`.
-//! Where the limit or a recorded signal ends that wait, `supervised` clears the group through
-//! [`stopped`], and under `request.drain` it clears the group behind the command's exit through
-//! [`clear`]; it then reaps the command.
+//! The run of the tool `lane-supervise`. `supervised` starts one command and polls it for up to
+//! `request.limit`. Where [`settled`] reads the limit, a recorded signal or a failed state reading,
+//! `supervised` clears the group through [`stopped`], and under `request.drain` it clears the group
+//! behind the command's exit through [`clear`]. It reaps the command behind its last signal, and
+//! exits 125 for a command another waiter reaped or one the wait behind the KILL finds unreaped.
 //!
 //! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
 //! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.
-//! The caller of `supervised` is the command's only waiter, and `supervised` reaps it last.
+//! The caller of `supervised` is the command's only waiter, and `supervised` reaps it only behind
+//! its last signal.
 
 use std::ffi::OsString;
 use std::fs::File;

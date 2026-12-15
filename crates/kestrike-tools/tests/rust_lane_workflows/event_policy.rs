@@ -270,6 +270,7 @@ fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
             "          rustup toolchain install \"$STABLE\" --profile minimal\n",
             3,
         ),
+        ("          path: lanes\n", 5),
         ("          --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n", 6),
     ] {
         for key in [
@@ -284,6 +285,23 @@ fn a_step_behind_the_refusal_that_tolerates_its_failure_is_refused() {
                 "{key} behind {behind:?}"
             );
         }
+    }
+    let last = "        run: bash scripts/tool.sh judge-verus reconcile";
+    assert!(
+        gate.ends_with(last),
+        "the Verus reconcile is the gate's last step"
+    );
+    for key in [
+        "continue-on-error",
+        "'continue-on-error'",
+        "\"continue-on-error\"",
+    ] {
+        let tolerant = format!("{gate}\n        {key}: true");
+        assert_eq!(
+            fork_refusal(&tolerant),
+            Err("the step 7 holds continue-on-error".into()),
+            "{key} behind the last step"
+        );
     }
     let verifier = "          --action \"$EVENT_ACTION\"\n";
     let tolerant = planted(

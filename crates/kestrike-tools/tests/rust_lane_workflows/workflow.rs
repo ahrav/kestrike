@@ -226,9 +226,9 @@ pub fn workflow_jobs(text: &str) -> Keyed {
 /// of its form.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunValue {
-    /// A plain value and the lines that continue it, or a `>-` block's lines: each stripped by
-    /// Python's rules, the blank ones dropped, joined by one space. A block of another style keeps
-    /// its stripped lines joined by line feeds.
+    /// A plain value as it stands behind its key, joined by one space to the stripped lines that
+    /// continue it; a folded block's lines, stripped by Python's rules and with the blank ones
+    /// dropped, joined by one space; a literal block's stripped lines joined by line feeds.
     pub text: String,
     /// Why the reader refuses the value's form, or `None` for a sound value.
     pub refusal: Option<&'static str>,
@@ -245,55 +245,107 @@ impl RunValue {
     }
 }
 
+/// The characters that open a YAML scalar of another kind than a plain one.
+const INDICATORS: [char; 10] = ['"', '\'', '!', '&', '*', '{', '[', '%', '@', '`'];
+
+/// The `steps` sequence that [`run_values`] reads: the column of its `steps:` key, the column of
+/// its items' dashes, which the first item fixes, and the column of the keys of the item it read
+/// last, which a bare `-` leaves to the next deeper line.
+struct Sequence {
+    key: usize,
+    dash: Option<usize>,
+    keys: Option<usize>,
+}
+
+impl Sequence {
+    /// `holds` tells whether the line at `indent` with `rest` behind its spaces stays inside the
+    /// sequence: a line deeper than the key, or an item at the key's own column.
+    fn holds(&self, indent: usize, rest: &str) -> bool {
+        indent > self.key
+            || (indent == self.key
+                && item(rest).is_some()
+                && self.dash.is_none_or(|dash| dash == indent))
+    }
+
+    /// `entry` returns the column and the text of a key of the sequence's own item on the line:
+    /// the key behind an item's dash, or a key at the column of the open item's keys.
+    fn entry<'a>(&mut self, indent: usize, rest: &'a str) -> Option<(usize, &'a str)> {
+        if let Some(entry) = item(rest) {
+            if self.dash.is_some_and(|dash| dash != indent) {
+                return None;
+            }
+            self.dash = Some(indent);
+            let column = indent + rest.len() - entry.len();
+            self.keys = (!entry.is_empty()).then_some(column);
+            return Some((column, entry));
+        }
+        if self.dash.is_none_or(|dash| indent <= dash) {
+            return None;
+        }
+        let keys = *self.keys.get_or_insert(indent);
+        (keys == indent).then_some((indent, rest))
+    }
+}
+
+/// `item` returns the text behind the dash of a sequence item, `-` and its spaces, or `None` for a
+/// line of another form.
+fn item(rest: &str) -> Option<&str> {
+    rest.strip_prefix('-')
+        .filter(|behind| behind.is_empty() || behind.starts_with(' '))
+        .map(|behind| behind.trim_start_matches(' '))
+}
+
+/// `keyed` returns the value behind `name` spelled plain, in single or in double quotes, and a
+/// colon, where white space or the line's end follows the colon.
+fn keyed<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+    let behind = [name.to_owned(), format!("'{name}'"), format!("\"{name}\"")]
+        .iter()
+        .find_map(|key| entry.strip_prefix(key.as_str()))?
+        .strip_prefix(':')?;
+    if behind.is_empty() {
+        return Some(behind);
+    }
+    behind.strip_prefix([' ', '\t'])
+}
+
 /// `run_values` returns, in line order, the value of each `run` key of an item of a `steps` sequence:
-/// the key on the item's `- ` line, or on a line at the column of the item's keys. A `steps:` line
-/// opens the sequence, and the next line indented no deeper than its key closes it; blank and comment
-/// lines leave it open. A `run` key at a deeper column, as one under a step's `env`, belongs to no step.
+/// the key behind the item's dash, or on a line at the column of the item's keys, spelled plain or
+/// quoted. A `steps:` line opens the sequence, and the next line indented no deeper than its key
+/// closes it, unless that line is an item at the key's column; blank and comment lines leave it
+/// open. A `run` key at another column, as one under a step's `env`, belongs to no step. The reader
+/// splits `text` at line feeds alone, so every other line break stays inside its line.
 ///
 /// A sound value is a plain value on its key's line, or a `>-` block whose lines share the indentation
 /// of its first line, hold no blank line, and open with no white space behind that indentation. A line
-/// of a sound value starts and ends with a character other than white space outside ASCII: Bash splits
-/// words at a space, a tab and a line feed alone, so a no-break space at an edge joins its word.
+/// of a sound value starts and ends with a character other than white space outside ASCII: of white
+/// space, Bash splits words at a space, a tab and a line feed alone, so a no-break space at an edge
+/// joins its word.
 pub fn run_values(text: &str) -> Vec<RunValue> {
-    let lines = lines(text);
+    let lines: Vec<&str> = text.split('\n').collect();
     let mut values = Vec::new();
-    let mut sequence: Option<(usize, Option<usize>)> = None;
+    let mut sequence: Option<Sequence> = None;
     for (index, line) in lines.iter().enumerate() {
         let indent = spaces(line);
         let rest = &line[indent..];
         if strip_str(rest).is_empty() || rest.starts_with('#') {
             continue;
         }
-        if let Some((key, dash)) = &mut sequence {
-            if indent > *key {
-                let item = rest
-                    .strip_prefix("- ")
-                    .or_else(|| (rest == "-").then_some(""));
-                let entry = match (item, *dash) {
-                    (Some(entry), None) => {
-                        *dash = Some(indent);
-                        Some((indent + 2, entry))
-                    }
-                    (Some(entry), Some(column)) if column == indent => Some((indent + 2, entry)),
-                    (None, Some(column)) if column + 2 == indent => Some((indent, rest)),
-                    _ => None,
-                };
-                if let Some(value) =
-                    entry.and_then(|(column, entry)| Some((column, entry.strip_prefix("run: ")?)))
-                {
-                    values.push(run_value(&lines[index + 1..], value.0, value.1));
-                }
-                continue;
+        if let Some(open) = sequence.as_mut().filter(|open| open.holds(indent, rest)) {
+            let found = open
+                .entry(indent, rest)
+                .and_then(|(column, entry)| Some((column, keyed(entry, "run")?)));
+            if let Some((column, value)) = found {
+                values.push(run_value(&lines[index + 1..], column, value));
             }
-            sequence = None;
+            continue;
         }
-        let opened = rest.strip_prefix("steps:").is_some_and(|tail| {
-            let tail = tail.trim_start_matches([' ', '\t']);
-            tail.is_empty() || tail.starts_with('#')
+        let opened = keyed(rest, "steps")
+            .is_some_and(|tail| strip_str(tail).is_empty() || tail.trim_start().starts_with('#'));
+        sequence = opened.then_some(Sequence {
+            key: indent,
+            dash: None,
+            keys: None,
         });
-        if opened {
-            sequence = Some((indent, None));
-        }
     }
     values
 }
@@ -301,21 +353,24 @@ pub fn run_values(text: &str) -> Vec<RunValue> {
 /// `run_value` reads the value that follows a `run` key at `column`: `value` on the key's line and
 /// the lines of `below` up to the first line that is no blank line and is indented no deeper than
 /// `column`.
-fn run_value(below: &[String], column: usize, value: &str) -> RunValue {
+fn run_value(below: &[&str], column: usize, value: &str) -> RunValue {
     let mut body: Vec<&str> = below
         .iter()
-        .map(String::as_str)
+        .copied()
         .take_while(|line| strip_str(line).is_empty() || spaces(line) > column)
         .collect();
     while body.last().is_some_and(|line| strip_str(line).is_empty()) {
         body.pop();
     }
     let words: Vec<&str> = body.iter().map(|line| strip_str(line)).collect();
-    let block = value.starts_with(['|', '>']);
-    let text = if block && value != ">-" {
+    let style = value
+        .chars()
+        .next()
+        .filter(|first| matches!(first, '|' | '>'));
+    let text = if style == Some('|') {
         words.join("\n")
     } else {
-        let own = (!block).then_some(value);
+        let own = style.is_none().then_some(value);
         own.into_iter()
             .chain(words.iter().copied())
             .filter(|word| !word.is_empty())
@@ -323,10 +378,16 @@ fn run_value(below: &[String], column: usize, value: &str) -> RunValue {
             .join(" ")
     };
     let first = body.first().map_or(0, |line| spaces(line));
-    let refusal = if !block && !body.is_empty() {
+    let refusal = if style.is_none() && !body.is_empty() {
         Some("the run value continues on a deeper line")
-    } else if block && value != ">-" {
+    } else if style.is_some() && value != ">-" {
         Some("the run block is no `>-` block")
+    } else if style.is_none()
+        && value
+            .trim_start_matches([' ', '\t'])
+            .starts_with(INDICATORS)
+    {
+        Some("the run value opens with a YAML indicator")
     } else if words.iter().any(|word| word.is_empty()) {
         Some("a blank line stands inside the run block")
     } else if body.iter().any(|line| spaces(line) != first) {
@@ -341,17 +402,15 @@ fn run_value(below: &[String], column: usize, value: &str) -> RunValue {
     } else {
         None
     };
-    RunValue {
-        text: text.to_owned(),
-        refusal,
-    }
+    RunValue { text, refusal }
 }
 
-/// `edged` holds for a line whose content behind its leading spaces starts, or whose last character
-/// is, white space outside ASCII.
+/// `edged` holds for a line whose content between its ASCII spaces and tabs starts or ends with
+/// white space outside ASCII.
 fn edged(line: &str) -> bool {
     let outside = |c: char| !c.is_ascii() && is_python_space(c);
-    line.trim_start_matches(' ').starts_with(outside) || line.ends_with(outside)
+    let content = line.trim_matches([' ', '\t']);
+    content.starts_with(outside) || content.ends_with(outside)
 }
 
 /// `spaces` counts the ASCII spaces that open `line`.
@@ -368,7 +427,7 @@ pub(crate) fn receipt_credit(job: &str) -> String {
         .next()
         .unwrap_or_else(|| panic!("{job} has a credit step"));
     assert!(steps.next().is_none(), "{job} has one credit step");
-    let step = body.split("\n      - ").next().unwrap_or(body);
+    let step = body.split_once("\n      - ").map_or(body, |(step, _)| step);
     let [value]: [RunValue; 1] = run_values(&format!("    steps:{CREDIT}{step}"))
         .try_into()
         .unwrap_or_else(|_| panic!("{job}'s credit step has one run command"));
@@ -391,15 +450,19 @@ pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
 ///
 /// # Errors
 ///
-/// `lane_commands` refuses a lane whose step's value [`run_values`] refuses, with the reason, and a
-/// lane that two steps start.
+/// `lane_commands` refuses a lane whose step's value [`run_values`] refuses, with the reason, a lane
+/// that two values start, and a value that calls a lane behind its first call of the lane script.
 pub fn lane_commands(text: &str) -> Result<Keyed, String> {
     let mut commands = Keyed::default();
     for value in run_values(text) {
-        let Some(lane) = lane_calls(&value.text)
-            .next()
-            .filter(|lane| LANES.contains(lane))
-        else {
+        let mut calls = lane_calls(&value.text);
+        let first = calls.next();
+        if let Some(behind) = calls.find(|call| LANES.contains(call)) {
+            return Err(format!(
+                "a run value calls the lane {behind} behind its first call"
+            ));
+        }
+        let Some(lane) = first.filter(|lane| LANES.contains(lane)) else {
             continue;
         };
         let command = value
@@ -413,13 +476,27 @@ pub fn lane_commands(text: &str) -> Result<Keyed, String> {
     Ok(commands)
 }
 
+/// `checkout_lane_commands` is [`lane_commands`] over the checkout's [`WORKFLOW`] and
+/// [`HARDWARE_WORKFLOW`] read as one text.
+///
+/// # Panics
+///
+/// `checkout_lane_commands` panics with the refusal where [`lane_commands`] refuses the two files.
+#[track_caller]
+pub fn checkout_lane_commands() -> Keyed {
+    match lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW))) {
+        Ok(commands) => commands,
+        Err(refusal) => panic!("the workflows' lane steps: {refusal}"),
+    }
+}
+
 fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| {
         compiled(r#"^(?:([A-Za-z0-9_-]+)|'([A-Za-z0-9_-]+)'|"([A-Za-z0-9_-]+)")(?::$|: +(.*)$)"#)
     });
     let mut entries: Vec<(String, String, Vec<&str>)> = Vec::new();
     for line in lines {
-        let depth = line.len() - line.trim_start_matches(' ').len();
+        let depth = spaces(line);
         let rest = &line[depth..];
         if rest.is_empty() {
             if let Some(open) = entries.last_mut() {
@@ -476,11 +553,10 @@ fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
 }
 
 fn folded(nested: &[&str]) -> Result<String, String> {
-    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
     let Some(depth) = nested
         .iter()
         .find(|line| !line.is_empty())
-        .map(|line| indent(line))
+        .map(|line| spaces(line))
     else {
         return Ok(String::new());
     };
@@ -492,7 +568,7 @@ fn folded(nested: &[&str]) -> Result<String, String> {
             empty += 1;
             continue;
         }
-        if indent(line) < depth {
+        if spaces(line) < depth {
             return Err(format!(
                 "{line:?} is indented by fewer spaces than its folded value"
             ));

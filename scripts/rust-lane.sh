@@ -712,23 +712,27 @@ compiler_bound() {
 }
 
 # Writes `cargo tree`'s packages of a selection of `test --workspace`, each with the features the selection
-# gives it, to `<name>-features.txt` in the evidence: the whole selection under the name `workspace`, and under
+# gives it, to `<name>-features.txt` and `<name>-target-features.txt` in the evidence: the whole selection under
+# the name `workspace`, and under
 # a build step's name the selection less the members that step excludes. Cargo gives a package the features
 # that the members of a selection enable. Where an excluded member alone enables a feature of a package that a
 # step's target reaches, the step builds that target under one hash and the suite needs it under another, so
 # a later step compiles the target again beside its own compilers, two of the lane's largest in one build
 # runner's memory. For a build step, `same_features` fails the lane ahead of every compile where a line of the
-# step's listing is absent from `workspace-features.txt`, with each such package and its features, and where
+# step's listing is absent from the `workspace` listing of the same edges, with each such package and its
+# features, and where
 # the step's listing names no package. A package's line holds its name, `v` and its version, each note in
 # parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
 # and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
 # empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
 # the lock on the package cache. The `PACKAGE` pattern in `crates/kestrike-tools/src/tools/lane_read/listed.rs`
 # defines which lines count as packages.
-# A line identifies a package by name and version, so a step's line passes if any copy of that package in
+# A line identifies a package by its name, version and notes, so a step's line passes if any copy of that package in
 # the `workspace` listing of the same edges has the line's features.
 # `<name>-features.txt` lists package features across all dependency edges;
-# `<name>-target-features.txt` lists them across normal and dev edges.
+# `<name>-target-features.txt` lists them across normal and dev edges, with build and procedural-macro
+# dependencies left out (`-e no-build,no-proc-macro`). Each of the six listings, two for each of the three
+# selections, has a deadline of 5 s.
 # The tool `lane-read other-features` makes the comparison and prints each step line the `workspace` listing lacks.
 same_features() {
   local name=$1 kind differ
@@ -818,7 +822,7 @@ workspace() {
   # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
   # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
   # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
-  # under a second. On such a host
+  # at most a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took

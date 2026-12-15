@@ -270,6 +270,11 @@ fn program(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
 /// stand-in writer, which replaces an entry at `path` by rename. `{"directory": true}` creates a
 /// directory. `place` requests mode 0700 for that directory and any missing parents, subject to
 /// the process umask.
+///
+/// # Errors
+///
+/// `place` returns the path and the error of a parent or an entry it cannot create, and refuses a
+/// spec of another form and a `mode` or `text` member of another kind.
 fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
     let parent = path.parent().expect("a placed entry has a parent");
     DirBuilder::new()

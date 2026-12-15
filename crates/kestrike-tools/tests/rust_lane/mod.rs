@@ -53,7 +53,7 @@ use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 use crate::scratch_support::scratch_root;
 use tree::{EVIDENCE_LIMIT, Tree};
 
@@ -164,7 +164,8 @@ impl Lane {
     ///
     /// # Panics
     ///
-    /// `new_named` panics where [`Lane::try_named`] fails, with `prefix` and the error.
+    /// `new_named` panics as [`Lane::new`] does, and where [`Lane::try_named`] returns an error, with
+    /// `prefix` and the error.
     pub(crate) fn new_named(prefix: &str) -> Self {
         Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
     }
@@ -257,8 +258,8 @@ impl Lane {
     /// # Panics
     ///
     /// `bytes` panics where `path` lies outside the scratch directory and where [`Tree::bytes`]
-    /// panics: a missing file, a link or mount boundary on the way, an entry other than a regular
-    /// file, a file longer than the limit and a failed read.
+    /// panics, as its doc lists: among them a missing file, a link or mount boundary on the way, an
+    /// entry other than a regular file, a file longer than the limit and a failed open or read.
     #[track_caller]
     pub(crate) fn bytes(&self, path: &Path) -> Vec<u8> {
         let relative = path
@@ -372,6 +373,9 @@ impl Lane {
     /// - In another PID namespace: a process of a namespace below the test's stands in the test's
     ///   `/proc` under its ID in the test's namespace, so the scan lists it by that ID; a
     ///   process of a namespace that the test's `/proc` does not show goes unseen.
+    ///
+    /// A running process whose `environ` reads empty, as inside `execve`, goes unseen as one whose
+    /// `environ` the test may not read does. The check also panics where a scan of `/proc` fails.
     #[track_caller]
     pub(crate) fn assert_no_remaining_processes(&self, limit: Duration, step: &str) {
         let found = self.remaining_processes(limit);
@@ -527,8 +531,7 @@ pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
 /// `workflow_step` panics when a workflow file is unreadable, when [`lane_commands`] refuses the
 /// workflows' lane steps or reads no lane command for `job`, or when `step.sh` already exists.
 pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)))
-        .unwrap_or_else(|refusal| panic!("the workflows' lane steps: {refusal}"));
+    let commands = checkout_lane_commands();
     let script = lane.path("step.sh");
     File::create_new(&script)
         .and_then(|mut file| writeln!(file, "{}", commands.get(job)))

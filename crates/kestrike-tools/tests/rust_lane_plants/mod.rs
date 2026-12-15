@@ -618,6 +618,10 @@ fn a_copy_of_the_campaign_without_its_execute_bit_fails_the_handoff() {
     let run = f.run(Some(&f.score(None)), Settings::default());
     run.expect(1);
     assert!(!f.lane.path("campaign-ran").exists());
+    assert_eq!(run.read("exit.txt"), "64\n");
+    let refusal = "handoff: the file gives its owner no execute permission";
+    let reported = run.read("runner-err.txt");
+    assert!(reported.contains(refusal), "{reported}");
     let built = f
         .lane
         .dir()
@@ -771,10 +775,12 @@ fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
 
     fs::remove_file(&file).unwrap();
     symlink(&kept, &file).unwrap();
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cmd = plant_role(&f, "handoff");
     cmd.env("PLANT_OPERAND", &file);
     let linked = f.lane.run(cmd);
     assert_eq!(linked.code, Some(101), "{linked:?}");
+    assert!(linked.stderr.contains("(os error 40)"), "{linked:?}");
     assert!(!f.lane.path("campaign-ran").exists());
     fs::remove_file(&file).unwrap();
     new_file(&file, &[0; 4097]);

@@ -89,9 +89,9 @@ fn none(value: Option<&str>) -> &str {
 }
 
 /// The profiles a batch wrote: the entries of `directory` named `<profile>-<first>-<id>.profraw`
-/// whose `<id>` is hyphen-free. `profiles_of` returns an empty vector when `is_dir(directory)` yields
-/// `Ok(false)` or when `fs::read_dir` or an entry yields
-/// `PermissionDenied`. `is_dir` yields `Ok(false)` where `status` finds no entry at `directory`.
+/// whose `<id>` is hyphen-free. `profiles_of` returns an empty vector where `directory` is absent
+/// or names no directory, so that `is_dir(directory)` yields `Ok(false)`, and where `fs::read_dir`
+/// or an entry yields `PermissionDenied`.
 ///
 /// # Errors
 ///

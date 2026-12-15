@@ -6,7 +6,7 @@
 # has a BATCH_SECONDS time limit (default: 3600 seconds).
 # `lane-supervise` applies TOOL_SECONDS to each inner launcher invocation of
 # `reach-measure` (default: 1800 seconds). The TOOL_SECONDS timer starts after
-# the outer launcher builds the tools.
+# the outer launcher builds the tools; that build runs under no bound.
 set -euo pipefail
 # Bash exports `SHELLOPTS` and `BASHOPTS` to each child when its own
 # environment holds them, and a child Bash then starts with those options:

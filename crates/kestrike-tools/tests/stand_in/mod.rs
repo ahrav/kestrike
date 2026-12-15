@@ -62,8 +62,9 @@ pub(crate) fn install(
 /// `/bin/sh -c script` there with an empty environment and the staged bytes as its standard input.
 /// It calls `started` with the running writer and waits up to `limit` for the writer's exit; the
 /// script writes the file `executable` in its working directory. Behind an exit of 0 it sets
-/// `mode` on that file and renames it to `path`, which replaces an entry that stands there and
-/// leaves every other link of that entry's file as it was. The staging directory goes at the end.
+/// `mode` on that file and renames it to `path`, which replaces an entry other than a directory
+/// that stands there and leaves every other link of that entry's file as it was. The staging
+/// directory goes at the end.
 /// The caller must control the parent directory of `path` and its ancestors.
 ///
 /// # Errors
@@ -72,8 +73,9 @@ pub(crate) fn install(
 /// that ends in `/`, `.` or `..`, `EFBIG` for `bytes` past the soft file size limit, and an error
 /// where `SIGCHLD` would let the kernel reap the writer. It returns the error of the staging, of
 /// the writer's start, `TimedOut` for a writer still running at `limit`, which it stops and reaps,
-/// an error with the writer's diagnostic for a writer that ends otherwise than with 0, and the
-/// error of the step that sets the mode and renames the file.
+/// the error of a wait for the writer that fails, behind the writer's stop, an error with the
+/// writer's diagnostic for a writer that ends otherwise than with 0, the error of the read of that
+/// diagnostic, and the error of the step that sets the mode and renames the file.
 pub(crate) fn install_with(
     path: &Path,
     bytes: &[u8],
