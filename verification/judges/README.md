@@ -54,10 +54,11 @@ name is one path component and its program the first word of a nonempty
 A phase's deadline is a count of whole seconds on `CLOCK_MONOTONIC`, the
 clock of Rust's `Instant` on Linux, which stops while the host is suspended.
 It runs from the spawn, after the phase's files are created, to the
-program's exit and the end of both its output streams. The grace is one
-second or more, and a deadline and two graces that `Instant` cannot hold are
-refused before any file is created. A stop flag that holds SIGINT or SIGTERM
-before the spawn records `sent 130` or `sent 143` and starts nothing.
+program's exit and the end of both its output streams. A deadline and two
+graces that `Instant` cannot hold are refused before any file is created; a
+grace of zero sends SIGKILL with SIGTERM. A stop flag that holds SIGINT or
+SIGTERM before the spawn, read before the phase's files are created and
+again after, records `sent 130` or `sent 143` and starts nothing.
 
 The phase sends SIGTERM to the group at the deadline, once the judge's stop
 flag holds SIGINT or SIGTERM, or once a stream copy, a stream's sync or the
@@ -71,8 +72,8 @@ sync or record, and an unsynced spawn diagnostic are refused. Each stream
 file keeps at most 64 MiB and one byte more; a stream over the limit is a
 failed copy, and its reader drains the rest. A phase that ended by itself
 writes its status once both stream files and the group id have synced,
-within a grace of its end; a phase with a failed copy or sync writes no
-status, and a status whose own sync fails is removed.
+within a grace of its end and at least one second; a phase with a failed
+copy or sync writes no status, and a status whose own sync fails is removed.
 
 The phase signals its group and waits for its program through a process
 descriptor (`pidfd_open`, and `pidfd_send_signal` with
@@ -82,9 +83,11 @@ program's exit is observed with `WNOWAIT` and reaped only after the last
 signal to its group. The calling process is its child's sole waiter: it
 reaps its children by their own ids alone, and SIGCHLD leaves an exited child
 waitable. `phase::run` refuses a SIGCHLD that is ignored or carries
-`SA_NOCLDWAIT`, and a wait that another waiter answers ends the phase with
-SIGKILL to the group and a refusal. Each return after the spawn, an unwind
-included, sends SIGKILL to the group and reaps the program.
+`SA_NOCLDWAIT`, and a wait or a reap that another waiter answers ends the
+phase with SIGKILL to the group and a refusal. Each return after the spawn,
+an unwind included, sends SIGKILL to the group and reaps the program, or,
+where the program has not ended within 10 seconds of that SIGKILL, hands it
+to a thread that reaps it.
 
 `phase::Clock` holds the instant and the wall-clock time of the first
 phase's spawn and the instant the latest phase returned.

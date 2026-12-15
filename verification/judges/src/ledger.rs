@@ -315,7 +315,7 @@ pub fn pins(root: &Root, relative: &str, wanted: &[&str]) -> Judged<BTreeMap<Str
                 return Err(at("a tools key that is not the block form `tools:`"));
             }
             if tools && lists > 0 {
-                return Err(at("a second tools list"));
+                return Err(at("a second tools list, so the file holds 2 tools lists"));
             }
             inside = tools;
             lists += usize::from(tools);
