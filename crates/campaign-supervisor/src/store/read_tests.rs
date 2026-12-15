@@ -553,6 +553,40 @@ fn an_append_follows_no_symlink_at_its_path() {
     assert_eq!(fs::read(&victim).expect("the target reads"), b"kept");
 }
 
+/// The trim and the append each refuse a FIFO at the list's path with
+/// `InvalidData` within 10 seconds while the FIFO has no reader or writer,
+/// and the FIFO stays. A reader opened after that bound releases a call
+/// blocked opening the FIFO for writing. The saved timeout still fails the
+/// test.
+#[test]
+fn a_trim_and_an_append_refuse_a_fifo_at_the_list_without_a_wait() {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::path::Path;
+    let case = Case::new();
+    let root = File::open(&case.root).expect("the root opens");
+    sys::mkfifo(&root, c"suspects.jsonl").expect("the FIFO is made");
+    let path = case.root.join("suspects.jsonl");
+    let trim: fn(&Path) -> std::io::Result<()> = |path| super::trim_host(path);
+    let append: fn(&Path) -> std::io::Result<()> = |path| super::append_host(path, b"line\n");
+    for (name, call) in [("trim", trim), ("append", append)] {
+        let (sent, ends) = std::sync::mpsc::channel();
+        let called = path.clone();
+        let thread = std::thread::spawn(move || sent.send(call(&called)).unwrap());
+        let ended = ends.recv_timeout(std::time::Duration::from_secs(10));
+        let reader = ended.is_err().then(|| {
+            let mut open = fs::OpenOptions::new();
+            open.read(true).custom_flags(libc::O_NONBLOCK).open(&path)
+        });
+        thread.join().expect("the call's thread ends");
+        drop(reader);
+        let ended = ended.unwrap_or_else(|_| panic!("the {name} waited on the FIFO"));
+        let refused = ended.expect_err("the FIFO is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
+    }
+    let status = fs::symlink_metadata(&path).expect("the FIFO stays");
+    assert!(status.file_type().is_fifo());
+}
+
 /// An append that creates its file syncs the directory after the file,
 /// so the new name outlasts a power loss, and a later append to the file
 /// syncs the file alone. A creating append whose directory sync fails

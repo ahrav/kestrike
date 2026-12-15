@@ -1894,15 +1894,15 @@ fn a_corpus_entry_that_grows_after_its_status_query_stays() {
         discarded(base, artifacts, &[input.as_path()], Some(b"the input"))
     };
     let grown = setup("grown");
-    let mut grow = Some(grown.0.join("corpus/entry"));
+    let writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(grown.0.join("corpus/entry"))
+        .unwrap();
+    let mut grow = Some(writer);
     let observe = move |step| {
         if step == Step::Read
-            && let Some(entry) = grow.take()
+            && let Some(mut file) = grow.take()
         {
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .open(entry)
-                .unwrap();
             io::Write::write_all(&mut file, b" and more").unwrap();
         }
     };
@@ -3067,4 +3067,268 @@ fn a_control_rerun_whose_gate_failed_is_held_uncounted() {
     );
     assert_eq!(controls(&plan.root), (0, 0, false));
     assert!(findings(&plan.root.join("control")).is_empty());
+}
+
+/// Intake returns `Error::Held` when a writer appends to the failing
+/// input during its read, before a key is reserved or counted. The worker
+/// retains the input, including the appended bytes.
+#[test]
+fn a_failing_input_that_grows_during_its_read_is_held_unstaged() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let input = artifacts.join("first-failure.input");
+    let writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&input)
+        .unwrap();
+    let mut grow = Some(writer);
+    let observe = move |step| {
+        if step == Step::Read
+            && let Some(mut file) = grow.take()
+        {
+            io::Write::write_all(&mut file, b" and more").unwrap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+    let key = "worker: input without a claim";
+    assert!(!plan.root.join("failures").join(id(key)).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, key), None);
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    assert_eq!(names(&artifacts), ["first-failure.input"]);
+    assert_eq!(std::fs::read(&input).unwrap(), b"the input and more");
+}
+
+/// When the worker rewrites the input and the claim by path at the first
+/// `Step::Mkdir`, staging preserves the input and claim bytes that intake
+/// read.
+#[test]
+fn staging_stores_the_bytes_intake_read() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let rewritten = artifacts.clone();
+    let mut rewrite = true;
+    let observe = move |step| {
+        if step == Step::Mkdir && std::mem::take(&mut rewrite) {
+            std::fs::write(rewritten.join("first-failure.input"), "the other").unwrap();
+            std::fs::write(rewritten.join("first-failure.claim"), "b claim\n").unwrap();
+        }
+    };
+    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(filed.unwrap().key, "a claim");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    assert_eq!(std::fs::read(stored.join("input")).unwrap(), b"the input");
+    assert_eq!(std::fs::read(stored.join("claim")).unwrap(), b"a claim\n");
+    assert_eq!(count(&plan.root, "a claim"), Some(1));
+}
+
+/// At `KEYS - 1` stored keys and one key staging at the root,
+/// `filing.admitted` returns `Ok(Admitted::Staged)` for a distinct new
+/// root key. Once the staging fails, the new key takes the slot; once the
+/// staging publishes, a new key goes to `other`. Under another base,
+/// `filing.admitted` reserves the new key at once.
+#[test]
+fn a_new_key_at_the_bound_waits_for_the_stagings_that_decide_it() {
+    let case = Case::new();
+    let mut filing = Filing {
+        record: super::super::Record::default(),
+        storing: BTreeSet::new(),
+    };
+    for number in 0..KEYS - 1 {
+        filing.record.keys.insert(format!("key {number}"), 1);
+    }
+    let staging = (case.root.clone(), "the staging".to_owned());
+    filing.storing.insert(staging.clone());
+    let waits = filing.admitted(&case.root, true, "the next", &mut None);
+    assert!(matches!(waits, Ok(Admitted::Staged)), "{waits:?}");
+    assert_eq!(filing.storing, BTreeSet::from([staging.clone()]));
+    let control = case.root.join("control");
+    let under = filing.admitted(&control, false, "the next", &mut None);
+    assert!(
+        matches!(&under, Ok(Admitted::Reserved(key)) if key == "the next"),
+        "{under:?}"
+    );
+    filing.storing.clear();
+    let freed = filing.admitted(&case.root, true, "the next", &mut None);
+    assert!(
+        matches!(&freed, Ok(Admitted::Reserved(key)) if key == "the next"),
+        "{freed:?}"
+    );
+    filing.storing.clear();
+    filing.record.keys.insert("the staging".to_owned(), 1);
+    let full = filing.admitted(&case.root, true, "the last", &mut None);
+    assert!(
+        matches!(&full, Ok(Admitted::Reserved(key)) if key == OTHER),
+        "{full:?}"
+    );
+}
+
+/// A failed append behind the rename of a new key's directory keeps the
+/// key counted toward the bound. The number of recorded keys therefore
+/// matches the number of directories under `failures`, and the next
+/// intake of the key raises its count to 2.
+#[test]
+fn a_failed_append_behind_the_rename_keeps_the_key_counted() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    crate::step::install(Some(Script {
+        nth: Some((Step::Write, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let refused = filed(&session, &artifacts);
+    let reached = crate::step::install(None).unwrap().reached;
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+    let renamed = reached.iter().rposition(|step| *step == Step::Rename);
+    assert!(
+        renamed < reached.iter().position(|step| *step == Step::Write),
+        "premise: the append fails behind the directory's rename: {reached:?}"
+    );
+    let failures = plan.root.join("failures");
+    assert!(failures.join(id("a claim")).is_dir());
+    assert!(findings(&plan.root).is_empty());
+    let filing = session.filing.lock().unwrap();
+    assert_eq!(filing.record.keys.get("a claim"), Some(&1));
+    assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+    assert_eq!(filing.record.keys.len(), names(&failures).len());
+    drop(filing);
+    filed(&session, &artifacts).unwrap();
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+}
+
+/// Intake must refuse the FIFO at `findings.jsonl` within 10 seconds while
+/// the FIFO has no reader, and the FIFO stays. A reader opened after that
+/// bound releases an intake that waits on the FIFO, and the saved timeout
+/// still fails the test after the intake thread exits.
+#[test]
+fn a_fifo_at_the_findings_list_is_refused_without_a_wait() {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let root = std::fs::File::open(&plan.root).unwrap();
+    crate::sys::mkfifo(&root, c"findings.jsonl").unwrap();
+    let list = plan.root.join("findings.jsonl");
+    let (sent, ends) = std::sync::mpsc::channel();
+    let mut reader = None;
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| sent.send(filed(&session, &artifacts)).unwrap());
+        let ended = ends.recv_timeout(Duration::from_secs(10));
+        if ended.is_err() {
+            let mut open = std::fs::OpenOptions::new();
+            reader = open
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&list)
+                .ok();
+        }
+        ended
+    });
+    drop(reader);
+    let refused = ended.expect("the intake ends with no wait on the FIFO");
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("no regular file")),
+        "{refused:?}"
+    );
+    let status = std::fs::symlink_metadata(&list).unwrap();
+    assert!(status.file_type().is_fifo());
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+}
+
+/// The fixture starts with `entry` matching the failing input and writes
+/// `rewrite` to `entry` by path at the discard's second `Step::Read`. It
+/// returns the discard result, the corpus names, and the bytes read from
+/// `entry` (an empty vector on read error).
+fn rewritten_during_its_comparison(
+    case: &Case,
+    rewrite: &'static str,
+) -> (Result<(), Error>, Vec<String>, Vec<u8>) {
+    use crate::step::Step;
+    let base = case.root.join(rewrite.replace(' ', "-"));
+    let artifacts = base.join("artifacts");
+    std::fs::create_dir_all(base.join("corpus")).unwrap();
+    std::fs::create_dir(&artifacts).unwrap();
+    let entry = base.join("corpus/entry");
+    std::fs::write(&entry, "the input").unwrap();
+    let input = artifacts.join("first-failure.input");
+    std::fs::write(&input, "the input").unwrap();
+    let (written, mut reads) = (entry.clone(), 0);
+    let observe = move |step| {
+        reads += usize::from(step == Step::Read);
+        if step == Step::Read && reads == 2 {
+            std::fs::write(&written, rewrite).unwrap();
+        }
+    };
+    let discard = || discarded(&base, &artifacts, &[input.as_path()], Some(b"the input"));
+    let result = crate::store::fixture::observed(observe, discard);
+    let corpus = names(&base.join("corpus"));
+    (result, corpus, std::fs::read(&entry).unwrap_or_default())
+}
+
+/// When a worker cuts a corpus entry short by path during its comparison,
+/// the discard leaves the shortened `entry` as the sole corpus entry.
+#[test]
+fn a_corpus_entry_cut_short_during_its_comparison_stays() {
+    let case = Case::new();
+    let (result, corpus, entry) = rewritten_during_its_comparison(&case, "the");
+    result.expect("the discard passes");
+    assert_eq!((corpus, entry), (vec!["entry".to_owned()], b"the".to_vec()));
+}
+
+/// When a worker makes a same-length rewrite by path during comparison,
+/// the discard leaves the rewritten `entry` as the sole corpus entry.
+#[test]
+fn a_corpus_entry_rewritten_during_its_comparison_stays() {
+    let case = Case::new();
+    let (result, corpus, entry) = rewritten_during_its_comparison(&case, "the other");
+    result.expect("the discard passes");
+    let kept = (vec!["entry".to_owned()], b"the other".to_vec());
+    assert_eq!((corpus, entry), kept);
+}
+
+/// An interrupted discard can leave a moved corpus entry under its
+/// `.intake` name.
+#[test]
+fn an_entry_under_a_moved_name_is_compared_before_its_original_name() {
+    let case = Case::new();
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir_all(case.root.join("corpus")).unwrap();
+    std::fs::create_dir(&artifacts).unwrap();
+    for (name, bytes) in [
+        ("entry", "the input"),
+        ("entry.intake", "the input"),
+        ("other", "the 1nput"),
+        ("other.intake", "the 2nput"),
+    ] {
+        std::fs::write(case.root.join("corpus").join(name), bytes).unwrap();
+    }
+    let input = artifacts.join("first-failure.input");
+    std::fs::write(&input, "the input").unwrap();
+    discarded(
+        &case.root,
+        &artifacts,
+        &[input.as_path()],
+        Some(b"the input"),
+    )
+    .unwrap();
+    let corpus = case.root.join("corpus");
+    assert_eq!(names(&corpus), ["other", "other.intake"]);
+    assert_eq!(std::fs::read(corpus.join("other")).unwrap(), b"the 1nput");
+    let moved = std::fs::read(corpus.join("other.intake")).unwrap();
+    assert_eq!(moved, b"the 2nput");
+    assert!(!input.exists());
 }

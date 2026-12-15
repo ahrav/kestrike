@@ -337,6 +337,7 @@ struct Session<'a> {
     /// Wakes the intakes waiting on a key once the thread staging the
     /// key's first failure has published it or returned an error.
     stored: Condvar,
+    discarding: Mutex<()>,
     /// The corpus's files when the run takes its number, once a killed
     /// run's files are filed.
     before: AtomicU64,
@@ -1209,6 +1210,7 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
             storing: BTreeSet::new(),
         }),
         stored: Condvar::new(),
+        discarding: Mutex::new(()),
         before: AtomicU64::new(before),
         started: AtomicU64::new(seconds_now()),
         bounds: BOUNDS,

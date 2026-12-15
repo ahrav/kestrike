@@ -4,7 +4,7 @@
 //! symlinks, as the program interpreter and the dynamic loader do when
 //! they open the same paths. [`canonical_host`] resolves host path symlinks too.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -1183,6 +1183,25 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
     step::call(Step::Rename, || fs::rename(from, to))
 }
 
+/// Renames the entry `from` of the host directory `dir` to the vacant name
+/// `to` of the same directory. Both names resolve relative to one open
+/// handle of `dir`.
+pub fn moved_host(dir: &Path, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    let spelled = |name: &OsStr| {
+        let bytes = name.as_encoded_bytes();
+        let refused = || io::Error::from(io::ErrorKind::InvalidInput);
+        if bytes.contains(&b'/') {
+            return Err(refused());
+        }
+        CString::new(bytes).map_err(|_| refused())
+    };
+    let (from, to) = (spelled(from)?, spelled(to)?);
+    let held = HeldDir::open(dir)?;
+    step::call(Step::Rename, || {
+        sys::rename(&held.0, &from, &held.0, &to, true)
+    })
+}
+
 /// [`HeldDir::moved`] and [`HeldDir::exchanged`] resolve entry names
 /// relative to the open directory.
 #[derive(Debug)]
@@ -1483,94 +1502,131 @@ pub fn create_host(path: &Path) -> io::Result<fs::File> {
     })
 }
 
-/// Cuts the file at host path `path` after its last newline and syncs it,
-/// so a record an append left without its newline, as a process killed
-/// during the append leaves, is gone before the next append joins it. A
-/// file that ends in a newline, an empty one and a path with no entry are
-/// left as they are. A symlink at `path` is refused.
-///
-/// # Errors
-///
-/// `ELOOP` for a symlink at `path`; any other failed open, status query,
-/// read, truncation or sync.
-pub fn trim_host(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    let opened = step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-    });
-    let file = match opened {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        opened => opened?,
-    };
-    let length = step::call(Step::Stat, || file.metadata())?.len();
-    let mut end = length;
-    let mut bytes = [0; 1 << 16];
-    while end > 0 {
-        let start = end.saturating_sub(bytes.len() as u64);
-        let read = &mut bytes[..(end - start) as usize];
-        file.read_exact_at(read, start)?;
-        if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
-            end = start + at as u64 + 1;
-            break;
-        }
-        end = start;
-    }
-    if end == length {
-        return Ok(());
-    }
-    file.set_len(end)?;
-    step::call(Step::Sync, || file.sync_all())
+/// A list of records, one per line, at a host path, opened once for its
+/// trim and its appends. The open refuses a symlink in the path's final
+/// component, and `O_NONBLOCK` lets it check a FIFO without waiting for a
+/// peer. It accepts a regular file alone, and [`ListFile::trim`] and
+/// [`ListFile::append`] act on the checked descriptor. The caller
+/// serializes appends to each list.
+#[derive(Debug)]
+pub struct ListFile {
+    file: fs::File,
+    path: PathBuf,
 }
 
-/// Appends `bytes` to the file at host path `path`, creating it with mode
-/// 0600, and syncs the file. An append to a file that was empty, as one
-/// the call created is, then syncs the directory that holds it, so the
-/// file's name outlasts a power loss with its first bytes. A symlink at
-/// `path` is refused. A failed write or sync truncates the file to the
-/// length it had before the call and syncs that, so a failed append
-/// leaves the bytes that were there, across a power loss as well. The
-/// caller appends to one path from one place at a time.
+/// Opens the list at host path `path` for [`ListFile::trim`] and
+/// [`ListFile::append`], creating it with mode 0600.
 ///
 /// # Errors
 ///
-/// `ELOOP` for a symlink at `path`; `WriteZero` for a write that takes no
-/// byte; any other failed open, status query, write or sync. When the
-/// truncation or its sync fails as well, the error names both failures
-/// and the file may keep bytes the failed append wrote.
+/// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
+/// FIFO, a device or a directory; any other failed open or status query.
+pub fn list_host(path: &Path) -> io::Result<ListFile> {
+    ListFile::open(path, true)
+}
+
+/// Applies [`ListFile::trim`] to the list at `path`, and returns `Ok` for
+/// an open that reports `NotFound`.
+///
+/// # Errors
+///
+/// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
+/// FIFO, a device or a directory; any other failed open, status query,
+/// read, truncation or sync.
+pub fn trim_host(path: &Path) -> io::Result<()> {
+    match ListFile::open(path, false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        opened => opened?.trim(),
+    }
+}
+
+/// Applies [`ListFile::append`] to the list at `path`, which the call
+/// creates with mode 0600 where it is absent.
+///
+/// # Errors
+///
+/// `append_host` propagates the errors of [`list_host`] and of
+/// [`ListFile::append`].
 pub fn append_host(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let file = step::call(Step::Open, || {
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(path)
-    })?;
-    let length = step::call(Step::Stat, || file.metadata())?.len();
-    let appended = super::publish::write_all(&file, bytes)
-        .and_then(|()| step::call(Step::Sync, || file.sync_all()))
-        .and_then(|()| {
-            if length == 0 {
-                sync_parent(path)
-            } else {
-                Ok(())
+    list_host(path)?.append(bytes)
+}
+
+impl ListFile {
+    fn open(path: &Path, create: bool) -> io::Result<Self> {
+        let file = step::call(Step::Open, || {
+            OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(create)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                .mode(0o600)
+                .open(path)
+        })?;
+        let status = step::call(Step::Stat, || file.metadata())?;
+        if !status.is_file() {
+            let reason = format!("{} opens as no regular file", path.display());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+        })
+    }
+
+    /// If an interrupted append leaves a trailing partial record, `trim`
+    /// removes it and syncs the new length, so the next append starts a
+    /// line of its own.
+    ///
+    /// # Errors
+    ///
+    /// Any failed status query, read, truncation or sync.
+    pub fn trim(&self) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let file = &self.file;
+        let length = step::call(Step::Stat, || file.metadata())?.len();
+        let mut end = length;
+        let mut bytes = [0; 1 << 16];
+        while end > 0 {
+            let start = end.saturating_sub(bytes.len() as u64);
+            let read = &mut bytes[..(end - start) as usize];
+            file.read_exact_at(read, start)?;
+            if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
+                end = start + at as u64 + 1;
+                break;
             }
-        });
-    let Err(error) = appended else {
-        return Ok(());
-    };
-    let undone = file
-        .set_len(length)
-        .and_then(|()| step::call(Step::Sync, || file.sync_all()));
-    match undone {
-        Ok(()) => Err(error),
-        Err(kept) => Err(io::Error::new(
-            error.kind(),
-            format!("{error}; the partial append may stay, since undoing it failed: {kept}"),
-        )),
+            end = start;
+        }
+        if end == length {
+            return Ok(());
+        }
+        file.set_len(end)?;
+        step::call(Step::Sync, || file.sync_all())
+    }
+
+    pub fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        let file = &self.file;
+        let length = step::call(Step::Stat, || file.metadata())?.len();
+        let appended = super::publish::write_all(file, bytes)
+            .and_then(|()| step::call(Step::Sync, || file.sync_all()))
+            .and_then(|()| {
+                if length == 0 {
+                    sync_parent(&self.path)
+                } else {
+                    Ok(())
+                }
+            });
+        let Err(error) = appended else {
+            return Ok(());
+        };
+        let undone = file
+            .set_len(length)
+            .and_then(|()| step::call(Step::Sync, || file.sync_all()));
+        match undone {
+            Ok(()) => Err(error),
+            Err(kept) => Err(io::Error::new(
+                error.kind(),
+                format!("{error}; the partial append may stay, since undoing it failed: {kept}"),
+            )),
+        }
     }
 }

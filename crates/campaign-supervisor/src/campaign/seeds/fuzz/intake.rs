@@ -40,7 +40,7 @@ use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::typed_host as present;
 use crate::store::{
-    Unreadable, names_host, open_host, opened_entry, remove_tree, rename_host, replace_host,
+    Opened, Unreadable, names_host, opened_entry, remove_tree, rename_host, replace_host,
 };
 
 /// How long a rerun, and the control worker, may run.
@@ -116,33 +116,39 @@ struct Evidence {
     /// libFuzzer wrote: a claim's input is the kept one alone, so a claim
     /// a cut removal left never takes another input's file.
     input: Option<PathBuf>,
-    claimed: bool,
+    claim: Option<Vec<u8>>,
+    bytes: Option<Vec<u8>>,
     /// The directory's files in the order intake removes those of the
     /// filed input: the file the key rests on last, so a removal a kill
     /// cut leaves the same key.
     files: Vec<PathBuf>,
 }
 
-/// Reads the worker file at `path`; `None` when the path has no entry.
-/// The entry's own type is checked before a nonblocking open, so a FIFO
-/// or a symlink a worker left ends the read at once.
-///
-/// # Errors
-///
-/// [`Error::Held`] for a symlink, a FIFO, a directory or a device and
-/// for a failed read; [`Error::Unreadable`] for a file past
-/// [`ARTIFACT_BOUND`] and for a failed open.
 fn artifact(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     if !present(path, false).map_err(held)? {
         return Ok(None);
     }
-    let opened = open_host(path)?;
-    if opened.len() > ARTIFACT_BOUND {
+    let vanished = || held(io::ErrorKind::NotFound.into());
+    let mut opened = opened_entry(path)?.ok_or_else(vanished)?;
+    let length = opened.len();
+    if length > ARTIFACT_BOUND {
         return Err(Unreadable::Oversize.into());
     }
-    let mut bytes = vec![0; opened.len() as usize];
-    opened.read_exact_at(&mut bytes, 0).map_err(held)?;
+    let bytes = whole(&mut opened).map_err(held)?;
+    if bytes.len() as u64 != length {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(Error::Held(format!(
+            "the worker file {name} changed its length during its read"
+        )));
+    }
     Ok(Some(bytes))
+}
+
+fn whole(opened: &mut Opened) -> io::Result<Vec<u8>> {
+    let bound = opened.len().saturating_add(1);
+    let mut bytes = Vec::with_capacity(usize::try_from(bound).unwrap_or(0));
+    io::Read::read_to_end(&mut io::Read::take(opened, bound), &mut bytes)?;
+    Ok(bytes)
 }
 
 const ESCAPE: &str = "claim: ";
@@ -176,8 +182,7 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Error> {
     present(artifacts, true).map_err(held)?;
     present(&artifacts.join(KEPT[1]), false).map_err(held)?;
-    let claim = artifact(&artifacts.join(KEPT[2]))?
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let claim = artifact(&artifacts.join(KEPT[2]))?;
     let kept = present(&artifacts.join(KEPT[0]), false)
         .map_err(held)?
         .then(|| artifacts.join(KEPT[0]));
@@ -202,7 +207,7 @@ fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Er
     written.sort();
     let ending = written.first().filter(|(kind, _)| *kind <= KINDS.len());
     let key = match (&claim, &kept, ending) {
-        (Some(claim), ..) => claimed(claim),
+        (Some(claim), ..) => claimed(&String::from_utf8_lossy(claim)),
         (None, Some(_), _) => "worker: input without a claim".to_owned(),
         (None, None, Some((kind, _))) => KINDS
             .get(*kind)
@@ -224,7 +229,8 @@ fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Er
             .map(|name| artifacts.join(name))
             .collect(),
         input,
-        claimed: claim.is_some(),
+        claim,
+        bytes: None,
     })
 }
 
@@ -232,7 +238,7 @@ fn evidence(artifacts: &Path, killed: bool, memory: bool) -> Result<Evidence, Er
 /// file libFuzzer wrote for an input that ended its process.
 pub(super) fn failing(artifacts: &Path) -> Result<bool, Error> {
     let found = evidence(artifacts, false, false)?;
-    Ok(found.claimed || found.input.is_some())
+    Ok(found.claim.is_some() || found.input.is_some())
 }
 
 /// Prints `line`; a closed standard output leaves the finding stored.
@@ -349,6 +355,9 @@ pub(super) fn caught(base: &Path, filed: &Filed) -> Result<bool, Error> {
     Ok(stored && listed(base)?.contains(&id))
 }
 
+/// [`discarded`] compares corpus entries under names with this suffix.
+const MOVED: &str = ".intake";
+
 /// Removes each file of `corpus/` and `corpus.new/` under `base` whose
 /// contents match the failing input `bytes`, then removes `owned` in its
 /// order. A
@@ -366,15 +375,14 @@ fn discarded(
 ) -> Result<(), Error> {
     present(artifacts, true).map_err(held)?;
     let corpora = ["corpus", "corpus.new"].map(|corpus| base.join(corpus));
-    for corpus in corpora.iter().filter(|_| bytes.is_some()) {
+    for (corpus, bytes) in corpora.iter().filter_map(|corpus| Some((corpus, bytes?))) {
         if !present(corpus, true).map_err(held)? {
             continue;
         }
-        let entries = names_host(corpus).map_err(held)?;
-        for path in entries.iter().map(|name| corpus.join(name)) {
-            if same(&path, bytes)? {
-                crate::store::remove_host(&path).map_err(held)?;
-            }
+        let mut entries = names_host(corpus).map_err(held)?;
+        entries.sort_unstable_by(|first, second| second.cmp(first));
+        for name in &entries {
+            taken(corpus, name, bytes)?;
         }
     }
     present(artifacts, true).map_err(held)?;
@@ -382,6 +390,45 @@ fn discarded(
         .iter()
         .try_for_each(|file| crate::store::remove_host(file))
         .map_err(held)
+}
+
+fn taken(corpus: &Path, name: &OsStr, bytes: &[u8]) -> Result<(), Error> {
+    let length = bytes.len() as u64;
+    let sized = opened_entry(&corpus.join(name))?.is_some_and(|opened| opened.len() == length);
+    if !sized {
+        return Ok(());
+    }
+    let mut moved = name.to_owned();
+    moved.push(MOVED);
+    match crate::store::moved_host(corpus, name, &moved) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            return Ok(());
+        }
+        moving => moving.map_err(held)?,
+    }
+    let path = corpus.join(&moved);
+    let compared = same(&path, Some(bytes));
+    if matches!(compared, Ok(true)) {
+        return crate::store::remove_host(&path).map_err(held);
+    }
+    let back = match crate::store::moved_host(corpus, &moved, name) {
+        // If `name` is occupied during restoration, `taken` preserves both
+        // entries.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        back => back,
+    };
+    match (compared, back) {
+        (Ok(_), back) => back.map_err(held),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(back)) => Err(Error::Held(format!(
+            "{error}; the corpus entry keeps its moved name, since its move back failed: {back}"
+        ))),
+    }
 }
 
 /// `owned` selects the worker's files for the failing input in
@@ -408,52 +455,36 @@ fn owned<'a>(
 /// `same` returns `Ok(true)` when the entry at `path` itself is a regular
 /// file whose contents equal `bytes`, and `Ok(false)` for no `bytes`, an
 /// open that finds no entry, or a file whose contents differ from `bytes`.
-///
-/// # Errors
-///
-/// [`Error::Unreadable`] when [`opened_entry`] fails. [`Error::Held`] for
-/// any error reading the expected bytes and for an error other than
-/// `UnexpectedEof` from the read of the byte after them.
 fn same(path: &Path, bytes: Option<&[u8]>) -> Result<bool, Error> {
     let Some(bytes) = bytes else {
         return Ok(false);
     };
-    let Some(opened) = opened_entry(path)? else {
+    let Some(mut opened) = opened_entry(path)? else {
         return Ok(false);
     };
     if opened.len() != bytes.len() as u64 {
         return Ok(false);
     }
-    let mut read = vec![0; bytes.len()];
-    opened.read_exact_at(&mut read, 0).map_err(held)?;
-    if read != bytes {
-        return Ok(false);
-    }
-    match opened.read_exact_at(&mut [0], bytes.len() as u64) {
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(true),
-        Ok(()) => Ok(false),
-        Err(error) => Err(held(error)),
-    }
+    Ok(whole(&mut opened).map_err(held)? == bytes)
 }
 
-/// Publishes the failure staged by [`Session::staged`], appends its
-/// record's line to `findings.jsonl` and returns that line. The rename is synced to `failures/` before
-/// the append, so the directory a line names outlasts a power loss with
-/// the line. The caller holds the record lock across trim and append so
-/// `trim_host` only removes partial lines from failed appends.
-fn published(base: &Path, key: &str, record: &Value) -> Result<String, Error> {
+/// Publishes the failure staged by [`Session::staged`] and appends its
+/// record's line to `findings.jsonl`. The boolean reports the rename's
+/// success even where a later step fails, and the `Result` holds the line
+/// on success. The rename is synced to `failures/` before the append, so
+/// any line that survives a power loss names a durable directory entry.
+fn published(base: &Path, key: &str, record: &Value) -> (bool, Result<String, Error>) {
     let id = id(key);
     let failures = base.join("failures");
     let directory = failures.join(&id);
-    rename_host(&failures.join(format!("{id}.tmp")), &directory)
-        .and_then(|()| crate::store::sync_parent(&directory))
-        .map_err(held)?;
+    if let Err(error) = rename_host(&failures.join(format!("{id}.tmp")), &directory) {
+        return (false, Err(held(error)));
+    }
     let line = line(&id, record);
-    let list = base.join("findings.jsonl");
-    crate::store::trim_host(&list)
-        .and_then(|()| crate::store::append_host(&list, line.as_bytes()))
-        .map_err(held)?;
-    Ok(line)
+    let appended = crate::store::sync_parent(&directory)
+        .and_then(|()| crate::store::list_host(&base.join("findings.jsonl")))
+        .and_then(|list| list.trim().and_then(|()| list.append(line.as_bytes())));
+    (true, appended.map(|()| line).map_err(held))
 }
 
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
@@ -495,17 +526,17 @@ enum Admitted {
     Known(String),
     /// The key is new, and [`Filing::storing`] now holds it for this intake.
     Reserved(String),
-    /// Another intake stages the key.
+    /// Another intake stages `key`, or pending reservations fill the
+    /// remaining root slots.
     Staged,
 }
 
 impl Filing {
     /// `admitted` selects the storage key under `base`: `key`, or [`OTHER`]
-    /// for a new key at the fuzz root (`rooted`) that already holds
-    /// [`KEYS`] keys distinct from [`OTHER`], including staged keys. It
-    /// reserves a new key when `fault` is `None`, and returns the failed
-    /// comparison that `fault` holds in place of the reservation, so each
-    /// reserved key belongs to an intake whose comparison passed.
+    /// for a new key at the fuzz root (`rooted`) whose `record` holds at
+    /// least [`KEYS`] keys distinct from [`OTHER`]. `admitted` returns
+    /// [`Admitted::Staged`] for a new root key while pending reservations
+    /// fill the remaining slots.
     fn admitted(
         &mut self,
         base: &Path,
@@ -515,13 +546,21 @@ impl Filing {
     ) -> Result<Admitted, Error> {
         let entry = |key: &str| (base.to_owned(), key.to_owned());
         let keys = &self.record.keys;
-        let staging = self.storing.iter().filter(|(at, _)| at == base);
-        let pending =
-            staging.filter_map(|(_, staged)| (!keys.contains_key(staged)).then_some(staged));
-        let keyed = keys.keys().chain(pending).filter(|keyed| *keyed != OTHER);
-        let admitted = !rooted || keyed.count() < KEYS;
+        let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
+        let staging = self
+            .storing
+            .iter()
+            .filter(|(at, staged)| at == base && staged != OTHER && !keys.contains_key(staged));
         let stored = self.storing.contains(&entry(key)) || known(base, key)?;
-        let key = if admitted || stored { key } else { OTHER };
+        let bounded = rooted && !stored;
+        if bounded && counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
+            return Ok(Admitted::Staged);
+        }
+        let key = if bounded && counted >= KEYS {
+            OTHER
+        } else {
+            key
+        };
         if known(base, key)? {
             return Ok(Admitted::Known(key.to_owned()));
         }
@@ -563,14 +602,15 @@ impl Session<'_> {
         failure: &Failure<'_>,
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Filed, Error> {
-        let found = evidence(failure.artifacts, failure.killed, failure.memory)?;
-        let input = match &found.input {
+        let mut found = evidence(failure.artifacts, failure.killed, failure.memory)?;
+        found.bytes = match &found.input {
             Some(input) => {
                 Some(artifact(input)?.ok_or_else(|| held(io::ErrorKind::NotFound.into()))?)
             }
             None => None,
         };
-        let (owned, mut fault) = match owned(failure.artifacts, &found, input.as_deref()) {
+        let input = found.bytes.as_deref();
+        let (owned, mut fault) = match owned(failure.artifacts, &found, input) {
             Ok(owned) => (owned, None),
             Err(error) => (Vec::new(), Some(error)),
         };
@@ -612,11 +652,21 @@ impl Session<'_> {
             // The record lock covers the reservation's release on both
             // publication success and failure, so the next admission sees
             // the release.
-            let published = published(base, &key, &record);
+            let (renamed, published) = published(base, &key, &record);
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
             }
-            let line = published?;
+            let line = match published {
+                Ok(line) => line,
+                Err(error) => {
+                    // After a root directory rename, the key counts toward
+                    // the bound even if publication returns an error.
+                    if renamed && rooted {
+                        filing.record.keys.entry(key).or_insert(1);
+                    }
+                    return Err(error);
+                }
+            };
             if rooted {
                 printed(&line);
             }
@@ -634,7 +684,9 @@ impl Session<'_> {
             let _ = self.stop.set("key table full");
         }
         if !(repeat && key == OTHER) {
-            discarded(base, failure.artifacts, &owned, input.as_deref())?;
+            let discarding = self.discarding.lock();
+            let _discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
+            discarded(base, failure.artifacts, &owned, input)?;
         }
         // With a pen and an input, a stop alone leaves a rerun `not run`.
         let cut = rerun == Some("not run") && pen.is_some() && found.input.is_some();
@@ -661,17 +713,14 @@ impl Session<'_> {
         remove_tree(&staged)
             .and_then(|()| crate::store::create_dirs(&staged.join("rerun")))
             .map_err(held)?;
-        let kept = |kept: &str| failure.artifacts.join(kept);
-        for (source, name) in [
-            (
-                found.input.clone().unwrap_or_else(|| kept(KEPT[0])),
-                "input",
-            ),
-            (kept(KEPT[1]), "bundle"),
-            (kept(KEPT[2]), "claim"),
+        let bundle = artifact(&failure.artifacts.join(KEPT[1]))?;
+        for (bytes, name) in [
+            (found.bytes.as_deref(), "input"),
+            (bundle.as_deref(), "bundle"),
+            (found.claim.as_deref(), "claim"),
         ] {
-            if let Some(bytes) = artifact(&source)? {
-                replace_host(&staged.join(name), &bytes).map_err(held)?;
+            if let Some(bytes) = bytes {
+                replace_host(&staged.join(name), bytes).map_err(held)?;
             }
         }
         let rerun = match pen.filter(|_| found.input.is_some()) {
@@ -739,8 +788,8 @@ impl Session<'_> {
             return Ok("unreproduced");
         }
         let again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
-        if !found.claimed || again.key != found.key {
-            let reproduced = !found.claimed && !again.claimed;
+        if found.claim.is_none() || again.key != found.key {
+            let reproduced = found.claim.is_none() && again.claim.is_none();
             return Ok(if reproduced { "reproduced" } else { "diverged" });
         }
         // Each bundle is hashed and dropped before the next is read, so
