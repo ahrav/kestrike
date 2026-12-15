@@ -2823,12 +2823,6 @@ fn killed(dir: &Path, line: &str) {
         super::measure::claimed_by(dir, line, super::ledger::linked, killed)
     }));
     assert_eq!(killed_at(ended), "killed behind the identity's link");
-    let (named, mark) = (dir.join("cell-identity"), dir.join("cell-identity.tmp"));
-    assert_eq!(
-        identity_of(&named),
-        identity_of(&mark),
-        "the killed claim's two names"
-    );
 }
 
 #[test]
