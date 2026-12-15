@@ -65,7 +65,9 @@ const ENDED: Duration = Duration::from_secs(10);
 
 const PASS: Duration = Duration::from_millis(10);
 
-/// The `bin/cargo` stand-in. A call that no arm of its `case` answers exits with `STUB_EXIT` when
+/// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
+/// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
+/// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
@@ -101,7 +103,15 @@ case " $* " in
         cat "$STUB_CONTROL_DIR/${10}" || exit 97
         exit "${STUB_CONTROL_EXIT:-1}"
     fi ;;&
-  *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
+  *)
+    if [ -n "${STUB_RUN:-}" ]; then
+      cat "$STUB_RUN"
+      case "${STUB_RUN_KILL:-}" in
+        self) kill -KILL "$$" ;;
+        supervisor) exec kill -KILL "$PPID" ;;
+      esac
+      exit "${STUB_RUN_EXIT:-0}"
+    fi ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
 trap 'echo "$$" >> "$STUB_PIDS.stopped"; sleep 1; exit 143' TERM
@@ -277,6 +287,20 @@ impl Lane {
             .env_remove("PYTHONPYCACHEPREFIX")
             .env_remove("COPY_PID");
         command
+    }
+
+    /// `quoted` returns a single Bash word that parses back to `path`.
+    ///
+    /// # Panics
+    ///
+    /// `quoted` panics unless Bash exits with status 0.
+    #[track_caller]
+    pub(crate) fn quoted(&self, path: &Path) -> String {
+        let mut command = self.command("bash");
+        command.args(["-c", "printf %q \"$1\"", "bash"]).arg(path);
+        let printed = self.run(command);
+        assert_eq!(printed.code, Some(0), "{printed:?}");
+        printed.stdout
     }
 
     pub(crate) fn lane(&self, cwd: &Path, script: &Path, words: &[&str]) -> Command {
