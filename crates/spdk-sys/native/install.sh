@@ -80,20 +80,17 @@ absolute() {
 }
 
 patch_names() {
-  local names
   [ -d native/patches ] && [ -r native/patches ] && [ -x native/patches ] \
     || die "native/patches is no directory this script can list"
-  names=$(cd native && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print | LC_ALL=C sort) \
-    || die "listing native/patches"
-  [ -z "$names" ] || ! grep -qvxE 'patches/[0-9A-Za-z_][0-9A-Za-z._-]*[.]patch' <<<"$names" \
-    || die "native/patches holds a patch whose name has a character outside [0-9A-Za-z._-]"
-  printf '%s' "$names"
+  (cd native && find -H patches -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -print0 | LC_ALL=C sort -z) \
+    > "$1" || die "listing native/patches"
 }
 
 patches() {
   local names patch line listing=
-  names=$(patch_names) || exit 1
-  for patch in $names; do
+  patch_names "$1/patches.list"
+  mapfile -d '' -t names < "$1/patches.list" || die "reading the listing of native/patches"
+  for patch in "${names[@]}"; do
     [ -f "native/$patch" ] && line=$(cd native && sha256sum -- "$patch") \
       || die "hashing the patches under native/patches"
     listing+=$line$'\n'
@@ -121,7 +118,7 @@ measure() (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
         && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
       > "$dir/native-configure.txt" || die "the install records no configure settings"
-    patchset=$(patches) || exit 1
+    patchset=$(patches "$scratch") || exit 1
     inputs=$(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt") || die "hashing the install's build inputs"
     configure=$(sha256sum < "$dir/native-configure.txt" | cut -c1-64) || die "hashing the configure settings"
     printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Configure: $configure"
@@ -246,8 +243,9 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  names=$(patch_names)
-  for patch in $names; do
+  patch_names "$tree/patches.list"
+  mapfile -d '' -t names < "$tree/patches.list"
+  for patch in "${names[@]}"; do
     [ -f "native/$patch" ] || die "native/$patch is no regular file"
     git -C "$tree/spdk" apply --index "$PWD/native/$patch"
   done
