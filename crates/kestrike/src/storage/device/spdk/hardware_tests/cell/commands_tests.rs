@@ -16217,3 +16217,121 @@ fn fill_and_check_refuse_another_seed_or_key_count_than_the_gated_start_s_record
     assert_eq!(exit, 0, "{out}");
     assert_eq!(tagged(&out, "RESULT").unwrap()["ok"], true, "{out}");
 }
+
+#[test]
+fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_connect() {
+    use super::exercise::{composed, composing, opening, successor_pattern};
+    use super::ledger::Ledger;
+    use super::rules::{Answer, Arm, Case, Composition, OPENED_WARM, Peer};
+    let (mut cell, mut mem) = gated_cell(Opened::Warm);
+    gated_noted(&cell, &gated_start(&cell, true));
+    cell.pattern_published();
+    let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
+    let root = cell.exercise.workload.parent().unwrap().to_owned();
+    let (open_dir, ledger_dir) = (root.join("peer-open"), root.join("peer-ledger"));
+    std::fs::create_dir(&open_dir).unwrap();
+    std::fs::create_dir(&ledger_dir).unwrap();
+    let former = OpenRecord {
+        reason_code: OPENED_WARM.to_owned(),
+        owner_file: false,
+        generation: Some(FORMER >> 32),
+        session: Some(FORMER),
+        ..opened(Opened::Warm)
+    };
+    let words = composing(Composition::Cache { named: None });
+    let line = open_record(&base, 1, &former);
+    drop(words);
+    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
+    let mut book = Book::create(&ledger_dir, &header).unwrap();
+    book.append(Op::Fill, 0, 1, FORMER).unwrap();
+    drop(book);
+    let peered = Some((open_dir.join("open"), ledger_dir.join(LEDGER)));
+    cell.exercise.event = Event::Successor;
+    cell.exercise.peer = peered.clone();
+    mem.held.insert(0, 1);
+
+    let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
+    assert_eq!(theirs.composition, Composition::Cache { named: None });
+    let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
+    let judged = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
+    let former = Peer {
+        open: &theirs,
+        ledger: &acknowledged,
+        base: 1,
+    };
+    let (own, _) = cell.exercise.loaded().unwrap();
+    let above = successor_pattern(own, &judged, Some(former)).unwrap();
+    let unfilled = Ledger {
+        header,
+        lines: Vec::new(),
+    };
+    let mut answers = vec![Answer::Miss; KEYS as usize];
+    answers[0] = Answer::hit(&above, 0, 1, &above.content(0, 1), None);
+    let credited = Case {
+        pattern: &above,
+        ledger: &unfilled,
+        open: &judged,
+        clean: false,
+        answers: &answers,
+        event: Event::Successor,
+        peer: Some(former),
+        boundary: None,
+    };
+    assert_eq!(
+        credited.verdict_under(Arm::Control),
+        Ok(None),
+        "rule 1 takes the hit at the former's version"
+    );
+
+    for arm in [Arm::Control, Arm::Event] {
+        cell.exercise.arm = arm;
+        let before = tree(cell.dir());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(
+            (exit, out.as_str(), mem.asked),
+            (2, "", 0),
+            "{arm:?}: check"
+        );
+        assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "{arm:?}: fill");
+        assert_eq!(
+            (cell.connects.get(), tree(cell.dir())),
+            (0, before),
+            "{arm:?}"
+        );
+    }
+    let refusal = "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+    let workload = cell.exercise.snapshot().unwrap();
+    assert_eq!(
+        last_open(&cell.exercise, &workload),
+        Err(refusal.to_owned())
+    );
+    let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
+    let stated = format!(
+        "under the gated owner a successor is an unsupported input until the gated successor is built, the work \
+         of milestone M16: the gated cases, and fill and check behind a gated open record, exit 2 with \
+         `{refusal}`, the gated cases ahead of the launch and fill and check ahead of any connect"
+    );
+    assert!(usage.join(" ").contains(&stated), "the usage's peer lines");
+
+    let mut fixture = Cell::beside(Opened::Warm);
+    fixture.exercise.event = Event::Successor;
+    fixture.exercise.peer = peered;
+    let read = last_open(&fixture.exercise, &workload).map(|(last, open)| (last, open.composition));
+    assert_eq!(
+        read,
+        Ok((1, Composition::Fixture)),
+        "the fixture owner's successor"
+    );
+
+    cell.exercise.event = Event::Plain;
+    cell.exercise.peer = None;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&Value::Bool(true), &Value::from(OPENED_WARM)),
+        "with no event the hit takes version 1: {out}"
+    );
+    assert_eq!(mem.asked, KEYS as usize, "check reads each key");
+}
