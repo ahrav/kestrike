@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract::{
@@ -12,9 +13,13 @@ use super::contract::{
 };
 use super::register::Files;
 use super::report::Refusal;
-use crate::environ::{Environ, set};
+use super::shared::READ_LIMIT;
+use crate::environ::{Environ, get, set};
+use crate::fixtures::tests::script;
 use crate::json::{self, Object, Text, Value};
-use crate::measurement_frame::tracked_tree::{commit, environ, git, repository};
+use crate::measurement_frame::test_support::shell_word;
+use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
+use crate::paths::tests::Scratch;
 
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
@@ -77,6 +82,32 @@ fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
         Ok(_) => panic!("the call returns a crash"),
         Err(crash) => crash.to_string(),
     }
+}
+
+/// Commands using the returned `Environ` resolve `git` to the stand-in first. It logs each
+/// start's third, fourth, and fifth arguments as one line of `log`, runs `answers`, the arms of a
+/// shell `case` over that line, and passes an unanswered start to the Git of [`environ`].
+fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    let mut environ = environ();
+    let path = get(&environ, "PATH").cloned().unwrap_or_default();
+    script(
+        &directory.join("git"),
+        &format!(
+            "#!/bin/sh\nline=\"$3 $4 $5\"\nprintf '%s\\n' \"$line\" >> {}\ncase \"$line\" in\n{answers}\nesac\nPATH={}\nexport PATH\nexec git \"$@\"\n",
+            shell_word(log),
+            shell_word(&path),
+        ),
+    );
+    let mut first = directory.as_os_str().to_owned();
+    first.push(":");
+    first.push(&path);
+    set(&mut environ, "PATH", first);
+    environ
+}
+
+fn blob_id(top: &Path, commit: &str, name: &str) -> String {
+    let id = git(top, &["rev-parse", &format!("{commit}:{name}")]).stdout;
+    String::from_utf8(id).unwrap().trim().to_owned()
 }
 
 #[test]
@@ -534,6 +565,16 @@ fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_la
     fs::remove_file(top.join(INVENTORY)).unwrap();
     let absent = commit(top, "absent");
     assert_eq!(crash(read(&absent)), needs(&absent));
+    // The base commit's inventory governs lane classification during comparison.
+    write(top, INVENTORY, &lanes(&["fuzz-old"], &["search"]));
+    commit(top, "current");
+    let tree = [Text::from("fuzz-old")];
+    let head = json::parse(&old).unwrap();
+    for base in [&targeted, &foreign, &absent] {
+        assert_eq!(crash(read(base)), needs(base));
+        let compared = contract_command(top, &head, Some(OsStr::new(base)), &environ(), &tree);
+        assert_eq!(crash(compared), needs(base));
+    }
     for (inventory, reason) in [
         ("{", "expected a key at byte 1"),
         (
@@ -683,4 +724,155 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     );
     let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
     assert_eq!(read.commit, Text::from(root.as_str()));
+}
+
+/// `base_contract` rejects symlinks at `INVENTORY` or `CATALOG` even when their target text is
+/// valid file content.
+#[test]
+fn a_base_file_that_is_a_link_is_an_unreadable_base() {
+    let old = format!(
+        r#"{{"records": [{}, {}]}}"#,
+        record("kept", "one"),
+        bare("smoke", "two", "fuzz-old")
+    );
+    let declared = lanes(&["fuzz-old"], &["search"]);
+    let scratch = repository(
+        "contract-link",
+        &[(CATALOG, old.as_bytes()), (INVENTORY, declared.as_bytes())],
+    );
+    let top = &scratch.0;
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    let mode = |commit: &str, name: &str| {
+        let listed = git(top, &["ls-tree", commit, "--", name]).stdout;
+        String::from_utf8(listed).unwrap()[..6].to_owned()
+    };
+    let regular = commit(top, "regular");
+    assert_eq!(read(&regular).unwrap().invariants.len(), 2);
+    let run = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(top.join(INVENTORY), run).unwrap();
+    let executable = commit(top, "executable");
+    assert_eq!(mode(&executable, INVENTORY), "100755");
+    assert_eq!(read(&executable).unwrap().invariants.len(), 2);
+
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    symlink(&declared, top.join(INVENTORY)).unwrap();
+    let linked = commit(top, "linked inventory");
+    assert_eq!(mode(&linked, INVENTORY), "120000");
+    assert_eq!(
+        crash(read(&linked)),
+        format!("Crash: unreadable {INVENTORY} at {linked}: it is no regular file")
+    );
+
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    write(top, INVENTORY, &declared);
+    fs::remove_file(top.join(CATALOG)).unwrap();
+    symlink(r#"{"records": []}"#, top.join(CATALOG)).unwrap();
+    let hollow = commit(top, "linked catalog");
+    assert_eq!(mode(&hollow, CATALOG), "120000");
+    assert_eq!(
+        crash(read(&hollow)),
+        format!("Crash: unreadable {CATALOG} at {hollow}: it is no regular file")
+    );
+}
+
+/// `base_contract` runs `git cat-file` for a file only when the tree lists it at [`READ_LIMIT`]
+/// bytes or fewer.
+#[test]
+fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
+    let scratch = repository(
+        "contract-size",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let words = ["ls-tree", "-z", "-l", "--full-tree", &base, "--"];
+    let listing = git(top, &[&words[..], &[CATALOG, INVENTORY]].concat()).stdout;
+    let listing = String::from_utf8(listing).unwrap();
+    let bin = Scratch::new("contract-size-bin");
+    let (log, listed) = (bin.0.join("git.log"), bin.0.join("listing"));
+    let answer = format!(
+        "'ls-tree -z -l') exec /usr/bin/cat {};;",
+        shell_word(&listed)
+    );
+    let environ = stand_in(&bin.0, &log, &answer);
+    let read = |name: &str, size: &str| {
+        let sized = |record: &str| {
+            let (entry, path) = record.split_once('\t').unwrap();
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let size = if path == name { size } else { fields[3] };
+            format!("{} {} {} {size}\t{path}\0", fields[0], fields[1], fields[2])
+        };
+        let records: String = listing.split_terminator('\0').map(sized).collect();
+        fs::write(&listed, records).unwrap();
+        let read = base_contract(top, OsStr::new(&base), &environ);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        (read, started)
+    };
+    let reads = |names: &[&str]| {
+        let mut expected = vec![
+            "rev-parse --verify --quiet".to_owned(),
+            format!("merge-base {base} HEAD"),
+            "ls-tree -z -l".to_owned(),
+        ];
+        let blobs = names.iter().map(|name| blob_id(top, &base, name));
+        expected.extend(blobs.map(|id| format!("cat-file blob {id}")));
+        expected
+    };
+    let unreadable =
+        |name: &str, reason: &str| format!("Crash: unreadable {name} at {base}: {reason}");
+    let over = format!("it holds more than {READ_LIMIT} bytes");
+    let (limit, past) = (READ_LIMIT.to_string(), (READ_LIMIT + 1).to_string());
+
+    let (whole, started) = read("", "");
+    assert_eq!(whole.unwrap().invariants.len(), 1);
+    assert_eq!(started, reads(&[CATALOG, INVENTORY]));
+    let (bounded, started) = read(INVENTORY, &limit);
+    assert_eq!(bounded.unwrap().invariants.len(), 1);
+    assert_eq!(started, reads(&[CATALOG, INVENTORY]));
+
+    let (refused, started) = read(INVENTORY, &past);
+    assert_eq!(crash(refused), unreadable(INVENTORY, &over));
+    assert_eq!(started, reads(&[CATALOG]));
+    let (refused, started) = read(CATALOG, &past);
+    assert_eq!(crash(refused), unreadable(CATALOG, &over));
+    assert_eq!(started, reads(&[]));
+    let (refused, started) = read(INVENTORY, "BAD");
+    let sizeless = "its entry in the tree lists no size";
+    assert_eq!(crash(refused), unreadable(INVENTORY, sizeless));
+    assert_eq!(started, reads(&[CATALOG]));
+}
+
+#[test]
+fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_reads() {
+    let scratch = repository(
+        "contract-failed",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let held = commit(top, "held");
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    let absent = commit(top, "absent");
+    let bin = Scratch::new("contract-failed-bin");
+    let log = bin.0.join("git.log");
+    let inventory = blob_id(top, &held, INVENTORY);
+    let failing = stand_in(
+        &bin.0,
+        &log,
+        &format!("'cat-file blob {inventory}') exit 1;;"),
+    );
+    let read = |base: &str, environ: &Environ| base_contract(top, OsStr::new(base), environ);
+    assert_eq!(read(&held, &environ()).unwrap().invariants.len(), 1);
+    assert_eq!(
+        crash(read(&held, &failing)),
+        format!("Crash: unreadable {INVENTORY} at {held}")
+    );
+    assert!(starts(&log).contains(&format!("cat-file blob {inventory}")));
+    assert_eq!(read(&absent, &failing).unwrap().invariants.len(), 1);
 }

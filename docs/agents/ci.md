@@ -1976,8 +1976,8 @@ receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `
 manifest's registry rows in its own process, through `registry_rows` of
 `crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
-manifest the check admits. The loaders declare the inventory, so the check refuses a catalog that
-holds a record the catalog's shape rule fails. Behind a
+manifest the check admits. The loaders declare the inventory, so, where a required target names a
+catalog job, the check refuses a catalog that holds a record the catalog's shape rule fails. Behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
 The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
 reader bounds each read. A HELD episode verifies only when
@@ -5137,6 +5137,13 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the catalog and no inventory names no fuzz lane, and one whose inventory
   cannot be read as strict JSON ends the command as the crash
   `unreadable scripts/test-inventory.json at <commit>: <reason>`. The
+  base's read takes each of the two files from a regular file of the merge
+  base's tree: a symbolic link or another entry at either path, and a file
+  the tree lists with more than 1,073,741,824 bytes, end the command as
+  `unreadable <file> at <commit>: <reason>` with no read of the file.
+  `admit` reads the tree's own inventory through the same strict reader,
+  so an inventory that repeats a member ends `admit` as the crash
+  `unreadable <path>: repeats the member <name>`. The
   pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base

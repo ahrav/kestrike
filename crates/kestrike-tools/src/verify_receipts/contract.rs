@@ -6,9 +6,10 @@
 //! they read a member of it, so an `id` and an `invariant` that are compared are texts of a record
 //! the rule admits. Each side is judged under the fuzz lanes of its own inventory: the tree's
 //! records under the tree's, the base's under those of the merge base.
+//! [`base_contract`] uses tree-entry object ids for catalog and inventory reads.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -20,6 +21,7 @@ use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT};
 use crate::environ::{Environ, remove};
 use crate::json::{Object, Text, Value};
+use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
 use crate::{git, python};
@@ -197,11 +199,29 @@ fn commit_of(answer: &[u8]) -> Result<&str, Fault> {
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
 }
 
+fn oversize() -> String {
+    format!("it holds more than {READ_LIMIT} bytes")
+}
+
+/// `listed_blob` returns the object id from a base-tree entry for a regular file of at most
+/// [`READ_LIMIT`] bytes. Its error is the reason the file is unreadable. A symbolic link's blob
+/// stores the target path.
+fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
+    if !entry.regular {
+        return Err("it is no regular file".to_owned());
+    }
+    match (&entry.id, entry.size) {
+        (Some(id), Some(size)) if size <= READ_LIMIT => Ok(id),
+        (Some(_), Some(_)) => Err(oversize()),
+        _ => Err("its entry in the tree lists no size".to_owned()),
+    }
+}
+
 /// `held_json` reads `held`, the bytes of a file of a base's tree, as UTF-8 through
 /// [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file is unreadable.
 fn held_json(held: &[u8]) -> Result<Value, String> {
     if held.len() as u64 > READ_LIMIT {
-        return Err(format!("it holds more than {READ_LIMIT} bytes"));
+        return Err(oversize());
     }
     let text = str::from_utf8(held).map_err(|error| error.to_string())?;
     strict_json(text)
@@ -284,8 +304,8 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         &[
             "ls-tree",
             "-z",
+            "-l",
             "--full-tree",
-            "--name-only",
             commit,
             "--",
             CATALOG,
@@ -295,20 +315,21 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         .map(OsStr::new),
     )?
     .ok_or_else(|| Crash::new(text!("unreadable tree of ", commit)))?;
-    let names: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
+    let entries = tree_entries(&listed);
     let unreadable = |name: &str| text!("unreadable ", name, " at ", commit);
     let held = |name: &str| -> Result<Option<Value>, Crash> {
-        if !names.contains(&name.as_bytes()) {
+        let Some(entry) = entries.iter().find(|entry| entry.path == name.as_bytes()) else {
             return Ok(None);
-        }
-        let mut blob = OsString::from(commit);
-        blob.push(":");
-        blob.push(name);
-        let bytes = git_read(top, environ, &[OsStr::new("show"), &blob])?
-            .ok_or_else(|| Crash::new(unreadable(name)))?;
-        let read = held_json(&bytes);
-        read.map(Some)
-            .map_err(|reason| Crash::new(text!(unreadable(name), ": ", reason)))
+        };
+        let refused = |reason| Crash::new(text!(unreadable(name), ": ", reason));
+        let id = OsStr::from_bytes(listed_blob(entry).map_err(refused)?);
+        let bytes = git_read(
+            top,
+            environ,
+            &[OsStr::new("cat-file"), OsStr::new("blob"), id],
+        )?
+        .ok_or_else(|| Crash::new(unreadable(name)))?;
+        held_json(&bytes).map(Some).map_err(refused)
     };
     let mut invariants = HashMap::new();
     if let Some(catalog) = held(CATALOG)? {
@@ -316,10 +337,12 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         invariants = base_invariants(&catalog, &fuzz)
             .map_err(|reason| Crash::new(text!(unreadable(CATALOG), ": ", reason)))?;
     }
-    let rows = names
+    let rows = entries
         .iter()
-        .filter_map(|name| {
-            name.strip_prefix(register.as_bytes())?
+        .filter_map(|entry| {
+            entry
+                .path
+                .strip_prefix(register.as_bytes())?
                 .strip_suffix(b".json")
         })
         .map(|stem| Text::from_os(OsStr::from_bytes(stem)))

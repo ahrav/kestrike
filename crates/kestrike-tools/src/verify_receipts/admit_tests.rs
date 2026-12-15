@@ -10,7 +10,7 @@ use super::Checkout;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{load_inventory, read_committed};
-use crate::verify_receipts::records::malformed;
+use crate::verify_receipts::records::{keyed, malformed};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -186,4 +186,59 @@ fn the_strict_parse_of_the_catalog_decides_what_the_declaration_takes() {
     assert!(!json::line(&committed.inventory).contains(cited));
     assert_eq!(read.inventory, committed.inventory);
     assert_eq!(refused(&read), [format!(r#""apart": {NEEDS_FIELDS}"#)]);
+}
+
+#[test]
+fn an_inventory_that_repeats_a_member_is_an_unreadable_checkout() {
+    let inventory = json::parse(&text(INVENTORY)).expect("the inventory is JSON");
+    let once = json::line(&inventory);
+    let twice = once.replacen('{', r#"{"qualified": {}, "#, 1);
+    let catalog = text(CATALOG);
+    let sound = planted(&once, &catalog);
+    assert!(Checkout::read(&sound.0).is_ok());
+    let scratch = planted(&twice, &catalog);
+    let crash = match Checkout::read(&scratch.0) {
+        Ok(_) => panic!("the read returns a crash"),
+        Err(crash) => crash.to_string(),
+    };
+    let read = scratch.0.join(INVENTORY);
+    assert_eq!(
+        crash,
+        format!(
+            "Crash: unreadable {}: repeats the member 'qualified'",
+            read.display()
+        )
+    );
+}
+
+fn catalog_of(records: &str) -> String {
+    let mut catalog = json::parse(&text(CATALOG)).expect("the catalog is JSON");
+    let Value::Object(members) = &mut catalog else {
+        panic!("the catalog is an object");
+    };
+    let records = json::parse(records).expect("the records are JSON");
+    members.insert("records", records);
+    json::line(&catalog)
+}
+
+#[test]
+fn a_records_map_or_text_gives_the_declaration_no_record_and_stays_for_the_admission() {
+    let inventory = text(INVENTORY);
+    let empty = planted(&inventory, &catalog_of("[]"));
+    let declared = Checkout::read(&empty.0).expect("the scratch top reads");
+    for records in [r#"{"x": 1, "y": 2}"#, r#""ab""#] {
+        let scratch = planted(&inventory, &catalog_of(records));
+        let [inventory, registry, catalog] =
+            [INVENTORY, REGISTRY, CATALOG].map(|name| scratch.0.join(name));
+        let loaded = load_inventory(&inventory, &registry, &catalog);
+        let refusal = loaded.expect_err("a target names a catalog job, so the selector refuses");
+        let needs = format!("malformed catalog record 0: {NEEDS_FIELDS}");
+        assert_eq!(refusal.to_string(), needs, "{records}");
+        let read = Checkout::read(&scratch.0).expect("the scratch top reads");
+        assert_eq!(read.inventory, declared.inventory, "{records}");
+        let places: Vec<String> = keyed(&read.catalog, &read.fuzz)
+            .map(|refusal| json::line(&refusal.record))
+            .collect();
+        assert_eq!(places, ["0", "1"], "{records}");
+    }
 }

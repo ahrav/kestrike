@@ -76,14 +76,14 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 
 /// # Errors
 ///
-/// `read_catalog` returns the crash `unreadable <path>: <reason>` where the file cannot be read,
-/// is no UTF-8 or is no strict JSON.
-fn read_catalog(top: &Path) -> Result<Value, Fault> {
-    let catalog = top.join(CATALOG);
+/// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
+/// strict JSON parsing error of the file `relative` under `top`.
+fn read_strict(top: &Path, relative: &str) -> Result<Value, Fault> {
+    let file = top.join(relative);
     let unreadable =
-        |reason: String| Fault::from(Crash::new(text!("unreadable ", catalog, ": ", reason)));
+        |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
     let text =
-        read_text(&spelled(&catalog)).map_err(|fault| unreadable(fault.reason().to_string()))?;
+        read_text(&spelled(&file)).map_err(|fault| unreadable(fault.reason().to_string()))?;
     strict_json(&text).map_err(unreadable)
 }
 
@@ -137,7 +137,8 @@ impl<'a> Checkout<'a> {
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        let catalog = read_catalog(top)?;
+        read_strict(top, INVENTORY)?;
+        let catalog = read_strict(top, CATALOG)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
             crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
