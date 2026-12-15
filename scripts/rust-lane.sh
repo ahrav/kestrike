@@ -195,7 +195,9 @@ unset COPY_PID
 # outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
 # `--end FILE` inside two more waits of 10 seconds each for the end file, which
-# bounds that wait. The handler waits only where its `kill` found the tool.
+# bounds the handler's wait. If the kernel holds the create or write call in an
+# uninterruptible wait, the handler can reap the tool only after the call
+# returns. The handler waits only where its `kill` found the tool.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
@@ -253,6 +255,8 @@ trap on_signal TERM INT
 # of the command. The tool waits up to 10 seconds on the monotonic clock for the create and up to 10 seconds for
 # the write. The tool exits 125 if either wait times out. It exits 125 as well for a
 # file it could not create and an end it read and could not write. A file that was not created starts no command.
+# If the kernel holds the create or write call in an uninterruptible wait, this shell's `wait` returns only after
+# the call returns.
 deadline() {
   local code=0 started
   STARTING=1
