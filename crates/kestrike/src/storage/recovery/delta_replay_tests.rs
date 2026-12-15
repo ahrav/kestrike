@@ -1040,7 +1040,7 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
     medium.write(0, packed(0, &[Record::Insert(past_slot)]));
     let load = medium.replay(std::slice::from_ref(&x), 0, &[suffix(0, 1, 1)]);
     assert_eq!(load.entries, vec![x.clone()]);
-    assert!(load.report.superseded.is_empty());
+    assert!(load.report.excluded.is_empty() && load.report.superseded.is_empty());
     assert_eq!(load.report.damage, hole(0));
     // A REPLACE whose body fails its decode, its new entry's two extents made one, is no whole record: it is a content
     // hole that applies neither half, so it excludes nothing and the old entry stays.
