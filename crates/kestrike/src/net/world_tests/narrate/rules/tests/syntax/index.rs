@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering::Relaxed;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -94,6 +94,9 @@ struct Index {
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
+    /// Whether the visited items stand in the item list of a trait or of a
+    /// trait impl. The scan treats a method in either list as potentially
+    /// reachable from outside the scanned sources.
     is_trait_impl: bool,
     /// Whether the visited item stands directly in a macro's parsed input,
     /// outside every block of that input.
@@ -525,6 +528,12 @@ impl<'ast> Visit<'ast> for Index {
         self.is_trait_impl = previous_trait;
     }
 
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let previous = std::mem::replace(&mut self.is_trait_impl, true);
+        visit::visit_item_trait(self, item);
+        self.is_trait_impl = previous;
+    }
+
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
         if self.macro_items {
             self.quoted(&item.ident);
@@ -710,6 +719,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
         let macro_items = std::mem::replace(&mut self.macro_items, false);
+        let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Const(item)) = stmt
                 && self.active(&item.attrs)
@@ -750,6 +760,7 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_stmt(stmt);
         }
         self.macro_items = macro_items;
+        self.is_trait_impl = trait_items;
         self.scopes.pop();
     }
 
@@ -948,10 +959,6 @@ impl Index {
         statics
     }
 
-    /// A `use` in a block binds each name it brings in to an unknown value,
-    /// which hides an outer binding of that name: every alias other than `_`
-    /// and an alias of a module keyword, and each unrenamed name of a rule
-    /// constant's spelling or of an enclosing rule binding.
     fn block_imports(&mut self, tree: &syn::UseTree) {
         use syn::UseTree;
         match tree {
@@ -961,18 +968,23 @@ impl Index {
                     self.block_imports(tree);
                 }
             }
-            UseTree::Rename(alias) if !module_keyword(&alias.ident) && alias.rename != "_" => {
+            UseTree::Rename(alias)
+                if !module_keyword(&alias.ident)
+                    && alias.rename != "_"
+                    && (name(&alias.ident) != name(&alias.rename)
+                        || self.hides_rule(&alias.rename)) =>
+            {
                 self.unavailable(&alias.rename)
             }
-            UseTree::Name(leaf)
-                if !module_keyword(&leaf.ident)
-                    && (rule_name(&name(&leaf.ident))
-                        || matches!(self.lookup(&name(&leaf.ident)), Some(Binding::Rule(..)))) =>
-            {
+            UseTree::Name(leaf) if !module_keyword(&leaf.ident) && self.hides_rule(&leaf.ident) => {
                 self.unavailable(&leaf.ident)
             }
             _ => {}
         }
+    }
+
+    fn hides_rule(&self, ident: &Ident) -> bool {
+        rule_name(&name(ident)) || matches!(self.lookup(&name(ident)), Some(Binding::Rule(..)))
     }
 
     fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
@@ -1138,6 +1150,11 @@ impl Index {
                 let TokenTree::Ident(keyword) = token else {
                     continue;
                 };
+                if index > 0
+                    && matches!(&tokens[index - 1], TokenTree::Punct(tick) if tick.as_char() == '\'')
+                {
+                    continue;
+                }
                 let header = match &tokens[index + 1..] {
                     [TokenTree::Ident(word), rest @ ..] if keyword == "static" && word == "mut" => {
                         rest
@@ -1147,6 +1164,7 @@ impl Index {
                 };
                 if let [TokenTree::Ident(ident), TokenTree::Punct(colon), ..] = header
                     && colon.as_char() == ':'
+                    && colon.spacing() == Spacing::Alone
                 {
                     constants.insert(name(ident));
                 }

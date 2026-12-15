@@ -1567,14 +1567,25 @@ fn a_history_writes_the_text_of_a_catalog_constant_an_expression_names() {
 
 #[test]
 fn a_method_in_a_macro_of_a_trait_impl_is_a_visible_helper() {
-    let report = ast_scan(
+    for source in [
         "impl Trait for Type { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"caller\"); } }",
-    );
+        "trait T { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"caller\"); } }",
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert!(report.helpers.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
+        assert!(
+            report.failures[0].ends_with("send is a visible helper"),
+            "{source}: {report:?}"
+        );
+    }
+    let source = "impl Trait for Type { const C: u8 = { wrap! { fn send(rule: &str) { Violation { rule }; } } 0 }; }";
+    let report = ast_scan(source);
     assert!(report.rules.is_empty(), "{report:?}");
-    assert!(report.helpers.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1, "{report:?}");
     assert!(
-        report.failures[0].ends_with("send is a visible helper"),
+        report.failures[0].ends_with("opaque block helper binding"),
         "{report:?}"
     );
     for (source, rule) in [
@@ -1598,7 +1609,7 @@ fn a_static_of_an_extern_block_blocks_remote_constant_credit() {
     for (local, ending) in [
         (
             format!(
-                "unsafe extern \"C\" {{ static RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
+                "unsafe extern \"Rust\" {{ static RULE_TEXT: &'static str; }}\nfn run() {{ {sink} }}"
             ),
             "unsupported initializer for RULE_TEXT",
         ),
@@ -1685,6 +1696,15 @@ fn a_static_or_rule_alias_in_macro_input_blocks_remote_constant_credit() {
             "{local}: {report:?}"
         );
     }
+    for local in [
+        "fn run() { wrap!([tag] &'static RULE_TEXT::Type); Failure::Violation(0, RULE_TEXT); }",
+        "fn run() { wrap!([tag] static RULE_TEXT::Type); Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        assert_ast_rules(
+            ast_fixture(&[("fixture.rs", local), ("remote.rs", remote)], false).scan(),
+            &["remote"],
+        );
+    }
 }
 
 #[test]
@@ -1703,6 +1723,9 @@ fn an_alias_of_a_module_keyword_binds_no_rule_constant() {
         ),
         format!(
             "fn run() {{ const RULE_TEXT: &str = \"actual\"; use super as RULE_TEXT; {sink} }}"
+        ),
+        format!(
+            "mod provider {{}}\nfn run() {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {{ use crate::provider::{{self as SEND}}; send(RULE_TEXT); }} {sink} }}\nconst RULE_TEXT: &str = \"actual\";"
         ),
     ] {
         assert_ast_rules(
@@ -1741,6 +1764,7 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::send; send(\"imported\"); } }",
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use std::fmt::Debug; send(\"imported\"); } }",
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use other::DEFAULT as _; send(\"imported\"); } }",
+        "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::send as send; send(\"imported\"); } }",
     ] {
         assert_ast_rules(ast_scan(source), &["imported"]);
     }
