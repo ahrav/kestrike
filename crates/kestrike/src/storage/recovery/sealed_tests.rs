@@ -650,8 +650,15 @@ fn a_candidate_begins_under_the_area_of_its_first_block_and_panics_on_a_continua
         );
     }
     for under in [&sealed, &wider] {
+        let unit = u64::from(under.layout().unit);
+        let block = ((1u64 << 32) + 16_384) / unit;
+        let offset = block * unit;
+        assert!(
+            offset > u64::from(u32::MAX) && offset as u32 == 16_384,
+            "premise: block {block} under a unit of {unit} lies past 32 bits at the low bits of 16,384"
+        );
         let bytes = first(under.layout().unit as usize);
-        let fed = Wide::candidate(1 << 20).feed(crc, under, &bytes);
+        let fed = Wide::candidate(block).feed(crc, under, &bytes);
         assert!(
             matches!(fed, Probe::Decoded(Err(Undecodable::Invalid))),
             "an offset past 32 bits under a unit of {}: {fed:?}",
