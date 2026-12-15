@@ -282,11 +282,11 @@ fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_dept
     let mut plants = rows::DEFINING.iter();
     let written = made.and_then(|()| plants.try_for_each(|(name, text, _)| write(name, text)));
     let planted = written.clone().and_then(|()| defining(&top));
-    let unread = rows::UNREAD.map(|(name, text)| {
+    let unread = rows::UNREAD.map(|(name, text, refusal)| {
         let read = written.clone().and_then(|()| write(name, text));
         let read = read.and_then(|()| defining(&top));
         let removed = fs::remove_file(top.join(name)).map_err(|error| failed(name, error));
-        (name, removed.and(read))
+        (name, refusal, removed.and(read))
     });
     let link = top.join("inner/link.rs");
     let linked = written.and_then(|()| {
@@ -298,9 +298,8 @@ fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_dept
     let listed = rows::DEFINING.iter().filter(|row| row.2);
     let listed: Vec<String> = listed.map(|row| row.0.to_owned()).collect();
     assert_eq!(planted, Ok(listed));
-    for (name, read) in unread {
-        let named = |error: &String| error.starts_with(&format!("{name}: "));
-        assert!(read.as_ref().is_err_and(named), "{name}: {read:?}");
+    for (name, refusal, read) in unread {
+        assert_eq!(read, Err(format!("{name}: {refusal}")));
     }
     let refused = format!("{}: the entry is no regular file", link.display());
     assert_eq!(linked, Err(refused));

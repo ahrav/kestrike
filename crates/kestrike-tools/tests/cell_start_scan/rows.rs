@@ -918,11 +918,21 @@ pub const DEFINING: [(&str, &str, bool); 7] = [
 ];
 
 /// `defining` returns an error for a source with an unmatched opening brace or a leading shebang.
-pub const UNREAD: [(&str, &str); 2] = [
-    ("inner/broken.rs", "fn a() {\n"),
+pub const UNREAD: [(&str, &str, &str); 3] = [
+    (
+        "inner/broken.rs",
+        "fn a() {\n",
+        "cannot parse string into token stream",
+    ),
     (
         "inner/shebang.rs",
         "#!/usr/bin/env rust-script\nmacro_rules! head_form {}\n",
+        "expected square brackets",
+    ),
+    (
+        "inner/unparsed.rs",
+        "macro_rules! head_form {}\nfn\n",
+        "unexpected end of input, expected identifier",
     ),
 ];
 
