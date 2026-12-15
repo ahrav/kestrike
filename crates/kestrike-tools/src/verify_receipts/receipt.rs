@@ -1,19 +1,25 @@
 //! A lane's receipt is one JSON object derived from the lane's evidence directory and the
 //! committed inventory: the lane's completion, its selection verdict, the names its run executed
 //! and failed, its execution count, and the SHA-256 of every evidence file and committed file the
-//! judgment reads. [`build_receipt`] opens each file whose digest the receipt binds by name and
-//! rejects a symbolic link at the last component. The digests are of the files as they stand
-//! after the judgment's reads, so the caller keeps every other writer out of the evidence
-//! directory during the call.
+//! judgment reads. [`build_receipt`] opens each evidence file whose digest the receipt binds by
+//! name and rejects a symbolic link at the last component.
 //!
-//! For a file read through [`Held`], the receipt binds the digest of the bytes the judgment read.
+//! For a file whose content the judgment reads through [`Held`], the receipt binds the digest of
+//! the bytes that read returned: `exit.txt`, `failure.txt`, `pins.txt`, the `list.txt` and
+//! `ignored.txt` of a selection judgment, and the `run.txt` that a selection judgment or the
+//! names of a lane outside the fuzz lanes read. Every other digest is of the file as it stands
+//! after the judgment's reads: `report.json`, `fuzz.json`, `qualified.json`, `guest.json`, a
+//! fuzz lane's logs with the `run.txt` its completion reads, the Miri control logs and the
+//! committed files. The caller keeps every other writer out of the evidence directory and the
+//! checkout during the call.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
-use super::evidence::{named, opened, read_open};
+use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::fuzz::{count, fuzz_completion};
 use super::lane_evidence::lane_evidence;
@@ -226,8 +232,10 @@ type Selected = Result<Text, selector::Error>;
 
 /// `Held` reads the files of one lane's evidence directory for one receipt. [`Held::bytes`]
 /// records the SHA-256 of the bytes it returns, and [`Held::digest`] answers from that record.
-/// Invariant: the digest the receipt binds under a name is the digest of the bytes the judgment
-/// read under that name.
+/// Invariant: for a name the judgment reads through [`Held::bytes`], [`Held::text`] or
+/// [`Held::selected`], the digest the receipt binds is the digest of the bytes that one read
+/// returned. [`Held::bytes`] reads a name once, so a later read replaces no recorded digest.
+/// For a name with no record, [`Held::digest`] reads the file to hash it alone.
 struct Held<'a> {
     evidence: &'a Path,
     /// `digests` maps each name read to the SHA-256 of its bytes or to null if the read found
@@ -245,7 +253,16 @@ impl<'a> Held<'a> {
 
     /// `bytes` reads the evidence file `name` through [`bytes_of`] and records the digest of the
     /// bytes, or null for `None`.
+    ///
+    /// # Errors
+    ///
+    /// `bytes` returns a `Crash` fault for a name that holds a record, before it opens the
+    /// file, and the fault of [`bytes_of`].
     fn bytes(&mut self, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+        if self.digests.get(name).is_some() {
+            let reason = text!("the receipt reads ", name, " for its content a second time");
+            return Err(Fault::new("Crash", reason));
+        }
         let bytes = bytes_of(self.evidence, name)?;
         let digest = bytes.as_ref().map_or(Value::Null, |bytes| {
             Value::String(python::hexdigest(bytes).into())
@@ -274,13 +291,16 @@ impl<'a> Held<'a> {
         Ok(Some(crate::text::strip_str(&newlines(text)).to_owned()))
     }
 
-    /// `selected` applies the selector's rules to the bytes of the evidence file `name`.
+    /// `selected` applies the selector's rules to the bytes of the evidence file `name`. The
+    /// selector decodes the buffer the read filled.
     fn selected(&mut self, name: &str) -> Result<Option<Selected>, Fault> {
         let path = named(self.evidence, name);
         let bytes = self.bytes(name)?;
-        Ok(bytes.map(|bytes| selector::read_stream(&path, bytes.as_slice())))
+        Ok(bytes.map(|bytes| selector::read_bytes(&path, bytes)))
     }
 
+    /// `digest` returns the recorded digest of `name`, or `None` for a recorded absence. A name
+    /// with no record is read through [`Held::bytes`] first, for its digest alone.
     fn digest(&mut self, name: &str) -> Result<Option<Value>, Fault> {
         if self.digests.get(name).is_none() {
             self.bytes(name)?;
@@ -447,9 +467,13 @@ fn judged_selection(
         "--exit={}",
         exit_text.unwrap_or("None")
     )));
-    let inputs = |path: &Path| match served.iter().find(|(held, _)| held == path) {
-        Some((_, text)) => (*text).clone(),
-        None => selector::read(path),
+    let inputs = |path: &Path| match served.iter().find(|(served, _)| served == path) {
+        Some((_, Ok(text))) => Ok(Cow::Borrowed(text)),
+        Some((_, Err(error))) => Err(error.clone()),
+        None => Err(selector::Error::Fault(text!(
+            "the receipt holds no text of the input ",
+            path
+        ))),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let exit = selector::judged_through(top, &words, &inputs, &mut out, &mut err);
@@ -509,7 +533,9 @@ fn ran(summaries: &Object) -> Result<Names, Fault> {
     Ok((executed, failed))
 }
 
-/// The inner `Err` carries the refusal reason from either `run` or `selector::parse_summaries`.
+/// `parsed_run` returns the names the text of `run` passed and the names it failed. The inner
+/// `Err` is the refusal's reason where `run` holds a refusal or `selector::parse_summaries`
+/// refuses the text, and the outer `Err` is a `ValueError` fault where either holds a fault.
 fn parsed_run(run: &Selected) -> Result<Result<Names, Text>, Fault> {
     let parsed = match run {
         Ok(text) => selector::parse_summaries(text),
@@ -559,9 +585,7 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
         }
     }
     for name in COMMITTED {
-        let path = lane.top.join(name);
-        let file = std::fs::File::open(&path).map_err(|error| Fault::system(&path, &error))?;
-        let bytes = read_open(file, &path, READ_LIMIT)?;
+        let bytes = read_committed(&lane.top.join(name), READ_LIMIT)?;
         inputs.insert(name, Value::String(python::hexdigest(&bytes).into()));
     }
     Ok(inputs)
@@ -578,6 +602,8 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// where that is a count, and otherwise the sum of each target's `executed` that is a positive
 /// integer. A `run.txt` that the selector refuses gives no executed name, and turns a completed
 /// lane into `tool failure`, or any lane into `timeout` where the refusal names a cancelled run.
+/// A completed fuzz lane with [`selection_args`] has its `run.txt` read through [`Held`] for the
+/// selection judgment, and its executed names stay empty.
 ///
 /// # Errors
 ///
@@ -611,7 +637,7 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         _ => None,
     };
     let failure = held.text("failure.txt")?.map(Text::from);
-    let run = if fuzz {
+    let mut run = if fuzz {
         None
     } else {
         held.selected("run.txt")?
@@ -630,13 +656,18 @@ pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault
         )?
     };
     let judged = match &cfg_args {
-        Some(cfg_args) if completion == Completion::Completed => Some(judged_selection(
-            lane.top,
-            cfg_args,
-            &mut held,
-            run.as_ref(),
-            exit_text.as_deref(),
-        )?),
+        Some(cfg_args) if completion == Completion::Completed => {
+            if fuzz {
+                run = held.selected("run.txt")?;
+            }
+            Some(judged_selection(
+                lane.top,
+                cfg_args,
+                &mut held,
+                run.as_ref(),
+                exit_text.as_deref(),
+            )?)
+        }
         _ => None,
     };
     let empty = Object::new();

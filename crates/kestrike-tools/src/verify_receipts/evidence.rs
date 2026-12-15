@@ -1,6 +1,6 @@
 //! A rule selects a file by name under the lane's evidence directory and reads it once. The open
 //! fails if the final path component is a symbolic link, and the bytes a rule judges are those of
-//! that one read.
+//! that one read. [`read_committed`] reads a file of the checkout, with links followed.
 
 use std::fs::File;
 use std::io;
@@ -57,5 +57,21 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
 /// symbolic link or no entry stands at `path`, and the fault of [`read_open`].
 pub(super) fn read_once(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
     let file = open(path).map_err(|error| Fault::system(path, &error))?;
+    read_open(file, path, limit)
+}
+
+/// `read_committed` reads a file of the checkout at `path` once and follows symbolic links. It
+/// opens the file with `O_NONBLOCK` and `O_NOCTTY`, as [`open`] does, so the open of a FIFO
+/// waits for no writer and [`read_open`] refuses the FIFO as a file that is not regular.
+///
+/// # Errors
+///
+/// `read_committed` returns a system fault if the open fails and the fault of [`read_open`].
+pub(super) fn read_committed(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| Fault::system(path, &error))?;
     read_open(file, path, limit)
 }

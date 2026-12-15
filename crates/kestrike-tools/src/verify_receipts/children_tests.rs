@@ -30,6 +30,10 @@ const BRIEF: Limit = Limit::new(NonZeroU32::new(7).unwrap(), REJUDGE.bytes());
 struct Unreached;
 
 impl LaneJudges for Unreached {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        unreachable!("no case judges a lane's catalog")
+    }
+
     fn derive(
         &self,
         _: &Checker,
@@ -277,6 +281,10 @@ fn a_judging_child_judges_the_receipt_the_aggregate_read_and_no_other() {
 struct Noted(RefCell<Vec<String>>);
 
 impl LaneJudges for Noted {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        Ok(Vec::new())
+    }
+
     fn derive(
         &self,
         _: &Checker,
@@ -367,6 +375,22 @@ fn a_judging_child_refuses_a_receipt_of_no_receipt_s_shape_ahead_of_every_judge(
         assert_eq!(refusals, Err(format!("Crash: {gap}")), "{saved}");
         assert_eq!(calls, [] as [&str; 0], "{saved}");
     }
+    // The digest comparison stands ahead of the shape check: a receipt that fails both, under
+    // the digest of the shaped receipt, is refused as another receipt.
+    fs::write(
+        evidence.join("receipt.json"),
+        r#"{"job": "rc11", "ci": ["77"]}"#,
+    )
+    .unwrap();
+    let digest = receipt_digest(&json::parse(shaped).unwrap());
+    let other = words(&[JUDGE, path, "r1", "77", "2", &digest]);
+    let judges = Noted::default();
+    let fault = judged(&scratch.0, &other, &starts, &judges).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        "Crash: receipt.json holds another receipt than the aggregate read"
+    );
+    assert_eq!(judges.0.take(), [] as [&str; 0]);
 }
 
 fn role_args() -> [String; 3] {

@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -13,7 +12,7 @@ use regex::Regex;
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
 use super::contract::contract_command;
-use super::evidence::read_open;
+use super::evidence::read_committed;
 use super::fault::Fault;
 use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
@@ -69,17 +68,15 @@ fn path(top: &Path, relative: &str) -> PathBuf {
     spelled(&top.join(relative))
 }
 
-/// `read_text` follows symbolic links, reads the file once within [`READ_LIMIT`] bytes, and
+/// `read_text` reads the file through [`read_committed`] within [`READ_LIMIT`] bytes and
 /// converts `\r\n` and `\r` to `\n`.
 ///
 /// # Errors
 ///
-/// `read_text` returns a system fault if opening `path` fails, an unread fault if reading fails
-/// or the file is nonregular or holds more than [`READ_LIMIT`] bytes, and a
-/// `UnicodeDecodeError` fault for bytes outside UTF-8.
+/// `read_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
+/// bytes outside UTF-8.
 fn read_text(path: &Path) -> Result<String, Fault> {
-    let file = File::open(path).map_err(|error| Fault::system(path, &error))?;
-    let bytes = read_open(file, path, READ_LIMIT)?;
+    let bytes = read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
     Ok(newlines(text))

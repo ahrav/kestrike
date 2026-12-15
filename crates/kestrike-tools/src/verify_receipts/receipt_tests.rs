@@ -10,10 +10,14 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
-use super::{COMMITTED, LaneRun, build_receipt, ci_of, selection_args};
+use super::{COMMITTED, Held, LaneRun, build_receipt, ci_of, selection_args};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::fuzz_tests::{Lane as FuzzLane, ROWS as FUZZ_ROWS};
 use crate::verify_receipts::shared::read_json;
 use crate::{python, selector};
 
@@ -529,7 +533,6 @@ fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names
 
 const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
     let planted = Planted::new(&[
@@ -553,7 +556,6 @@ fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
     assert_eq!(line(&receipt, &["detail"]), r#""late""#);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_judgment_that_ends_at_the_listings_opens_each_judged_file_once() {
     let top = checkout();
@@ -572,6 +574,12 @@ fn a_judgment_that_ends_at_the_listings_opens_each_judged_file_once() {
     once(&receipt, &evidence, &opens, &JUDGED);
     assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
     assert_eq!(line(&receipt, &["selection", "credited"]), "false");
+    let reason = line(&receipt, &["selection", "reason"]);
+    assert!(
+        reason.starts_with(r#""--list lists "#)
+            && reason.ends_with(r#" before any Running header""#),
+        "{reason}"
+    );
     assert_eq!(line(&receipt, &["executed"]), r#"["a::one", "a::two"]"#);
 }
 
@@ -588,7 +596,6 @@ fn names(value: &Value, path: &[&str]) -> Vec<String> {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
     const HEADER: &str = "     Running unittests src/lib.rs (/tmp/loom-target/release/deps/kestrike-9b91aa9cade47514)";
@@ -641,4 +648,139 @@ fn a_judgment_that_reads_the_run_opens_each_judged_file_once() {
         names(&receipt, &["executed"]).iter().collect::<Vec<_>>(),
         ran
     );
+}
+
+#[test]
+fn a_fuzz_lane_under_a_selection_job_s_name_is_judged_over_its_run() {
+    // The inventory declares `workspace` with rows and no target, so the lane is a fuzz lane
+    // whose job also names a selection cfg. Its completion comes from the fuzz record and logs,
+    // and its selection from the listings and the run.
+    let top = checkout();
+    let declared = format!(r#"{{"qualified": {{"workspace": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let inventory = json::parse(&declared).unwrap();
+    let lane = FuzzLane::honest();
+    lane.write("list.txt", "a::one: test\na::two: test\n");
+    lane.write("ignored.txt", "");
+    lane.write("exit.txt", "0\n");
+    let evidence = &lane.0.0;
+    let receipt = built(&top, &inventory, "workspace", None, evidence).unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
+    assert_eq!(line(&receipt, &["tool", "name"]), r#""cargo fuzz""#);
+    assert_eq!(line(&receipt, &["executions"]), "500");
+    assert_eq!(line(&receipt, &["selection", "unbound"]), "[]");
+    assert_eq!(line(&receipt, &["selection", "cfg"]), r#""ordinary""#);
+    assert_eq!(line(&receipt, &["selection", "credited"]), "false");
+    let reason = line(&receipt, &["selection", "reason"]);
+    assert!(
+        reason.ends_with(r#" before any Running header""#),
+        "{reason}"
+    );
+    assert_eq!(line(&receipt, &["executed"]), "[]");
+    for name in JUDGED {
+        let held = python::hexdigest(&fs::read(evidence.join(name)).unwrap());
+        assert_eq!(line(&receipt, &["inputs", name]), format!("{held:?}"));
+    }
+    // The same lane under a name with no selection cfg runs no selection judgment.
+    let declared = format!(r#"{{"qualified": {{"fuzz": {{"rows": {FUZZ_ROWS}}}}}}}"#);
+    let inventory = json::parse(&declared).unwrap();
+    let receipt = built(&top, &inventory, "fuzz", None, evidence).unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""completed""#);
+    assert!(
+        matches!(at(&receipt, &["selection"]), Value::Object(selection)
+        if selection.get("unbound").is_none())
+    );
+}
+
+#[test]
+fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time() {
+    let planted = Planted::new(&[("run.txt", RUN)]);
+    let evidence = planted.evidence();
+    let mut held = Held::new(&evidence);
+    assert_eq!(
+        held.bytes("run.txt").unwrap().as_deref(),
+        Some(RUN.as_bytes())
+    );
+    assert_eq!(held.bytes("exit.txt").unwrap(), None);
+    // Another run replaces the one read, and the absent exit code appears.
+    fs::write(evidence.join("run.txt"), RUN.replace("a::two", "a::six")).unwrap();
+    fs::write(evidence.join("exit.txt"), "0\n").unwrap();
+    for name in ["run.txt", "exit.txt"] {
+        let fault = held.bytes(name).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+        assert!(held.text(name).is_err() && held.selected(name).is_err());
+    }
+    let first = python::hexdigest(RUN.as_bytes());
+    for _ in 0..2 {
+        assert_eq!(
+            held.digest("run.txt").unwrap(),
+            Some(Value::String(first.as_str().into()))
+        );
+        assert_eq!(held.digest("exit.txt").unwrap(), None);
+    }
+    // A name first asked for its digest is read then, once.
+    fs::write(evidence.join("pins.txt"), "rustc 1.99.0\n").unwrap();
+    let pins = python::hexdigest(b"rustc 1.99.0\n");
+    assert_eq!(
+        held.digest("pins.txt").unwrap(),
+        Some(Value::String(pins.as_str().into()))
+    );
+    fs::write(evidence.join("pins.txt"), "rustc 1.98.0\n").unwrap();
+    assert_eq!(
+        held.digest("pins.txt").unwrap(),
+        Some(Value::String(pins.as_str().into()))
+    );
+}
+
+#[test]
+fn a_fifo_at_a_committed_file_s_path_is_a_fault_with_no_wait_for_a_writer() {
+    let planted = Planted::new(&[("report.json", CREDITED), ("run.txt", RUN)]);
+    let path = planted.scratch.0.join(COMMITTED[2]);
+    fs::remove_file(&path).unwrap();
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, answered) = mpsc::channel();
+    let (top, inventory, evidence) = (
+        planted.scratch.0.clone(),
+        planted.inventory.clone(),
+        planted.evidence(),
+    );
+    thread::spawn(move || {
+        answer
+            .send(built(&top, &inventory, "campaigns", None, &evidence))
+            .ok();
+    });
+    let receipt = answered.recv_timeout(Duration::from_secs(20));
+    if receipt.is_err() {
+        // A writer's open ends the wait of a reader that blocks in its own open.
+        File::options().write(true).open(&path).ok();
+    }
+    assert_eq!(
+        receipt.expect("the read waits for no writer"),
+        Err(format!(
+            "ValueError: {}: it is no regular file",
+            path.display()
+        ))
+    );
+}
+
+#[test]
+fn a_run_that_is_no_utf_8_is_a_tool_failure_that_binds_the_digest_of_its_bytes() {
+    let run = [b'o', b'k', 0xff, b'\n'];
+    let planted = Planted::new(&[("report.json", CREDITED)]);
+    fs::write(planted.evidence().join("run.txt"), run).unwrap();
+    let receipt = planted.receipt("campaigns").unwrap();
+    assert_eq!(line(&receipt, &["completion"]), r#""tool failure""#);
+    let detail = line(&receipt, &["detail"]);
+    assert!(
+        detail.starts_with(r#""unreadable input "#)
+            && detail.contains("run.txt: invalid utf-8 sequence"),
+        "{detail}"
+    );
+    assert_eq!(line(&receipt, &["executed"]), "[]");
+    let held = python::hexdigest(&run);
+    assert_eq!(line(&receipt, &["inputs", "run.txt"]), format!("{held:?}"));
 }

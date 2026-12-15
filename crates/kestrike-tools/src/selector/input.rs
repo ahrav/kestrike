@@ -19,6 +19,7 @@
 //! copies them into a buffer of their own length.
 
 use std::alloc::{self, Layout};
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -32,6 +33,9 @@ use crate::text::{self, Text, text};
 
 /// The size in bytes of the largest file that [`read`] returns.
 pub const READ_BYTES: u64 = 256 << 20;
+
+/// `Inputs` gives a judgment the text of the input at a path, owned or lent for `'a`.
+pub type Inputs<'a> = dyn Fn(&Path) -> Result<Cow<'a, Text>, Error> + 'a;
 
 /// The block size of [`in_blocks`] for a file whose status gives a block size of 1 byte or less.
 const DEFAULT_BLOCK: usize = 8192;
@@ -107,7 +111,7 @@ fn read_through(
     Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
 }
 
-/// `normalized` gives a decoded text as [`read`] and [`read_stream`] give it.
+/// `normalized` gives a decoded text as [`read`] and [`read_bytes`] give it.
 pub(super) fn normalized(decoded: String) -> Text {
     Text::from(without_ansi(text::newlines(decoded)))
 }
@@ -296,14 +300,13 @@ fn unreadable(path: &Path, error: impl Display) -> Error {
     refused(path, &error.to_string())
 }
 
-/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: at most
-/// [`READ_BYTES`] bytes, refused as `over 268435456 bytes` at one byte more, decoded as UTF-8;
-/// `text::newlines` normalizes line endings before `without_ansi` strips ANSI sequences, as in [`read`].
+/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: it reads at
+/// most [`READ_BYTES`] bytes and one more, and gives them the text [`read_bytes`] gives.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's or the
-/// decoding's error, or `over 268435456 bytes`.
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's error, and
+/// the refusals of [`read_bytes`].
 pub fn read_stream(source: impl AsRef<Path>, stream: impl Read) -> Result<Text, Error> {
     let path = source.as_ref();
     let mut bytes = Vec::new();
@@ -311,6 +314,21 @@ pub fn read_stream(source: impl AsRef<Path>, stream: impl Read) -> Result<Text, 
         .take(READ_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| unreadable(path, error))?;
+    read_bytes(path, bytes)
+}
+
+/// `read_bytes` gives the text of `bytes`, the whole of an input the caller holds, naming the input
+/// `source` in its refusals. It refuses more than [`READ_BYTES`] bytes before it decodes one, and
+/// decodes the buffer it is given as UTF-8, so the text of bytes with no `\r` and no ANSI sequence
+/// stands in that buffer; `text::newlines` normalizes line endings before `without_ansi` strips
+/// ANSI sequences, as in [`read`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and `over 268435456
+/// bytes` or the decoding's error.
+pub fn read_bytes(source: impl AsRef<Path>, bytes: Vec<u8>) -> Result<Text, Error> {
+    let path = source.as_ref();
     if bytes.len() as u64 > READ_BYTES {
         return Err(refused(path, &format!("over {READ_BYTES} bytes")));
     }

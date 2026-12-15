@@ -18,7 +18,8 @@ use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
-use super::report::{Output, TOOL};
+use super::records::{keyed, malformed, records_of};
+use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
 use super::shared::{Crash, dict_of, read_json, same_json, spelled};
@@ -576,15 +577,32 @@ fn summarized(environ: &Environ, lines: &[Text]) -> Result<(), Fault> {
     Ok(())
 }
 
+fn lane_refusal(refusal: Refusal) -> Refused {
+    Refused {
+        code: refusal.code,
+        record: refusal.record,
+        reason: Value::String(refusal.reason),
+    }
+}
+
 fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
     let (refusals, _) = checkout.admission()?;
-    Ok(refusals
-        .into_iter()
-        .map(|refusal| Refused {
-            code: refusal.code,
-            record: refusal.record,
-            reason: Value::String(refusal.reason),
-        })
+    Ok(refusals.into_iter().map(lane_refusal).collect())
+}
+
+/// `malformed_records` returns the refusal [`malformed`] builds for each item of the catalog's
+/// `records` that the shape rule fails under the lanes of `fuzz`: the items of [`keyed`], then
+/// the items of a `records` list in its order.
+///
+/// # Errors
+///
+/// `malformed_records` returns the fault of [`records_of`].
+fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
+    let records = records_of(catalog)?.iter().enumerate();
+    let listed = records.filter_map(|(index, record)| malformed(index, record, fuzz));
+    Ok(keyed(catalog, fuzz)
+        .chain(listed)
+        .map(lane_refusal)
         .collect())
 }
 
@@ -698,10 +716,11 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
     }
 }
 
-/// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: a checker
-/// lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an empty
-/// `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers every credit
-/// with that fault.
+/// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: the
+/// catalog's malformed records by [`malformed_records`] over the catalog that credit reads, a
+/// checker lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an
+/// empty `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers the
+/// malformed records and every credit with that fault.
 pub(super) struct Rejudges<'a> {
     checkout: Result<Checkout<'a>, Fault>,
     starts: Starts,
@@ -717,6 +736,11 @@ impl<'a> Rejudges<'a> {
 }
 
 impl super::rejudge::LaneJudges for Rejudges<'_> {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        malformed_records(&checkout.catalog, &checkout.fuzz)
+    }
+
     fn derive(
         &self,
         checker: &Checker,
@@ -768,3 +792,7 @@ pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 
     let judges = Rejudges::new(top);
     super::children::serve_child(top, args, &Starts::own(top), &judges, out)
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

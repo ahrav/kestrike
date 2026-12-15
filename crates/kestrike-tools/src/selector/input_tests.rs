@@ -21,8 +21,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    DEFAULT_BLOCK, READ_BYTES, Status, block_of, bytes_of, in_blocks, read, read_through,
-    read_within, status_of, without_ansi, zeroed,
+    DEFAULT_BLOCK, READ_BYTES, Status, block_of, bytes_of, in_blocks, read, read_bytes,
+    read_stream, read_through, read_within, status_of, without_ansi, zeroed,
 };
 use crate::classes::compiled;
 use crate::fixtures::close;
@@ -1124,4 +1124,55 @@ fn the_bytes_between_the_classes_end_no_sequence() {
             assert_eq!(without_ansi(text.clone()), text);
         }
     }
+}
+
+#[test]
+fn bytes_in_hand_give_the_text_of_a_stream_of_them_and_are_decoded_in_their_buffer() {
+    let inputs: [&[u8]; 7] = [
+        b"",
+        b"test a::one ... ok\n",
+        b"one\r\ntwo\rthree\n",
+        b"\x1b[32mok\x1b[0m\r\n",
+        b"caf\xc3\xa9\n",
+        b"\xff",
+        b"\xed\xa0\x80",
+    ];
+    for bytes in inputs {
+        let streamed = read_stream("held.txt", bytes);
+        assert_eq!(
+            read_bytes("held.txt", bytes.to_vec()),
+            streamed,
+            "{bytes:?}"
+        );
+    }
+    assert_eq!(
+        read_bytes("held.txt", inputs[3].to_vec()),
+        Ok(Text::from("ok\n"))
+    );
+    let reason = |refused: Result<Text, Error>| match refused {
+        Err(Error::Refused(refusal)) => refusal.reason().to_string(),
+        other => panic!("{other:?} is no refusal"),
+    };
+    assert!(
+        reason(read_bytes("held.txt", inputs[5].to_vec()))
+            .starts_with("unreadable input held.txt: invalid utf-8 sequence")
+    );
+    // A text with no `\r` and no ANSI sequence stands in the buffer the caller gave.
+    let plain = inputs[1].to_vec();
+    let stood = plain.as_ptr();
+    let text = read_bytes("held.txt", plain).expect("the bytes are UTF-8");
+    assert_eq!(text.as_bytes().as_ptr(), stood);
+    // The bound is inclusive, and a buffer past it is refused with no byte of it read: the zeroed
+    // pages stay untouched.
+    let length = usize::try_from(READ_BYTES).expect("the bound fits");
+    let at_bound = zeroed(length).expect("the allocator grants the bound");
+    let stood = at_bound.as_ptr();
+    let text = read_bytes("held.txt", at_bound).expect("NUL bytes are UTF-8");
+    assert_eq!((text.len(), text.as_bytes().as_ptr()), (length, stood));
+    drop(text);
+    let past = zeroed(length + 1).expect("the allocator grants one byte more");
+    assert_eq!(
+        reason(read_bytes("held.txt", past)),
+        "unreadable input held.txt: over 268435456 bytes"
+    );
 }
