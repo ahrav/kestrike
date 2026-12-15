@@ -2603,14 +2603,124 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let steps = [
         "Given::read(var)",
         "Cased(binder, crash)",
-        "carried(exercise, workload_sha256, &crash)",
+        "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",
     ];
     let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
         places.is_sorted(),
-        "the start sizes with the stream ahead of its launch: {places:?}"
+        "the start refuses ahead of its launch: {places:?}"
+    );
+    let (_, ahead) = source.split_once("pub(super) fn ahead_of_launch(").unwrap();
+    let (ahead, _) = ahead.split_once("\n}\n").unwrap();
+    let steps = [
+        "carried(exercise, workload_sha256, crash)?;",
+        "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
+    ];
+    let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the start sizes with the stream and holds it to the earlier start's: {places:?}"
+    );
+}
+
+#[test]
+fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
+{
+    use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
+    use super::instants::{Given, Instant};
+    let _words = composing(Composition::Cache { named: None });
+    let mut cycle = custody::Cycle::new();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let opened = |cycle: &custody::Cycle, ordinal: u64, open: Opened| {
+        let accepted = open != Opened::Refused;
+        let record = super::super::cell::owner::OpenRecord {
+            open,
+            reason_code: if accepted { OPENED_COLD } else { "Unloadable" }.to_owned(),
+            reason: None,
+            generation: accepted.then_some(3),
+            session: accepted.then_some((3 << 32) + 2),
+            owner_file: false,
+            fallback: false,
+            unproven: false,
+            stop: None,
+            cut: None,
+        };
+        let text = open_record(&cycle.base(), ordinal, &record);
+        let name = record_name("open", ordinal);
+        state::publish(&cycle.state, &name, text.as_bytes()).unwrap();
+    };
+    let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
+    let ahead = |cycle: &custody::Cycle, crash: &Given| {
+        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
+    };
+    let stream = |rounds: u64| Given {
+        instant: Some(Instant::Streaming),
+        rounds,
+        ..Given::default()
+    };
+    let held = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let given = [Given::default(), held, stream(2), stream(3)];
+    let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
+    cycle.started(1);
+    assert_eq!(
+        admitted(&cycle),
+        [true; 4],
+        "a start behind no open record takes any stream"
+    );
+    opened(&cycle, 1, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        [true; 4],
+        "a refused open is no earlier start"
+    );
+    cycle.started(2);
+    opened(&cycle, 2, Opened::Cold);
+    assert_eq!(
+        admitted(&cycle),
+        [true, true, false, false],
+        "start 2 holds no armed record, so the start behind it takes no stream"
+    );
+    cycle.started(3);
+    opened(&cycle, 3, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
+    assert_eq!(
+        admitted(&cycle),
+        [false, false, true, false],
+        "start 3 was armed with a stream of 2 rounds"
+    );
+    let refused = ahead(&cycle, &stream(3)).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 3 of the cycle was armed with stream \
+         rounds 2, and a start behind it takes the same: it is given stream rounds 3"
+    );
+    let refused = ahead(&cycle, &held).unwrap_err();
+    assert!(refused.ends_with("it is given no stream"), "{refused}");
+    let unsized_stream = ahead(&cycle, &stream(1_000)).unwrap_err();
+    assert!(
+        unsized_stream.starts_with("the sizing: "),
+        "the sizing refuses ahead of the stream's comparison: {unsized_stream}"
+    );
+    cycle.started(4);
+    opened(&cycle, 4, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
+    let behind_held = [true, true, false, false];
+    assert_eq!(
+        admitted(&cycle),
+        behind_held,
+        "a held word sizes nothing, so the start behind it takes a held word or none"
+    );
+    cycle.started(5);
+    opened(&cycle, 5, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        behind_held,
+        "the start behind a refused open stands behind the last accepted one, start 4"
     );
 }
 

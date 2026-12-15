@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::commands::{Var, told};
-use super::super::cell::exercise::{opening, ordinals, record_name};
+use super::super::cell::exercise::{last_start, opening, ordinals, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
@@ -191,13 +191,19 @@ impl Given {
         [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
     }
 
+    /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
+    /// instant.
+    pub(crate) fn streamed(&self) -> u64 {
+        match self.instant {
+            Some(Instant::Streaming) => self.rounds,
+            _ => 0,
+        }
+    }
+
     /// The refills a stream of this instant sends behind `acts`: `rounds` for each key that [`refilled`] counts
     /// beside `streaming`, and 0 beside every other instant. `None` where the count passes `u64`.
     pub(crate) fn refills(&self, acts: &Pattern) -> Option<u64> {
-        match self.instant {
-            Some(Instant::Streaming) => self.rounds.checked_mul(refilled(acts)),
-            _ => Some(0),
-        }
+        self.streamed().checked_mul(refilled(acts))
     }
 }
 
@@ -281,6 +287,40 @@ pub(crate) fn earlier(
         }
     }
     Ok(None)
+}
+
+/// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
+/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
+/// states: none where that start holds no armed record or the record of a held instant. It compares the rounds
+/// alone: they size a tenure, and a held word and a pace size none.
+///
+/// # Errors
+///
+/// `same_stream` returns the failure of the start history's scan, [`earlier`]'s error, [`Armed::read`]'s refusal
+/// of the earlier start's record, and for another stream a refusal that names the instant's and the rounds'
+/// variables, the earlier start and both streams.
+pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), String> {
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
+        return Ok(());
+    };
+    let armed = Armed::read(dir, base, before)?.and_then(|armed| armed.rounds);
+    let (armed, given) = (armed.unwrap_or(0), given.streamed());
+    if armed == given {
+        return Ok(());
+    }
+    let worded = |rounds: u64| match rounds {
+        0 => "no stream".to_owned(),
+        _ => format!("stream rounds {rounds}"),
+    };
+    Err(format!(
+        "{}, {}: start {before} of the cycle was armed with {}, and a start behind it takes the same: it is \
+         given {}",
+        Reader::name(INSTANT),
+        Reader::name(ROUNDS),
+        worded(armed),
+        worded(given)
+    ))
 }
 
 /// The record `cell-armed.<ordinal>` of a gated start that was given an instant: the word, and beside `streaming`
