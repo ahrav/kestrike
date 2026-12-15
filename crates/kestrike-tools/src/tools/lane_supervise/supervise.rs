@@ -43,7 +43,7 @@ const SAID: Duration = Duration::from_secs(1);
 /// `READS` caps `waitid` attempts per state read.
 const READS: usize = 32;
 
-const PROBE: Duration = Duration::from_secs(10);
+pub const PROBE: Duration = Duration::from_secs(10);
 
 /// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
 /// case replaces a call to script its answers.

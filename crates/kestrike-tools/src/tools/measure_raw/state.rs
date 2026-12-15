@@ -1,0 +1,460 @@
+//! `State` holds the state directory open from its admission.
+//! `State` reaches every entry relative to the held directory descriptor.
+//! Admission opens the state directory with `O_NOFOLLOW` on the final path component.
+//! Admission requires a directory of mode 0700 owned by the effective user.
+//! Admission locks the directory exclusively before checking that it is empty.
+//! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
+//! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
+//! The command reopens the verified file through its descriptor, reads it, and syncs it.
+
+use std::ffi::CString;
+use std::fs::{self, File, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::measure::sha256;
+
+pub(super) const SAMPLES: &str = "cell-samples";
+pub(super) const RECORD: &str = "cell-record";
+pub(super) const JOB: &str = "cell-job";
+pub(super) const RECEIPT: &str = "cell-receipt";
+pub(super) const WORKLOAD: &str = "cell-workload";
+pub(super) const TARGETS: &str = "cell-targets";
+
+const STATE_MODE: u32 = 0o700;
+const COPY_MODE: u32 = 0o400;
+const RECORD_MODE: u32 = 0o600;
+
+/// Each raw call supplies six `Word` arguments because musl's `syscall` reads all six.
+type Word = libc::c_long;
+const NOREPLACE: Word = libc::RENAME_NOREPLACE as Word;
+
+pub(super) struct State {
+    path: PathBuf,
+    held: File,
+}
+
+type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
+
+pub(super) type Go<'g> = &'g dyn Fn() -> io::Result<()>;
+
+fn named(name: &str) -> io::Result<CString> {
+    CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+fn procfs_name(held: &File) -> String {
+    format!("/proc/self/fd/{}", held.as_raw_fd())
+}
+
+const READ_BYTES: usize = 1 << 16;
+
+fn taken(mut source: impl Read, go: Go<'_>) -> io::Result<Vec<u8>> {
+    let (mut bytes, mut chunk) = (Vec::new(), vec![0_u8; READ_BYTES]);
+    loop {
+        go()?;
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => bytes.extend_from_slice(chunk.get(..count).unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn written(mut file: &File, bytes: &[u8], go: Go<'_>) -> io::Result<()> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        go()?;
+        match file.write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => rest = rest.get(count..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Callers must open `pinned` with `O_PATH` so `read_through` can verify the file type before
+/// the open for reading.
+fn read_through(
+    pinned: &File,
+    subject: &str,
+    limit: u64,
+    go: Go<'_>,
+) -> Result<(File, Vec<u8>), String> {
+    let unread = |error: io::Error| format!("{subject}: {error}");
+    go().map_err(unread)?;
+    let meta = pinned.metadata().map_err(unread)?;
+    if !meta.is_file() {
+        return Err(format!("{subject} is no regular file"));
+    }
+    let length = meta.len();
+    if length > limit {
+        return Err(format!("{subject} holds more than {limit} bytes"));
+    }
+    go().map_err(unread)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(procfs_name(pinned))
+        .map_err(unread)?;
+    go().map_err(unread)?;
+    let read = file.metadata().map_err(unread)?;
+    if !read.is_file() || (read.dev(), read.ino()) != (meta.dev(), meta.ino()) {
+        return Err(format!(
+            "{subject} opens as another file than the one checked"
+        ));
+    }
+    let bytes = taken((&file).take(length.saturating_add(1)), go).map_err(unread)?;
+    let read = bytes.len() as u64;
+    match read.cmp(&length) {
+        std::cmp::Ordering::Equal => Ok((file, bytes)),
+        std::cmp::Ordering::Less => Err(format!(
+            "{subject} yields {read} bytes where it reported {length}"
+        )),
+        std::cmp::Ordering::Greater => Err(format!(
+            "{subject} yields more than the {length} bytes it reported"
+        )),
+    }
+}
+
+pub(super) fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let pinned = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    read_through(&pinned, "the file", limit, &|| Ok(())).map(|(_, bytes)| bytes)
+}
+
+/// If `name` names a symlink, `identity` identifies the link itself.
+fn identity(directory: &File, name: &str) -> io::Result<(u64, u64)> {
+    let name = named(name)?;
+    let mut status = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let (at, flags) = (directory.as_raw_fd(), libc::AT_SYMLINK_NOFOLLOW);
+    // SAFETY: `name` is a NUL-terminated string this function owns, and `status` is writable
+    // storage for one `stat` that outlives the call.
+    if unsafe { libc::fstatat(at, name.as_ptr(), status.as_mut_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` returned 0, so it filled `status`.
+    let status = unsafe { status.assume_init() };
+    Ok((status.st_dev, status.st_ino))
+}
+
+fn own(directory: &File, name: &str, file: &File) -> io::Result<bool> {
+    let made = file.metadata()?;
+    Ok(identity(directory, name)? == (made.dev(), made.ino()))
+}
+
+fn opened(directory: &File, name: &str, flags: libc::c_int, mode: u32) -> io::Result<File> {
+    let name = named(name)?;
+    let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    // SAFETY: `name` is a NUL-terminated string this function owns, and `openat` reads that
+    // string alone.
+    let descriptor = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `descriptor` is the open descriptor `openat` returned, and the file alone owns it.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(descriptor) }))
+}
+
+fn removed(directory: &File, name: &str) -> io::Result<()> {
+    let name = named(name)?;
+    // SAFETY: `name` is a NUL-terminated string this function owns.
+    match unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn linked(directory: &File, file: &File, to: &str) -> io::Result<()> {
+    let (from, to) = (named(&procfs_name(file))?, named(to)?);
+    let (at, follow) = (directory.as_raw_fd(), libc::AT_SYMLINK_FOLLOW);
+    // SAFETY: `from` and `to` are NUL-terminated strings this function owns.
+    match unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), at, to.as_ptr(), follow) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
+    let (from, to) = (named(from)?, named(to)?);
+    let at = Word::from(directory.as_raw_fd());
+    let (flags, unused): (Word, Word) = (NOREPLACE, 0);
+    // SAFETY: `from` and `to` are NUL-terminated strings this function owns until the call
+    // returns, passed as the pointers `renameat2` reads; the other words pass by value. The
+    // kernel's `renameat2` reads the first five words.
+    let moved = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            at,
+            from.as_ptr() as Word,
+            at,
+            to.as_ptr() as Word,
+            flags,
+            unused,
+        )
+    };
+    match moved {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+impl State {
+    pub(super) fn admitted(path: &Path) -> Result<State, String> {
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let text = path.as_os_str().as_encoded_bytes();
+        let last = text.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+        if last.is_empty() || last == b"." || last == b".." {
+            return Err(format!(
+                "the state directory {path:?} ends in no name of its own: the command opens \
+                 the path's last name with no link followed"
+            ));
+        }
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(named)?;
+        let meta = held.metadata().map_err(named)?;
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        if meta.uid() != user || meta.mode() & 0o7777 != STATE_MODE {
+            return Err(format!(
+                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
+                 directory of user {user} with mode {STATE_MODE:o}",
+                meta.uid(),
+                meta.mode() & 0o7777
+            ));
+        }
+        // SAFETY: `held` keeps the directory descriptor valid throughout `flock`.
+        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            return Err(match error.kind() {
+                io::ErrorKind::WouldBlock => format!(
+                    "the state directory {path:?} is locked: another run holds it until it ends"
+                ),
+                _ => named(error),
+            });
+        }
+        let mut entries = fs::read_dir(procfs_name(&held)).map_err(named)?;
+        if let Some(entry) = entries.next() {
+            let entry = entry.map_err(named)?;
+            return Err(format!(
+                "the state directory {path:?} holds {:?}: a raw measure starts in an empty \
+                 state directory",
+                entry.file_name()
+            ));
+        }
+        let state = State {
+            path: path.to_owned(),
+            held,
+        };
+        state.stands()?;
+        Ok(state)
+    }
+
+    pub(super) fn stands(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let (at, held) = (
+            fs::symlink_metadata(path).map_err(named)?,
+            self.held.metadata().map_err(named)?,
+        );
+        match (at.dev(), at.ino()) == (held.dev(), held.ino()) {
+            true => Ok(()),
+            false => Err(format!(
+                "the state directory {path:?} names another directory than the one admitted"
+            )),
+        }
+    }
+
+    pub(super) fn home(&self) -> String {
+        procfs_name(&self.held)
+    }
+
+    fn create(&self, name: &str, mode: u32, go: Go<'_>) -> io::Result<File> {
+        go()?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let file = opened(&self.held, name, flags, mode)?;
+        let moded = go().and_then(|()| file.set_permissions(Permissions::from_mode(mode)));
+        let Err(error) = moded else {
+            return Ok(file);
+        };
+        Err(match self.retire(name, &file) {
+            Ok(()) => error,
+            Err(left) => io::Error::other(format!("{error}; {name} is not removed: {left}")),
+        })
+    }
+
+    pub(super) fn read(&self, name: &str, limit: u64, go: Go<'_>) -> Result<Vec<u8>, String> {
+        self.synced_read(name, limit, go, &File::sync_all)
+    }
+
+    fn synced_read(
+        &self,
+        name: &str,
+        limit: u64,
+        go: Go<'_>,
+        synced: Synced<'_>,
+    ) -> Result<Vec<u8>, String> {
+        let unread = |error: io::Error| format!("{name}: {error}");
+        go().map_err(unread)?;
+        let pinned = opened(&self.held, name, libc::O_PATH, 0).map_err(unread)?;
+        let (file, bytes) = read_through(&pinned, name, limit, go)?;
+        let unsynced = |error: io::Error| format!("{name} is not synced: {error}");
+        go().map_err(unsynced)?;
+        synced(&file).map_err(unsynced)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn copy(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<String, String> {
+        let unmade = |error: io::Error| format!("{name}: {error}");
+        let file = self.create(name, COPY_MODE, go).map_err(unmade)?;
+        let written = written(&file, bytes, go)
+            .and_then(|()| go())
+            .and_then(|()| file.sync_all());
+        let copied = written
+            .map_err(unmade)
+            .and_then(|()| self.read(name, bytes.len() as u64, go))
+            .and_then(|read| {
+                let own = go().and_then(|()| own(&self.held, name, &file));
+                match own.map_err(unmade)? && read == bytes {
+                    true => Ok(sha256::hex(&read)),
+                    false => Err(format!("{name} holds other bytes than the ones admitted")),
+                }
+            });
+        copied.map_err(|reason| match self.retire(name, &file) {
+            Ok(()) => format!("{reason}; the copy is removed again"),
+            Err(left) => format!("{reason}; the copy is not removed: {left}"),
+        })
+    }
+
+    fn retire(&self, name: &str, file: &File) -> io::Result<()> {
+        if !own(&self.held, name, file)? {
+            return Err(io::Error::other(format!(
+                "{name} holds another file than the one written, and that entry stays as it is"
+            )));
+        }
+        let aside = format!("{name}.withdrawn");
+        renamed(&self.held, name, &aside)?;
+        let taken = match own(&self.held, &aside, file) {
+            Ok(true) => return removed(&self.held, &aside),
+            Ok(false) => "the name holds another file than the one written".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        Err(io::Error::other(match renamed(&self.held, &aside, name) {
+            Ok(()) => format!("{taken}; that entry stands at {name} again"),
+            Err(error) => format!("{taken}; that entry now stands at {aside}: {error}"),
+        }))
+    }
+
+    pub(super) fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
+        self.published(name, bytes, &File::sync_all, go)
+    }
+
+    fn published(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        synced: Synced<'_>,
+        go: Go<'_>,
+    ) -> Result<(), String> {
+        go().map_err(|error| format!("{name}: {error}"))?;
+        self.stands()?;
+        let staging = format!("{name}.tmp");
+        let file = self
+            .create(&staging, RECORD_MODE, go)
+            .map_err(|error| format!("{staging}: {error}"))?;
+        let held = &self.held;
+        let unstaged = |error: io::Error| match self.retire(&staging, &file) {
+            Ok(()) => format!("{name}: {error}"),
+            Err(left) => format!("{name}: {error}; {staging} is not removed: {left}"),
+        };
+        let written = written(&file, bytes, go)
+            .and_then(|()| go())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| go())
+            .and_then(|()| own(held, &staging, &file));
+        match written {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(format!(
+                    "{name}: {staging} holds another file than the one written, and that \
+                     entry stays as it is"
+                ));
+            }
+            Err(error) => return Err(unstaged(error)),
+        }
+        go().map_err(unstaged)?;
+        let foreign = || {
+            format!("{name} holds another file than the one written, and that entry stays as it is")
+        };
+        let cleared = || match own(held, &staging, &file) {
+            Ok(true) => self.retire(&staging, &file),
+            Ok(false) => Ok(()),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        let moved = linked(held, &file, name);
+        let confirmed = match (moved, go().and_then(|()| own(held, name, &file))) {
+            (Ok(()), Ok(true)) => self
+                .retire(&staging, &file)
+                .and_then(|()| go())
+                .and_then(|()| synced(held))
+                .and_then(|()| go())
+                .and_then(|()| self.stands().map_err(io::Error::other))
+                .and_then(|()| go())
+                .and_then(|()| own(held, name, &file)),
+            (Ok(()), Ok(false)) => {
+                return Err(match cleared() {
+                    Ok(()) => foreign(),
+                    Err(left) => format!("{}; {staging} is not removed: {left}", foreign()),
+                });
+            }
+            (Ok(()), Err(error)) | (Err(error), Ok(true)) => Err(error),
+            (Err(error), Ok(false)) => return Err(unstaged(error)),
+            (Err(error), Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
+                return Err(unstaged(error));
+            }
+            (Err(error), Err(unread)) => {
+                return Err(format!(
+                    "{}; the entry at {name} is not read: {unread}, so {name} may stand",
+                    unstaged(error)
+                ));
+            }
+        };
+        let error = match confirmed {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err(foreign()),
+            Err(error) => error,
+        };
+        let unsynced =
+            |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
+        let retired = self.retire(name, &file);
+        let staged =
+            cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
+        let withdrawn = match (retired, staged) {
+            (Ok(()), Ok(())) => go().and_then(|()| synced(held)).map_err(unsynced),
+            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
+            (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
+        };
+        Err(match withdrawn {
+            Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
+            Err(left) => format!(
+                "{name}: {error}; the installed entry is not removed for certain: {left}, so \
+                 {name} may stand"
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

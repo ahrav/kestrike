@@ -1,0 +1,531 @@
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::super::inputs::tests::{complete, read as environment};
+use super::*;
+use crate::paths::tests::Scratch;
+
+fn golden() -> Workload {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json");
+    let bytes = fs::read(&path).expect("the golden workload reads");
+    Workload::read(&bytes).expect("the golden workload is taken")
+}
+
+fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
+    let (state, tools) = (scratch.0.join("state"), scratch.0.join("tools"));
+    fs::create_dir(&state).expect("the state directory is made");
+    let private = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(&state, private.clone()).expect("the mode is set");
+    fs::write(&tools, b"\x7fELF the bytes of a tools binary").expect("the tools file is written");
+    fs::set_permissions(&tools, private).expect("the mode is set");
+    let read = golden();
+    let job = fio::job_file(&read).expect("the golden workload gives a job file");
+    let now = Instant::now();
+    let admitted = Admitted {
+        kind: read.kind().to_owned(),
+        workload_sha256: read.sha256().to_owned(),
+        job_sha256: sha256::hex(job.as_bytes()),
+        timed_s: timed_s(&read),
+        read,
+        workload: Vec::new(),
+        targets: None,
+        expected: fio::MEASURES.to_vec(),
+        image: Image::of(&tools).expect("the tools file is imaged"),
+        top: scratch.0.clone(),
+        state: State::admitted(&state).expect("the state directory is admitted"),
+        bounds: Bounds {
+            fio: now,
+            judge: now,
+            close: now,
+            reads: now + reads,
+            last: now + last,
+            end: now + last + SAID,
+        },
+        starts: Starts::default(),
+    };
+    let inputs = environment(&complete()).expect("the environment is read");
+    Run {
+        inputs: Arc::new(inputs),
+        admitted: Arc::new(admitted),
+        err: standard_error,
+    }
+}
+
+static UNREAD: std::sync::OnceLock<(io::PipeReader, OwnedFd)> = std::sync::OnceLock::new();
+
+fn unread() -> io::Result<OwnedFd> {
+    UNREAD.get_or_init(full_pipe).1.try_clone()
+}
+
+#[test]
+fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    let scratch = Scratch::new("measure-raw-run-superseded");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(600));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = unread;
+    let pair = Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    });
+    let begun = Instant::now();
+    let code = run.superseded("signal 15 arrived", Collected::default(), pair);
+    assert_eq!(code, 1);
+    assert!(
+        begun.elapsed() >= last,
+        "the diagnostic took the time a standard error that takes no byte leaves it"
+    );
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(record.ends_with("\"exit\": 1}\n"), "{record}");
+}
+
+#[test]
+fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
+    let scratch = Scratch::new("measure-raw-run-reads");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(1_200));
+    let run = admitted_in(&scratch, reads, last);
+    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
+        std::thread::sleep(Duration::from_secs(4));
+        Collected::default()
+    };
+    let begun = Instant::now();
+    assert_eq!(run.refused_by(Left::Unread, held), 1);
+    let took = begun.elapsed();
+    assert!(took < last, "the read held the command for {took:?}");
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(
+        record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
+        "{record}"
+    );
+}
+
+#[test]
+fn an_admission_that_does_not_return_by_its_bound_or_ahead_of_a_signal_is_refused() {
+    let slow = |_: &Watch| {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    };
+    let begun = Instant::now();
+    let cutoff = begun + Duration::from_millis(200);
+    let late = held("the admission", cutoff, &|| false, slow).expect_err("the bound is passed");
+    assert_eq!(
+        late,
+        "the admission did not return by the bound the command holds it to, and the command \
+         left the call running"
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    let far = Instant::now() + Duration::from_secs(600);
+    let stopped = held("the admission", far, &|| true, slow).expect_err("a signal is recorded");
+    assert_eq!(
+        stopped,
+        "the admission did not return ahead of a recorded signal"
+    );
+    let quick = held("the admission", far, &|| false, |_| Ok(7_u8));
+    assert_eq!(quick, Ok(7));
+    let refusing = |_: &Watch| Err::<u8, _>("the workload is refused".to_owned());
+    let refused = held("the admission", far, &|| false, refusing);
+    assert_eq!(refused, Err("the workload is refused".to_owned()));
+}
+
+#[test]
+fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
+    assert_eq!(OVERHEAD_S, 120);
+    assert_eq!(STOP_S, 55);
+    assert_eq!(RESERVE_S, 365);
+    assert!(USAGE.contains("KESTRIKE_CELL_LIMIT_S of 365 or less"));
+    assert!(USAGE.contains("1 to 604800 and above 365 plus the workload's timed sections"));
+    assert!(USAGE.contains(
+        "120 for each step's supervisor beside its limit (its probe, launch, stop\ngrace and \
+         reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the\n\
+         record, the lines and the command's last diagnostic"
+    ));
+    assert_eq!(SETTLE.as_secs(), 10);
+    assert!(USAGE.contains(
+        "at the latest at the limit's last 10 seconds or 10 seconds behind the command's\nfirst \
+         reading there of a recorded signal"
+    ));
+    assert_eq!(SAID.as_secs(), 1);
+    assert!(USAGE.contains("1 second for a diagnostic"));
+    assert_eq!(CLOSE_S - SAID.as_secs() - PUBLISH_S, 5);
+    assert!(USAGE.contains(
+        "the limit's last 5 seconds for a refused run's reads,\nwhich leaves that run's record \
+         4 seconds"
+    ));
+    assert!(USAGE.contains("So an exit 0 means that\nno process of the run lives."));
+}
+
+#[test]
+fn a_step_gets_the_whole_seconds_left_to_its_bound_less_the_overhead_and_at_most_its_cap() {
+    let seconds = Duration::from_secs;
+    assert_eq!(allowed(seconds(OVERHEAD_S + 9), u64::MAX), 9);
+    let nearly = Duration::from_millis((OVERHEAD_S + 9) * 1_000 + 999);
+    assert_eq!(allowed(nearly, u64::MAX), 9);
+    assert_eq!(allowed(seconds(OVERHEAD_S), u64::MAX), 0);
+    assert_eq!(allowed(Duration::ZERO, u64::MAX), 0);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 600), JUDGE_S), JUDGE_S);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 7), JUDGE_S), 7);
+    assert_eq!(allowed(Duration::MAX, u64::MAX), u64::MAX - OVERHEAD_S);
+    let spent = Duration::from_millis(2_500);
+    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    assert_eq!(allowed(split.fio - spent, u64::MAX), split.fio_s);
+    let later = spent + seconds(40);
+    assert_eq!(allowed(split.fio - later, u64::MAX), split.fio_s - 40);
+}
+
+#[test]
+fn the_timed_seconds_are_the_runtimes_of_the_job_file() {
+    let workload = golden();
+    let job = fio::job_file(&workload).expect("the golden workload fits");
+    let runtimes: Vec<u64> = job
+        .lines()
+        .filter_map(|line| line.strip_prefix("runtime="))
+        .map(|seconds| seconds.parse().expect("a runtime is a whole number"))
+        .collect();
+    assert_eq!(runtimes.len(), 5);
+    assert_eq!(timed_s(&workload), runtimes.iter().sum::<u64>());
+    assert_eq!(job.matches("stonewall=1\n").count(), 6);
+}
+
+#[test]
+fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() {
+    let seconds = Duration::from_secs;
+    let spent = Duration::from_millis(2_500);
+    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    assert_eq!(split.fio_s, 1_000 - 3 - RESERVE_S);
+    assert_eq!(split.end, seconds(1_000));
+    assert_eq!(split.close + seconds(CLOSE_S), split.end);
+    assert_eq!(split.last + SAID, split.end);
+    assert_eq!(split.reads + seconds(PUBLISH_S), split.last);
+    assert!(split.close < split.reads, "{split:?}");
+    assert_eq!(split.judge + seconds(STOP_S), split.close);
+    assert_eq!(split.fio + seconds(JUDGE_S + OVERHEAD_S), split.judge);
+    assert!(spent + seconds(split.fio_s + OVERHEAD_S) <= split.fio);
+}
+
+#[test]
+fn a_limit_that_leaves_fio_no_second_above_the_timed_sections_is_refused() {
+    let none = Duration::ZERO;
+    let fits = budget(RESERVE_S + 9, none, 8).expect("one second above the timed sections");
+    assert_eq!(fits.fio_s, 9);
+    for (limit_s, spent, left) in [
+        (RESERVE_S + 8, none, 8),
+        (RESERVE_S + 9, Duration::from_millis(1), 8),
+        (RESERVE_S, none, 0),
+        (1, none, 0),
+        (RESERVE_S + 9, Duration::from_secs(u64::MAX), 0),
+    ] {
+        let reason = budget(limit_s, spent, 8).expect_err("the limit is refused");
+        let stated = format!(
+            "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {left} s, and the workload's \
+             timed sections alone take 8 s"
+        );
+        assert!(reason.starts_with(&stated), "{reason}");
+    }
+    let widest = budget(u64::MAX, none, u64::MAX - RESERVE_S).expect_err("no second is left");
+    assert!(widest.contains("timed sections alone take"), "{widest}");
+}
+
+/// `full_pipe` returns a pipe whose write end takes no further byte while the read end stays
+/// unread, with the write end blocking again.
+fn full_pipe() -> (io::PipeReader, OwnedFd) {
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let mut writer = File::from(OwnedFd::from(writer));
+    let flags = |file: &File, flags: libc::c_int| {
+        // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) },
+            0
+        );
+    };
+    flags(&writer, libc::O_WRONLY | libc::O_NONBLOCK);
+    loop {
+        match writer.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the pipe is not filled: {error}"),
+        }
+    }
+    flags(&writer, libc::O_WRONLY);
+    (reader, OwnedFd::from(writer))
+}
+
+fn quiet() -> &'static Interrupt {
+    Box::leak(Box::new(Interrupt::new()))
+}
+
+#[test]
+fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a_signal() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let last = begun + Duration::from_millis(300);
+    let reason = printed(Ok(writer), lines.clone(), last, quiet());
+    assert_eq!(
+        reason,
+        Err(
+            "standard output takes no byte ahead of the last 1 s of KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(30),
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let interrupt = quiet();
+    let begun = Instant::now();
+    let far = begun + Duration::from_secs(600);
+    let pause = Duration::from_millis(200);
+    let reason = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(pause);
+            interrupt.record(libc::SIGTERM);
+        });
+        printed(Ok(writer), lines.clone(), far, interrupt)
+    });
+    assert_eq!(reason, Err("signal 15 arrived".to_owned()));
+    let took = begun.elapsed();
+    assert!(took >= pause && took < Duration::from_secs(30), "{took:?}");
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let far = Instant::now() + Duration::from_secs(600);
+    let written = printed(Ok(OwnedFd::from(writer)), lines.clone(), far, quiet());
+    assert_eq!(written, Ok(()));
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, lines);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let past = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let late = printed(Ok(OwnedFd::from(writer)), lines.clone(), past, quiet());
+    assert_eq!(
+        late,
+        Err(
+            "the write of the lines did not start ahead of the last 1 s of \
+             KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
+    );
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(
+        read, b"",
+        "a write behind its bound puts a byte into the pipe"
+    );
+
+    let closed = printed(
+        Err(io::Error::from_raw_os_error(libc::EBADF)),
+        lines,
+        far,
+        quiet(),
+    );
+    assert!(closed.is_err());
+}
+
+#[test]
+fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start() {
+    let scratch = Scratch::new("measure-raw-run-stepped");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let words = [OsStr::new("fio-run")];
+    let step = |bound: Instant, floor: u64| {
+        let range = (u64::MAX, floor);
+        run.admitted
+            .stepped("fio-run", range, bound, &words, Output::Passed)
+    };
+    assert_eq!(
+        step(Instant::now(), 0),
+        Err(
+            "fio-run is not started: no second of the limit is left for it at its start".to_owned()
+        )
+    );
+    let at_overhead = Instant::now() + Duration::from_secs(OVERHEAD_S);
+    assert!(step(at_overhead, 0).is_err(), "the overhead alone is left");
+    let ahead = Instant::now() + Duration::from_secs(OVERHEAD_S + 6);
+    assert_eq!(
+        step(ahead, 5),
+        Err(
+            "fio-run is not started: 5 s of the limit are left for it at its start, and the \
+             workload's timed sections alone take 5 s"
+                .to_owned()
+        )
+    );
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(names.count(), 0, "a refused step leaves no file");
+}
+
+#[test]
+fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let mut out = File::from(OwnedFd::from(writer));
+    let cutoff = Instant::now() + Duration::from_millis(100);
+    let written = within(cutoff, &|| false, None, move |watch| {
+        let first = written(&mut out, b"first\n", watch);
+        std::thread::sleep(Duration::from_millis(300));
+        (first, written(&mut out, b"second\n", watch))
+    });
+    assert!(matches!(written, Err(Unfinished::Late)), "{written:?}");
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"first\n");
+}
+
+#[test]
+fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
+    let scratch = Scratch::new("measure-raw-run-sealed");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let samples = scratch.0.join("state").join(SAMPLES);
+    fs::write(&samples, b"{\"jobs\": []}\n").expect("the samples are written");
+    let admitted = Arc::clone(&run.admitted);
+    let (told, heard) = std::sync::mpsc::channel();
+    let judge = Instant::now() + Duration::from_millis(500);
+    let read = within(judge, &|| false, None, move |watch| {
+        let (readings, made) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
+        let go = || {
+            readings.set(readings.get() + 1);
+            let open = watch.open();
+            if readings.get() == 7 {
+                let left = judge.saturating_duration_since(Instant::now());
+                std::thread::sleep(left + Duration::from_millis(50));
+            }
+            open
+        };
+        let counted = |bytes: Vec<u8>| {
+            made.set(made.get() + 1);
+            Taken::of(bytes)
+        };
+        let sealed = admitted.sealed(SAMPLES, OUTPUT_MAX_BYTES, &go, &counted);
+        let sealed = sealed.map(|taken| taken.bytes().len());
+        let _ = told.send((sealed, readings.get(), made.get()));
+    });
+    assert!(matches!(read, Err(Unfinished::Late)), "{read:?}");
+    let (sealed, readings, made) = heard
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the worker answers");
+    assert_eq!(made, 0, "a memory file was made behind the judge's bound");
+    assert_eq!(
+        sealed,
+        Err(
+            "cell-samples: its sealed copy is not made: the command left the call at its \
+             bound, ahead of the call's next step"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        readings, 8,
+        "the read takes seven readings and the memory file one"
+    );
+}
+
+#[test]
+fn a_record_s_text_that_forms_past_the_publication_s_bound_leaves_the_command_at_that_bound() {
+    let scratch = Scratch::new("measure-raw-run-formed");
+    let (reads, last) = (Duration::from_millis(100), Duration::from_millis(400));
+    let run = admitted_in(&scratch, reads, last);
+    let formation = Duration::from_millis(1_500);
+    let slow = move |_: &Admitted, _: &Inputs| {
+        std::thread::sleep(formation);
+        Ok("{\"exit\": 1}\n".to_owned())
+    };
+    let begun = Instant::now();
+    let published = run.published(slow, None);
+    let (took, returned) = (begun.elapsed(), Instant::now());
+    assert!(
+        returned >= run.admitted.bounds.last,
+        "the command left the publication ahead of its bound"
+    );
+    assert!(
+        took < formation,
+        "the text's formation held the command for {took:?}"
+    );
+    let reason = match published {
+        Err(Unpublished::Unsure(reason)) => reason,
+        Err(Unpublished::Refused(reason)) => panic!("the publication is refused: {reason}"),
+        Ok(()) => panic!("the record is published behind its bound"),
+    };
+    assert_eq!(
+        reason,
+        "its publication did not return by the bound the command holds it to, and the command \
+         left the call running, so cell-record may stand"
+    );
+    std::thread::sleep(formation);
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(
+        names.count(),
+        0,
+        "the left thread wrote a file behind the publication's bound"
+    );
+
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&Scratch::new("measure-raw-run-formed-refused"), far, far);
+    let refused = |_: &Admitted, _: &Inputs| Err("the record holds too many bytes".to_owned());
+    let reason = match run.published(refused, None) {
+        Err(Unpublished::Refused(reason)) => reason,
+        _ => panic!("a text that does not form is a refusal"),
+    };
+    assert_eq!(reason, "the record holds too many bytes");
+}
+
+#[test]
+fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let far = Instant::now() + Duration::from_secs(600);
+    let refused: Result<(), String> = Err("signal 15 arrived".to_owned());
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let ahead = quiet();
+    ahead.record(libc::SIGTERM);
+    let writer = Ok(OwnedFd::from(writer));
+    assert_eq!(printed(writer, lines, far, ahead), refused);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"", "the pipe holds a byte of a line");
+
+    static DURING: Interrupt = Interrupt::new();
+    let during = unsignalled(far, &DURING, |_| {
+        DURING.record(libc::SIGTERM);
+        Ok(())
+    });
+    assert_eq!(during, refused);
+    assert_eq!(unsignalled(far, quiet(), |_| Ok(())), Ok(()));
+}
+
+#[test]
+fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound() {
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    said_to(Ok(writer), "a line\n".to_owned(), None);
+    let took = begun.elapsed();
+    assert!(took >= SAID && took < Duration::from_secs(30), "{took:?}");
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let end = begun + Duration::from_millis(200);
+    said_to(Ok(writer), "a line\n".to_owned(), Some(end));
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < SAID,
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    said_to(Ok(OwnedFd::from(writer)), "a line\n".to_owned(), None);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"a line\n");
+}
