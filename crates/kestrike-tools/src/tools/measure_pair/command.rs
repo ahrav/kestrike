@@ -4,7 +4,7 @@
 //! a refused input holds no line by construction; [`run`] writes them.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,8 @@ header's slots.
 out. --member adds one member to every line of the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size and its closed-loop
-rates; an entry at FILE is refused, and a failed write can leave part of the object there.
+rates; an entry at FILE is refused, and where the write or its sync fails the command removes
+the entry it created.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
@@ -204,21 +205,33 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        created(path, &record::text(&workload, &run))?;
+        let text = record::text(&workload, &run);
+        created(path, |file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })?;
     }
     let notes = verdict.notes().iter();
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
     Ok((membered(&verdict.text(), &run.members), notes))
 }
 
-/// Creates the record at `path`, which holds no entry, with `text`.
-fn created(path: &Path, text: &str) -> Result<(), String> {
+/// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
+/// Where `write` fails, the entry this call created is removed, so a record that is not
+/// written whole leaves no entry and the same words can run again.
+///
+/// # Errors
+///
+/// The path with the cause: an entry that stands or another failed creation, or a failed
+/// `write`, with the cause of a failed removal behind it.
+fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
+    let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
-    let written = created.and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    });
-    written.map_err(|error| format!("{path:?}: the record is not written: {error}"))
+    let mut file = created.map_err(unwritten)?;
+    write(&mut file).map_err(|error| match fs::remove_file(path) {
+        Ok(()) => unwritten(error),
+        Err(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+    })
 }
 
 /// `text` with `members` as the last member of each line's object, where the run names any.

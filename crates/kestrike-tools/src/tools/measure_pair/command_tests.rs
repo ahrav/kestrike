@@ -3,10 +3,11 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 
 use super::super::fixtures::{Desk, counted, driver, flying, gate, number, rows, with, workload};
 use super::super::rows::ROWS;
-use super::ended;
+use super::{created, ended};
 use crate::json::{self, Value};
 
 /// The target of a `MEASURE` line with its value, its low and its high.
@@ -372,6 +373,32 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert!(!path.exists(), "a refused input creates no record");
+}
+
+/// A record whose write fails leaves no entry: `created` removes the entry it made and names
+/// the cause, so the same path is free for the next run. An entry that stands is refused and
+/// stays as it is.
+#[test]
+fn a_record_that_is_not_written_whole_leaves_no_entry() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let failed = created(&path, |file| {
+        file.write_all(b"{\"form\"")?;
+        Err(io::Error::other("no room"))
+    });
+    let reason = failed.expect_err("the write failed");
+    assert!(
+        reason.ends_with("the record is not written: no room"),
+        "{reason}"
+    );
+    assert!(!path.exists(), "the entry is removed");
+    created(&path, |file| file.write_all(b"{}\n")).expect("the path is free again");
+    let stands = created(&path, |_| Ok(())).expect_err("an entry stands");
+    assert!(stands.contains("the record is not written"), "{stands}");
+    assert_eq!(
+        fs::read_to_string(&path).expect("the record stands"),
+        "{}\n"
+    );
 }
 
 /// A command line outside the usage exits 2 with the usage and prints no line.

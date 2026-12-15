@@ -2948,8 +2948,10 @@ of the steady hits and of the acknowledged steady fills, each quantile `hit_gate
 (the largest first attempt less intended send among the steady GET rows), `rates` (the rows a second
 of each closed-loop phase), `in_flight` (the largest count of requests in flight in each phase) and,
 for the hit gate's form, `slots` and under `comparison` the sentence on the cell's byte comparison.
-The lines and the notes are the same with and without the word. A write of the record that fails
-behind its creation can leave part of the object at FILE.
+The lines and the notes are the same with and without the word. Where the write of the record or its
+sync fails behind its creation, the tool removes the entry it created, so exit 1 leaves no record at
+FILE and the same words can run again; the entry stays only where that removal fails too, and the
+refusal then names both causes.
 
 The tool exits 0 once the lines are written whole, a targets file of no row included; 1 for an input
 refused or unread and for a record not written, with standard output empty; 2 for a usage fault, a
