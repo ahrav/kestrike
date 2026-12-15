@@ -247,13 +247,38 @@ fn relaunch_cold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 /// Resumes the halted device and closes the owner under the default
-/// quiesce, so the write of the removal record's block executes.
+/// quiesce, so the write of the removal record's block executes. The
+/// change counts as planted only where that write waited at the resume.
 fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
+        let waited = waiting_removal(world).is_some();
         world.scene.control.set_halted(false);
-        true
+        waited
     });
     close_first(world, now)
+}
+
+/// Relaunches the successor under a coverage that holds no entry, as a
+/// successor that fenced no page of the tenure's store loads.
+fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let layout = warm_state(world).layout;
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    plant_once(world, |_| true);
+    relaunched_covered(world, now, (&record, layout, session), (None, None))
+}
+
+/// Hands the judgment a run that marked no acknowledgment of key 2's
+/// INVALIDATE, so its rows hold no INVALIDATE.
+fn judge_covered_unacknowledged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let marks = &mut world.history.marks;
+        let held = marks.len();
+        marks.retain(|mark| *mark != KEY_2_INVALIDATED);
+        marks.len() < held
+    });
+    judge_covered(world, now)
 }
 
 /// Hands the judgment key 2 as a key the successor served its exact bytes.
@@ -436,6 +461,18 @@ static REMOVAL_LANDED: [Step; 15] = replaced(
     step("close-resumed", stop_ready, close_resumed),
 );
 
+static SUCCESSOR_UNCOVERED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "relaunch-offered",
+    step("relaunch-uncovered", relaunchable, relaunch_uncovered),
+);
+
+static UNACKNOWLEDGED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered", always, judge_covered_unacknowledged),
+);
+
 static COVERED_SERVED: [Step; 15] = replaced(
     WL7_OMITTED,
     "judge-covered",
@@ -469,17 +506,21 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// relaunch over a record a planted bump moved under `RELAUNCHED`.
 /// A `wl5` burst containing only entries from key 2's page ends under
 /// `BURST_HELD`. A `wl7` tenure whose device resumes ahead of an ordinary
-/// close lands the removal record's block: the load replays the removal,
-/// no load is offered key 2's entry, and the run ends under `KEY_2_LIVE`.
-/// A `wl7` judgment handed key 2 as served, with the load's omission
-/// witnessed, fails by the rule of a hit an acknowledged invalidation
-/// covered.
+/// close lands the removal record's block: the probe under no coverage
+/// ends `Open` without key 2, and the run ends under `KEY_2_LIVE`. A `wl7`
+/// successor that loads under no coverage restores key 2, and the judgment
+/// fails its restore row by the covered-restore rule. A `wl7` judgment
+/// with no acknowledgment marked holds no INVALIDATE row and fails the
+/// omitted entry by the loss rule. A `wl7` judgment handed key 2 as
+/// served, with the load's omission witnessed, fails by the rule of a hit
+/// an acknowledged invalidation covered.
 #[test]
 fn each_planted_change_ends_under_its_named_premise_or_rule() {
     let lost = Expect::Violation(Obligation::Restart, LOST);
+    let covered = Expect::Violation(Obligation::History, COVERED_RESTORE);
     let covered_hit = Expect::Violation(Obligation::History, COVERED_HIT);
     let looked: &[&str] = &[LOADED_OPEN, LOOKED_UP];
-    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 9] = [
+    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 11] = [
         (
             "get-cancelled",
             &GET_CANCELLED,
@@ -523,6 +564,13 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             Expect::Unsuccessful(KEY_2_LIVE),
             &[],
         ),
+        (
+            "successor-uncovered",
+            &SUCCESSOR_UNCOVERED,
+            covered,
+            &[KEY_2_INVALIDATED, BLOCK_UNWRITTEN, LOADED_OPEN],
+        ),
+        ("unacknowledged", &UNACKNOWLEDGED, lost, &[KEY_2_OMITTED]),
         (
             "covered-served",
             &COVERED_SERVED,

@@ -161,16 +161,20 @@
 //! of the conversion. The successor bumps the record, fences the stored
 //! pages, loads warm under their coverage, installs the fencing and GETs
 //! each published key. Witnesses: the INVALIDATE was acknowledged; the
-//! waiting write carried key 2, and its unit read its earlier bytes after
-//! the stop; a probe of the same record at the same tick under a coverage
-//! that holds no entry kept key 2 resident, so its deadline had not
-//! expired at the load; the successor's coverage excludes key 2; the load
-//! ended `Open` with key 2 not resident and key 1 served its exact bytes;
-//! and the GET of key 2 ended `Missing` with no byte. The judgment writes
-//! the publications, the captured entries, the acknowledged INVALIDATE of
-//! key 2, the activation, a restore row for each key resident on the
-//! successor and each look-up, and requires the whole verdict to pass with
-//! Restart and History activated. The acknowledged INVALIDATE row accounts
+//! write of the block that carried key 2 was the one command the device
+//! held, and its unit read its earlier bytes after the stop; key 2's
+//! captured entry carried a deadline past the physical reading each load
+//! takes, and a probe of the same record at the same tick under a coverage
+//! that holds no entry ended `Open` and kept key 2 resident, so no expiry
+//! verdict and no replayed removal kept the entry from the load; the
+//! successor's coverage excludes key 2; the load ended `Open`, neither the
+//! probe under the successor's coverage nor the successor held key 2, and
+//! key 1 was served its exact bytes; and the GET of key 2 ended `Missing`
+//! with no byte. The judgment writes the publications, the captured
+//! entries, the INVALIDATE of key 2 the run marked acknowledged, the
+//! activation, a restore row for each key the load restored and each
+//! look-up, and requires the whole verdict to pass with Restart and
+//! History activated. The acknowledged INVALIDATE row accounts
 //! for the omitted entry, and a restore of key 2 or a hit of it fails the
 //! run. The control `wl7-covered-live-entry-judged-restored` runs the same
 //! steps and hands the judgment a restore row of key 2. The proven stop
@@ -194,6 +198,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
+use crate::storage::portable::scripted::TEST_EARLIEST;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
@@ -208,7 +213,7 @@ use crate::storage::{
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
-use super::power_cuts::{halt, seen, waiting_metadata};
+use super::power_cuts::{excluded, halt, seen, waiting_metadata};
 use super::*;
 
 /// The records layout `arm_warm` requires the volume to admit. `units` is the
@@ -307,6 +312,7 @@ const PROBE_JUDGED: &str = "the probe's rows passed the oracle";
 const KEY_2_INVALIDATED: &str = "an INVALIDATE of key 2 acknowledged";
 const BLOCK_UNWRITTEN: &str = "the removal record's block was unwritten at the stop";
 const KEY_2_LIVE: &str = "key 2's deadline had not expired at the load";
+const UNCOVERED_OPEN: &str = "the probe under no coverage ended Open";
 const KEY_2_COVERED: &str = "the successor's coverage excludes key 2";
 const KEY_2_OMITTED: &str = "the load omitted key 2 and key 1 served its exact bytes";
 const KEY_2_MISSING: &str = "the read of key 2 ended missing with no byte";
@@ -329,7 +335,7 @@ const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
 pub(super) const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 const UNNAMED: &str = "a recorded restore from a checkpoint the store did not name";
-const COVERED: &str = "a recorded restore of a covered version";
+const COVERED_RESTORE: &str = "a recorded restore of a covered version";
 
 /// For published key `k` in `1..=4`, `UNRESTORED[k - 1]` is its loss mark.
 /// Key 4 is published only by the `wl3` control's `WIDE` tenure.
@@ -953,8 +959,6 @@ fn resident_keys(world: &Mixed<'_, '_, '_>) -> impl Fn(&Storage<TestPlatform>) -
     }
 }
 
-/// On relaunch, `PAGES_FENCED` identifies `Warm::records` as the store of
-/// the successor's fenced pages.
 fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
@@ -963,9 +967,10 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
 }
 
 /// Relaunches the owner warm from `record` under `session`, the session its
-/// bump activated. After a tenure that fenced its pages, the successor
-/// fences the stored pages first, loads under their coverage and installs
-/// the fencing once the load ended `Open`.
+/// bump activated. `PAGES_FENCED` identifies `Warm::records` as the store
+/// of the successor's fenced pages: after a tenure that fenced its pages,
+/// the successor fences the stored pages first, loads under their coverage
+/// and installs the fencing once the load ended `Open`.
 fn relaunched_fenced(
     world: &mut Mixed<'_, '_, '_>,
     now: u64,
@@ -1635,20 +1640,20 @@ pub(super) fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, installed, PAGES_FENCED)
 }
 
-pub(super) fn one(version: u64) -> Interval {
+fn one(version: u64) -> Interval {
     Interval::new(CacheVersion(version), CacheVersion(version)).expect("an ordered interval")
 }
 
 /// A successful `hold` leaves the invalidation pending for the next page
 /// write.
-pub(super) fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
+fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
     let owner = &mut world.scene.owner;
     (owner.invalidate_interval(&key, interval, 4, &mut budget())).is_ok()
 }
 
 /// Writes the held pages over the family's store: the entries the writes
 /// acknowledged, `None` when the fencing withdrew.
-pub(super) fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
+fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
     let mut client = client(&warm_state(world).records.clone());
     let mut acknowledged = Vec::new();
     let owner = &mut world.scene.owner;
@@ -1663,13 +1668,24 @@ fn admits_between(world: &mut Mixed<'_, '_, '_>) -> bool {
     fencing.is_some_and(|fencing| fencing.admits(&key(2), BETWEEN))
 }
 
+/// Takes INVALIDATE(key `n`, `[version, version]`) and writes its coverage
+/// page over the family's store; whether that write acknowledged exactly
+/// the entry.
+pub(super) fn invalidate_at(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (n, version): (u8, u64),
+) -> bool {
+    let entry = (key(n), one(version));
+    hold(world, entry) && write(world, now).is_some_and(|acked| acked == [entry])
+}
+
 /// Four INVALIDATEs of key 2, at versions 1, 5, 9 and 13, each acknowledged
 /// by its page write before the next.
 fn invalidate_acked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let acked = [1, 5, 9, 13].into_iter().all(|version| {
-        hold(world, (key(2), one(version)))
-            && write(world, now).is_some_and(|acked| acked == [(key(2), one(version))])
-    });
+    let acked = [1, 5, 9, 13]
+        .into_iter()
+        .all(|version| invalidate_at(world, now, (2, version)));
     premised(world, acked, FOUR_ACKED)
 }
 
@@ -1752,33 +1768,27 @@ fn write_pages(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     )
 }
 
-/// Takes INVALIDATE(key `n`, `[0, 0]`) and writes its coverage page over
-/// the family's store; whether that write acknowledged exactly the entry.
-pub(super) fn invalidate_version_0(world: &mut Mixed<'_, '_, '_>, now: u64, n: u8) -> bool {
-    let entry = (key(n), one(0));
-    hold(world, entry) && write(world, now).is_some_and(|acked| acked == [entry])
-}
-
-/// The INVALIDATE of key 2, acknowledged on its coverage page write. The
-/// step starts the bounded wait of `stop_proven` for the removal record's
-/// block.
+/// The INVALIDATE of key 2 at the version the tenure published it,
+/// acknowledged on its coverage page write. The step starts the bounded
+/// wait of `stop_proven` for the removal record's block.
 fn invalidate_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let acked = invalidate_version_0(world, now, 2);
+    let acked = invalidate_at(world, now, (2, 0));
     world.history.since = now;
     world.history.wake = Some(now + BOUND_US + 1);
     premised(world, acked, KEY_2_INVALIDATED)
 }
 
-/// The write the halted device holds waiting in the suffix's blocks, when
-/// the block it carries holds key 2: that block and its byte offset on the
-/// device. The tenure's suffix was idle before the halt, so the write
-/// carries the removal record of key 2's INVALIDATE. An overflowed device
-/// capture yields `None`.
+/// The block of the one command the halted device holds, when that command
+/// is a write waiting in the suffix's blocks and the block holds key 2:
+/// the block and its byte offset on the device. The tenure's suffix was
+/// idle before the halt, so the write carries the removal record of key
+/// 2's INVALIDATE. An overflowed device capture yields `None`.
 fn waiting_removal(world: &Mixed<'_, '_, '_>) -> Option<(Vec<u8>, usize)> {
     let control = &world.scene.control;
     let seen = seen(control);
     let layout = world.history.warm.as_ref()?.layout;
-    let (token, start) = waiting_metadata(&seen, &layout).filter(|_| !seen.1.overflow)?;
+    let alone = seen.0.len() == 1 && !seen.1.overflow;
+    let (token, start) = waiting_metadata(&seen, &layout).filter(|_| alone)?;
     let block = control.submitted(token)?;
     let carries = block.windows(32).any(|bytes| bytes == key(2));
     carries.then_some((block, usize::try_from(start).ok()?))
@@ -1790,11 +1800,12 @@ fn stop_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     waiting_removal(world).is_some() || now > world.history.since + BOUND_US
 }
 
-/// Ends the tenure by a proven stop while the halted device holds the
-/// write of the removal record's block. `BLOCK_UNWRITTEN` forms when that
-/// write waited, the stop left no command on the device and the block's
-/// unit on the media reads its bytes from before the stop, which differ
-/// from the block the write carried.
+/// Ends the tenure by a proven stop while the write of the removal
+/// record's block is the one command the halted device holds.
+/// `BLOCK_UNWRITTEN` forms when that write waited alone, the stop left no
+/// command on the device and the block's unit on the media reads its
+/// bytes from before the stop, which differ from the block the write
+/// carried.
 fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.wake = None;
     let Some((block, start)) = waiting_removal(world) else {
@@ -1814,40 +1825,55 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 /// Relaunches the owner warm behind a probe of the same record at the same
-/// tick under a coverage that holds no entry. `KEY_2_LIVE` forms when that
-/// probe keeps key 2 resident: the conversion keeps an entry only while
-/// its deadline has not expired, so the successor's load, which reads the
-/// same record and media under the same clock samples, is offered key 2's
-/// entry live. `KEY_2_COVERED` forms when the coverage the successor
-/// fenced, loaded under and installed excludes key 2 at the version the
-/// tenure published.
+/// tick under a coverage that holds no entry. A probe that ends other
+/// than `Open` ends the run Unsuccessful under `UNCOVERED_OPEN`.
+/// `KEY_2_LIVE` forms when key 2's captured entry carries a portable
+/// deadline more than a second past the earliest bound of the physical
+/// reading each load of the run takes, and the probe keeps key 2
+/// resident: no expiry verdict omits the entry and no replayed removal
+/// drops it, so the successor's load, which reads the same record and
+/// media under the same clock samples, is offered the entry live.
+/// `KEY_2_COVERED` is marked when the coverage the successor fenced,
+/// loaded under and installed excludes key 2 at the version the tenure
+/// published; a successor whose coverage lacks the entry runs on to the
+/// judgment.
 fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
     let uncovered = probed_open(world, now, (&record, layout), session.get(), (None, None));
-    let live = uncovered.is_some_and(|kept| kept.is_ok_and(|kept| kept.contains(&2)));
-    if premised(world, live, KEY_2_LIVE) == 0
-        || relaunched_fenced(world, now, (&record, layout, session)) == 0
-    {
+    let Some(Ok(kept)) = uncovered else {
+        return premised(world, false, UNCOVERED_OPEN);
+    };
+    mark(world, UNCOVERED_OPEN);
+    let deadline = warm_state(world).deadline_ns;
+    let ahead = deadline.is_some_and(|deadline| deadline > TEST_EARLIEST + SECOND_NS);
+    if premised(world, ahead && kept.contains(&2), KEY_2_LIVE) == 0 {
+        return 0;
+    }
+    let open = relaunched_fenced(world, now, (&record, layout, session));
+    if open == 0 {
         return 0;
     }
     let fencing = world.scene.owner.coverage_mut();
-    let coverage = fencing.and_then(|fencing| fencing.coverage());
-    let covered = coverage.is_some_and(|coverage| coverage.excludes(&key(2), CacheVersion(0)));
-    premised(world, covered, KEY_2_COVERED)
+    if excluded(fencing.map(|fencing| &*fencing), 2) {
+        return mark(world, KEY_2_COVERED);
+    }
+    open
 }
 
 /// The judgment of a load that was offered key 2's covered entry. Its rows
-/// hold each publication, each captured entry, the acknowledged INVALIDATE
-/// of key 2, the successor's activation, a restore row for each published
-/// key resident on the successor and for key `handed`, and each look-up:
-/// a hit with its complete delivery for a key served its exact bytes, a
-/// miss for every other. The whole verdict is judged: any violation fails
-/// the run under its rule, and a pass marks the two checks once it
-/// activated Restart and History. The omission and the read with no byte
-/// are marked from the successor's state ahead of the verdict.
+/// hold each publication, each captured entry, the INVALIDATE of key 2
+/// where the run marked its acknowledgment, the successor's activation, a
+/// restore row for each published key the load restored and for key
+/// `handed`, and each look-up: a hit with its complete delivery for a key
+/// served its exact bytes, a miss for every other. A key counts as
+/// restored when the probe under the successor's coverage held it at its
+/// load's end or the successor holds it at the judgment. The whole verdict
+/// is judged: any violation fails the run under its rule, and a pass marks
+/// the two checks once it activated Restart and History. The omission and
+/// the read with no byte are marked ahead of the verdict.
 fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
     let storage = world.storage();
     let warm = world.history.warm.as_ref().expect("the warm-load state");
@@ -1855,8 +1881,13 @@ fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
         g: warm.successor >> 32,
         a: warm.successor & 0xFFFF_FFFF,
     };
-    let resident = |n: u8| resident_unit(storage, n).is_some();
-    let omitted = !resident(2) && warm.served.contains(&1);
+    let loaded = |n: u8| {
+        warm.probe_kept
+            .as_ref()
+            .is_some_and(|kept| kept.contains(&n))
+    };
+    let restored = |n: u8| loaded(n) || resident_unit(storage, n).is_some();
+    let omitted = !restored(2) && warm.served.contains(&1);
     let missing = warm.missed.contains(&2);
     let mut rows = Script::new();
     for &(n, label, _) in &warm.published {
@@ -1865,11 +1896,13 @@ fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
     for &(n, label, unit) in &warm.published {
         rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
     }
-    rows.invalidate(KeyId(2), Answer::Acknowledged);
+    if world.history.marks.contains(&KEY_2_INVALIDATED) {
+        rows.invalidate(KeyId(2), Answer::Acknowledged);
+    }
     rows.activate(EVIDENCE, Some(tenure), Some(CUT));
     rows.in_tenure(Some(tenure));
     for &(n, label, _) in &warm.published {
-        if handed == Some(n) || resident(n) {
+        if handed == Some(n) || restored(n) {
             rows.restore(KeyId(n), label, CUT);
         }
     }
@@ -2392,6 +2425,7 @@ const WL7_WITNESSES: &[&str] = &[
     SUFFIX_LANDED,
     KEY_2_INVALIDATED,
     BLOCK_UNWRITTEN,
+    UNCOVERED_OPEN,
     KEY_2_LIVE,
     SUCCESSOR_FENCED,
     RELAUNCHED,
@@ -2618,7 +2652,7 @@ pub(super) const WARM_LOADS: [History; 19] = [
                 &WL7_RESTORED,
                 WL7_WITNESSES,
                 RESTART_HISTORY,
-                Expect::Violation(Obligation::History, COVERED),
+                Expect::Violation(Obligation::History, COVERED_RESTORE),
             ),
             1,
         )),
@@ -3083,15 +3117,18 @@ pub(crate) mod tests {
     /// Each history of the family ends as it declares under each pinned
     /// root, with its required checks fired, and its bundle replays equal.
     /// The case runs every pair before it fails and names each pair that
-    /// departed with its ending, so a tree that changes the endings of two
-    /// histories shows both.
+    /// departed with its ending and each pair whose run panicked, so a tree
+    /// that changes the endings of two histories shows both.
     #[test]
     fn every_warm_load_history_ends_as_declared_under_pinned_roots() {
         let mut departed = Vec::new();
         for history in &WARM_LOADS {
             for root in ROOTS {
-                if let Some(fault) = fault(history, root) {
-                    departed.push(format!("{} at {root} {fault}", history.name));
+                let run = format!("{} at {root}", history.name);
+                match crate::sim::unwind::caught(|| fault(history, root)) {
+                    Ok(None) => {}
+                    Ok(Some(fault)) => departed.push(format!("{run} {fault}")),
+                    Err(panic) => departed.push(format!("{run} panicked at {panic}")),
                 }
             }
         }
