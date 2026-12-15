@@ -2765,10 +2765,12 @@ fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
         );
         let left = std::fs::symlink_metadata(root.join("corpus")).unwrap();
         let blocker = match link {
-            true => std::fs::read_link(root.join("corpus")).unwrap(),
-            false => PathBuf::from(std::fs::read_to_string(root.join("corpus")).unwrap()),
+            true => std::fs::read_link(root.join("corpus"))
+                .unwrap()
+                .into_os_string(),
+            false => std::fs::read_to_string(root.join("corpus")).unwrap().into(),
         };
-        let put = PathBuf::from(if link { "corpus.old" } else { "file" });
+        let put = std::ffi::OsString::from(if link { "corpus.old" } else { "file" });
         assert_eq!(
             (left.file_type().is_symlink(), blocker),
             (link, put),
