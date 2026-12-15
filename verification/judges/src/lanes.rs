@@ -55,7 +55,7 @@ pub fn bound(binding: &Binding, out: &str) -> Judged<String> {
         .get("packages")
         .and_then(Value::as_array)
         .ok_or_else(|| unparsed("holds no packages list"))?;
-    let mut owners = Vec::new();
+    let mut found = Vec::new();
     let mut members = 0usize;
     for package in packages {
         let name = package.get("name").and_then(Value::as_str);
@@ -70,14 +70,14 @@ pub fn bound(binding: &Binding, out: &str) -> Judged<String> {
             let (Some(title), Some(kinds)) = (title, kinds) else {
                 return Err(unparsed("holds a target with no name or kind"));
             };
-            let mut kinds = kinds.iter().filter_map(Value::as_str);
-            let matched = match &binding.kind {
-                Kind::Lib if name == binding.package => kinds.any(lib_kind),
-                Kind::Lib => false,
-                Kind::Test(test) => title == test && kinds.any(|kind| kind == "test"),
+            let kinds: Option<Vec<&str>> = kinds.iter().map(Value::as_str).collect();
+            let kinds = kinds.ok_or_else(|| unparsed("holds a target kind that is no string"))?;
+            let wanted = match &binding.kind {
+                Kind::Lib => kinds.iter().any(|kind| lib_kind(kind)),
+                Kind::Test(_) => kinds.contains(&"test"),
             };
-            if matched {
-                owners.push((name, title));
+            if wanted {
+                found.push((name, title.replace('-', "_")));
             }
         }
     }
@@ -87,25 +87,40 @@ pub fn bound(binding: &Binding, out: &str) -> Judged<String> {
             "the workspace holds {members} members named {package}"
         )));
     }
-    let stem = match (&binding.kind, owners.as_slice()) {
-        (_, [(owner, title)]) if *owner == package.as_str() => title.replace('-', "_"),
-        (Kind::Lib, []) => return Err(refuse(format!("{package} holds no lib target"))),
-        (Kind::Test(test), []) => {
-            return Err(refuse(format!("no member holds a test target {test}")));
-        }
-        (Kind::Test(test), [(owner, _)]) => {
-            return Err(refuse(format!(
-                "the test target {test} belongs to {owner}, not {package}"
-            )));
-        }
-        (_, many) => {
-            return Err(refuse(format!(
-                "{} targets answer the row's target in the workspace",
-                many.len()
-            )));
+    let stem = match &binding.kind {
+        Kind::Test(test) => test.replace('-', "_"),
+        Kind::Lib => {
+            let own: Vec<&String> = (found.iter())
+                .filter(|(owner, _)| *owner == package.as_str())
+                .map(|(_, stem)| stem)
+                .collect();
+            match own.as_slice() {
+                [one] => (*one).clone(),
+                [] => return Err(refuse(format!("{package} holds no lib target"))),
+                many => {
+                    return Err(refuse(format!(
+                        "{package} holds {} lib targets",
+                        many.len()
+                    )));
+                }
+            }
         }
     };
-    Ok(stem)
+    let owners: Vec<&str> = (found.iter())
+        .filter(|(_, title)| *title == stem)
+        .map(|(owner, _)| *owner)
+        .collect();
+    match (&binding.kind, owners.as_slice()) {
+        (_, [owner]) if *owner == package.as_str() => Ok(stem),
+        (Kind::Test(test), []) => Err(refuse(format!("no member holds a test target {test}"))),
+        (Kind::Test(test), [owner]) => Err(refuse(format!(
+            "the test target {test} belongs to {owner}, not {package}"
+        ))),
+        (_, many) => Err(refuse(format!(
+            "{} targets answer the row's target in the workspace",
+            many.len()
+        ))),
+    }
 }
 
 impl Plan {
