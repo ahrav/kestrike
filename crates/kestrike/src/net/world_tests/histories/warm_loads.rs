@@ -234,6 +234,7 @@ pub(super) const RELAUNCHED: &str = "owner relaunched warm";
 pub(super) const LOADED_OPEN: &str = "the warm load ended Open";
 pub(super) const LOOKED_UP: &str = "each published key was looked up";
 const ALL_SERVED: &str = "every published key served";
+const STRANGER_MISSING: &str = "the stranger's read ended Missing";
 pub(super) const KEPT: &str = "the warm load kept every captured entry";
 const RESTORED: &str = "every published key restored";
 const UNJUDGED: &str = "the warm load reached no restart verdict";
@@ -1359,6 +1360,22 @@ pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     }
 }
 
+/// Collects client 1's GET, a read of the stranger key under a plan that
+/// sets `read_stranger`, through the world's read action, which judges the
+/// outcome and the bytes by `misread` and records a failure itself. Nothing
+/// registers the stranger key, so a complete read of it fails the run
+/// through the rule "a hit of a version no linearized fill published";
+/// `Plant::UnpublishedHit` turns a `Missing` read into such a complete
+/// read. A read that ended `Missing` with no byte marks `STRANGER_MISSING`;
+/// any other ending that the read action left unjudged ends the run
+/// Unsuccessful under that mark.
+fn collect_stranger(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.read(1);
+    let get = world.gets[1].as_ref().expect("the stranger's GET");
+    let missed = get.outcome == Some(Outcome::Missing) && get.bytes.is_empty();
+    premised(world, missed, STRANGER_MISSING)
+}
+
 /// `CUT` stands for the published checkpoint together with the suffix the
 /// first tenure opened after it. The judgment asserts a captured row for each
 /// key the first tenure acknowledged. A key counts as restored from one of
@@ -1687,6 +1704,72 @@ const RELAUNCHED_STEPS: [Step; 5] = [
     step("judge-warm", always, judge_warm),
     JUDGE,
 ];
+
+/// The script of [`STRANGER_BEHIND_RESTART`]. The pass cuts key 1 alone,
+/// the resident object the warm-load state starts with.
+const STRANGER_STEPS: [Step; 10] = [
+    step("arm", always, arm_warm),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+    step("close-owner", always, close_first),
+    step("relaunch", relaunchable, relaunch_warm),
+    step("look-up", look_ready, look_up),
+    step("get-stranger", active_get, old_get),
+    step("collect-stranger", old_decided, collect_stranger),
+    step("judge-warm", always, judge_warm),
+    JUDGE,
+];
+
+const STRANGER_WITNESSES: &[&str] = &[
+    ADMITTED,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    OWNER_CLOSED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    STRANGER_MISSING,
+    KEPT,
+];
+
+/// The restart run of the boundary-collision case, which
+/// [`stranger_behind_restart`] runs and no catalog lists. A tenure
+/// publishes a capture pass that holds key 1 and closes, and its successor
+/// loads that checkpoint warm. The successor serves key 1 its exact bytes,
+/// and client 1 then reads the stranger key, which nothing was published
+/// under. The marks hold an `Open` load, key 1 restored and served, and
+/// the stranger's read ended `Missing` with no byte.
+///
+/// Property: "a hit of a version no linearized fill published", array
+/// `ORACLE` of `crates/kestrike/src/net/world_tests/narrate/rules.rs`,
+/// under `Obligation::History`: a read of the stranger key that completes
+/// fails the run through it. The obligation record
+/// `a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16` of
+/// `verification/obligations.json` states the run and its limits.
+static STRANGER_BEHIND_RESTART: History = warm_load(
+    "collision-behind-restart",
+    &STRANGER_STEPS,
+    STRANGER_WITNESSES,
+    Expect::Pass,
+);
+
+/// The scenario of [`STRANGER_BEHIND_RESTART`] under `root`: the history's
+/// own plan, whose client 1 reads the stranger key. With `collide`, each
+/// incarnation's index hashes the stranger key to key 1's word, so the
+/// successor's read of the stranger key finds the restored entry of key 1.
+pub(in super::super) fn stranger_behind_restart(
+    root: u64,
+    collide: bool,
+) -> super::super::bundle::Scenario {
+    let (profile, plan, goal) = scenario_of(&STRANGER_BEHIND_RESTART, root);
+    let plan = Plan {
+        read_stranger: true,
+        collide,
+        ..plan
+    };
+    (profile, plan, goal)
+}
 
 const WL1_ATTEMPTED: [Step; 18] = joined(
     [
