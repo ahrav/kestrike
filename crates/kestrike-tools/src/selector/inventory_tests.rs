@@ -46,6 +46,7 @@ const SURROGATE: &str = "the library takes as no regular expression a text that 
 const COUNT: &str = "the library reports the row s problem for a count that the script s compile raises on outside the errors it takes as no expression";
 const SHAPE: &str = "the library returns a fault for a member of another type than the schema gives it, where the script goes on";
 const RECORD: &str = "the library refuses the catalog at a record that breaks the catalog s shape rule, where the script reads the tests the record holds";
+const KEYED: &str = "the library refuses the catalog at the first key of a records map and at the first code point of a records string, where the script reads no record from either";
 const NONMAP: &str =
     "cited_tests returns no test for a record that is no map, where the script raises";
 
@@ -500,7 +501,7 @@ fn agrees(row: &Value, found: &Value, inventory: Option<&Value>, paths: &[PathBu
             );
             assert!(raised(row).is_some(), "the row {name}");
         }
-        Some(stated @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP | RECORD)) => {
+        Some(stated @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP | RECORD | KEYED)) => {
             let library = member(row, "library").map(|library| relocated(library, paths));
             let library =
                 library.unwrap_or_else(|| panic!("the row {name} holds the library's result"));
@@ -1002,6 +1003,26 @@ fn a_catalog_record_of_the_wrong_shape_refuses_the_declaration_with_the_shape_ru
     let fuzzed = small_catalog(&appended(&bare.replace("JOB", "fuzz")));
     let sound = declare(&inventory, &registry, &small("catalog")).expect("the fixtures declare");
     assert_eq!(declare(&inventory, &registry, &fuzzed), Ok(sound));
+    // A job that the sanitized entry's target alone names reaches the same rule.
+    let sanitized = applied(
+        &inventory,
+        &parsed(&Text::from(
+            r#"[["remove", ["ordinary", "core", "required", "core", "catalog"]],
+                ["set", ["asan", "required", "core", "catalog"], "workspace"]]"#,
+        )),
+    );
+    assert!(declare(&sanitized, &registry, &small("catalog")).is_ok());
+    let lacking = small_catalog(r#"[["remove", ["records", 0, "reference"]]]"#);
+    match declare(&sanitized, &registry, &lacking) {
+        Err(Error::Refused(refusal)) => assert_eq!(
+            (refusal.code(), refusal.reason().to_string()),
+            (
+                TOOL_FAILURE,
+                format!("malformed catalog record 0 with id 'first': {fields}")
+            )
+        ),
+        other => panic!("a refusal, not {other:?}"),
+    }
     // A load passes the declaration's refusal on.
     let files = Scratch::under(&scratch.0, "load");
     let paths: Vec<PathBuf> = FILES
@@ -1023,6 +1044,42 @@ fn a_catalog_record_of_the_wrong_shape_refuses_the_declaration_with_the_shape_ru
         }
         other => panic!("a refusal, not {other:?}"),
     }
+}
+
+/// `declare` treats the keys of a `records` map and the code points of a `records` string as
+/// records, so the first one fails the required-fields rule. A map or a string of zero items
+/// declares as an empty list does, and a declaration whose targets name no catalog job succeeds
+/// on a catalog it leaves unread.
+#[test]
+fn a_records_map_or_string_refuses_the_declaration_at_its_first_key_or_code_point() {
+    let scratch = Scratch::new("selector-inventory");
+    let whole = parsed(&Text::from(r#"{"base": "small", "edits": []}"#));
+    let registry = registry_of(&whole, &scratch);
+    let inventory = small("inventory");
+    let records = |records: &str| small_catalog(&format!(r#"[["set", ["records"], {records}]]"#));
+    let words = "malformed catalog record 0: needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    for keyed in [r#"{"first": {"id": "first"}, "second": 2}"#, r#""é𝄞""#] {
+        match declare(&inventory, &registry, &records(keyed)) {
+            Err(Error::Refused(refusal)) => {
+                let found = (refusal.code(), refusal.reason().to_string());
+                assert_eq!(found, (TOOL_FAILURE, words.to_owned()), "{keyed}");
+            }
+            other => panic!("{keyed}: a refusal, not {other:?}"),
+        }
+    }
+    let listed = declare(&inventory, &registry, &records("[]")).expect("an empty list declares");
+    for empty in ["{}", r#""""#] {
+        let declared = declare(&inventory, &registry, &records(empty));
+        assert_eq!(declared.as_ref(), Ok(&listed), "{empty}");
+    }
+    let jobless = applied(
+        &inventory,
+        &parsed(&Text::from(
+            r#"[["remove", ["ordinary", "core", "required", "core", "catalog"]]]"#,
+        )),
+    );
+    let keyed = records(r#"{"first": 1}"#);
+    assert!(declare(&jobless, &registry, &keyed).is_ok());
 }
 
 #[test]
@@ -1119,6 +1176,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
         SHAPE,
         NONMAP,
         RECORD,
+        KEYED,
     ];
     let mut count = 0;
     for function in [
@@ -1132,7 +1190,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
             count += 1;
         }
     }
-    assert_eq!(count, 68);
+    assert_eq!(count, 70);
 }
 
 /// The checkout's own inventory, registry and catalog load, so each lane's tool has a declared

@@ -4,7 +4,8 @@
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
 //! environment. Both hold each record to the catalog's shape rule through [`malformed`] before
 //! they read a member of it, so an `id` and an `invariant` that are compared are texts of a record
-//! the rule admits.
+//! the rule admits. Each side is judged under the fuzz lanes of its own inventory: the tree's
+//! records under the tree's, the base's under those of the merge base.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -13,18 +14,20 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 
 use super::fault::Fault;
-use super::records::{malformed, records_of};
+use super::records::{keyed, malformed, records_of};
 use super::register::{Files, register_rows, strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT};
 use crate::environ::{Environ, remove};
 use crate::json::{Object, Text, Value};
+use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
 use crate::{git, python};
 
 const CODE: &str = "contract-change";
 const GIT_PLACES: [&str; 3] = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"];
 const CATALOG: &str = "verification/obligations.json";
+const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTER: &str = "verification/intake";
 
 /// The caller writes `UNCOMPARED` to standard error when [`contract_command`] returns it as the
@@ -70,8 +73,9 @@ pub struct Change {
     pub rows: Vec<Text>,
 }
 
-/// `contract_judgment` returns the refusal of [`malformed`] for each `catalog` record that the
-/// catalog's shape rule fails under the lanes of `fuzz`, and compares no member of such a record.
+/// `contract_judgment` returns the refusals of [`keyed`] for a `records` object or text, then the
+/// refusal of [`malformed`] for each `catalog` record that the catalog's shape rule fails under
+/// the lanes of `fuzz`, and compares no member of such a record.
 /// It compares the `invariant` of each other record to the value `invariants` holds under the
 /// record's `id`, by [`python::equal`], and skips records whose `id` is absent from `invariants`.
 /// For each differing invariant, it returns a [`Change`] listing the names of rows whose `kind` is
@@ -96,8 +100,9 @@ pub fn contract_judgment(
                 && !held.contains(*name)
         })
         .collect();
-    let (mut refusals, mut changes) = (Vec::new(), Vec::new());
-    for (index, record) in records_of(catalog)?.iter().enumerate() {
+    let records = records_of(catalog)?;
+    let (mut refusals, mut changes) = (keyed(catalog, fuzz).collect::<Vec<_>>(), Vec::new());
+    for (index, record) in records.iter().enumerate() {
         if let Some(refused) = malformed(index, record, fuzz) {
             refusals.push(refused);
             continue;
@@ -192,23 +197,34 @@ fn commit_of(answer: &[u8]) -> Result<&str, Fault> {
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
 }
 
-/// `base_invariants` reads `held`, the bytes of a base's catalog, and returns the `invariant` of
-/// each record under its `id`. Its error is the reason the catalog is unreadable; for the first
-/// record the catalog's shape rule fails under the lanes of `fuzz` the reason is `record`, the
-/// record's name in the refusal of [`malformed`] as [`python::repr_3_9`] writes it, `: ` and the
-/// sentence of the failed rule.
-fn base_invariants(held: &[u8], fuzz: &[Text]) -> Result<HashMap<Text, Value>, String> {
+/// `held_json` reads `held`, the bytes of a file of a base's tree, as UTF-8 through
+/// [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file is unreadable.
+fn held_json(held: &[u8]) -> Result<Value, String> {
     if held.len() as u64 > READ_LIMIT {
         return Err(format!("it holds more than {READ_LIMIT} bytes"));
     }
     let text = str::from_utf8(held).map_err(|error| error.to_string())?;
-    let catalog = strict_json(text)?;
-    let records = records_of(&catalog).map_err(|fault| fault.reason().to_string())?;
+    strict_json(text)
+}
+
+/// `base_invariants` returns the `invariant` of each record of `catalog`, a base's catalog, under
+/// its `id`. Its error is the reason the catalog is unreadable. For the first item the catalog's
+/// shape rule fails under the lanes of `fuzz`, a key of a `records` object or a code point of a
+/// `records` text ahead of a record, the reason is `record`, the item's name in the refusal of
+/// [`malformed`] as [`python::repr_3_9`] writes it, `: ` and the sentence of the failed rule.
+fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value>, String> {
+    let records = records_of(catalog).map_err(|fault| fault.reason().to_string())?;
+    let failed = |refused: Refusal| {
+        let named = python::repr_3_9(&refused.record);
+        format!("record {named}: {}", refused.reason)
+    };
+    if let Some(refused) = keyed(catalog, fuzz).next() {
+        return Err(failed(refused));
+    }
     let mut invariants = HashMap::new();
     for (index, record) in records.iter().enumerate() {
         if let Some(refused) = malformed(index, record, fuzz) {
-            let named = python::repr_3_9(&refused.record);
-            return Err(format!("record {named}: {}", refused.reason));
+            return Err(failed(refused));
         }
         // The shape rule admits an object alone, whose `id` and `invariant` are texts.
         if let Value::Object(record) = record
@@ -222,26 +238,24 @@ fn base_invariants(held: &[u8], fuzz: &[Text]) -> Result<HashMap<Text, Value>, S
 }
 
 /// `base_contract` asks the repository of `top` for the commit `<base>^{commit}`, for the merge
-/// base of that commit and `HEAD`, for the names of the catalog and of the register's entries in
-/// the merge base's tree and, where the tree holds the catalog, for the catalog's bytes there. It
-/// reads those bytes as UTF-8 through [`strict_json`] with the [`READ_LIMIT`] bound and holds each
-/// record to the catalog's shape rule under the lanes of `fuzz`, the caller's fuzz lanes. A later
-/// record of one id replaces the earlier one's invariant.
+/// base of that commit and `HEAD`, for the names of the catalog, of the inventory and of the
+/// register's entries in the merge base's tree and, where the tree holds the catalog, for the
+/// bytes of the catalog and of the inventory there. It reads each through [`held_json`] and holds
+/// each record to the catalog's shape rule under the merge base's own fuzz lanes, the
+/// [`qualified_lanes`] of its inventory: a record's job is a fuzz lane where the commit that
+/// holds the record declares it as one. A merge base with the catalog and without the inventory
+/// declares none. A later record of one id replaces the earlier one's invariant.
 ///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
-/// commit, when the commit shares no history with `HEAD`, when the tree or the catalog cannot be
-/// read, and when the catalog exceeds [`READ_LIMIT`] bytes, contains invalid UTF-8, fails
-/// [`strict_json`], fails [`records_of`] or holds a record the shape rule fails: that crash ends in
-/// `record`, the record's name and the sentence of the failed rule. It returns a
-/// `UnicodeDecodeError` [`Fault`] when Git prints a commit id containing invalid UTF-8.
-pub fn base_contract(
-    top: &Path,
-    base: &OsStr,
-    environ: &Environ,
-    fuzz: &[Text],
-) -> Result<Base, Fault> {
+/// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
+/// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
+/// UTF-8 or fails [`strict_json`], and when the catalog fails [`records_of`] or holds an item
+/// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
+/// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
+/// containing invalid UTF-8.
+pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");
@@ -275,22 +289,32 @@ pub fn base_contract(
             commit,
             "--",
             CATALOG,
+            INVENTORY,
             &register,
         ]
         .map(OsStr::new),
     )?
     .ok_or_else(|| Crash::new(text!("unreadable tree of ", commit)))?;
     let names: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
-    let mut invariants = HashMap::new();
-    if names.contains(&CATALOG.as_bytes()) {
-        let unreadable = || text!("unreadable ", CATALOG, " at ", commit);
+    let unreadable = |name: &str| text!("unreadable ", name, " at ", commit);
+    let held = |name: &str| -> Result<Option<Value>, Crash> {
+        if !names.contains(&name.as_bytes()) {
+            return Ok(None);
+        }
         let mut blob = OsString::from(commit);
         blob.push(":");
-        blob.push(CATALOG);
-        let held = git_read(top, environ, &[OsStr::new("show"), &blob])?
-            .ok_or_else(|| Crash::new(unreadable()))?;
-        invariants = base_invariants(&held, fuzz)
-            .map_err(|reason| Crash::new(text!(unreadable(), ": ", reason)))?;
+        blob.push(name);
+        let bytes = git_read(top, environ, &[OsStr::new("show"), &blob])?
+            .ok_or_else(|| Crash::new(unreadable(name)))?;
+        let read = held_json(&bytes);
+        read.map(Some)
+            .map_err(|reason| Crash::new(text!(unreadable(name), ": ", reason)))
+    };
+    let mut invariants = HashMap::new();
+    if let Some(catalog) = held(CATALOG)? {
+        let fuzz = held(INVENTORY)?.map_or_else(Vec::new, |held| qualified_lanes(&held).fuzz);
+        invariants = base_invariants(&catalog, &fuzz)
+            .map_err(|reason| Crash::new(text!(unreadable(CATALOG), ": ", reason)))?;
     }
     let rows = names
         .iter()
@@ -318,9 +342,9 @@ pub struct Compared {
 /// `contract_command` returns no refusal, null report members and the notice when `base` is
 /// `None`. With a base it reads [`base_contract`], reads the register `verification/intake` under
 /// `top` through [`register_rows`] with a sink that drops each refusal, and returns the refusals
-/// and changes of [`contract_judgment`] with the commit compared. `fuzz` names the lanes whose
-/// records the catalog's shape rule admits with no test and no control, for the catalog and for
-/// the base's alike.
+/// and changes of [`contract_judgment`] with the commit compared. `fuzz` names the fuzz lanes of
+/// the tree's inventory, under which the shape rule judges the records of `catalog`; the base's
+/// records are judged under the base's own.
 ///
 /// # Errors
 ///
@@ -343,7 +367,7 @@ pub fn contract_command(
             notice: Some(UNCOMPARED),
         });
     };
-    let base = base_contract(top, base, environ, fuzz)?;
+    let base = base_contract(top, base, environ)?;
     let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {});
     let (refusals, changes) =
         contract_judgment(catalog, &rows, &base.invariants, &base.rows, fuzz)?;

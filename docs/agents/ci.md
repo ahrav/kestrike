@@ -1976,7 +1976,8 @@ receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `
 manifest's registry rows in its own process, through `registry_rows` of
 `crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
-manifest the check admits; behind a
+manifest the check admits. The loaders declare the inventory, so the check refuses a catalog that
+holds a record the catalog's shape rule fails. Behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
 The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
 reader bounds each read. A HELD episode verifies only when
@@ -5122,9 +5123,21 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   judgment, and its `invariant` is compared with no earlier text. A merge
   base whose catalog holds such a record ends the command as a crash,
   `unreadable verification/obligations.json at <commit>: record <name>: <sentence>`,
-  where the name is the record's `id`, or its place in the list for an item
-  that is no map. The rule reads the base's records under the tree's fuzz
-  lanes. The pre-push tool names the base, the pushed
+  where the name is the record's `id` as Python's `repr` writes it,
+  `'unit-one'` for the text `unit-one`, `None` for a map without one, or its
+  place in the list, counted from 0, for an item that is no map. A
+  `records` map or text holds no record: each of its keys or code points is
+  an item the rule fails. The tree's judgment refuses each one under
+  `malformed-record` by its place, and a merge base with one ends as that
+  crash for `record 0`; an empty map, an empty text and an empty list hold
+  no item. The rule reads the base's records under the base's own fuzz
+  lanes, the qualified lanes without a `target` in
+  `scripts/test-inventory.json` at the merge base, so a change that retires
+  or renames a fuzz lane leaves its base readable. A merge base that holds
+  the catalog and no inventory names no fuzz lane, and one whose inventory
+  cannot be read as strict JSON ends the command as the crash
+  `unreadable scripts/test-inventory.json at <commit>: <reason>`. The
+  pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
   compares no earlier text and says so. The `Obligation catalog admission`

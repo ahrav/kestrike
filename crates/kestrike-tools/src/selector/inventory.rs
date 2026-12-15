@@ -21,7 +21,8 @@
 //! target names a job. In that case, [`declare`] reports a fault if the catalog is not a map or its
 //! `records` value is a number, a boolean or null, and refuses the catalog at its first record that
 //! [`check_shape`] fails, before it reads a member of a record: a job's tests are the tests of
-//! records the receipt verifier's admission also takes.
+//! records the receipt verifier's admission also takes. A `records` map with a key and a `records`
+//! string with a character are refused at record 0, the first key or character.
 //!
 //! [`load_inventory`] holds the inventory's and the catalog's texts to [`MAX_REGISTRY_DEPTH`] levels of
 //! nesting, the bound of the registry's load, and returns a fault past it. A text that is no JSON is an
@@ -41,7 +42,7 @@ use super::summaries::{Error, INVENTORY_MISMATCH, Refusal, TOOL_FAILURE};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
 use crate::text::{Piece, Text, text};
-use crate::verify_receipts::check_shape;
+use crate::verify_receipts::{check_shape, unlisted};
 
 /// The kinds a test row of a qualified lane can take.
 pub const TEST_KINDS: [&str; 4] = ["campaign", "search", "cohort", "isa"];
@@ -724,27 +725,48 @@ fn cited(record: &Object) -> Vec<&Text> {
     cited
 }
 
-/// `Catalog` holds the obligation catalog a declaration reads and the inventory's fuzz lanes, the
-/// lanes whose records [`check_shape`] admits with no test and no control.
+/// `Catalog` holds the obligation catalog a declaration reads and the fuzz lanes
+/// [`qualified_lanes`] reads from the inventory, the lanes whose records [`check_shape`] admits
+/// with an empty `tests` list and an empty `controls` list.
 #[derive(Clone, Copy)]
 struct Catalog<'a> {
     document: &'a Value,
     fuzz: &'a [Text],
 }
 
-/// `fuzz_lanes` returns the qualified lanes of `inventory` that are maps with no `target`, which
-/// [`check_inventory`] holds to the rows of a fuzz lane.
-fn fuzz_lanes(inventory: &Object) -> Vec<Text> {
-    let Some(Value::Object(lanes)) = inventory.get("qualified") else {
-        return Vec::new();
-    };
-    let fuzz =
-        |declared: &Value| matches!(declared, Value::Object(lane) if lane.get("target").is_none());
-    let lanes = lanes.iter().filter(|(_, declared)| fuzz(declared));
-    lanes.map(|(lane, _)| lane.clone()).collect()
+/// `Lanes` names the qualified lanes of an inventory, each list in the inventory's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lanes {
+    /// The names of the lane maps that omit `target`.
+    pub fuzz: Vec<Text>,
+    /// The names of the lane maps that hold a `target`.
+    pub tests: Vec<Text>,
 }
 
-/// `shaped` returns the records of `catalog`, each of which [`check_shape`] admits.
+/// Only map-valued entries of the `qualified` map of `inventory` declare lanes.
+pub fn qualified_lanes(inventory: &Value) -> Lanes {
+    let mut lanes = Lanes::default();
+    let Value::Object(inventory) = inventory else {
+        return lanes;
+    };
+    let Some(Value::Object(qualified)) = inventory.get("qualified") else {
+        return lanes;
+    };
+    for (lane, declared) in qualified.iter() {
+        if let Value::Object(declared) = declared {
+            let list = match declared.get("target") {
+                None => &mut lanes.fuzz,
+                Some(_) => &mut lanes.tests,
+            };
+            list.push(lane.clone());
+        }
+    }
+    lanes
+}
+
+/// `shaped` returns the records of `catalog`, each of which [`check_shape`] admits. [`unlisted`]
+/// counts the keys of a `records` map or the code points of a `records` text; a positive count
+/// makes `shaped` check one text as record 0.
 ///
 /// # Errors
 ///
@@ -755,7 +777,9 @@ fn fuzz_lanes(inventory: &Object) -> Vec<Text> {
 /// records from 0.
 fn shaped<'a>(catalog: Catalog<'a>) -> Result<&'a [Value], Error> {
     let records = records_of(catalog.document)?;
-    for (index, record) in records.iter().enumerate() {
+    let key = Value::String(Text::default());
+    let keys = (unlisted(catalog.document) > 0).then_some(&key);
+    for (index, record) in keys.into_iter().chain(records).enumerate() {
         let Some(problem) = check_shape(record, catalog.fuzz) else {
             continue;
         };
@@ -771,7 +795,8 @@ fn shaped<'a>(catalog: Catalog<'a>) -> Result<&'a [Value], Error> {
 }
 
 /// Iterating a map yields its keys; iterating a string yields its characters. Both iterations yield
-/// strings. Because records are maps, `records_of` returns an empty slice for either kind.
+/// strings. Because records are maps, `records_of` returns an empty slice for either kind, and
+/// [`shaped`] refuses the first key or character.
 fn records_of(catalog: &Value) -> Result<&[Value], Error> {
     let Value::Object(catalog) = catalog else {
         return Err(unread("the catalog", "a map", Some(catalog)));
@@ -1014,13 +1039,14 @@ pub fn cited_tests(record: &Value) -> Vec<Text> {
 /// the `asan` entry; a test of the `qemu` entry outside its target's ignores; and a test of a
 /// qualified test lane whose `ignored` flag differs from the test's membership in its target's
 /// ignores. Where a required target names a job, `declare` returns [`Error::Refused`] with
-/// [`TOOL_FAILURE`] for the first record of `catalog` that [`check_shape`] fails under the
-/// inventory's fuzz lanes, in the place of the refusals of [`derived`] for that target. `declare`
-/// returns [`Error::Fault`] when [`records_of`] rejects the catalog and when a member of `inventory`
-/// has another type than the schema gives it.
+/// [`TOOL_FAILURE`] for the first record of `catalog` that [`check_shape`] fails under the fuzz
+/// lanes [`qualified_lanes`] reads from `inventory`, and for the first key of a `records` map or
+/// character of a `records` string, in the place of the refusals of [`derived`] for that target.
+/// `declare` returns [`Error::Fault`] when [`records_of`] rejects the catalog and when a member of
+/// `inventory` has another type than the schema gives it.
 pub fn declare(inventory: &Value, registry: &Registry, catalog: &Value) -> Result<Value, Error> {
     let top = map(Some(inventory), "the inventory")?;
-    let fuzz = fuzz_lanes(top);
+    let fuzz = qualified_lanes(inventory).fuzz;
     let catalog = Catalog {
         document: catalog,
         fuzz: &fuzz,

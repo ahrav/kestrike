@@ -1932,7 +1932,10 @@ The tool `fis-controller` and its cases name Python in these places:
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
   `crates/kestrike-tools/src/hardware_lane/registry.rs` checks the profiles in the controller's process
-  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. The controller
+  through `load_inventory` and `load_registry` of `crates/kestrike-tools/src/selector/`. That load
+  declares the inventory, so the check refuses a catalog that holds a record the catalog's shape rule
+  fails, as `select-tests` does; `hardware-lane run` and `judge` and the readiness judge run the same
+  check. The controller
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
   controller.
@@ -2053,10 +2056,15 @@ controls from `verification/obligations.json`.
 - Each command that declares the inventory holds each record of the catalog to the shape rule that
   `bash scripts/tool.sh verify-receipts admit` holds it to, `check_shape` of
   `crates/kestrike-tools/src/verify_receipts/shapes.rs`, before it takes a required target's tests from
-  the catalog's records. It refuses the catalog at the first record the rule fails, as a tool failure
+  the catalog's records. The check runs where a required target of a crate or of the `asan` entry
+  names a catalog job; an inventory whose targets name none declares without a read of the catalog's
+  records. It refuses the catalog at the first record the rule fails, as a tool failure
   with the reason `malformed catalog record <index>`, ` with id <id>` for a map that holds one, `: ` and
-  the rule's sentence; `<index>` counts the records from 0. The receipt verifier declares the inventory
-  from the records the rule admits, so `verify-receipts admit` reports each record the rule fails.
+  the rule's sentence; `<index>` counts the records from 0. A `records` map or text holds no record:
+  each of its keys or code points is an item the rule fails, so the command refuses a map with a key
+  and a text with a code point at record 0. The receipt verifier declares the inventory from the
+  records the rule admits, and from none for a `records` map or text, so `verify-receipts admit`
+  reports each record, key and code point the rule fails.
 
 Every command exits 120 where a write to a standard stream fails or ends short.
 

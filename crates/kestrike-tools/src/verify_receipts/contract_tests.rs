@@ -17,6 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository};
 
 const CATALOG: &str = "verification/obligations.json";
+const INVENTORY: &str = "scripts/test-inventory.json";
 
 fn object(text: &str) -> Object {
     match json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")) {
@@ -320,7 +321,7 @@ fn the_tree_is_judged_against_the_merge_base() {
             r#"{{"contract_base": "{fork}", "contract_changes": [{{"record": "moved", "rows": ["new"]}}]}}"#
         )
     );
-    let base = base_contract(top, OsStr::new("side"), &environ(), &[]).unwrap();
+    let base = base_contract(top, OsStr::new("side"), &environ()).unwrap();
     assert_eq!(base.rows, [Text::from("old")].into());
     assert_eq!(base.invariants.len(), 2);
 }
@@ -338,8 +339,7 @@ fn a_base_git_cannot_compare_is_a_crash() {
     let repeat = commit(top, "repeat");
     write(top, CATALOG, &catalog(&[("a", "one")]));
     commit(top, "head");
-    let read =
-        |base: &str, environ: &Environ| crash(base_contract(top, OsStr::new(base), environ, &[]));
+    let read = |base: &str, environ: &Environ| crash(base_contract(top, OsStr::new(base), environ));
     let unreadable =
         |commit: &str, reason: &str| format!("Crash: unreadable {CATALOG} at {commit}: {reason}");
     assert_eq!(
@@ -389,9 +389,6 @@ fn a_base_git_cannot_compare_is_a_crash() {
 fn a_base_record_of_the_wrong_shape_is_a_crash_with_the_shape_rule_s_sentence() {
     let sound = record("moved", "one");
     let tests = sound.replace(r#"["unit::one"]"#, r#""unit::one""#);
-    let smoke = sound
-        .replace(r#"["unit::one"]"#, "[]")
-        .replace("workspace", "fuzz");
     let few = r#"{"id": "few", "invariant": "one"}"#;
     let scratch = repository(
         "contract-shape",
@@ -406,40 +403,216 @@ fn a_base_record_of_the_wrong_shape_is_a_crash_with_the_shape_rule_s_sentence() 
     let text = commit(top, "text");
     write(top, CATALOG, &format!(r#"{{"records": [{sound}, 7]}}"#));
     let number = commit(top, "number");
-    write(top, CATALOG, &format!(r#"{{"records": [{smoke}]}}"#));
-    let fuzzed = commit(top, "fuzzed");
     write(top, CATALOG, &catalog(&[("moved", "TWO")]));
     commit(top, "head");
-    let fuzz = [Text::from("fuzz")];
-    let read = |base: &str, fuzz: &[Text]| base_contract(top, OsStr::new(base), &environ(), fuzz);
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
     let unreadable = |commit: &str, record: &str, reason: &str| {
         format!("Crash: unreadable {CATALOG} at {commit}: record {record}: {reason}")
     };
     assert_eq!(
-        crash(read(&lacking, &fuzz)),
+        crash(read(&lacking)),
         unreadable(&lacking, "'few'", NEEDS_FIELDS)
     );
     assert_eq!(
-        crash(read(&text, &fuzz)),
+        crash(read(&text)),
         unreadable(&text, "'moved'", "tests must be a list of names")
     );
-    assert_eq!(
-        crash(read(&number, &fuzz)),
-        unreadable(&number, "1", NEEDS_FIELDS)
-    );
-    assert_eq!(
-        crash(read(&fuzzed, &[])),
-        unreadable(&fuzzed, "'moved'", "needs a test or a control")
-    );
-    let base = read(&fuzzed, &fuzz).unwrap();
-    assert_eq!(
-        base.invariants,
-        [(Text::from("moved"), Value::String("one".into()))].into()
-    );
+    assert_eq!(crash(read(&number)), unreadable(&number, "1", NEEDS_FIELDS));
     // The command carries the base's crash and judges nothing against that base.
     let head = json::parse(&catalog(&[("moved", "TWO")])).unwrap();
-    let compared = contract_command(top, &head, Some(OsStr::new(&lacking)), &environ(), &fuzz);
+    let compared = contract_command(top, &head, Some(OsStr::new(&lacking)), &environ(), &[]);
     assert_eq!(crash(compared), unreadable(&lacking, "'few'", NEEDS_FIELDS));
+}
+
+/// The inventory text of a commit: each lane of `fuzz` as a fuzz lane and each of `tests` as a
+/// qualified test lane.
+fn lanes(fuzz: &[&str], tests: &[&str]) -> String {
+    let fuzz = fuzz
+        .iter()
+        .map(|lane| format!(r#""{lane}": {{"rows": []}}"#));
+    let tests = tests
+        .iter()
+        .map(|lane| format!(r#""{lane}": {{"target": "unit", "rows": []}}"#));
+    let lanes: Vec<String> = fuzz.chain(tests).collect();
+    format!(r#"{{"qualified": {{{}}}}}"#, lanes.join(", "))
+}
+
+/// A record of the job `lane` with no test and no control, which the shape rule admits for a fuzz
+/// lane alone.
+fn bare(id: &str, invariant: &str, lane: &str) -> String {
+    record(id, invariant)
+        .replace(r#"["unit::one"]"#, "[]")
+        .replace("workspace", lane)
+}
+
+/// The base's records are judged under the fuzz lanes of the base's own inventory. A tree that
+/// retires or renames a fuzz lane leaves the base's record of that lane, which holds no test and no
+/// control, readable: an unchanged invariant compares clean and a changed one needs its row.
+#[test]
+fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_lanes() {
+    let old = format!(
+        r#"{{"records": [{}, {}]}}"#,
+        record("kept", "one"),
+        bare("smoke", "two", "fuzz-old")
+    );
+    let scratch = repository(
+        "contract-lanes",
+        &[
+            (CATALOG, old.as_bytes()),
+            (INVENTORY, lanes(&["fuzz-old"], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    let invariant = |text: &str| Value::String(text.into());
+    let both: HashMap<Text, Value> = [
+        (Text::from("kept"), invariant("one")),
+        (Text::from("smoke"), invariant("two")),
+    ]
+    .into();
+
+    // The tree retires the lane and its record.
+    write(top, INVENTORY, &lanes(&[], &["search"]));
+    write(top, CATALOG, &catalog(&[("kept", "one")]));
+    commit(top, "retired");
+    assert_eq!(read(&base).unwrap().invariants, both);
+    let head = json::parse(&catalog(&[("kept", "one")])).unwrap();
+    let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    assert!(
+        compared.refusals.is_empty(),
+        "{:?}",
+        said(&compared.refusals)
+    );
+    assert_eq!(
+        json::line(&Value::Object(compared.extra)),
+        format!(r#"{{"contract_base": "{base}", "contract_changes": []}}"#)
+    );
+
+    // The tree renames the lane: the record keeps its id under the new job.
+    let renamed = |invariant: &str| {
+        format!(
+            r#"{{"records": [{}, {}]}}"#,
+            record("kept", "one"),
+            bare("smoke", invariant, "fuzz-new")
+        )
+    };
+    write(top, INVENTORY, &lanes(&["fuzz-new"], &["search"]));
+    write(top, CATALOG, &renamed("two"));
+    commit(top, "renamed");
+    let fuzz = [Text::from("fuzz-new")];
+    let compare = |head: &str| {
+        let head = json::parse(head).unwrap();
+        contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &fuzz).unwrap()
+    };
+    assert!(compare(&renamed("two")).refusals.is_empty());
+    assert_eq!(records(&compare(&renamed("TWO")).refusals), [r#""smoke""#]);
+    // The caller's lanes are the tree's: without them the tree's own record is refused.
+    let head = json::parse(&renamed("two")).unwrap();
+    let laneless = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    let needs = "needs a test or a control".to_owned();
+    assert_eq!(
+        said(&laneless.refusals),
+        [("malformed-record", r#""smoke""#.to_owned(), needs)]
+    );
+
+    // A base lends its records the lanes its own inventory declares as fuzz lanes, and no other:
+    // a lane the base holds as a test lane, a lane only the tree declares, and every lane of a
+    // base without an inventory leave such a record a crash.
+    let needs = |commit: &str| {
+        format!(
+            "Crash: unreadable {CATALOG} at {commit}: record 'smoke': needs a test or a control"
+        )
+    };
+    write(top, INVENTORY, &lanes(&[], &["search", "fuzz-old"]));
+    write(top, CATALOG, &old);
+    let targeted = commit(top, "targeted");
+    assert_eq!(crash(read(&targeted)), needs(&targeted));
+    write(top, INVENTORY, &lanes(&["fuzz-new"], &["search"]));
+    let foreign = commit(top, "foreign");
+    assert_eq!(crash(read(&foreign)), needs(&foreign));
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    let absent = commit(top, "absent");
+    assert_eq!(crash(read(&absent)), needs(&absent));
+    for (inventory, reason) in [
+        ("{", "expected a key at byte 1"),
+        (
+            r#"{"qualified": {}, "qualified": {}}"#,
+            "repeats the member 'qualified'",
+        ),
+    ] {
+        write(top, INVENTORY, inventory);
+        let broken = commit(top, "broken");
+        assert_eq!(
+            crash(read(&broken)),
+            format!("Crash: unreadable {INVENTORY} at {broken}: {reason}")
+        );
+    }
+    // An inventory with no map of lanes declares no fuzz lane, and a base without a catalog reads
+    // no inventory.
+    write(top, INVENTORY, r#"{"qualified": []}"#);
+    let listed = commit(top, "listed");
+    assert_eq!(crash(read(&listed)), needs(&listed));
+    write(top, CATALOG, &catalog(&[("kept", "one")]));
+    let plain = commit(top, "plain");
+    assert_eq!(read(&plain).unwrap().invariants.len(), 1);
+    fs::remove_file(top.join(CATALOG)).unwrap();
+    write(top, INVENTORY, "{");
+    let bare_tree = commit(top, "no catalog");
+    assert!(read(&bare_tree).unwrap().invariants.is_empty());
+}
+
+/// A `records` object or text holds no record: each key or code point is an item the shape rule
+/// fails. The tree's judgment refuses each one, and a base with one is an unreadable base. An
+/// empty object, an empty text and an empty list hold no item.
+#[test]
+fn a_records_object_or_text_is_refused_item_by_item_and_is_no_empty_catalog() {
+    let (rows, held, invariants) = (files(&[]), HashSet::new(), HashMap::new());
+    let refused = |place: &str| {
+        (
+            "malformed-record",
+            place.to_owned(),
+            NEEDS_FIELDS.to_owned(),
+        )
+    };
+    for records in [r#"{"kept": 1, "moved": 2}"#, r#""é𝄞""#] {
+        let head = json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap();
+        let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &[]).unwrap();
+        assert!(changes.is_empty(), "{records}");
+        assert_eq!(said(&refusals), [refused("0"), refused("1")], "{records}");
+    }
+    let scratch = repository(
+        "contract-keyed",
+        &[(CATALOG, br#"{"records": {"kept": {"id": "kept"}}}"#)],
+    );
+    let top = &scratch.0;
+    let object = commit(top, "object");
+    write(top, CATALOG, r#"{"records": "é𝄞"}"#);
+    let text = commit(top, "text");
+    let mut empty = Vec::new();
+    for records in ["{}", r#""""#, "[]"] {
+        write(top, CATALOG, &format!(r#"{{"records": {records}}}"#));
+        empty.push(commit(top, records));
+    }
+    write(top, CATALOG, &catalog(&[("kept", "NEW")]));
+    commit(top, "head");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    for base in [&object, &text] {
+        assert_eq!(
+            crash(read(base)),
+            format!("Crash: unreadable {CATALOG} at {base}: record 0: {NEEDS_FIELDS}")
+        );
+    }
+    for base in &empty {
+        assert!(read(base).unwrap().invariants.is_empty(), "{base}");
+    }
+    // The command carries the crash, so the tree's changed record is compared with no such base.
+    let head = json::parse(&catalog(&[("kept", "NEW")])).unwrap();
+    let compared = contract_command(top, &head, Some(OsStr::new(&object)), &environ(), &[]);
+    assert_eq!(
+        crash(compared),
+        format!("Crash: unreadable {CATALOG} at {object}: record 0: {NEEDS_FIELDS}")
+    );
 }
 
 #[test]
@@ -454,7 +627,7 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
         &[(CATALOG, catalog(&[("a", "other")]).as_bytes())],
     );
     commit(&other.0, "other");
-    let plain = base_contract(&scratch.0, OsStr::new("HEAD"), &environ(), &[]).unwrap();
+    let plain = base_contract(&scratch.0, OsStr::new("HEAD"), &environ()).unwrap();
     assert_eq!(plain.commit.to_string(), own);
     assert_eq!(
         plain.invariants.get(&Text::from("a")),
@@ -467,7 +640,7 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     ] {
         let mut pointed = environ();
         set(&mut pointed, name, other.0.join(place).into());
-        let read = base_contract(&scratch.0, OsStr::new("HEAD"), &pointed, &[]).unwrap();
+        let read = base_contract(&scratch.0, OsStr::new("HEAD"), &pointed).unwrap();
         assert_eq!(read, plain, "{name}");
     }
 }
@@ -490,7 +663,7 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
     let assert_base = |environ: &Environ, invariant: &str, rows: &[&str]| {
-        let read = base_contract(top, OsStr::new(&base), environ, &[]).unwrap();
+        let read = base_contract(top, OsStr::new(&base), environ).unwrap();
         assert_eq!(read.commit, Text::from(base.as_str()));
         assert_eq!(
             read.invariants.get(&Text::from("a")),
@@ -505,9 +678,9 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     assert_base(&unreplaced, "one", &[]);
     // The stand-in is a root commit, so with replace refs the ancestry of `HEAD` ends at `base`.
     assert_eq!(
-        crash(base_contract(top, OsStr::new(&root), &environ(), &[])),
+        crash(base_contract(top, OsStr::new(&root), &environ())),
         format!("Crash: --base '{root}' shares no history with HEAD")
     );
-    let read = base_contract(top, OsStr::new(&root), &unreplaced, &[]).unwrap();
+    let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
     assert_eq!(read.commit, Text::from(root.as_str()));
 }

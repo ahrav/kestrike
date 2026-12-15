@@ -13,7 +13,7 @@ use regex::Regex;
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::quint_cases::Runner;
-use super::records::{malformed, records_of, unlisted};
+use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
@@ -508,9 +508,7 @@ impl Catalog<'_> {
         }
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
-        let item = Value::String(Text::default());
-        refusals
-            .extend((0..unlisted(catalog)).filter_map(|index| malformed(index, &item, self.fuzz)));
+        refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
             if let Some(refused) = malformed(index, record, self.fuzz) {
                 refusals.push(refused);
