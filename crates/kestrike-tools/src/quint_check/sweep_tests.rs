@@ -15,6 +15,7 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
+const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
 static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     recorded_tests::blobs(DOCUMENT)
@@ -22,9 +23,24 @@ static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
         .into_iter()
         .collect()
 });
+static OVER: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let doc = json::parse_unique(DOCUMENT).unwrap();
+    let over = object(get(get(&doc, "recorded"), "over"));
+    assert_eq!(text(over.get("commit").unwrap()), OVER_COMMIT);
+    let paths: Vec<_> = array(over.get("paths").unwrap()).iter().map(text).collect();
+    let blobs: BTreeMap<_, _> = object(over.get("blobs").unwrap())
+        .iter()
+        .map(|(path, id)| (path.to_str().unwrap().to_owned(), text(id).to_owned()))
+        .collect();
+    assert!(blobs.keys().map(String::as_str).eq(paths.iter().copied()));
+    assert!(blobs.iter().all(|(path, id)| BLOBS[path] != *id));
+    blobs
+});
 
+/// The sweep recording names blob IDs of `OVER_COMMIT` for the paths of `recorded.over.paths` and
+/// blob IDs of `FROZEN_COMMIT` for every other path.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
-    &BLOBS[path]
+    OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
@@ -46,6 +62,7 @@ fn the_recording_binds_every_frozen_script() {
     assert_eq!(text(get(head, "blob")), RUNNER_BLOB);
     assert_eq!(text(get(head, "python")), "3.9.25");
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
+    assert_eq!(OVER.len(), 8);
     let native = RUN_TABLE
         .iter()
         .copied()
@@ -86,7 +103,7 @@ fn identity(row: &Value) -> (&str, &str) {
 #[test]
 fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
     let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1486);
+    assert_eq!(rows.len(), 1523);
     let ids: BTreeSet<_> = rows.iter().map(identity).collect();
     assert_eq!(ids.len(), rows.len());
     let names = names_tests::rows("names");

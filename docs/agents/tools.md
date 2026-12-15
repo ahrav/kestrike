@@ -477,6 +477,13 @@ the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded ou
 refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
+A recording whose header holds `over` was taken from the tree of the header's `commit` with the paths
+`over.paths` lists taken from the commit `over.commit`: the check programs and models of the suffix,
+preserve, watermark and join families as the cold fallback's cases state them. `frozen_blob` of
+`crates/kestrike-tools/src/quint_check/sweep_tests.rs` gives the second commit's blob for those
+paths. A header's `over.rows` or `over.properties` names the rows taken again where the other rows
+keep their first recording.
+
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
 list. For a Quint model pointer whose family lists a passing case it starts `quint-check cases` once more under the
