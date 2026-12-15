@@ -1736,7 +1736,10 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// `checked` reads the thread's affinity mask once, before the first variable lookup, so the plan uses the CPU pair from that snapshot. An affinity-read error takes precedence over input errors.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    let cpus = cpus()?;
+    startable(&cpus)?;
     let inputs = Inputs::read(var)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
@@ -1766,6 +1769,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         return Err("KESTRIKE_CELL_SEED".to_owned());
     }
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
+    plan.shape.cpus = Some(cpus);
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
@@ -1788,9 +1792,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
-    let cpus = cpus()?;
-    startable(&cpus)?;
-    plan.shape.cpus = Some(cpus);
     Ok(Checked {
         inputs,
         workload,

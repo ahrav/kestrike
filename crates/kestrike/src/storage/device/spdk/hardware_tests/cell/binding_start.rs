@@ -1257,6 +1257,17 @@ pub(crate) fn filtered(filter: &[libc::sock_filter]) {
     );
 }
 
+pub(crate) fn volume_on(
+    cpus: crate::storage::CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+) -> crate::storage::VolumeConfig {
+    let mut volume = crate::storage::test_volume_with(payload, units, slots);
+    volume.recovery.cpus = cpus;
+    volume
+}
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}

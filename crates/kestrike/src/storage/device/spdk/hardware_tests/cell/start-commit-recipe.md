@@ -123,11 +123,22 @@ mutable reference and answers with a `bool`, as the start commit's detach does.
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
-process or on a probe's own thread; and one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
-test process, for a targets copy whose `memfd_create` is refused. In `cell/binding.rs` it forwards to the crate's
+process or on a probe's own thread; one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
+test process, for a targets copy whose `memfd_create` is refused; and two cases of `cell/measure_tests.rs`, each on
+a scoped worker thread of the test process, for a read of the thread's affinity mask that returns `EINVAL`. In
+`cell/binding.rs` it forwards to the crate's
 `seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
 start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
 of it.
+
+The binding file also holds the function `volume_on`, through which `Shape::plan` of `cell/owner.rs` builds the
+volume of a shape that holds a CPU pair, with the recovery placed on the pair's recovery CPUs. In `cell/binding.rs`
+it forwards to the fixture's `test_volume_on`, which builds the volume on the CPUs it is given. In
+`cell/binding_start.rs` it takes the volume of the start commit's `test_volume_with`, which reads the calling
+thread's affinity mask itself and panics where that read fails, and then sets the recovery's CPUs to the ones it is
+given, since the fixture of the start commit takes no CPU set. Both forms plan on the same recovery CPUs. The
+measure command's input check reads the thread's CPUs as its first step in both forms, so a failed read is refused
+ahead of the plan in both; the start form's plan then reads the mask a second time, behind a read that succeeded.
 
 The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
 `cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the

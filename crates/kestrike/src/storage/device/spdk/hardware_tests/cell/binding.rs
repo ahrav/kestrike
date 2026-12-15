@@ -1390,6 +1390,15 @@ pub(crate) fn filtered(filter: &[libc::sock_filter]) {
     crate::seccomp::install(filter, 0);
 }
 
+pub(crate) fn volume_on(
+    cpus: crate::storage::CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+) -> crate::storage::VolumeConfig {
+    crate::storage::test_volume_on(cpus, payload, units, slots)
+}
+
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};
 pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};

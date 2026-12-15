@@ -2517,7 +2517,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(images.sum::<usize>(), 1);
 }
 
-fn filter_calls(calls: &[libc::c_long], action: u32) {
+pub(crate) fn filter_calls(calls: &[libc::c_long], action: u32) {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,

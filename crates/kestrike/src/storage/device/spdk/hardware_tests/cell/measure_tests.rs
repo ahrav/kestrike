@@ -1775,7 +1775,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let refusal = |name: &str, value: &str| {
         let mut changed = whole.clone();
         changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-        checked(&|name| changed.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into))).err()
     };
     for own in [
         "cell-tape",
@@ -1817,7 +1817,8 @@ fn a_refused_input_is_named_before_any_effect() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         "/nonexistent/t".to_owned(),
     );
-    let refused = checked(&|name| candidate.get(name).cloned().map(Into::into)).err();
+    let refused =
+        on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into))).err();
     assert_eq!(refused, named("TARGETS"));
     std::fs::create_dir(scratch.path().join("up")).unwrap();
     let upward = scratch.path().join("up/../state");
@@ -1835,7 +1836,7 @@ fn a_refused_input_is_named_before_any_effect() {
     ];
     let first_of = |changes: &[(&str, &str)]| {
         let bad = given(&whole, changes);
-        checked(&|name| bad.get(name).cloned().map(Into::into)).err()
+        on_low_cpus(|| checked(&|name| bad.get(name).cloned().map(Into::into))).err()
     };
     for (under, first, later) in pairs {
         let alone = [under, &[later][..]].concat();
@@ -1868,14 +1869,14 @@ fn a_refused_input_is_named_before_any_effect() {
         .replace("1048576", "1073741568")
         .replace(r#""concurrency":2"#, r#""concurrency":1"#);
     std::fs::write(&workload, crowded).unwrap();
-    let unplaced = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let unplaced = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
     assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
     assert_eq!(refusal("SHAPE", absent), Some(unplaced));
     std::fs::write(&workload, "{").unwrap();
-    let malformed = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let malformed = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     assert!(
@@ -1962,6 +1963,13 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
                 assert_eq!(config.volume().recovery.cpus, held, "warm: {warm}");
             }
         }
+        let first = || {
+            rows.map(|(changes, _)| {
+                let bad = given(&whole, changes);
+                checked(&|var| bad.get(var).cloned().map(Into::into)).err()
+            })
+        };
+        assert_eq!(first(), rows.map(|(_, named)| Some(named.to_owned())));
         CpuSet::from_cpus(&[owner])
             .unwrap()
             .apply_current()
@@ -1976,11 +1984,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
         let refused = check().err().unwrap();
         let alone = format!("recovery-cpus: the thread may use the owner's CPU {owner} alone");
         assert_eq!(refused, alone);
-        let first = rows.map(|(changes, _)| {
-            let bad = given(&whole, changes);
-            checked(&|var| bad.get(var).cloned().map(Into::into)).err()
-        });
-        assert_eq!(first, rows.map(|(_, named)| Some(named.to_owned())));
+        assert_eq!(first(), rows.map(|_| Some(alone.clone())));
         CpuSet::from_cpus(&[spare])
             .unwrap()
             .apply_current()
@@ -1993,17 +1997,102 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     let from = source.find("pub(crate) fn checked(").unwrap();
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
-    let read_at = body.find("let cpus = cpus()?;").unwrap();
-    assert_eq!(body.matches("cpus()").count(), 1);
-    assert!(body.find("built().map_err(").unwrap() < read_at);
-    let tail: Vec<&str> = body[read_at..].lines().take(4).collect();
-    let set = [
-        "let cpus = cpus()?;",
+    let head: Vec<&str> = body.lines().skip(1).take(3).collect();
+    let read = [
+        "    let cpus = cpus()?;",
         "    startable(&cpus)?;",
-        "    plan.shape.cpus = Some(cpus);",
-        "    Ok(Checked {",
+        "    let inputs = Inputs::read(var)?;",
     ];
-    assert_eq!(tail, set);
+    assert_eq!(head, read);
+    assert_eq!(body.matches("cpus()").count(), 1);
+    let planned = "let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);\n    plan.shape.cpus = Some(cpus);\n";
+    assert_eq!(body.matches(planned).count(), 1);
+    assert_eq!(body.matches("shape.cpus").count(), 1);
+}
+
+fn whole_inputs(scratch: &Scratch) -> (HashMap<String, String>, PathBuf) {
+    let state = scratch.path().join("state");
+    let mut whole = variables(&state);
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    whole.insert(
+        "KESTRIKE_CELL_WORKLOAD".to_owned(),
+        workload.to_str().unwrap().to_owned(),
+    );
+    (whole, state)
+}
+
+/// The filter that `unread_affinity` installs stays in force on the calling thread for the rest of the thread's life, so each later `sched_getaffinity` call of that thread fails with `EINVAL`.
+fn unread_affinity() -> Option<i32> {
+    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).expect("an errno");
+    super::tools_tests::filter_calls(&[libc::SYS_sched_getaffinity], invalid);
+    CpuSet::current()
+        .err()
+        .and_then(|error| error.raw_os_error())
+}
+
+/// If `sched_getaffinity` fails with `EINVAL` on a thread of the low CPUs, `checked` rejects otherwise valid inputs with a `recovery-cpus` affinity-read error and leaves the state directory absent.
+#[test]
+fn a_failed_read_of_the_thread_s_affinity_is_refused_with_recovery_cpus_and_no_state_directory() {
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let scratch = Scratch::new();
+    let (whole, state) = whole_inputs(&scratch);
+    let check = || checked(&|name| whole.get(name).cloned().map(Into::into));
+    let admitted = on_low_cpus(|| check().map(drop));
+    assert_eq!(admitted, Ok(()), "premise: the inputs are valid");
+    let (answer, refused) = on_low_cpus(|| (unread_affinity(), check().err()));
+    assert_eq!(answer, Some(libc::EINVAL), "premise: the filter's answer");
+    let unread = "recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+    assert_eq!(refused.as_deref(), Some(unread));
+    assert!(!state.exists());
+}
+
+/// `checked` derives its CPU pair from the affinity mask it reads before the first variable lookup. Cold and warm plan configurations use that pair's recovery CPUs even when subsequent `sched_getaffinity` calls fail with `EINVAL`.
+#[test]
+fn the_input_check_reads_the_affinity_ahead_of_its_first_variable_and_plans_on_that_one_read() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's fixture reads the thread's affinity mask itself");
+        return;
+    }
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let scratch = Scratch::new();
+    let (whole, state) = whole_inputs(&scratch);
+    on_low_cpus(|| {
+        let mask = CpuSet::current().unwrap();
+        let answer = std::cell::Cell::new(None);
+        let read = checked(&|name| {
+            if answer.get().is_none() {
+                answer.set(Some(unread_affinity()));
+            }
+            whole.get(name).cloned().map(Into::into)
+        });
+        let einval = Some(libc::EINVAL);
+        assert_eq!(answer.get(), Some(einval), "premise: the filter's answer");
+        let read = read.unwrap_or_else(|why| panic!("{why}"));
+        let owner = read.cpus.owner();
+        let held = usize::try_from(owner).unwrap();
+        assert!(mask.contains(held), "{owner} {mask:?}");
+        assert_eq!(cpus_of(Ok(mask), Ok(owner)), Ok(read.cpus));
+        assert_eq!(read.plan.shape.cpus, Some(read.cpus));
+        for warm in [false, true] {
+            let (_, config, _) = read.plan.shape.plan(warm).unwrap();
+            let held = config.volume().recovery.cpus;
+            assert_eq!(held, read.cpus.recovery(), "warm: {warm}");
+        }
+        let unread = CpuSet::current()
+            .err()
+            .and_then(|error| error.raw_os_error());
+        assert_eq!(unread, einval, "premise: the filter stays behind the check");
+    });
+    assert!(!state.exists());
 }
 
 #[test]
@@ -3400,7 +3489,8 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     let shared = body
         .find("hugepaged(inputs.hugepages, &plan.shape, free_pages)?;")
         .unwrap();
-    assert!(shared < body.find("let cpus = cpus()?;").unwrap());
+    let read = body.find("let cpus = cpus()?;").unwrap();
+    assert!(read < shared && shared < body.find("Ok(Checked {").unwrap());
 }
 
 #[test]

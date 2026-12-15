@@ -500,6 +500,27 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
 }
 
 #[test]
+fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
+    let entry = concat!("test_volume", "_on");
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "owner.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    let forwards = include_str!("binding.rs").contains(entry);
+    assert_eq!(forwards, !start_form, "the head form alone forwards to it");
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && text.contains(entry));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+}
+
+#[test]
 fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
     let shim = concat!("spdk_sys", "_log_");
     let latch = [
@@ -583,6 +604,7 @@ const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 const SOAK: &str = "soak";
 const INSTALL: &str = "install";
+const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -674,8 +696,8 @@ const INSTALL_START: &str = concat!(
     "    );\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 48] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
+const REPLACEMENTS: [(&str, &str, &str); 49] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1269,6 +1291,18 @@ const REPLACEMENTS: [(&str, &str, &str); 48] = [
         INSTALL,
         concat!("    crate::", "seccomp", "::install(filter, 0);\n"),
         INSTALL_START,
+    ),
+    (
+        FIXTURE,
+        concat!(
+            "    crate::storage::test_volume",
+            "_on(cpus, payload, units, slots)\n",
+        ),
+        concat!(
+            "    let mut volume = crate::storage::test_volume_with(payload, units, slots);\n",
+            "    volume.recovery.cpus = cpus;\n",
+            "    volume\n",
+        ),
     ),
     (
         SOAK,
