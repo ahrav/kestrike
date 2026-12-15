@@ -391,16 +391,49 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         None,
         "a capture that landed ahead of its Publish"
     );
-    let mut misfiled = named(Some(Some(published - 1)));
-    let other = misfiled.shards[(FAULTED + 1) % misfiled.shards.len()]
-        .placement
-        .shard;
-    misfiled.evidence.histories[FAULTED].1[0].shard = other;
-    assert_eq!(
-        hosts::checkpoint_outcome(&misfiled),
-        unpublished,
-        "a capture read through a history row that holds another shard's record"
+    let beside = (FAULTED + 1) % legal.shards.len();
+    let (neighbour, faulted) = (
+        legal.shards[beside].placement.shard,
+        legal.shards[FAULTED].placement.shard,
     );
+    let at = legal.evidence.histories[beside].1.len() - 1;
+    let kept = legal.evidence.histories[beside].1[at];
+    let republished = crate::failover::records::NamedCheckpoint {
+        session: (kept.generation.get() << 32) | (u64::from(kept.attempts) * 2),
+        ..seed
+    };
+    assert!(republished.session > seed.session);
+    assert!(!legal.duties.plain.contains(&neighbour.get()));
+    let serving = legal.shards[beside].activated.iter();
+    assert!(
+        serving
+            .into_iter()
+            .any(|(tenure, _)| *tenure == tenure_of(&kept))
+    );
+    let landed = legal.evidence.shard_versions[beside].1[at] - 1;
+    let beside_the_drop = |misfiled: bool| {
+        let mut report = legal.clone();
+        report.evidence.histories[beside].1[at].checkpoint = Some(republished);
+        report.evidence.captures[beside].push((republished, 0, Some(landed)));
+        if misfiled {
+            report.evidence.histories[beside].1[0].shard = faulted;
+        }
+        report
+    };
+    assert_eq!(
+        hosts::checkpoint_outcome(&beside_the_drop(false)),
+        None,
+        "the next shard's capture that landed ahead of its Publish, beside the admitted drop"
+    );
+    assert_eq!(
+        hosts::checkpoint_outcome(&beside_the_drop(true)),
+        Some(Verdict::Fail(
+            checkpoint,
+            format!("shard {}", neighbour.get())
+        )),
+        "a capture read through a history row that holds another shard's record, beside the admitted drop"
+    );
+    let other = neighbour;
     let mut misfiled = legal.clone();
     misfiled.evidence.histories[FAULTED].1[0].shard = other;
     assert_eq!(
