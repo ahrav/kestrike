@@ -1,5 +1,6 @@
 //! [`bring_up`] takes the [`Tenure`] that [`recover`](super::recover::recover) returned to a `Live` owner endpoint
-//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down, and
+//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down,
+//! [`turn`] is one serving turn of that loop, for a caller that steps its owners itself, and
 //! [`wait`] holds a process with no tenure, rereading its role once per view period.
 //!
 //! Invariants:
@@ -54,6 +55,7 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cause;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
@@ -146,6 +148,9 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
     /// commit.
     pub unpublished: Option<Box<Status>>,
+    /// The typed cause of a setup step's refusal, where the step returned one: a refused [`Volume::attach`]'s
+    /// `AttachError`, as [`OpenReason::Attach`]. `None` for every other end, which the exit and the custody name.
+    pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -270,7 +275,8 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///
 /// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when [`Volume::attach`], the
 /// facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A refused attach and an
-/// issued facade return the driver and leave the storage's facade and attach untouched.
+/// issued facade return the driver and leave the storage's facade and attach untouched; a refused attach also
+/// returns its `AttachError` in [`Unbrought::cause`], beside a fault text that keeps the error's `Debug` form.
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -334,6 +340,7 @@ where
         exit,
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
+        cause: None,
         withheld: None,
         verdict: None,
     };
@@ -685,6 +692,7 @@ where
             exit: Exit::Fault(text),
             custody,
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         })
@@ -698,10 +706,12 @@ where
     let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
         Ok(volume) => volume,
         Err((error, disk)) => {
-            return Err(fault(
+            let mut refused = fault(
                 format!("volume attach: {error:?}"),
                 Custody::Driver { disk, transport },
-            ));
+            );
+            refused.cause = Some(cause::Cause::Open(OpenReason::Attach(error)));
+            return Err(refused);
         }
     };
     let issued = storage
@@ -760,6 +770,7 @@ where
             exit: Exit::Held { recovery },
             custody: Custody::Owner(Box::new(owner)),
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         }));
@@ -838,16 +849,9 @@ where
     let turns = contain(|| {
         loop {
             let at = now();
-            owner.poll(at);
-            let duty = duties(&mut owner, at);
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            if let Some(exit) = ended(&owner).or(duty) {
+            let line = (&mut recorded, &mut *record);
+            if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
-            }
-            if stop.load(Ordering::Acquire) {
-                break Exit::Stopped;
             }
         }
     });
@@ -869,6 +873,43 @@ where
         },
         Err(kept) => Served::Kept { ending: exit, kept },
     }
+}
+
+/// One serving turn of `owner` at `at`, the body of [`serve`]'s loop. The turn polls the owner, runs `duties` on
+/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, and returns the exit that ends
+/// the tenure, if any: the exit [`ended`] names for the owner's state, ahead of the exit `duties` returned, or
+/// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
+/// that writes the line.
+///
+/// A caller that steps turns itself owes what [`serve`] owes for `at`, `duties` and `record`, contains a turn's
+/// unwind as `serve` does, and tears the owner down behind the first exit. Behind a turn that unwound it makes
+/// the readings `serve` makes before its teardown: the tenure's attempt at its [`recovery_line`] where no turn
+/// made it, and [`ended`], whose first reading of a lost volume withdraws the storage's readiness.
+///
+/// The turn inlines into its caller, so the serving loop holds no call of it.
+#[inline(always)]
+pub fn turn<'s, 'a, 'm, P, D, T>(
+    _gate: &HostGate,
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    stop: &AtomicBool,
+    at: u64,
+    duties: &mut impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, u64) -> Option<Exit>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Option<Exit>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    owner.poll(at);
+    let duty = duties(owner, at);
+    if !*recorded {
+        record_line(owner, recorded, record);
+    }
+    if let Some(exit) = ended(owner).or(duty) {
+        return Some(exit);
+    }
+    stop.load(Ordering::Acquire).then_some(Exit::Stopped)
 }
 
 /// Writes `owner`'s [`recovery_line`] to `record` once the line exists. It sets `recorded` before the write, so a

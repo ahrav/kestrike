@@ -354,6 +354,12 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
         Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Unconfirmed)),
         "{reach:?}: the incarnation parks"
     );
+    let unconfirmed = crate::storage::OpenReason::SingleReach(SingleReachCheck::Unconfirmed);
+    assert_eq!(
+        parked.cause,
+        Some(super::cause::Cause::Open(unconfirmed)),
+        "{reach:?}: the refusal's cause is the single-reach check"
+    );
     assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
     assert_eq!(medium(&control), 0, "{reach:?}");
     assert!(local.held.get(), "{reach:?}: the hold stands");
@@ -464,6 +470,36 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
         "SpdkAttachError::Config"
     );
     assert!(matches!(fencer.release(), Release::Unconnected));
+    assert_eq!(shard_now(&store), record);
+}
+
+/// A single-reach restart whose connect returns an attach error ends with the sequence's check, which wraps the
+/// error, as its cause: the copy the fencer kept replaces no check that names the refusal.
+#[test]
+fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let arena = arena_with(16, 9);
+    let log = fresh_tests::Log::default();
+    let mut local = local_for(Role::Restart, &store, &log);
+    let connect = super::fencer::Admitted(|_| {
+        Err(crate::storage::device::connect::ConnectError::Attach(
+            crate::storage::SpdkAttachError::Config,
+        ))
+    });
+    let selected = (Role::Restart, record);
+    let recovery = recovered_over(&store, selected, (&inputs(), &mut local), connect, &arena);
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the restart acquired a tenure or waits");
+    };
+    let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Config);
+    assert_eq!(
+        ended.cause,
+        Some(super::cause::Cause::Open(
+            crate::storage::OpenReason::SingleReach(check)
+        ))
+    );
+    assert!(matches!(ended.device, Release::Unconnected));
     assert_eq!(shard_now(&store), record);
 }
 

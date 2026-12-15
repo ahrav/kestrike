@@ -33,6 +33,7 @@
 //!   A named standby makes its local record durable before writing the pair enrollment for its live attach.
 
 use super::agent::STALE_US;
+use super::cause::Cause;
 use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Connect, Fencer, Release};
@@ -69,7 +70,7 @@ use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{Client, Enrolled, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BufferArena, Disk, Platform, ServingAuthority, ServingClock, Session, contain,
+    BufferArena, Disk, OpenReason, Platform, ServingAuthority, ServingClock, Session, contain,
 };
 
 /// What the records say this host is for its volume. A role selects a sequence and licenses no write, device
@@ -340,6 +341,11 @@ pub struct Ended<'a, D: Disk> {
     /// role, an unwound sequence, a waiting role given a connected fencer, a failed role read, a changed role, a stop,
     /// and the hold of a success whose fencer still held a command.
     pub refusal: Option<RecoveryRefusal>,
+    /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
+    /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
+    /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
+    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
+    pub cause: Option<Cause>,
 }
 
 /// What [`recover`] returns.
@@ -432,7 +438,7 @@ where
                         ..taken
                     }
                 })
-                .map_err(|refused| single_exit(&refused, role))
+                .map_err(|refused| single_cause(&refused, role))
         }),
         (Role::Fresh, Some(single)) => contain(|| {
             inputs::single_fresh(inputs, single)
@@ -448,17 +454,16 @@ where
                         named: None,
                     }
                 })
-                .map_err(|refused| single_exit(&refused, role))
+                .map_err(|refused| single_cause(&refused, role))
         }),
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
                 .map(|restarted| serving(inputs, clock, restarted))
                 .map_err(|refused| {
-                    (
-                        restart_exit(&refused),
-                        Some(RecoveryRefusal::from(&refused)),
-                    )
+                    let class = RecoveryRefusal::from(&refused);
+                    let cause = Cause::Restart(refused.check.clone());
+                    (restart_exit(&refused), Some((class, cause)))
                 })
         }),
         (Role::Fresh, None) => contain(|| {
@@ -476,8 +481,10 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    let refusal = Some(RecoveryRefusal::from(&refused));
-                    (fresh_exit(&refused, inputs.holder().volume), refusal)
+                    let class = RecoveryRefusal::from(&refused);
+                    let cause = Cause::Fresh(refused.check.clone());
+                    let exit = fresh_exit(&refused, inputs.holder().volume);
+                    (exit, Some((class, cause)))
                 })
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
@@ -503,9 +510,9 @@ where
 /// built its table over, or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
 /// STATUS-FOLLOWS-SEQUENCE states: completed with the tenure, through the lineage arm when the restart took it, or
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
-/// leave `recovery` as it is.
+/// leave `recovery` as it is. The end's cause is the attach error the fencer kept, or else the sequence's check.
 fn finish<'a, P, D, C>(
-    acquired: Result<Taken, (Exit, Option<RecoveryRefusal>)>,
+    acquired: Result<Taken, Unacquired>,
     fencer: Fencer<'a, P, D, C>,
     recovery: &mut RecoveryStatus,
 ) -> Result<Box<Tenure<'a, P, D>>, Box<Ended<'a, D>>>
@@ -515,7 +522,7 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
-    let (exit, device, refusal) = match acquired {
+    let (exit, device, refusal, cause) = match acquired {
         Ok(Taken {
             authority,
             fencing,
@@ -545,19 +552,34 @@ where
                 },
                 device,
                 None,
+                None,
             ),
         },
-        Err((exit, refusal)) => {
+        Err((exit, refused)) => {
+            let (refusal, check) = refused.unzip();
             if let Some(refusal) = refusal {
                 recovery.refuse(refusal);
             }
-            (exit, fencer.release(), refusal)
+            // A check that names the attach's refusal stands; behind any other check, the attach error the fencer
+            // kept is the cause the check lacks.
+            let named = matches!(
+                check,
+                None | Some(
+                    Cause::Restart(restart::Check::Driver(_))
+                        | Cause::Takeover(crate::failover::takeover::Check::Driver(_))
+                        | Cause::Open(_)
+                )
+            );
+            let attach = fencer.refused_attach().filter(|_| !named).cloned();
+            let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
+            (exit, fencer.release(), refusal, cause.or(check))
         }
     };
     Err(Box::new(Ended {
         exit,
         device,
         refusal,
+        cause,
     }))
 }
 
@@ -579,6 +601,7 @@ where
         exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
         device: fencer.release(),
         refusal: None,
+        cause: None,
     }))
 }
 
@@ -803,10 +826,14 @@ where
                             recovery.refuse(RecoveryRefusal::from(&refused));
                             None
                         }
-                        Next::Restart(_) => Some(Ok(Err((
-                            Exit::Rerun(Rerun::Takeover),
-                            Some(RecoveryRefusal::from(&refused)),
-                        )))),
+                        Next::Restart(_) => {
+                            let class = RecoveryRefusal::from(&refused);
+                            let cause = Cause::Takeover(refused.check.clone());
+                            Some(Ok(Err((
+                                Exit::Rerun(Rerun::Takeover),
+                                Some((class, cause)),
+                            ))))
+                        }
                     },
                     Err(_) => Some(Err(Exit::Rerun(Rerun::Unwound))),
                 }
@@ -1175,6 +1202,17 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Named
         | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
     }
+}
+
+/// A sequence that acquired no tenure: its one exit and, for a refusal of its own, the refusal's class with its
+/// typed cause.
+type Unacquired = (Exit, Option<(RecoveryRefusal, Cause)>);
+
+/// [`single_exit`] with the single-reach check as the refusal's cause.
+fn single_cause(refused: &single_reach::Refused, role: Role) -> Unacquired {
+    let (exit, refusal) = single_exit(refused, role);
+    let cause = Cause::Open(OpenReason::SingleReach(refused.check.clone()));
+    (exit, refusal.map(|class| (class, cause)))
 }
 
 pub(crate) fn single_exit(

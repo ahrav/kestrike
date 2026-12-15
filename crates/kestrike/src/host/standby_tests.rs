@@ -93,6 +93,8 @@ struct Stood {
     class: Option<super::recover_tests::Class>,
     /// The target of the tenure the run returned.
     tenure: Option<Target>,
+    /// The typed cause the run's end carries.
+    cause: Option<super::cause::Cause>,
     /// What the fencer released: `driver`, `outstanding` or `unconnected`.
     device: &'static str,
     periods: u32,
@@ -286,11 +288,12 @@ fn stood(
             recovery: &mut attempts,
         },
     );
-    let (exit, tenure, device, class) = match recovery {
+    let (exit, tenure, device, class, cause) = match recovery {
         Ok(tenure) => (
             None,
             Some(tenure.authority.session().target()),
             "driver",
+            None,
             None,
         ),
         Err(ended) => (
@@ -305,6 +308,7 @@ fn stood(
                 }
             },
             super::recover_tests::class_of(ended.refusal),
+            ended.cause,
         ),
     };
     // Only a takeover refusal that ends the incarnation carries a class; every other exit of the wait carries none.
@@ -315,6 +319,7 @@ fn stood(
         exit,
         class,
         tenure,
+        cause,
         device,
         periods: periods.get(),
         calls: {
@@ -2498,6 +2503,18 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         &no_persist,
     );
     assert_eq!(ended.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    let cause = ended
+        .cause
+        .as_ref()
+        .expect("a refused takeover names its cause");
+    assert!(
+        matches!(cause, super::cause::Cause::Takeover(_)),
+        "{cause:?}"
+    );
+    assert!(
+        cause.to_string().starts_with("takeover::Check::"),
+        "{cause}"
+    );
     let unknown = Some(StoreClass::Unknown);
     assert_eq!(
         ended.recovery,
