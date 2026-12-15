@@ -1,7 +1,7 @@
 //! The derivation's cases on the fixture files: each of the seven lines equals the figure computed here by hand
 //! from the fixture's own layout, with `low <= value <= high`.
 
-use super::{ROWS, derive, latencies, median, quantile, rate};
+use super::{ROWS, derive, latencies, median, quantile, rate, slower};
 use crate::measure::bounds::{P50, P90, P99};
 use crate::tools::measure_raw_pair::raw::tests::{
     drained, part, read, read_for, sample, samples, samples_for, taped, taped_for, workload,
@@ -255,7 +255,7 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
         assert!(low < value && value < high, "{name}: the tenths differ");
     }
     let bodies = workload().object_bytes().to_vec();
-    let rates = |raw: &Raw, above: bool| rate(raw.rate(above), &bodies, 1_000_000).unwrap()[0];
+    let rates = |raw: &Raw, above: bool| rate(raw.rate(above), &bodies, 1_000_000).unwrap().0;
     assert_eq!(rates(&volume, false), bytes(&taped.saturation, 0, 1000));
     assert_eq!(rates(&wire, true), bytes(&taped.load, 0, 800));
     assert!(rates(&wire, false) < rates(&volume, false), "the hits");
@@ -277,7 +277,8 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
 fn a_rate_is_taken_a_second_over_the_workload_s_saturation_span() {
     let two = workload_for(2);
     let taken = |which| read_for(which, &samples_for(which, 3, 2), &two).unwrap();
-    let verdict = derive(&two, &taken(Which::Volume), &taken(Which::Wire));
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let verdict = derive(&two, &volume, &wire);
     let taped = taped_for(3, 2);
     let expected = [
         ("hit-throughput", bytes(&taped.saturation, 0, 500) / 2),
@@ -288,12 +289,12 @@ fn a_rate_is_taken_a_second_over_the_workload_s_saturation_span() {
         assert!(line.low() < value && value < line.high(), "{name}");
     }
     let first_tenth = bytes(&taped.saturation, 0, 50) * 10 / 2;
-    let hits = rate(
-        taken(Which::Wire).rate(false),
-        two.object_bytes(),
-        2_000_000,
-    )
-    .unwrap();
+    let (halved, hits) = rate(wire.rate(false), two.object_bytes(), 2_000_000).unwrap();
+    assert_eq!(
+        (halved, hits[0]),
+        (bytes(&taped.saturation, 0, 500), expected[0].1),
+        "the bytes counted and their rate a second"
+    );
     assert!(hits[1] <= first_tenth && first_tenth <= hits[2]);
     assert_eq!(verdict.lines().len(), 7);
 }
@@ -482,12 +483,12 @@ fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
     let total = 8192 + 2 * 15_743 + 8076;
     assert_eq!(
         rate(&drained, &bodies, 1_000_000),
-        Some([total, 0, 10 * 23_935]),
+        Some((total, [total, 0, 10 * 23_935])),
         "the first tenth holds the first two rows, and the rows of the large object end behind the span"
     );
     assert_eq!(
         rate(&drained, &bodies, 2_000_000),
-        Some([264_888, 0, 1_205_055]),
+        Some((529_776, [264_888, 0, 1_205_055])),
         "529,776 bytes in two seconds, and the large object's 241,011 bytes in a tenth of 0.2 seconds"
     );
     assert_eq!(rate(&drained, &bodies, 0), None, "a span of no length");
@@ -498,4 +499,67 @@ fn a_rate_counts_the_rows_that_end_inside_the_part_s_saturation_span() {
         None,
         "no counting row ends in the span"
     );
+}
+
+/// A throughput line takes its three figures from the part that counts fewer body bytes, also where the whole
+/// bytes a second of the two parts are equal. Over 120 seconds the wire's ten hits of 8,076 bytes in one tenth
+/// give 673 bytes a second with the tenths 0 and 6,730; the volume's nine such reads and one of 8,192 bytes,
+/// one in each tenth, count 116 bytes more and give 673 as well, with the tenths 673 and 682. The line holds
+/// the tenths of the part with fewer bytes, whichever file it stands in, and the volume's where both count the
+/// same.
+#[test]
+fn a_throughput_line_takes_its_tenths_from_the_part_that_counts_fewer_bytes() {
+    let bodies = [8192, 15_743, 241_011, 8076];
+    let window = 120_000_000;
+    let row = |end_us: u64, class: u8| sample(end_us, 1, class, false, true);
+    let bunched = |name: &'static str| {
+        let rows = (0..10).map(|k| row(1_000_000 + k, 3)).collect();
+        part(name, 4, (0, window), rows)
+    };
+    let spread = |name: &'static str, first: u8| {
+        let class = |k: u64| if k == 0 { first } else { 3 };
+        let rows = (0..10).map(|k| row(k * 12_000_000 + 1, class(k)));
+        part(name, 4, (0, window), rows.collect())
+    };
+    assert_eq!(
+        rate(&bunched("hit"), &bodies, window),
+        Some((80_760, [673, 0, 6730]))
+    );
+    assert_eq!(
+        rate(&spread("read", 0), &bodies, window),
+        Some((80_876, [673, 673, 682]))
+    );
+    assert_eq!(
+        slower(&spread("read", 0), &bunched("hit"), &bodies, window),
+        Some([673, 0, 6730]),
+        "the wire counts 116 bytes fewer"
+    );
+    assert_eq!(
+        slower(&bunched("read"), &spread("hit", 0), &bodies, window),
+        Some([673, 0, 6730]),
+        "the volume counts 116 bytes fewer"
+    );
+    assert_eq!(
+        slower(&spread("read", 3), &bunched("hit"), &bodies, window),
+        Some([673, 673, 673]),
+        "both count 80,760 bytes, and the line is the volume's"
+    );
+    let empty = part("hit", 4, (0, window), Vec::new());
+    assert_eq!(slower(&spread("read", 0), &empty, &bodies, window), None);
+    assert_eq!(slower(&empty, &bunched("hit"), &bodies, window), None);
+}
+
+/// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print
+/// the wire's rows plus the volume's medians under the lines' names, and with one file twice one file's rows
+/// plus its own medians: each such call ends before a figure is read.
+#[test]
+fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
+    let (volume, wire) = fixture();
+    let ends = |first: &Raw, second: &Raw| {
+        std::panic::catch_unwind(|| derive(&workload(), first, second)).is_err()
+    };
+    assert!(ends(&wire, &volume), "the two files exchanged");
+    assert!(ends(&volume, &volume), "the volume's file twice");
+    assert!(ends(&wire, &wire), "the wire's file twice");
+    assert!(!ends(&volume, &wire), "the pair in its places");
 }

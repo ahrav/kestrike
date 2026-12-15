@@ -8,7 +8,7 @@
 
 use std::fmt::Write;
 
-use super::derive::{by_class, latencies, rate};
+use super::derive::{by_class, latencies, placed, rate};
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{P50, P90, P99, Quantile};
 use crate::measure::tape::quoted;
@@ -58,8 +58,8 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Optio
         }
         (0, true) => write!(text, ",\"bytes_per_s\":null"),
         _ => {
-            let bytes = rate(part, bodies, saturation_us(workload)).map(|[value, ..]| value);
-            let bytes = bytes.map_or("null".to_owned(), |rate| rate.to_string());
+            let bytes = rate(part, bodies, saturation_us(workload));
+            let bytes = bytes.map_or("null".to_owned(), |(_, [rate, ..])| rate.to_string());
             write!(text, ",\"bytes_per_s\":{bytes}")
         }
     };
@@ -107,9 +107,16 @@ fn file(raw: &Raw, workload: &Workload) -> String {
     )
 }
 
-/// The record of `workload`'s ceiling run: one line that holds one JSON object with the members `kind`,
-/// `volume` and `wire`.
+/// The record of `workload`'s ceiling run from the volume's file and the wire's, in that order: one line that
+/// holds one JSON object with the members `kind`, `volume` and `wire`. The two files are a pair the reader
+/// accepted against `workload`.
+///
+/// # Panics
+///
+/// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
+/// which no file accepted against `workload` does.
 pub fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+    placed(volume, wire);
     format!(
         "{{\"kind\":{},\"volume\":{},\"wire\":{}}}\n",
         quoted(workload.kind()),

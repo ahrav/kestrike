@@ -3,16 +3,17 @@
 //! raw cases of the cache crate's test build run by.
 //!
 //! The tool's files name `std`, the `measure` module and each other alone. [`schedule`] builds the tape again
-//! from the workload and the seed, [`raw`] refuses a samples file that differs from it, [`derive`] computes the
-//! lines and [`record`] writes every raw figure as one JSON object.
+//! from the workload and the seed, [`raw`] refuses a samples file that differs from it, `derive` computes the
+//! lines and `record` writes each part's raw figures as one JSON object. The last two are private to the tool:
+//! the command hands them the pair of files it read against one workload and one schedule, the volume's first.
 
 pub const NAME: &str = "measure-raw-pair";
 
 mod command;
-pub mod derive;
+mod derive;
 pub mod plan;
 pub mod raw;
-pub mod record;
+mod record;
 pub mod schedule;
 
 pub use command::{USAGE, run};

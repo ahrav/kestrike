@@ -87,16 +87,17 @@ pub fn median(sorted: &[u64]) -> Option<u64> {
     Some(sorted[P50.nearest_rank(n) as usize - 1])
 }
 
-/// The body bytes a second of the counting rows of `part` that end inside its first `window_us` microseconds, the
-/// span in which a rate part holds its depth, with the least and the greatest rate of ten equal parts of that
-/// window, each row counted in the tenth its end falls in. A row that ends behind the window belongs to the
-/// part's drain and counts for no rate. `None` where the window has no length or no counting row ends in it.
+/// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
+/// which a rate part holds its depth, and with them those bytes a second and the least and the greatest rate of
+/// ten equal parts of that window, each row counted in the tenth its end falls in. A row that ends behind the
+/// window belongs to the part's drain and counts for no rate. `None` where the window has no length or no
+/// counting row ends in it.
 ///
 /// # Panics
 ///
 /// If a row ends ahead of the part's begin or holds a class `bodies` has no entry for; an accepted file holds
 /// neither.
-pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
+pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
     for sample in part.samples().iter().filter(|sample| sample.ok()) {
@@ -113,12 +114,48 @@ pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
     }
     let rates = tenths.map(|bytes| bytes * MICROS * 10 / window);
     let (least, greatest) = (rates.iter().min()?, rates.iter().max()?);
-    Some([total * MICROS / window, *least, *greatest])
+    Some((total, [total * MICROS / window, *least, *greatest]))
 }
 
-/// The lines of `workload`'s kind from the two accepted files, with a note for each line that has no value, one
-/// for each file's rows that count for no measure and one for the volume's rows that count for no latency line.
+/// The three figures of a throughput line from the volume's and the wire's rate part: the bytes a second, the
+/// least tenth and the greatest tenth of the part that counts fewer body bytes inside the window, and of the
+/// volume's where both count the same. `None` where either part gives no rate. Both rates are taken over one
+/// window, so the counted bytes order them exactly, also where the whole bytes a second of the two are equal.
+pub fn slower(volume: &Part, wire: &Part, bodies: &[u64], window_us: u64) -> Option<[u128; 3]> {
+    let (device_bytes, device) = rate(volume, bodies, window_us)?;
+    let (transport_bytes, transport) = rate(wire, bodies, window_us)?;
+    Some(match transport_bytes < device_bytes {
+        true => transport,
+        false => device,
+    })
+}
+
+/// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
+///
+/// # Panics
+///
+/// If `volume` is no file of the volume or `wire` no file of the wire. The command reads each file under its
+/// own word, so no run reaches the panic; it keeps a call with the two files exchanged, or with one file
+/// twice, from printing the lines of the wire's rows under the volume's name.
+pub fn placed(volume: &Raw, wire: &Raw) {
+    let placed = (volume.which(), wire.which()) == (Which::Volume, Which::Wire);
+    assert!(
+        placed,
+        "the volume's file stands first and the wire's second"
+    );
+}
+
+/// The lines of `workload`'s kind from the volume's file and the wire's, in that order, with a note for each
+/// line that has no value, one for each file's rows that count for no measure and one for the volume's rows
+/// that count for no latency line. The two files are a pair the reader accepted against `workload` and one
+/// schedule of it.
+///
+/// # Panics
+///
+/// If the files stand out of their places, as [`placed`] states, or hold a class the workload has no size for,
+/// which no file accepted against `workload` does.
 pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
+    placed(volume, wire);
     let bodies = workload.object_bytes();
     let large =
         |sample: &Sample| bodies[usize::from(sample.class())] == workload.large_object_bytes();
@@ -167,19 +204,11 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     let writes = latency(&[(fill_p99, P99)], true, &every);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
-        match (
-            rate(volume.rate(above), bodies, window_us),
-            rate(wire.rate(above), bodies, window_us),
-        ) {
-            (Some(device), Some(transport)) => {
-                let [value, low, high] = if transport[0] < device[0] {
-                    transport
-                } else {
-                    device
-                };
+        match slower(volume.rate(above), wire.rate(above), bodies, window_us) {
+            Some([value, low, high]) => {
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));
             }
-            _ => notes.push(format!(
+            None => notes.push(format!(
                 "{name}: a part at depth concurrency holds no counting row that ends in its saturation_s"
             )),
         }

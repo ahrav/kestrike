@@ -4,8 +4,8 @@
 use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::derive::tests::{COUNTS, fill_medians, hit_median, lost};
-use crate::tools::measure_raw_pair::raw::Which;
 use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
+use crate::tools::measure_raw_pair::raw::{Raw, Which};
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -182,4 +182,20 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         (&Value::Integer(401), &whole),
         "a write that ends behind the part's second counts for no rate"
     );
+}
+
+/// The record takes the volume's file first and the wire's second. With the two exchanged it would hold the
+/// wire's header and parts under `volume`: such a call, and one with one file twice, ends before a figure is
+/// read.
+#[test]
+fn the_record_ends_where_the_files_stand_out_of_their_places() {
+    let fixture = |which| read(which, &samples(which, 3)).unwrap();
+    let (volume, wire) = (fixture(Which::Volume), fixture(Which::Wire));
+    let ends = |first: &Raw, second: &Raw| {
+        std::panic::catch_unwind(|| text(&workload(), first, second)).is_err()
+    };
+    assert!(ends(&wire, &volume), "the two files exchanged");
+    assert!(ends(&volume, &volume), "the volume's file twice");
+    assert!(ends(&wire, &wire), "the wire's file twice");
+    assert!(!ends(&volume, &wire), "the pair in its places");
 }
