@@ -703,12 +703,11 @@ fn the_usage_text_states_byte_pacing_for_every_rated_section_with_a_size_split()
     assert_eq!(flat.matches(paced).count(), 1, "{paced}: {text}");
     assert_eq!(flat.matches(&behind).count(), 1, "{behind}: {text}");
     let held = "- a section paced in bytes whose requests (total_ios) are above its request cap \
-                plus 1 percent and its slack over that window, or below its request cap less 1 \
-                percent and its slack over its seconds. That slack is two requests for a split of \
-                several sizes and one request for one size; - a timed job whose job_runtime";
-    let rated = "which is two largest blocks for a split of several sizes;";
-    let rules = format!("{rated} {held}");
-    assert_eq!(flat.matches(&rules).count(), 1, "{rules}: {text}");
+                plus 1 percent and its slack over its job_runtime, counted up to its seconds plus \
+                1 ms, or below its request cap less 1 percent and its slack over its seconds. \
+                That slack is two requests for a split of several sizes and one request for one \
+                size. The rule holds a section's total and no single second's requests;";
+    assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
 }
 
 const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a targets file can take. In order, it reads \

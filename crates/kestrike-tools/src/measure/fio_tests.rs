@@ -2409,6 +2409,25 @@ fn a_byte_paced_split_is_judged_at_each_bound_of_its_request_cap_and_refused_one
             "{job} with both runtimes doubled behind a request of 31 s: the window ends at the \
              section's seconds and 1 ms"
         );
+        let early = whole(&capped, job, "job_runtime", 29_999);
+        let early = member(&early, job, side, "runtime", 30_000);
+        assert_eq!(judged(&early, high - 1), Ok(7), "{job} in 29,999 ms");
+        assert_eq!(
+            judged(&early, high),
+            Err(Refusal::OverRequests(
+                job.to_owned(),
+                high,
+                29_999,
+                high - 1
+            )),
+            "{job}: a job_runtime of 29,999 ms holds one request fewer than 30,001 ms"
+        );
+        assert_eq!(judged(&early, low), Ok(7), "{job} in 29,999 ms");
+        assert_eq!(
+            judged(&early, low - 1),
+            Err(Refusal::UnderRequests(job.to_owned(), low - 1, 30, low)),
+            "{job}: the lower bound stands over the section's 30 s, whatever its job_runtime"
+        );
     }
 }
 
@@ -2466,6 +2485,18 @@ fn a_split_of_multiples_of_its_least_block_moves_whole_least_blocks() {
         judge(&workload, one.as_bytes()),
         Err(Refusal::Counts("write".to_owned(), 12_288, 1)),
         "one request of neither size"
+    );
+    let many = moved(&output, "read", "read", 9, 73_728);
+    assert_eq!(
+        judge(&workload, many.as_bytes()),
+        Err(Refusal::OverRequests("read".to_owned(), 9, 2001, 8)),
+        "nine reads of 8,192 bytes, inside the byte band of 40,223 to 107,270"
+    );
+    let few = moved(&output, "read", "read", 3, 49_152);
+    assert_eq!(
+        judge(&workload, few.as_bytes()),
+        Err(Refusal::UnderRequests("read".to_owned(), 3, 2, 4)),
+        "three reads of 16,384 bytes, inside the byte band"
     );
 }
 

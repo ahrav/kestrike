@@ -500,9 +500,11 @@ pub enum Refusal {
     NoBytes(String),
     OverRate(String, u128, u128, u128, &'static str),
     UnderRate(String, u128, u128, u128, &'static str),
-    /// A job paced in bytes whose requests break a bound of its request cap: the job, its
-    /// requests, the window in milliseconds or the seconds, and the bound.
+    /// The job, its request count, the window in milliseconds, and the most requests its
+    /// request cap allows in that window.
     OverRequests(String, u128, u128, u128),
+    /// The job, its request count, the section's seconds, and the fewest requests its request
+    /// cap allows in those seconds.
     UnderRequests(String, u128, u128, u128),
     Jobs(usize, usize),
     Name(usize),
