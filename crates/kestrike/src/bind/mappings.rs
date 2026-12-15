@@ -480,9 +480,8 @@ impl Mappings {
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
-    /// a rename that took effect and a run of the directory sync, whose own error it outranks: the entry that
-    /// stands at `path` is the one the look found, and the earlier record is gone. An entry that takes the
-    /// record's name behind that look is not seen.
+    /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
+    /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (directory, name) = HeldDirectory::containing(path)?;
         let file = Self::installed_in(&directory, name, bytes)?;
