@@ -79,8 +79,8 @@ recorded as unread.
   unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation, under the key that entry
   gives (writer host, shard, volume, `entries.tenure`). The `load-refused` and `load-refused-clock` alarms whose
   firing entries give one key are one execution of step C1, whose precondition joins them. An alarm that step G1
-  recorded as uncorrelated takes no route and no key from a later report: attach it to no C1 record and run step C1
-  for it, whose escalation says so.
+  recorded as uncorrelated takes no route and no key from a later report: its label and its cause are unread and
+  rule out no clock refusal, so it goes to step C1's branch for an uncorrelated alarm, joined to no C1 record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and
@@ -290,14 +290,18 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 - **Effect:** READ-ONLY
 - **Precondition:** an entry whose `entries.load_cause` reads `clock`, or an `unrestorable` entry whose
   `entries.load_cause` is absent or cannot be read, reached by the `load-refused-clock` row, by step G2 or by
-  RB-blocker's step 3. Before the reads, look in `{evidence_store}` for a C1 record of the same entry (writer host,
-  shard, volume, `entries.tenure`), under the key that the firing entry of step G1, or the entry RB-blocker's step 3
-  read, gives: where one stands and names the escalation it sent, attach the new alarm's or handoff's record to it
-  and to that escalation and run this step no second time; where one stands and names no escalation sent, complete
-  that record's reads and send its one escalation with every alarm record attached; where none stands, run this
-  step.
-- **Target proof:** the host whose report carries the entry and, on it, the owner process of the entry's volume;
-  its segment and its marker device, on the paths that owner process passes to `SegmentV2::open` (by default
+  RB-blocker's step 3; or an alarm that step G1 recorded as uncorrelated, which runs this step's branch for it.
+  Before the reads, look in `{evidence_store}` for a C1 record of the same entry (writer host, shard, volume,
+  `entries.tenure`), under the key that the firing entry of step G1, or the entry RB-blocker's step 3 read, gives:
+  where one stands and names the escalation it sent, attach the new alarm's or handoff's record to it and to that
+  escalation and run this step no second time; where one stands and names no escalation sent, complete that
+  record's reads and send its one escalation with every alarm record attached; where none stands, run this step.
+  An uncorrelated alarm gives no key: look for no C1 record for it and attach it to none. Each uncorrelated alarm
+  sends an escalation of its own, and the one escalation of an entry is not held for uncorrelated alarms until an
+  alarm record carries a verifiable identity of its firing report.
+- **Target proof:** the host whose report carries the entry, or for an uncorrelated alarm the writer host its series
+  names, and, on it, the owner process of the entry's volume, or of the series' volume; its segment and its marker
+  device, on the paths that owner process passes to `SegmentV2::open` (by default
   `DEFAULT_SEGMENT` and `DEFAULT_MARKER`), with the settings and the user it takes; and the clock contract its
   configuration holds.
 - **Action:** read what the host holds now, as it stands and with no process stopped or started, and record each as an
@@ -318,7 +322,11 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   the escalation carries, and the record keeps its cause unconfirmed: the clock's candidates and the label's other
   causes all stand. Under a cause that is absent or cannot be read, a count above 0 shows the slot decode selected the
   refusal; a zero rules out an entry the slot decode withheld and leaves the other candidates standing; and an absent
-  account leaves every candidate standing. This step does not say which reading caused the refusal: the held report
+  account leaves every candidate standing. For an alarm that step G1 recorded as uncorrelated, the host's
+  architecture and the three reads are taken on the writer host the alarm's series names and nothing else is read:
+  the entry, its `entries.tenure`, its `entries.load_cause` and its account, `slot_withheld` included, are recorded
+  as unread, no field is taken from a later report's entry, and every candidate below stands. This step does not
+  say which reading caused the refusal: the held report
   keeps the refusal's kind and its cause, `clock` or unread, and no sub-reason, and the refused process has ended.
   Beside them the entry carries the load's retention account where the load reached its deciding result, and nothing
   of the reading the clock gave. It names the candidate causes that the observations leave, as candidates, and says so
@@ -392,7 +400,9 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   escalation names the held bring-up's line as unread, since its read is `TBD - BLOCKS EXECUTION`; where a line or
   its join to the refusing owner's run is missing, partial or ambiguous, the escalation says so and names no line.
   Where `slot_withheld` reads above 0 beside the cause `clock`, the escalation carries the words that the report is
-  inconsistent.
+  inconsistent. For an uncorrelated alarm the escalation carries, in the entry's place, the alarm record, its
+  series, its time and the word uncorrelated, and names the entry, its tenure, its cause and its `slot_withheld` as
+  unread.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its `slot_withheld` count where it carries `entries.retention`, the host's
@@ -401,5 +411,6 @@ records what the host holds now and prescribes no act: this guide holds no mutat
   stays a candidate, the writers and the lineage of the retained state that the deployment's records name, or,
   for each of the two, the words that they hold none or cannot be read; both alarm records where both rows
   fired; the cause as read (`clock`) or as unread; where `slot_withheld` reads above 0 beside `clock`, the words
-  that the report is inconsistent; and the held bring-up's line recorded as unread, or as missing, partial or
-  ambiguous with its join.
+  that the report is inconsistent; for an uncorrelated alarm, in the entry's place, the alarm record, its series,
+  its time and the word uncorrelated, with the entry, its tenure, its cause and its `slot_withheld` recorded as
+  unread; and the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
