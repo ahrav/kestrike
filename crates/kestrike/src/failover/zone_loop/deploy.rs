@@ -56,6 +56,9 @@
 //!   HELD-RESTART-MATCH needs an owner that reads live. The owner's entry comes from the last report the loop holds
 //!   for the owner, whatever that host reads, so under `OwnerNotReady` and under QUORUM-PREMISE, where the owner
 //!   reads other than live, the hold is the recorded-holder or device hold that host reported last.
+//!   `plan::owner_hold` reads `ShardRecords::unsent`, the owner's restart held on an unsent bump, as `RestartHeld`.
+//!   The loop takes `ShardRecords::unsent` from the last report it holds for the owner.
+//!   For a watched transfer, the gate uses the view's blocker to detect the owner's unsent hold.
 //! - WATCHED-SHARDS: the gate answers one way whether the view names the owner's hold on every shard or on the
 //!   shards of [`Gate::watchable`] alone, every other shard carrying the survey's blocker. It reads the three
 //!   labels of an owner's hold on the shard of a watched action alone (`Gate::halt_input`). The other label it
@@ -65,6 +68,7 @@
 //!   whose owner the view lists with a fresh report. The view lists no retired host, and any other host with a
 //!   fresh report does not read lost, so QUORUM-PREMISE does not hold for the shard, and its `Protected` row names
 //!   the owner's hold itself, ahead of the standby's label (`Zone::protected_blocker`).
+//!   The gate refuses a `Handoff` of a shard whose owner reports an unsent hold (`Reason::OwnerNotServing`).
 //! - PASS-SHARE: `ZoneLoop::gate_view` builds the cheaper of WATCHED-SHARDS' two views. A shard the gate can watch
 //!   costs two searches behind the view's pass, of the gate's facts and of the view, where the pass itself reads an
 //!   owner's hold at one read a shard. While the gate holds at most a sixty-fourth of the view's shards in rows,
@@ -199,6 +203,7 @@ impl Deploy {
             deadline_us: self.deadline_us,
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
+        self.gate.sent(action.id);
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
