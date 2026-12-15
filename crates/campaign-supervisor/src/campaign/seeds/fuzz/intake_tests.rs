@@ -114,8 +114,6 @@ fn filed(session: &Session<'_>, artifacts: &Path) -> Result<Filed, Error> {
     session.intake(&session.plan.root, &session.origin(), &failure, None)
 }
 
-/// `discarded_alone` holds each matching corpus entry in `base/discards`
-/// during a standalone discard.
 fn discarded_alone(
     base: &Path,
     artifacts: &Path,
@@ -124,7 +122,11 @@ fn discarded_alone(
 ) -> Result<(), Error> {
     let mut discards = Discards::default();
     let mut hold = Hold::under(base, 0, &mut discards);
-    discarded(base, artifacts, owned, bytes, &mut hold)
+    let owned: Vec<_> = owned
+        .iter()
+        .map(|file| (file.to_path_buf(), None))
+        .collect();
+    discarded(base, artifacts, &owned, bytes, &mut hold)
 }
 
 /// The lines of `findings.jsonl` under `base`.
@@ -275,11 +277,12 @@ fn the_file_a_key_rests_on_is_removed_last() {
 }
 
 /// A filing removes the worker's files in the order of `Evidence::files`.
-/// The observer replaces the kept input with a directory at the filing's
-/// last step, so the input's removal fails: the filing returns
+/// The observer replaces the kept input with a directory at the first
+/// check of the removals, so the input's check fails: the filing returns
 /// `Error::Held` with the libFuzzer copy removed and the claim in place.
 #[test]
 fn a_removal_cut_at_the_input_has_removed_its_copy_and_keeps_the_claim() {
+    use crate::step::Step;
     let files = [
         ("crash-0", "i"),
         ("first-failure.claim", "a claim\n"),
@@ -291,7 +294,10 @@ fn a_removal_cut_at_the_input_has_removed_its_copy_and_keeps_the_claim() {
         let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
         filed.expect("the filing returns").unwrap();
         assert!(names(&artifacts).is_empty());
-        reached.len() - 1
+        let removals = reached.len() - 6;
+        let checks = [Step::Open, Step::Stat].repeat(3);
+        assert_eq!(reached[removals..], checks, "the three removals' checks");
+        removals
     };
     session!(case, plan, worker, session);
     let artifacts = left(&session, "w0", &files);
@@ -3313,10 +3319,8 @@ fn a_corpus_entry_rewritten_during_its_comparison_stays() {
     assert_eq!((corpus, entry), kept);
 }
 
-/// An interrupted discard can leave a moved corpus entry under its
-/// `.intake` name.
 #[test]
-fn an_entry_under_a_moved_name_is_compared_before_its_original_name() {
+fn an_entry_under_an_intake_name_is_compared_as_any_other_entry() {
     let case = Case::new();
     let artifacts = case.root.join("artifacts");
     std::fs::create_dir_all(case.root.join("corpus")).unwrap();
@@ -3346,10 +3350,6 @@ fn an_entry_under_a_moved_name_is_compared_before_its_original_name() {
     assert!(!input.exists());
 }
 
-/// Open file handles still refer to the entries after `filed` moves them
-/// into `discards`, so a write through one reaches the held entry.
-/// `settled` removes the entry whose bytes still equal the input and
-/// returns each written entry to the corpus under its name.
 #[test]
 fn an_entry_a_worker_writes_behind_its_comparison_returns_to_the_corpus_at_the_settle() {
     use std::os::unix::fs::FileExt;
@@ -3369,7 +3369,7 @@ fn an_entry_a_worker_writes_behind_its_comparison_returns_to_the_corpus_at_the_s
     ];
     filed(&session, &left(&session, "w0", &files)).unwrap();
     assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
-    let held = session.directory.join("discards");
+    let held = plan.root.join("corpus.intake");
     assert_eq!(names(&held).len(), 3);
     grown.write_all_at(b" and more", 9).unwrap();
     rewritten.write_all_at(b"THE", 0).unwrap();
@@ -3385,7 +3385,7 @@ fn an_entry_a_worker_writes_behind_its_comparison_returns_to_the_corpus_at_the_s
 }
 
 #[test]
-fn a_held_entry_returns_under_its_moved_name_where_a_newer_entry_holds_its_name() {
+fn a_held_entry_returns_under_its_generated_name_where_a_newer_entry_holds_its_name() {
     use std::os::unix::fs::FileExt;
     session!(case, plan, worker, session);
     let corpus = plan.root.join("corpus");
@@ -3400,11 +3400,12 @@ fn a_held_entry_returns_under_its_moved_name_where_a_newer_entry_holds_its_name(
     writer.write_all_at(b"THE", 0).unwrap();
     std::fs::write(corpus.join("entry"), "a newer entry").unwrap();
     session.settled().unwrap();
-    assert_eq!(names(&corpus), ["entry", "entry.intake"]);
+    let generated = format!("intake-{}-0", session.number);
+    assert_eq!(names(&corpus), ["entry", generated.as_str()]);
     let read = |name: &str| std::fs::read(corpus.join(name)).unwrap();
     assert_eq!(read("entry"), b"a newer entry");
-    assert_eq!(read("entry.intake"), b"THE input");
-    assert!(names(&session.directory.join("discards")).is_empty());
+    assert_eq!(read(&generated), b"THE input");
+    assert!(names(&plan.root.join("corpus.intake")).is_empty());
 }
 
 #[test]
@@ -3424,7 +3425,7 @@ fn a_held_entry_whose_return_fails_stays_held_and_returns_at_the_next_settle() {
     std::fs::rename(&corpus, &elsewhere).unwrap();
     let settled = session.settled();
     assert!(matches!(settled, Err(Error::Held(_))), "{settled:?}");
-    let held = session.directory.join("discards");
+    let held = plan.root.join("corpus.intake");
     assert_eq!(names(&held).len(), 1);
     std::fs::rename(&elsewhere, &corpus).unwrap();
     session.settled().unwrap();
@@ -3433,14 +3434,12 @@ fn a_held_entry_whose_return_fails_stays_held_and_returns_at_the_next_settle() {
     assert!(names(&held).is_empty(), "{:?}", names(&held));
 }
 
-/// When `discards` is a regular file, `filed` cannot move the corpus
-/// entry into it and returns `Error::Held`.
 #[test]
-fn a_corpus_entry_that_cannot_be_held_returns_to_its_name_and_holds_intake() {
+fn a_corpus_intake_that_is_no_directory_holds_intake_with_every_file_in_place() {
     session!(case, plan, worker, session);
     let corpus = plan.root.join("corpus");
     std::fs::write(corpus.join("entry"), "the input").unwrap();
-    std::fs::write(session.directory.join("discards"), "a file").unwrap();
+    std::fs::write(plan.root.join("corpus.intake"), "a file").unwrap();
     let files = [
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "the input"),
@@ -3455,9 +3454,69 @@ fn a_corpus_entry_that_cannot_be_held_returns_to_its_name_and_holds_intake() {
     assert_eq!(names(&corpus), ["entry"]);
 }
 
-/// The run settles the held entry once both workers exit: its record
-/// counts `entry` in the corpus, with the bytes worker 0 appended after
-/// intake moved the entry out for worker 1's failure.
+#[test]
+fn an_entry_beside_an_occupied_intake_name_is_compared_and_leaves_the_corpus() {
+    session!(case, plan, worker, session);
+    let corpus = plan.root.join("corpus");
+    std::fs::write(corpus.join("entry"), "the input").unwrap();
+    std::fs::write(corpus.join("entry.intake"), "other bytes").unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    assert_eq!(names(&corpus), ["entry.intake"]);
+    let kept = std::fs::read(corpus.join("entry.intake")).unwrap();
+    assert_eq!(kept, b"other bytes");
+}
+
+#[test]
+fn an_entry_whose_name_fills_the_name_limit_is_compared_and_leaves_the_corpus() {
+    session!(case, plan, worker, session);
+    let corpus = plan.root.join("corpus");
+    let (copy, other) = ("c".repeat(255), "o".repeat(255));
+    std::fs::write(corpus.join(&copy), "the input").unwrap();
+    std::fs::write(corpus.join(&other), "the 1nput").unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    assert_eq!(names(&corpus), [other.as_str()]);
+    assert_eq!(std::fs::read(corpus.join(&other)).unwrap(), b"the 1nput");
+}
+
+#[test]
+fn an_entry_a_killed_discard_left_returns_to_the_corpus_at_the_next_discard() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join("corpus.intake"));
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let first = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &first)).unwrap();
+    let recorded = names(&held);
+    assert_eq!(recorded.len(), 1);
+    std::fs::write(held.join("left-other"), "an entry of other bytes").unwrap();
+    std::fs::write(held.join("left-copy"), "another").unwrap();
+    let second = [
+        ("first-failure.input", "another"),
+        ("first-failure.claim", "another claim\n"),
+    ];
+    filed(&session, &left(&session, "w1", &second)).unwrap();
+    assert_eq!(names(&corpus), ["left-other"]);
+    let returned = std::fs::read(corpus.join("left-other")).unwrap();
+    assert_eq!(returned, b"an entry of other bytes");
+    let now = names(&held);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(now.contains(&recorded[0]), "{now:?}");
+    assert!(!now.iter().any(|name| name.starts_with("left-")), "{now:?}");
+    session.settled().unwrap();
+    assert!(names(&held).is_empty());
+    assert_eq!(names(&corpus), ["left-other"]);
+}
+
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_workers_write_to_an_entry_intake_holds_stands_in_the_corpus_after_the_run() {
@@ -3466,20 +3525,23 @@ fn a_workers_write_to_an_entry_intake_holds_stands_in_the_corpus_after_the_run()
     let case = Case::new();
     let mut plan = plan(&case, 2);
     plan.seconds = 30;
-    let fail = failing("the input", "a claim");
-    let opened = case.root.join("opened");
+    let (opened, failed) = (case.root.join("opened"), case.root.join("failed"));
     let fuzz = format!(
         "case $artifacts in\n\
          */w0) printf 'the input' > \"$corpus/entry\"\nexec 3>> \"$corpus/entry\"\n\
          : > '{opened}'\nn=0\n\
-         while [ -e \"$corpus/entry\" -o -e \"$corpus/entry.intake\" ] && [ $n -lt 200 ]\n\
+         while [ ! -e '{failed}' -o -e \"${{artifacts%0}}1/first-failure.claim\" ] && [ $n -lt 200 ]\n\
          do sleep 0.05; n=$((n + 1)); done\n\
          [ $n -lt 200 ] || exit 3\nprintf ' and more' >&3;;\n\
          */w1) n=0\n\
          while [ ! -e '{opened}' ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done\n\
-         [ -e '{opened}' ] || exit 3\n{fail};;\n\
+         [ -e '{opened}' ] || exit 3\n\
+         printf '%s' 'the input' > \"$artifacts/first-failure.input\"\n\
+         printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n\
+         : > '{failed}'\nexit 1;;\n\
          esac\n{PASSING}",
-        opened = opened.display()
+        opened = opened.display(),
+        failed = failed.display()
     );
     let worker = worker(&case, "worker.sh", &fuzz, "exit 1");
     let record = fuzzed(&plan, &worker, &host, BOUNDS);
@@ -3489,5 +3551,180 @@ fn a_workers_write_to_an_entry_intake_holds_stands_in_the_corpus_after_the_run()
     let entry = std::fs::read(corpus.join("entry")).unwrap();
     assert_eq!(entry, b"the input and more");
     assert_eq!(count(&plan.root, "a claim"), Some(1));
-    assert!(names(&plan.root.join("runs/0/discards")).is_empty());
+    assert!(names(&plan.root.join("corpus.intake")).is_empty());
+}
+
+#[test]
+fn a_claim_and_an_input_replaced_behind_their_read_stay_for_the_next_filing() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (replaced, mut replace) = (artifacts.clone(), true);
+    let observe = move |step| {
+        if step == Step::Mkdir && std::mem::take(&mut replace) {
+            for (file, bytes) in [
+                ("first-failure.input", "another input"),
+                ("first-failure.claim", "another claim\n"),
+            ] {
+                std::fs::remove_file(replaced.join(file)).unwrap();
+                std::fs::write(replaced.join(file), bytes).unwrap();
+            }
+        }
+    };
+    let first = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(first.unwrap().key, "a claim");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    assert_eq!(std::fs::read(stored.join("input")).unwrap(), b"the input");
+    assert_eq!(std::fs::read(stored.join("claim")).unwrap(), b"a claim\n");
+    assert_eq!(
+        names(&artifacts),
+        ["first-failure.claim", "first-failure.input"]
+    );
+    let left_input = std::fs::read(artifacts.join("first-failure.input")).unwrap();
+    assert_eq!(left_input, b"another input");
+    let second = filed(&session, &artifacts).unwrap();
+    assert_eq!(second.key, "another claim");
+    assert!(names(&artifacts).is_empty());
+    let counts = (
+        count(&plan.root, "a claim"),
+        count(&plan.root, "another claim"),
+    );
+    assert_eq!(counts, (Some(1), Some(1)));
+}
+
+#[test]
+fn a_corpus_entry_that_ends_early_during_its_comparison_holds_intake() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let corpus = plan.root.join("corpus");
+    std::fs::write(corpus.join("entry"), "the input").unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let writer = options.write(true).open(corpus.join("entry")).unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (entry, mut cut) = (corpus.join("entry"), Some(writer));
+    let observe = move |step| {
+        if step == Step::Read
+            && !entry.exists()
+            && let Some(file) = cut.take()
+        {
+            file.set_len(3).unwrap();
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(names(&corpus), ["entry"]);
+    assert_eq!(std::fs::read(corpus.join("entry")).unwrap(), b"the");
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+}
+
+#[test]
+fn a_failing_input_rewritten_in_place_during_its_read_is_held_unstaged() {
+    use crate::step::Step;
+    use std::os::unix::fs::FileExt;
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let input = artifacts.join("first-failure.input");
+    let mut options = std::fs::OpenOptions::new();
+    let mut rewrite = Some(options.write(true).open(&input).unwrap());
+    let observe = move |step| {
+        if step == Step::Read
+            && let Some(file) = rewrite.take()
+        {
+            file.write_all_at(b"THE", 0).unwrap();
+            let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+            file.set_modified(earlier).unwrap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
+    let key = "worker: input without a claim";
+    assert!(!plan.root.join("failures").join(id(key)).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, key), None);
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+    assert_eq!(names(&artifacts), ["first-failure.input"]);
+    assert_eq!(std::fs::read(&input).unwrap(), b"THE input");
+}
+
+#[test]
+fn a_failed_sync_of_failures_behind_the_rename_keeps_the_key_out_of_the_stored_keys() {
+    use crate::step::{Outcome, Script, Step};
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let sync = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        filed.expect("the filing returns").unwrap();
+        let renames: Vec<usize> = (0..reached.len())
+            .filter(|&at| reached[at] == Step::Rename)
+            .collect();
+        let named = renames[4];
+        assert_eq!(reached[named + 1..named + 3], [Step::Open, Step::Sync]);
+        named + 2
+    };
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let failed = [(sync, Outcome::Errno(libc::EIO))];
+    let (held, _) = crate::store::fixture::scripted(failed, || filed(&session, &artifacts));
+    let held = held.expect("the filing returns");
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert!(plan.root.join("failures").join(id("a claim")).is_dir());
+    {
+        let filing = session.filing.lock().unwrap();
+        assert_eq!(filing.record.keys.get("a claim"), None);
+        assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+    }
+    let other = [
+        ("first-failure.claim", "b claim\n"),
+        ("first-failure.input", "j"),
+    ];
+    filed(&session, &left(&session, "w1", &other)).unwrap();
+    let counts = |root: &Path| (count(root, "a claim"), count(root, "b claim"));
+    assert_eq!(counts(&plan.root), (None, Some(1)));
+    crate::step::install(Some(Script {
+        nth: Some((Step::Sync, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let again = filed(&session, &artifacts);
+    crate::step::install(None);
+    assert!(matches!(again, Err(Error::Held(_))), "{again:?}");
+    assert_eq!(counts(&plan.root), (None, Some(1)));
+    let storing = plan.root.join("fuzz.json.tmp");
+    assert!(!storing.exists(), "the sync precedes the count's store");
+    drop(session);
+    let reopened = opened(&plan, &worker, PEN).unwrap();
+    assert_eq!(counts(&plan.root), (Some(1), Some(1)));
+    assert_eq!(findings(&plan.root).len(), 2);
+    drop(reopened);
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_rerun_is_compared_with_the_bundle_staging_read() {
+    let _processes = processes();
+    let host = Delegation::new("intake-bundle");
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.seconds = 30;
+    let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
+                printf one > \"$artifacts/first-failure.bundle\"\n\
+                printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
+    let fuzz = format!("case $artifacts in */w0) {kept}exit 1;; esac\n{PASSING}");
+    let single = format!("printf other > \"$artifacts/../bundle\"\n{kept}exit 1");
+    let worker = worker_with(&case, "worker.sh", &fuzz, "exit 1", &single);
+    fuzzed(&plan, &worker, &host, BOUNDS);
+    let lines = findings(&plan.root);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["rerun"], "reproduced");
 }

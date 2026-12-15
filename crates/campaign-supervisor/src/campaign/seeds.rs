@@ -2667,7 +2667,7 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
     // A sweep killed during an append leaves a record without its newline
     // at the end of the list. It is cut here, under the root's lock, so
     // the next append starts a line; the reader passes it over until then.
-    crate::store::trim_host(&plan.root.join("suspects.jsonl")).map_err(held)?;
+    crate::store::trim_host(&plan.root.join("suspects.jsonl"), LINE_BOUND + 1).map_err(held)?;
     // A cgroup root another sweep holds is busy, as a held sweep root is.
     let cgroup = pen::claim(&plan.cgroup)
         .map_err(held)?

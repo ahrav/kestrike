@@ -522,16 +522,16 @@ fn a_trim_cuts_an_unterminated_record_from_the_end() {
         (long.as_str(), ""),
     ] {
         fs::write(&path, before).expect("the file");
-        super::trim_host(&path).expect("the trim");
+        super::trim_host(&path, 1 << 20).expect("the trim");
         assert_eq!(fs::read_to_string(&path).expect("the file reads"), after);
     }
     fs::remove_file(&path).expect("the file is removed");
-    super::trim_host(&path).expect("a trim of no entry");
+    super::trim_host(&path, 1 << 20).expect("a trim of no entry");
     assert!(!path.exists());
     let victim = case.root.join("victim");
     fs::write(&victim, b"kept\nrest").expect("the target");
     symlink(&victim, &path).expect("the symlink");
-    let refused = super::trim_host(&path).expect_err("the symlink is refused");
+    let refused = super::trim_host(&path, 1 << 20).expect_err("the symlink is refused");
     assert_eq!(refused.raw_os_error(), Some(libc::ELOOP));
     assert_eq!(fs::read(&victim).expect("the target reads"), b"kept\nrest");
 }
@@ -566,7 +566,7 @@ fn a_trim_and_an_append_refuse_a_fifo_at_the_list_without_a_wait() {
     let root = File::open(&case.root).expect("the root opens");
     sys::mkfifo(&root, c"suspects.jsonl").expect("the FIFO is made");
     let path = case.root.join("suspects.jsonl");
-    let trim: fn(&Path) -> std::io::Result<()> = |path| super::trim_host(path);
+    let trim: fn(&Path) -> std::io::Result<()> = |path| super::trim_host(path, 1 << 20);
     let append: fn(&Path) -> std::io::Result<()> = |path| super::append_host(path, b"line\n");
     for (name, call) in [("trim", trim), ("append", append)] {
         let (sent, ends) = std::sync::mpsc::channel();
@@ -719,4 +719,117 @@ fn a_private_directory_on_tmpfs_is_refused() {
         ),
         "{opened:?}"
     );
+}
+
+#[test]
+fn a_list_with_a_second_link_is_refused_by_the_trim_and_the_append() {
+    let case = Case::new();
+    let (path, link) = (case.root.join("suspects.jsonl"), case.root.join("link"));
+    fs::write(&path, b"first\npart").expect("the file");
+    fs::hard_link(&path, &link).expect("the second link");
+    let trimmed = super::trim_host(&path, 64).expect_err("the trim refuses two links");
+    assert_eq!(trimmed.kind(), std::io::ErrorKind::InvalidData);
+    let appended = super::append_host(&path, b"line\n").expect_err("the append refuses two links");
+    assert_eq!(appended.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&link).expect("the link reads"), b"first\npart");
+    fs::remove_file(&link).expect("the second link goes");
+    super::trim_host(&path, 64).expect("the trim of one link");
+    super::append_host(&path, b"line\n").expect("the append to one link");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn a_trim_started_during_an_append_is_refused_and_the_appended_line_stays_whole() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\n").expect("the file");
+    let write = first_write(&path, b"line\n");
+    let trimmed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (seen, listed, mut writes) = (trimmed.clone(), path.clone(), 0);
+    let script = crate::step::Script {
+        at: vec![(write, Outcome::Short(2))],
+        observe: Some(Box::new(move |step| {
+            writes += usize::from(step == Step::Write);
+            if step == Step::Write && writes == 2 {
+                *seen.borrow_mut() = Some(super::trim_host(&listed, 64));
+            }
+        })),
+        ..crate::step::Script::default()
+    };
+    let prior = crate::step::install(Some(script));
+    let appended = super::append_host(&path, b"line\n");
+    crate::step::install(prior);
+    appended.expect("the append succeeds");
+    let trimmed = trimmed.borrow_mut().take().expect("the trim ran");
+    let refused = trimmed.expect_err("the trim beside the append is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ResourceBusy);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn an_append_refuses_a_list_that_ends_in_a_partial_record_until_a_trim_cuts_it() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npart").expect("the file");
+    let refused = super::append_host(&path, b"line\n").expect_err("the torn list is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npart");
+    super::trim_host(&path, 64).expect("the trim");
+    super::append_host(&path, b"line\n").expect("the append behind the trim");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn a_trim_takes_the_open_s_enoent_alone_as_no_list() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npart").expect("the file");
+    let (trimmed, reached) = scripted([], || super::trim_host(&path, 64));
+    trimmed.expect("the run completes").expect("the trim");
+    assert_eq!(reached[..2], [Step::Open, Step::Stat], "{reached:?}");
+    fs::write(&path, b"first\npart").expect("the file");
+    let absent = [(0, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, _) = scripted(absent, || super::trim_host(&path, 64));
+    trimmed
+        .expect("the run completes")
+        .expect("the open's ENOENT reads as no list");
+    let vanished = [(1, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, _) = scripted(vanished, || super::trim_host(&path, 64));
+    let fault = trimmed
+        .expect("the run completes")
+        .expect_err("the status query's ENOENT is a fault");
+    assert_eq!(fault.kind(), std::io::ErrorKind::Other);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npart");
+}
+
+#[test]
+fn a_trim_refuses_a_partial_record_past_its_bound_and_cuts_one_within_it() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    let tail = "x".repeat(70_000);
+    for (before, bound, after) in [
+        (format!("first\n{}", &tail[..8]), 8, Some("first\n")),
+        (format!("first\n{}", &tail[..9]), 8, None),
+        (tail[..8].to_owned(), 8, Some("")),
+        (tail[..9].to_owned(), 8, None),
+        (format!("first\n{tail}"), 70_000, Some("first\n")),
+        (format!("first\n{tail}"), 69_999, None),
+        ("first\nsecond\n".to_owned(), 0, Some("first\nsecond\n")),
+        ("first\np".to_owned(), 0, None),
+    ] {
+        fs::write(&path, &before).expect("the file");
+        let trimmed = super::trim_host(&path, bound);
+        let read = fs::read_to_string(&path).expect("the file reads");
+        match after {
+            Some(after) => {
+                trimmed.expect("a record within the bound is cut");
+                assert_eq!(read, after, "{bound}");
+            }
+            None => {
+                let refused = trimmed.expect_err("a record past the bound is refused");
+                assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{bound}");
+                assert_eq!(read, before, "{bound}");
+            }
+        }
+    }
 }

@@ -13,8 +13,8 @@
 //! `runs/N/` holds run `N`'s seeds, each worker's artifact directory
 //! `wK/` and output `wK.stderr`, the merge's `merge/`, `merge.txt` and
 //! `merge.stderr`, and `run.json`, the run's record.
-//! [`intake`] moves discarded corpus files for a failure from run `N`
-//! into `runs/N/discards/`.
+//! [`intake`] moves corpus files into `corpus.intake/` for comparison
+//! with a failing input's bytes.
 //!
 //! Before [`opened`] and [`Session::advance`] write under the root, a run
 //! claims the root and the pens of its delegated cgroup root, checks the
@@ -187,8 +187,8 @@ struct Record {
 /// The state the record lock of a [`Session`] guards.
 struct Filing {
     /// `fuzz.json` as the run last stored it.
-    /// After a publication returns an error, `keys` still counts a root
-    /// key whose directory was renamed into place.
+    /// If publication returns an error after syncing a root directory's
+    /// rename, `keys` still counts that directory's key.
     record: Record,
     /// Each base and key whose first failure a thread stages outside
     /// the lock. A thread filing the same `(base, key)` before the key's

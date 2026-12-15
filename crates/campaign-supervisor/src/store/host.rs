@@ -1184,17 +1184,6 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Renames the entry `from` of the host directory `dir` to the vacant name
-/// `to` of the same directory. Both names resolve relative to one open
-/// handle of `dir`.
-pub fn moved_host(dir: &Path, from: &OsStr, to: &OsStr) -> io::Result<()> {
-    let (from, to) = (spelled(from)?, spelled(to)?);
-    let held = HeldDir::open(dir)?;
-    step::call(Step::Rename, || {
-        sys::rename(&held.0, &from, &held.0, &to, true)
-    })
-}
-
-/// Renames the entry `from` of the host directory `dir` to the vacant name
 /// `to` of the host directory `into`. Each name resolves relative to an
 /// open handle of its directory.
 pub fn moved_between(dir: &Path, from: &OsStr, into: &Path, to: &OsStr) -> io::Result<()> {
@@ -1518,8 +1507,10 @@ pub fn create_host(path: &Path) -> io::Result<fs::File> {
 /// trim and its appends. The open refuses a symlink in the path's final
 /// component, and `O_NONBLOCK` lets it check a FIFO without waiting for a
 /// peer. It accepts a regular file alone, and [`ListFile::trim`] and
-/// [`ListFile::append`] act on the checked descriptor. The caller
-/// serializes appends to each list.
+/// [`ListFile::append`] act on the checked descriptor.
+/// The open also requires a link count of 1 and takes the file's
+/// exclusive `flock`, which the handle keeps: a second open of the list
+/// fails with `ResourceBusy` while the first handle holds the lock.
 #[derive(Debug)]
 pub struct ListFile {
     file: fs::File,
@@ -1533,6 +1524,8 @@ pub struct ListFile {
 ///
 /// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
 /// FIFO, a device or a directory; any other failed open or status query.
+/// `InvalidData` for a file whose link count differs from 1, and
+/// `ResourceBusy` while another open of the list holds its `flock`.
 pub fn list_host(path: &Path) -> io::Result<ListFile> {
     ListFile::open(path, true)
 }
@@ -1545,10 +1538,12 @@ pub fn list_host(path: &Path) -> io::Result<ListFile> {
 /// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
 /// FIFO, a device or a directory; any other failed open, status query,
 /// read, truncation or sync.
-pub fn trim_host(path: &Path) -> io::Result<()> {
+/// A status query of the opened list that reports `NotFound` returns an
+/// error of kind `Other`, and the other errors of [`list_host`] apply.
+pub fn trim_host(path: &Path, bound: u64) -> io::Result<()> {
     match ListFile::open(path, false) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        opened => opened?.trim(),
+        opened => opened?.trim(bound),
     }
 }
 
@@ -1574,10 +1569,27 @@ impl ListFile {
                 .mode(0o600)
                 .open(path)
         })?;
-        let status = step::call(Step::Stat, || file.metadata())?;
+        let status = match step::call(Step::Stat, || file.metadata()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::other(error));
+            }
+            status => status?,
+        };
+        let refused = |reason: String| Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         if !status.is_file() {
-            let reason = format!("{} opens as no regular file", path.display());
-            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            return refused(format!("{} opens as no regular file", path.display()));
+        }
+        let links = std::os::unix::fs::MetadataExt::nlink(&status);
+        if links != 1 {
+            return refused(format!("{} has {links} links", path.display()));
+        }
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                let reason = format!("{} is open as a list elsewhere", path.display());
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         Ok(Self {
             file,
@@ -1592,22 +1604,33 @@ impl ListFile {
     /// # Errors
     ///
     /// Any failed status query, read, truncation or sync.
-    pub fn trim(&self) -> io::Result<()> {
+    /// `trim` returns `InvalidData` when the trailing partial record holds
+    /// more than `bound` bytes; the list keeps every byte.
+    pub fn trim(&mut self, bound: u64) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
-        let mut end = length;
+        let floor = length.saturating_sub(bound.saturating_add(1));
+        let mut scanned = length;
         let mut bytes = [0; 1 << 16];
-        while end > 0 {
-            let start = end.saturating_sub(bytes.len() as u64);
-            let read = &mut bytes[..(end - start) as usize];
+        let mut newline = None;
+        while newline.is_none() && scanned > floor {
+            let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
+            let read = &mut bytes[..(scanned - start) as usize];
             file.read_exact_at(read, start)?;
-            if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
-                end = start + at as u64 + 1;
-                break;
-            }
-            end = start;
+            let found = read.iter().rposition(|&byte| byte == b'\n');
+            newline = found.map(|at| start + at as u64);
+            scanned = start;
         }
+        let end = match newline {
+            Some(at) => at + 1,
+            None if length <= bound => 0,
+            None => {
+                let path = self.path.display();
+                let reason = format!("the last record of {path} passes {bound} bytes");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            }
+        };
         if end == length {
             return Ok(());
         }
@@ -1615,9 +1638,19 @@ impl ListFile {
         step::call(Step::Sync, || file.sync_all())
     }
 
-    pub fn append(&self, bytes: &[u8]) -> io::Result<()> {
+    pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length > 0 {
+            let mut last = [0];
+            file.read_exact_at(&mut last, length - 1)?;
+            if last != *b"\n" {
+                let path = self.path.display();
+                let reason = format!("{path} ends in a partial record, which a trim cuts");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            }
+        }
         let appended = super::publish::write_all(file, bytes)
             .and_then(|()| step::call(Step::Sync, || file.sync_all()))
             .and_then(|()| {

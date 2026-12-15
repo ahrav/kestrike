@@ -93,6 +93,12 @@ impl Opened {
         step::call(Step::Read, || self.file.read_exact_at(buffer, offset))
     }
 
+    pub(crate) fn unwritten(&self) -> io::Result<bool> {
+        let status = step::call(Step::Stat, || self.file.metadata())?;
+        let modified = (status.mtime(), status.mtime_nsec());
+        Ok(status.size() == self.identity.size && modified == self.identity.modified)
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors

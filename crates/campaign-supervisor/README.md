@@ -1230,6 +1230,8 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
+ROOT/corpus.intake/   corpus files intake took out for a comparison, and the
+                      copies of a failing input until the workers end
 ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/, a
                       start's removals until they settle, or a start
                       that ended with exit 4 behind its reads: the
@@ -1238,7 +1240,7 @@ ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
 ROOT/runs/N/          seeds/, wK/, wK.stderr, merge/, merge.stderr, merge.txt,
-                      discards/, run.json
+                      run.json
 ```
 
 A run goes through these steps:
@@ -1488,14 +1490,17 @@ stop before or during the rerun, or a failure of another build's run).
 `revision`, `toolchain`, `cargo`, `environment`, `dirty` and `untracked`,
 and both argument lists; the record of a failure that another build's
 run left omits those six build fields. A repeat of a key raises its count in
-`fuzz.json` and adds no line. At intake, each corpus file with the
-failing input's bytes leaves the corpus for `runs/N/discards/`, in the
-directory of the failure's run, since it would end every worker that
-loads it. A running worker can still hold such a file open and write to
-it. So the run decides each held file once its workers have ended: it
-removes a file that still holds the failing input's bytes and moves a
-file with other bytes back into the corpus. A run killed before that
-leaves the held files in `discards/`. Triage a finding as
+`fuzz.json` and adds no line. A corpus file with the failing input's
+bytes would end every worker that loads it, so intake takes it out of
+the corpus. It moves each corpus file of the input's length into
+`corpus.intake/` under a name of its own, compares it there, and moves a
+file with other bytes back. A running worker can still hold a copy of the
+input open and write to it, so the copies stay in `corpus.intake/` until
+the run's workers have ended. The run then compares each again, removes
+one that still holds the failing input's bytes and moves one with other
+bytes back into the corpus. A file that a killed run left in
+`corpus.intake/` goes back into the corpus at the next intake that
+removes a failing input. Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.
 
