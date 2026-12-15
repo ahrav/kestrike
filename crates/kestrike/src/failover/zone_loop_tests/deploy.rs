@@ -1212,7 +1212,9 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
     assert_eq!(failed, Some(Err(conflict)));
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
     for tick in 0..3 {
-        zone.step();
+        let survey = zone.step();
+        let published = if tick == 0 { halted } else { rebuilding };
+        assert_eq!(survey.status().gate, Some(published), "tick {tick}");
         let outcome = zone.fixture.zone.deployed().unwrap();
         assert_eq!((outcome.state, outcome.reason), rebuilding, "tick {tick}");
         let gate = zone.fixture.zone.gate().unwrap();
@@ -1220,7 +1222,8 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
     }
     zone.rebuild(Vec::new());
     assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
-    zone.step();
+    let survey = zone.step();
+    assert_eq!(survey.status().gate, Some(rebuilding));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), halted);
     assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
@@ -1233,13 +1236,15 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
         zone.now_us,
     );
     assert_eq!(failed, Some(Err(conflict)));
-    zone.step();
+    let survey = zone.step();
+    assert_eq!(survey.status().gate, Some(halted));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), rebuilding);
     zone.open(101);
     assert_eq!(zone.fixture.zone.gate().unwrap().halt(), None);
     zone.rebuild(Vec::new());
-    zone.step();
+    let survey = zone.step();
+    assert_eq!(survey.status().gate, Some(rebuilding));
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_ne!(outcome.state, State::Halted);
 }
