@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::process::Command;
 
 use kestrike_tools::json::{self, Integer, Value};
 use kestrike_tools::text::Text;
@@ -25,8 +26,8 @@ const RUNBOOK: &str = include_str!("fixtures/RB-activation.md");
 const FULL: &str = include_str!("fixtures/full.json");
 const PARTIAL: &str = include_str!("fixtures/partial.json");
 
-/// One change of a record: the member that the path of keys and list indices reaches takes the
-/// JSON value, or leaves the record where the value is `None`.
+/// One change of a record, at the member that the path of keys and list indices reaches: a
+/// JSON value is set under an object's key, and `None` removes a list's item.
 type Edit = (&'static [&'static str], Option<&'static str>);
 
 /// One change of a runbook: the one place of the first text reads the second.
@@ -68,7 +69,6 @@ fn edited(text: &str, edits: &[Edit]) -> String {
         match (parent, value) {
             (Value::Object(object), Some(value)) => object.insert(*last, value),
             (Value::Array(items), None) => drop(items.remove(last.parse().expect("an index"))),
-            (parent, Some(value)) => *child(parent, last) = value,
             _ => panic!("the path {path:?} names no member that the edit changes"),
         }
     }
@@ -87,7 +87,6 @@ fn swapped(text: &str, swaps: &[Swap]) -> String {
 struct Scratch {
     repo: Repo,
     commits: HashMap<String, String>,
-    records: usize,
 }
 
 impl Scratch {
@@ -95,13 +94,12 @@ impl Scratch {
         Self {
             repo: Repo::new(name),
             commits: HashMap::new(),
-            records: 0,
         }
     }
 
-    /// `checked` starts `activation-records check` in the repository on `record`, written to a
-    /// file outside the work tree, with `--commit` naming the commit that holds `runbook` and
-    /// then `args`.
+    /// `checked` starts `activation-records check` in the repository on `record`, written to the
+    /// one record file outside the work tree, with `--commit` naming the commit that holds
+    /// `runbook` and then `args`.
     fn checked(&mut self, runbook: &str, record: &str, args: &[&str]) -> Run {
         let commit = match self.commits.get(runbook) {
             Some(commit) => commit.clone(),
@@ -111,8 +109,7 @@ impl Scratch {
                 commit
             }
         };
-        self.records += 1;
-        let file = self.repo.temp.join(format!("record-{}.json", self.records));
+        let file = self.repo.temp.join("record.json");
         fs::write(&file, record).expect("the record is written");
         let mut command = self.repo.command(BINARY);
         command
@@ -181,7 +178,7 @@ const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 19] = [
+const TABLE: [Row; 20] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -205,6 +202,9 @@ const TABLE: [Row; 19] = [
     ]) },
     Row { name: "two persons the Action item names, signed by both", runbook: &PERSONS, edits: BOTH, out: "two-person\n", ..STRICT },
     Row { name: "two persons' signatures under --partial", runbook: &PERSONS, edits: BOTH, args: &["--partial"], out: ALL_CLOSED, ..STRICT },
+    Row { runbook: &PERSONS, record: PARTIAL, args: &["--partial"], ..refusal("two persons' signatures while steps ahead are not closed", BOTH, &[
+        "step 9 is signed while steps ahead of it are not closed: 2, 3, 4, 5, 6, 7, 8",
+    ]) },
     Row { runbook: &PERSONS, ..refusal("a record handed to the persons, who are no role slots", &[(&["step11", "handed_to"], Some(r#"["ada", "grace"]"#))], &[
         "step 9 is handed to [ada, grace], and its Action item names the role slots []",
     ]) },
@@ -322,6 +322,12 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let link = scratch.repo.git(&["rev-parse", "HEAD"]);
     // Bare carriage returns end the runbook's lines as line feeds do.
     let returns = scratch.repo.commit(&[(PATH, RUNBOOK.replace('\n', "\r"))]);
+    // A revision with a path behind a colon: Git reads `X:Y^{commit}` as the path `Y^{commit}`
+    // in the tree of X, and that tree holds the runbook at the tool's path.
+    let nested = scratch
+        .repo
+        .commit(&[(format!("Y^{{commit}}/{PATH}"), RUNBOOK)]);
+    let tree = format!("{nested}:Y");
     scratch.repo.commit(&[(PATH, RUNBOOK)]);
     // The work tree's file is no runbook: the default reads the one that `HEAD` holds.
     fs::write(scratch.repo.repo.join(PATH), "no runbook\n")
@@ -338,6 +344,11 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         file("over.json", (padded + " ").as_bytes()),
     );
     let other = file("other.json", b"\xff");
+    // A FIFO that no writer opens: a read that waited for one would outlast the case.
+    let fifo = scratch.repo.temp.join("fifo.json");
+    let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status();
+    assert!(made.expect("mkfifo starts").success(), "the FIFO is made");
+    let fifo = fifo.to_str().expect("the scratch path is UTF-8");
     let tool = |args: &[&str]| {
         let mut command = scratch.repo.command(BINARY);
         command.arg(&scratch.repo.temp).arg(NAME).args(args);
@@ -360,8 +371,10 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--record", &record, "--commit", &large], "holds more than 4194304 bytes"),
         (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git -c core.useReplaceRefs=false rev-parse"),
         (vec!["--record", &record, "--commit", "^HEAD"], "the runbook is unread: --commit \"^HEAD\" names no single commit"),
-        (vec!["--record", "absent.json"], "the record absent.json is unread: No such file"),
-        (vec!["--record", "."], "the record . is unread: "),
+        (vec!["--record", &record, "--commit", &tree], "names no single commit"),
+        (vec!["--record", "absent.json"], "the record absent.json is unread: no file stands at the path"),
+        (vec!["--record", "."], "the record . is unread: it is no regular file"),
+        (vec!["--record", fifo], "is unread: it is no regular file"),
         (vec!["--record", &over], "is unread: it holds more than 16777216 bytes"),
         (vec!["--record", &other], "is unread: it is no UTF-8 text"),
         (vec!["--commit", "HEAD"], "the following arguments are required: --record"),
@@ -379,18 +392,89 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         let option = "--partial      check the members";
         assert!(help.starts_with(usage) && help.contains(option), "{help}");
     }
-    let full = fs::File::options().write(true).open("/dev/full");
+    let full = || {
+        let full = fs::File::options().write(true).open("/dev/full");
+        full.expect("the full device opens")
+    };
     let mut unwritten = tool(&["check", "--record", &record]);
-    unwritten.stdout(full.expect("the full device opens"));
+    unwritten.stdout(full());
     let unwritten = unwritten.output().expect("the tool runs");
     let said = String::from_utf8_lossy(&unwritten.stderr);
     let line = said.starts_with("activation-records: standard output: ");
     assert!(unwritten.status.code() == Some(120) && line, "{said}");
+    // A refusal that cannot be written ends with status 120 as well.
+    let mut unsaid = tool(&["check", "--record", "absent.json"]);
+    unsaid.stderr(full());
+    let unsaid = unsaid.output().expect("the tool runs");
+    assert_eq!((unsaid.status.code(), unsaid.stdout.len()), (Some(120), 0));
+    // Started with SIGCHLD ignored, the tool reads no runbook: it could read no Git child's end.
+    let mut window = scratch.repo.command("env");
+    window
+        .arg("--ignore-signal=CHLD")
+        .arg(BINARY)
+        .arg(&scratch.repo.temp)
+        .args([NAME, "check", "--record", &record]);
+    let ignored = finished(spawn_with_input(&mut window, ""));
+    let line = "activation-records: the runbook is unread: SIGCHLD is ignored, so the child's exit \
+                cannot be read\n";
+    assert_eq!(
+        (
+            ignored.code,
+            ignored.stdout.as_str(),
+            ignored.stderr.as_str()
+        ),
+        (Some(2), "", line)
+    );
+}
+
+/// In a partial clone that lacks the runbook's object the tool fetches nothing: the runbook is
+/// left unread, and the clone's object store lacks the object behind the run as ahead of it.
+#[test]
+fn a_partial_clone_that_lacks_the_runbooks_object_is_left_unread_and_fetches_nothing() {
+    let scratch = Scratch::new("activation-records-partial-clone");
+    let commit = scratch.repo.commit(&[(PATH, RUNBOOK)]);
+    let blob = scratch
+        .repo
+        .git(&["rev-parse", &format!("{commit}:{PATH}")]);
+    scratch
+        .repo
+        .git(&["config", "uploadpack.allowFilter", "true"]);
+    let clone = scratch.repo.temp.join("clone");
+    let source = format!("file://{}", scratch.repo.repo.display());
+    let target = clone.to_str().expect("the scratch path is UTF-8");
+    let filtered = ["clone", "-q", "--filter=blob:none", "--no-checkout"];
+    scratch
+        .repo
+        .git(&[&filtered[..], &[source.as_str(), target]].concat());
+    // A look that may not fetch: it succeeds where the clone's store holds the object.
+    let stored = || {
+        let mut look = scratch.repo.command("git");
+        look.current_dir(&clone)
+            .envs([("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")])
+            .args(["cat-file", "-e", &blob]);
+        look.output().expect("git starts").status.success()
+    };
+    assert!(!stored(), "the clone lacks the runbook's object");
+    let record = scratch.repo.temp.join("record.json");
+    fs::write(&record, FULL).expect("the record is written");
+    let mut command = scratch.repo.command(BINARY);
+    command
+        .current_dir(&clone)
+        .arg(&scratch.repo.temp)
+        .args([NAME, "check", "--record"])
+        .arg(&record)
+        .args(["--commit", &commit]);
+    let run = finished(spawn_with_input(&mut command, ""));
+    let ended = (run.code, run.stdout.as_str());
+    assert_eq!(ended, (Some(2), ""), "{}", run.stderr);
+    let reason = format!("the runbook is unread: the object store holds no object {blob}");
+    assert!(run.stderr.contains(&reason), "{}", run.stderr);
+    assert!(!stored(), "the tool fetched no object");
 }
 
 /// `record_of` is a full record of the runbook `text`: the fixture record's first step stands for
 /// each step ahead of the marked step under that step's number and title, and the marked step's
-/// member is handed to each name of its Action item and signed by `signers`.
+/// member is handed to each role slot of its Action item and signed by `signers`.
 fn record_of(text: &str, signers: &[&str]) -> String {
     let runbook = read_runbook(text).expect("the runbook reads");
     let number = |number: u64| Value::Integer(Integer::from(number));
@@ -453,6 +537,25 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
     );
     assert!(ahead > 1 && !runbook.slots.is_empty());
     assert!(runbook.persons.is_empty(), "{:?}", runbook.persons);
+    // The record below is built from the reader's revision, numbers, titles and role slots, so
+    // each is first held to the runbook's own lines.
+    let revision = text
+        .lines()
+        .find_map(|line| line.strip_prefix("| Revision | ")?.strip_suffix(" |"));
+    assert_eq!(revision, Some(runbook.revision.to_string().as_str()));
+    for (number, ((_, line), step)) in (1u64..).zip(headings.iter().zip(&runbook.steps)) {
+        let heading = format!("### Step {number}: {}", step.title);
+        assert_eq!((step.number, line.trim_end()), (number, heading.as_str()));
+    }
+    let (from, to) = (
+        headings[ahead - 1].0,
+        headings.get(ahead).map(|next| next.0),
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let marked = lines[from..to.unwrap_or(lines.len())].join("\n");
+    for slot in &runbook.slots {
+        assert!(marked.contains(&format!("`{{{slot}}}`")), "{slot}");
+    }
 
     let mut scratch = Scratch::new("activation-records-checkout");
     let unsigned = scratch.checked(&text, &record_of(&text, &[]), &[]);

@@ -2883,7 +2883,9 @@ fixtures with made names.
 The tool reads the runbook from Git's object store at REV, `HEAD` by default, in the repository that
 Git selects from the working directory and the caller's Git environment, and takes every number from
 that text: the steps and their count from the headings
-`### Step N: Title`, the marked step from the Effect items, and the revision from the header row. The
+`### Step N: Title`, the marked step from the Effect items, and the revision from the header row. REV
+names one commit, and no Git child fetches: an object that a partial clone lacks leaves the runbook
+unread. FILE names a regular file. The
 header row `Highest effect and overlays` repeats the word and marks no step; the tool holds it to the
 marked step's number. The tool cuts raw lines: a step ends at the next line that opens with `#`,
 whatever that line is, and a runbook that holds `<!--` or a line that opens a fenced block is left
@@ -2902,7 +2904,10 @@ every rule.
 The two checks stay apart. The strict check refuses a record by each step ahead of the marked step that is
 absent or reads `part` or `open`, so a partial record never passes it. With `--partial` every member
 present is held to the same rules, a pass prints `partial` whatever the record holds, and no record
-prints `handed over` or `two-person`.
+prints `handed over` or `two-person`. In both modes a marked step's member whose `signed_by` holds a
+name is refused by the marked step while a step ahead of it is absent or reads `part` or `open`: the
+two persons sign behind the steps ahead, so a partial pass with a step in part or open shows the
+marked step's member unsigned.
 
 A pass shows that the record keeps the tool's rules of form, completeness and signers against the
 runbook at REV. It resolves no run, no decision and no commit the record cites, and it credits no
@@ -2918,7 +2923,8 @@ target keep their own rules, `steps_of` of `tests/readiness_access/scans.rs` amo
 step at a visible heading of level one to three. The cases of `crates/kestrike-tools/tests/activation_records/`
 start the built binary in a scratch repository that holds a fixture runbook at a commit: a table of
 fixture records with the status and the words each ends with, a record an agent signed, a record with a
-step ahead absent, and the checkout's own runbook, on which the reader finds one marked step and the
+step ahead absent, the inputs that leave a record or a runbook unread, a partial clone that lacks the
+runbook's object, and the checkout's own runbook, on which the reader finds one marked step and the
 tool refuses every signer. The tool runs on Linux, and its modules and cases are compiled on Linux
 alone: on another system the tool exits 2 with
 `activation-records: error: the check needs Linux` and the cases' command selects no case, so run it

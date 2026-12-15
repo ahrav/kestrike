@@ -19,7 +19,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::readiness::{EFFECT, same_person};
-use crate::text::Text;
+use crate::text::{Text, is_space};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
@@ -43,7 +43,7 @@ impl fmt::Display for Opened {
 }
 
 /// One step's heading: its number and its title, the heading's text behind `### Step N: `
-/// without white space at its end.
+/// without white space at its end, by the crate's rule of white space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step<'a> {
     pub number: u64,
@@ -78,6 +78,12 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
 
 fn line_at(text: &str, start: usize) -> &str {
     text[start..].split('\n').next().unwrap_or_default()
+}
+
+/// `space` holds for white space by the crate's rule ([`is_space`]): Unicode's `White_Space` and
+/// U+001C to U+001F. Every cut of this reader that sets white space aside does so by it.
+fn space(code: char) -> bool {
+    is_space(u32::from(code))
 }
 
 /// `opening` is the start of the one line of `text` that opens with `name`, where a line starts
@@ -143,7 +149,7 @@ fn row<'a>(table: &'a str, name: &str) -> Result<&'a str, String> {
         opening(table, &cell).map_err(|opened| format!("the header row `{name}`: {opened}"))?;
     line_at(table, start)[cell.len()..]
         .strip_prefix(' ')
-        .and_then(|content| content.trim_end().strip_suffix(" |"))
+        .and_then(|content| content.trim_end_matches(space).strip_suffix(" |"))
         .ok_or_else(|| format!("the header row `{name}` is no `| {name} | Content |`"))
 }
 
@@ -182,7 +188,7 @@ fn names(action: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
         return Err(format!("it holds more than {MOST} backticked names"));
     }
     for name in pieces.iter().skip(1).step_by(2) {
-        if name.trim().is_empty() {
+        if name.trim_matches(space).is_empty() {
             return unclosed();
         }
         let padded = name
@@ -193,7 +199,7 @@ fn names(action: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
             Some(slot) => (slot, &mut slots),
             None => (name, &mut persons),
         };
-        if name.is_empty() || name != name.trim() || name.contains(['{', '}']) {
+        if name.is_empty() || name != name.trim_matches(space) || name.contains(['{', '}']) {
             return Err(format!(
                 "the name `{name}` is empty, has white space at an end or holds a brace that is \
                  no role slot's pair"
@@ -223,7 +229,9 @@ fn names(action: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
 /// `marks` is whether the Effect item `effect` holds [`MARK`] as a whole word between its commas
 /// and line ends, or `None` where it holds the word inside a longer one alone.
 fn marks(effect: &str) -> Option<bool> {
-    let whole = effect.split([',', '\n']).any(|word| word.trim() == MARK);
+    let whole = effect
+        .split([',', '\n'])
+        .any(|word| word.trim_matches(space) == MARK);
     (whole || !effect.contains(MARK)).then_some(whole)
 }
 
@@ -247,15 +255,16 @@ fn stated(effect: &str) -> Option<u64> {
 /// # Errors
 ///
 /// `read` returns one sentence where the text gives no single reading: a text that holds `<!--`
-/// or a line that opens a fenced block, more than [`MOST`] steps or names of the Action item, a header row `Revision` or [`EFFECT`] that stands no
-/// single time in the first table or is no `| Name | Content |`, a revision that is no number, a
-/// line that opens with `### Step ` and is no `### Step N: Title` with N one above the step
-/// before it, a step with no single Effect item or with one that holds [`MARK`] inside a longer
+/// or a line that opens a fenced block, more than [`MOST`] steps or names of the Action item, a
+/// header row `Revision` or [`EFFECT`] that stands no single time in the first table or is no
+/// `| Name | Content |`, a revision that is no number, a line that opens with `### Step ` and is
+/// no `### Step N: Title` with N one above the step before it and a title of more than white
+/// space, a step with no single Effect item or with one that holds [`MARK`] inside a longer
 /// word, no marked step or more than one, a header row [`EFFECT`] that does not hold [`MARK`]
 /// once with ` (step N,` or ` (step N)` behind it for the marked step's number, and a marked step
 /// with no single Action item, with a backtick that opens no name, with a name that is empty,
-/// ends in white space or holds a brace beside a role slot's pair, with no name at all, or with
-/// two names that are one handle.
+/// has white space at an end or holds a brace beside a role slot's pair, with no name at all, or
+/// with two names that are one handle. White space is read by the crate's rule ([`space`]).
 pub fn read(text: &str) -> Result<Runbook<'_>, String> {
     if text.contains("<!--") {
         return Err("it holds `<!--`, and a comment hides lines from the page's reader".to_owned());
@@ -263,7 +272,7 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
     let fenced = |line: &str| {
         ["```", "~~~"]
             .iter()
-            .any(|fence| line.trim_start().starts_with(fence))
+            .any(|fence| line.trim_start_matches(space).starts_with(fence))
     };
     if line_starts(text).any(|start| fenced(line_at(text, start))) {
         return Err(
@@ -283,9 +292,10 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
         if steps.len() == MOST {
             return Err(format!("it holds more than {MOST} steps"));
         }
+        let titled = |title: &str| !title.trim_matches(space).is_empty();
         match heading.split_once(": ") {
-            Some((digits, title)) if digits == number.to_string() && !title.trim().is_empty() => {
-                let title = title.trim_end();
+            Some((digits, title)) if digits == number.to_string() && titled(title) => {
+                let title = title.trim_end_matches(space);
                 steps.push(Step { number, title });
             }
             _ => {

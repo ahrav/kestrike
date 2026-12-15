@@ -33,6 +33,10 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         assert_eq!((other.marked, &other.slots), (9, &runbook.slots));
         assert_eq!(other.steps[8].title, "Decide");
     }
+    // A title ends ahead of its white space, U+001C to U+001F among it by the crate's rule.
+    let spaced = changed("### Step 9: Decide\n", "### Step 9: Decide \u{1f}\n");
+    let spaced = read(&spaced).expect("the spaced title reads");
+    assert_eq!(spaced.steps[8].title, "Decide");
     // A line that opens with `#` ends its step, so the reader takes no name behind it.
     let cut = changed(
         "; `{approver}` rechecks",
@@ -112,8 +116,11 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("### Step 3: Every", "### Step G3: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every", "### Step 03: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every host has its storage", "### Step 3: ", "is no `### Step N: Title`"),
+        ("### Step 3: Every host has its storage", "### Step 3: \u{1c}", "is no `### Step N: Title`"),
         (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
         ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
+        ("`{approver}` rechecks", "`\u{1c}` rechecks", "step 9: a backtick opens no name"),
+        ("`{approver}` rechecks", "`grace\u{1f}` rechecks", "step 9: the name `grace\u{1f}` is empty, has white space at an end"),
         ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
         ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, has white space at an end"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),

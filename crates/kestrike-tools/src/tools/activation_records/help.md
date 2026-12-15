@@ -11,6 +11,7 @@ names as a person, and nothing of who wrote it.
 The runbook is read from Git's object store at REV, in the repository that Git selects from the
 working directory and the caller's Git environment: the stored objects, whatever the repository
 says of replace refs, and the entry at the runbook's path a regular file of at most 4194304 bytes.
+No Git child fetches: an object that a partial clone lacks leaves the runbook unread.
 Every number comes from that text: the steps by their headings `### Step N: Title`, counted from 1
 with no gap, the marked step by its Effect item, and the revision by the header row `Revision`.
 A step ends at the next line that opens with `#`, whatever that line is, or at the text's end, and
@@ -24,7 +25,8 @@ every other name is a person. A name padded with one blank at each end is read w
 The tool cuts raw lines and reads no Markdown beside them, so it takes no runbook that holds
 `<!--` or a line that opens a fenced block.
 
-FILE holds the record, one JSON object of at most 16777216 bytes in which no object repeats a key:
+FILE names a regular file, behind any symbolic link, that holds the record: one JSON object of at
+most 16777216 bytes in which no object repeats a key:
 - `runbook`: `path`, the runbook's path from the tree's top; `revision` and `marked_step`,
   integers from 0 up and below 2^64, as each integer named here; and `commit`, the commit the
   record was written against.
@@ -41,9 +43,10 @@ FILE holds the record, one JSON object of at most 16777216 bytes in which no obj
   `decides`, what the two persons decide; `handed_to`, a list of the role slots the record is
   handed to; and `signed_by`, a list of the signers' names.
 
-Every other member named here is a text that holds more than white space. A member the form does
-not name is not read, but for a member `step` with a number behind it under another key than
-`step11`, which leaves the record unread.
+Every other member named here is a text that holds more than white space. White space is Unicode's
+and U+001C to U+001F, in the record and in the runbook alike. A member the form does not name is
+not read, but for a member `step` with a number behind it under another key than `step11`, which
+leaves the record unread.
 
 Exit 0 prints one line on standard output:
 - `handed over`: the strict check passed and `signed_by` is empty.
@@ -75,19 +78,24 @@ its signer:
   and, at a runbook whose Action item names role slots alone, every signer; and signers other
   than two different persons, a single signer among them. Past eight such signers one line counts
   the rest;
+- a `signed_by` that holds a name while a step ahead of the marked step is absent or reads `part`
+  or `open`, in both modes: the two persons sign behind the steps ahead, so a record that passes
+  with a step in part or open carries no signature;
 - without `--partial`: a step ahead of the marked step that is absent or reads `part` or `open`,
   and a record with no member `step11`.
 
 Exit 2 prints one line on standard error where the record or the runbook gives no reading:
-- a FILE that cannot be read, holds more than 16777216 bytes, is no UTF-8 text, is no JSON object
+- a FILE that is absent, is no regular file (a directory, a FIFO, a device), cannot be read, holds
+  more than 16777216 bytes, is no UTF-8 text, is no JSON object
   as the crate's reader takes one (nesting up to 1000 levels, an integer of up to 4300 digits, and
   none of the constants `NaN`, `Infinity` and `-Infinity`), takes more memory than the reader may
   reserve, repeats a key, holds a member `step` with a number behind it under another key than
   `step11`, or holds a member outside an evidence entry that is absent, blank or of another JSON
   type than its form;
-- a REV that names no single commit, a commit without the runbook as a regular file of UTF-8 text
-  (a symbolic link at its path is none), a runbook of more than 4194304 bytes, Git that fails, and
-  a start with SIGCHLD ignored;
+- a REV that names no single commit (one with a path behind a colon names a tree or a file), a
+  commit without the runbook as a regular file of UTF-8 text (a symbolic link at its path is
+  none), a runbook whose object the store lacks or of more than 4194304 bytes, Git that fails,
+  and a start with SIGCHLD ignored;
 - a runbook that holds `<!--` or a line that opens a fenced block, more than 256 steps or more
   than 256 backticked names in the marked step's Action item, whose header row `Revision` or
   `Highest effect and overlays` stands no single time in the first table or is no
@@ -95,9 +103,9 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   is no `### Step N: Title` with the next number, with a step that has no single Effect item or
   one that holds the word inside a longer word, with no marked step or more than one, whose header
   row names another step than the marked one or holds the word twice, or whose marked step has no
-  single Action item, a backtick that opens no name, a name that is empty, ends in white space or
-  holds a brace beside a role slot's pair, no name at all, or two names that are one handle, case
-  set aside.
+  single Action item, a backtick that opens no name, a name that is empty, has white space at an
+  end or holds a brace beside a role slot's pair, no name at all, or two names that are one
+  handle, case set aside.
 
 A refused command line prints the usage and the refusal with the same status. A write to either
 stream that fails ends with status 120 in place of any other status.

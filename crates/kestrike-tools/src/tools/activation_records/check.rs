@@ -3,9 +3,10 @@
 //!
 //! [`check`] upholds two properties of a record that is handed over. No agent signs the marked
 //! step: a signer passes only as a person the marked step's Action item names outside braces, so
-//! at a runbook whose Action item names role slots alone every signer is refused, and no step
-//! ahead of the marked step carries a signature member. Each step ahead of the marked step has
-//! its record: under [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
+//! at a runbook whose Action item names role slots alone every signer is refused; no step ahead
+//! of the marked step carries a signature member; and the marked step is signed by no one while
+//! a step ahead of it is not closed. Each step ahead of the marked step has its record: under
+//! [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
 //!
 //! A partial record never earns a full pass: [`Mode::Partial`] returns [`Pass::Partial`] for
 //! every record it passes. A pass credits no signature: [`Pass::TwoPerson`] says that the two
@@ -48,16 +49,20 @@ pub enum Pass {
     },
 }
 
+/// `listed` writes step numbers as a refusal and the partial line list them: `none` for no step.
+fn listed(steps: &[u64]) -> String {
+    match steps {
+        [] => "none".to_owned(),
+        steps => steps
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 impl fmt::Display for Pass {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let listed = |steps: &[u64]| match steps {
-            [] => "none".to_owned(),
-            steps => steps
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
         match self {
             Self::HandedOver => f.write_str("handed over"),
             Self::TwoPerson => f.write_str("two-person"),
@@ -197,10 +202,11 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
 /// `check` returns one sentence for each rule the record breaks, each naming its step or its
 /// signer: first those of the member `runbook`, then those of each step ahead of the marked step
 /// in the runbook's order, then each member of `steps` that names no step ahead, then those of
-/// the marked step's member. A step that stands more than once in `steps` gets the one sentence
-/// that counts it, and none of its members is held further; a step's evidence entries with no
-/// form get one sentence between them, and the signers that are no persons one each up to
-/// [`NAMED`] and one for the rest.
+/// the marked step's member, the last of them the one for a member that is signed while a step
+/// ahead is absent or reads `part` or `open`. A step that stands more than once in `steps` gets
+/// the one sentence that counts it, and none of its members is held further; a step's evidence
+/// entries with no form get one sentence between them, and the signers that are no persons one
+/// each up to [`NAMED`] and one for the rest.
 pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass, Vec<String>> {
     let strict = mode == Mode::Strict;
     let marked = runbook.marked;
@@ -268,7 +274,20 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
         }
     }
     match &record.marked {
-        Some(member) => signed(member, runbook, &mut refusals),
+        Some(member) => {
+            signed(member, runbook, &mut refusals);
+            // The two persons decide behind the steps ahead: a signature beside a step that is
+            // not closed is refused in both modes, so a partial pass shows the member unsigned
+            // while a step ahead is in part or open.
+            let mut unclosed: Vec<u64> = part.iter().chain(&open).copied().collect();
+            unclosed.sort_unstable();
+            if !member.signed_by.is_empty() && !unclosed.is_empty() {
+                refusals.push(format!(
+                    "step {marked} is signed while steps ahead of it are not closed: {}",
+                    listed(&unclosed)
+                ));
+            }
+        }
         None if strict => refusals.push(format!(
             "the record holds no member `{MARKED}` for the marked step {marked}"
         )),

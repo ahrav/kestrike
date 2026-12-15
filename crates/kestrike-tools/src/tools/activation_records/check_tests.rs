@@ -26,14 +26,18 @@ fn named(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-/// `signed` is the full record handed to `handed` and signed by `signers`, held to the fixture
-/// runbook with its two role slots written as the persons `ada` and `grace`. That Action item
-/// names no role slot, so the record that passes is handed to none.
-fn signed(handed: &[&str], signers: &[&str], mode: Mode) -> Result<Pass, String> {
-    let persons = RUNBOOK
+/// `persons` is the fixture runbook with its two role slots written as the persons `ada` and
+/// `grace`. That Action item names no role slot, so a record that passes is handed to none.
+fn persons() -> String {
+    RUNBOOK
         .replace("`{escalation_owner}` decides", "`ada` decides")
-        .replace("`{approver}` rechecks", "`grace` rechecks");
-    judged(&persons, mode, |record| {
+        .replace("`{approver}` rechecks", "`grace` rechecks")
+}
+
+/// `signed` is the full record handed to `handed` and signed by `signers`, held to the runbook
+/// of [`persons`].
+fn signed(handed: &[&str], signers: &[&str], mode: Mode) -> Result<Pass, String> {
+    judged(&persons(), mode, |record| {
         marked(record).handed_to = named(handed);
         marked(record).signed_by = named(signers);
     })
@@ -132,6 +136,38 @@ fn a_signer_passes_only_as_one_of_two_persons_the_action_names_outside_braces() 
     let slots =
         |record: &mut Record| marked(record).handed_to = named(&["{approver}", "escalation_owner"]);
     assert_eq!(judged(RUNBOOK, Mode::Strict, slots), Ok(Pass::HandedOver));
+}
+
+/// The two persons sign behind the steps ahead. A member that both persons of the Action item
+/// signed is refused by the marked step while a step ahead is absent, in part or open, under the
+/// strict check and under `--partial`; the same record unsigned earns the partial line.
+#[test]
+fn the_marked_step_is_signed_by_no_one_while_a_step_ahead_is_not_closed() {
+    let early = |mode, signers: &[&str]| {
+        judged(&persons(), mode, |record| {
+            marked(record).handed_to.clear();
+            marked(record).signed_by = named(signers);
+            record.steps[1].result = "part".into();
+            record.steps[2].result = "open".into();
+            record.steps.truncate(7);
+        })
+    };
+    let line = "step 9 is signed while steps ahead of it are not closed: 2, 3, 8";
+    assert_eq!(
+        early(Mode::Partial, &["ada", "grace"]),
+        Err(line.to_owned())
+    );
+    let strict = early(Mode::Strict, &["grace", "ada"]).expect_err("three steps are not closed");
+    let lines: Vec<&str> = strict.lines().collect();
+    assert_eq!((lines.len(), lines[3]), (4, line), "{strict}");
+    // One signer is refused by the count of signers and by the steps that are not closed.
+    let one = early(Mode::Partial, &["ada"]).expect_err("one signer, and early");
+    let single = "step 9 is signed by [ada], and two different persons sign it or none does";
+    assert_eq!(one, format!("{single}\n{line}"));
+    assert_eq!(
+        early(Mode::Partial, &[]),
+        Ok(partial(&[1, 4, 5, 6, 7], &[2], &[3, 8]))
+    );
 }
 
 #[test]
