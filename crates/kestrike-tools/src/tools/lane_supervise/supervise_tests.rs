@@ -52,6 +52,8 @@ fn words(words: &[&str]) -> Vec<OsString> {
 fn requested<'a>(limit: Duration, shown: &str, command: &'a [OsString]) -> Request<'a> {
     Request {
         drain: false,
+        end: None,
+        stated: super::STATED,
         launch: super::LAUNCH,
         limit,
         shown: shown.to_owned(),
@@ -488,7 +490,7 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
             ..Kernel::REAL
         };
         let began = Instant::now();
-        let reaped = stopped(&kernel, &mut child, "sleep");
+        let reaped = stopped(&kernel, None, &mut child, "sleep");
         let took = began.elapsed();
         assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
         assert!(took < super::GRACE, "a refused TERM holds no grace");
@@ -991,57 +993,51 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
 
 #[test]
 fn a_run_states_the_status_of_the_command_it_reaped_once() {
+    let scratch = Scratch::new("lane-supervise");
     let rows = [
-        (&["sh", "-c", "exit 5"][..], 30, 5, (Some(5), None)),
-        (
-            &["sh", "-c", "kill -KILL $$"][..],
-            30,
-            137,
-            (None, Some(libc::SIGKILL)),
-        ),
-        (
-            &["sleep", "600"][..],
-            0,
-            TIMED_OUT,
-            (None, Some(libc::SIGTERM)),
-        ),
+        (&["sh", "-c", "exit 5"][..], 30, 5, "exit 5\n"),
+        (&["sh", "-c", "kill -KILL $$"][..], 30, 137, "signal 9\n"),
+        (&["sleep", "600"][..], 0, TIMED_OUT, "signal 15\n"),
     ];
-    for (command, limit, code, end) in rows {
-        let stated = RefCell::new(Vec::new());
-        let ended = |status: ExitStatus| {
-            stated.borrow_mut().push((status.code(), status.signal()));
-            Ok(())
-        };
+    for (index, (command, limit, code, line)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
         let kernel = Kernel {
-            ended: &ended,
             say: &|_| {},
             ..Kernel::REAL
         };
         let command = words(command);
-        let request = requested(Duration::from_secs(limit), "0", &command);
+        let request = Request {
+            end: Some(&end),
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
         assert_eq!(
             supervised(&request, &kernel, &Interrupt::new()),
             code,
             "{command:?}"
         );
-        assert_eq!(*stated.borrow(), [end], "{command:?}");
+        let stated = std::fs::read_to_string(&end).expect("the end file reads");
+        assert_eq!(stated, line, "{command:?}");
     }
 }
 
 #[test]
 fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
+    let scratch = Scratch::new("lane-supervise");
     let rows: [(&[&str], u64, usize); 2] =
         [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
-    for (command, limit, said) in rows {
+    for (index, (command, limit, said)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
         let lines = RefCell::new(Vec::new());
-        let ended = |_| Err(io::Error::from_raw_os_error(libc::ENOSPC));
         let kernel = Kernel {
-            ended: &ended,
+            ended: |_, _| Err(io::Error::from_raw_os_error(libc::ENOSPC)),
             say: &|line| lines.borrow_mut().push(line),
             ..Kernel::REAL
         };
         let command = words(command);
-        let request = requested(Duration::from_secs(limit), "0", &command);
+        let request = Request {
+            end: Some(&end),
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
         let code = supervised(&request, &kernel, &Interrupt::new());
         let lines = lines.into_inner();
         assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
@@ -1055,6 +1051,105 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
             "{lines:?}"
         );
     }
+}
+
+const BOUND: Duration = Duration::from_millis(200);
+
+const STALL: Duration = Duration::from_secs(3);
+
+const PROMPT: Duration = Duration::from_secs(2);
+
+/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
+/// assertion.
+#[test]
+fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_at_the_bound() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows: [(&[&str], u64, usize); 2] =
+        [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
+    for (index, (command, limit, said)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
+        let lines = RefCell::new(Vec::new());
+        let kernel = Kernel {
+            ended: |_, _| {
+                thread::sleep(STALL);
+                Ok(())
+            },
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = Request {
+            end: Some(&end),
+            stated: BOUND,
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
+        let began = Instant::now();
+        let code = supervised(&request, &kernel, &Interrupt::new());
+        let took = began.elapsed();
+        let lines = lines.into_inner();
+        assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
+        let last = lines.last().expect("the run says a line");
+        let name = command[0].to_string_lossy();
+        assert!(
+            last.starts_with(&format!("deadline: the end of {name} ("))
+                && last.ends_with(
+                    ") was not written to its end file: the call did not return within 200ms"
+                ),
+            "{lines:?}"
+        );
+        assert!(took >= BOUND && took < PROMPT, "{command:?}: {took:?}");
+        let id = last
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'));
+        let pid = id
+            .and_then(|(id, _)| id.parse().ok())
+            .expect("the line names the ID");
+        let left = process::held(pid).expect("the child's state reads");
+        assert_eq!(left, Held::Gone, "{command:?} stays unreaped");
+        let stated = std::fs::read(&end).expect("the end file reads");
+        assert_eq!(stated, b"", "{command:?}");
+    }
+}
+
+/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing
+/// assertion.
+#[test]
+fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
+    let scratch = Scratch::new("lane-supervise");
+    let (end, mark) = (scratch.0.join("end"), scratch.0.join("ran"));
+    let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
+    let kernel = Kernel {
+        prepare: &|_| prepared.set(true),
+        create: |path| {
+            thread::sleep(STALL);
+            File::create_new(path)
+        },
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&[
+        "sh",
+        "-c",
+        ": > \"$1\"",
+        "sh",
+        mark.to_str().expect("UTF-8"),
+    ]);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let took = began.elapsed();
+    let said = format!(
+        "deadline: the end file {} of sh was not created: the call did not return within 200ms; sh is not started",
+        end.display()
+    );
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert!(!prepared.get(), "the run prepared a launch");
+    assert!(!mark.exists(), "the command's program ran");
 }
 
 #[test]

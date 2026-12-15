@@ -5,6 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +28,9 @@ pub const REAP: Duration = Duration::from_secs(10);
 /// The bound on the wait for a command's start to return. The start returns once the kernel has
 /// closed the child's close-on-exec descriptors inside `execve`.
 pub const LAUNCH: Duration = Duration::from_secs(60);
+
+/// `STATED` limits the waits for end-file creation and writing separately.
+pub const STATED: Duration = Duration::from_secs(10);
 
 const PAUSE: Duration = Duration::from_millis(100);
 
@@ -52,9 +56,10 @@ pub(super) struct Kernel<'a> {
     /// `prepare` adds a case's hooks to a command ahead of the hook that calls `execve`. The tool
     /// adds none.
     pub(super) prepare: &'a dyn Fn(&mut Command),
-    /// The supervisor calls `ended` once after reaping the command, passing its `ExitStatus`.
-    /// With `--end FILE`, `ended` calls [`stated`] to write the command's status to `FILE`.
-    pub(super) ended: &'a dyn Fn(ExitStatus) -> io::Result<()>,
+    /// `create` must create the run's end file exclusively.
+    pub(super) create: fn(&Path) -> io::Result<File>,
+    /// `ended` writes the status of a reaped command to its end file.
+    pub(super) ended: fn(&File, ExitStatus) -> io::Result<()>,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -65,7 +70,10 @@ impl Kernel<'static> {
         live: &pass,
         pause: &paused,
         prepare: &|_| {},
-        ended: &|_| Ok(()),
+        // `create_new` fails if the path exists. `execve` closes the child's copy of the
+        // end-file descriptor.
+        create: |path| File::create_new(path),
+        ended: stated,
         say: &say,
     };
 }
@@ -278,13 +286,56 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
     file.write_all(line.as_bytes())
 }
 
-/// `reaped` reaps `child`, passes its status to `kernel.ended` and returns the tool's exit code
-/// for that status. If `try_wait` yields no status or `kernel.ended` fails, `reaped` reports the
-/// result through `kernel.say` and returns `None`.
-fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> Option<u8> {
+/// A `call` that outlasts `bound` keeps its thread until it returns or the process exits.
+///
+/// # Errors
+///
+/// `within` returns `ErrorKind::TimedOut` when the wait for the worker's result expires.
+fn within<T: Send + 'static>(
+    kernel: &Kernel<'_>,
+    bound: Duration,
+    call: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (handed, taken) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let _ = handed.send(call());
+    })?;
+    let waited = polled(bound, POLL, &|| false, &unbroken(kernel), || {
+        Ok(returned(&taken))
+    });
+    waited?.unwrap_or_else(|| {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("the call did not return within {bound:?}"),
+        ))
+    })
+}
+
+/// `EndFile` keeps the run's end file open to record the command's status.
+pub(super) struct EndFile {
+    file: Arc<File>,
+    bound: Duration,
+}
+
+impl EndFile {
+    fn created(kernel: &Kernel<'_>, bound: Duration, path: &Path) -> io::Result<Self> {
+        let (create, path) = (kernel.create, path.to_owned());
+        let file = Arc::new(within(kernel, bound, move || create(&path))?);
+        Ok(Self { file, bound })
+    }
+
+    fn written(&self, kernel: &Kernel<'_>, status: ExitStatus) -> io::Result<()> {
+        let (ended, file) = (kernel.ended, Arc::clone(&self.file));
+        within(kernel, self.bound, move || ended(&file, status))
+    }
+}
+
+/// `reaped` returns an exit code only after collecting the child's status and completing any
+/// requested end-file write.
+fn reaped(kernel: &Kernel<'_>, end: Option<&EndFile>, child: &mut Child, name: &str) -> Option<u8> {
     let pid = child.id();
     match child.try_wait() {
-        Ok(Some(status)) => match (kernel.ended)(status) {
+        Ok(Some(status)) => match end.map_or(Ok(()), |end| end.written(kernel, status)) {
             Ok(()) => Some(code(status)),
             Err(error) => {
                 (kernel.say)(format!(
@@ -420,17 +471,28 @@ fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied 
 /// `stopped` clears the group of `child`, waits behind the KILL as [`emptied`] states and reaps
 /// `child` where that wait read its end. It returns whether the clearing was
 /// [`Clearing::Complete`], the wait read no running member and the reap gave the child's status.
-pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> bool {
-    halted(kernel, child, name, &|| false)
+pub(super) fn stopped(
+    kernel: &Kernel<'_>,
+    end: Option<&EndFile>,
+    child: &mut Child,
+    name: &str,
+) -> bool {
+    halted(kernel, end, child, name, &|| false)
 }
 
 /// `halted` is [`stopped`] with `early` as the end of the grace between the TERM and the KILL.
-fn halted(kernel: &Kernel<'_>, child: &mut Child, name: &str, early: &dyn Fn() -> bool) -> bool {
+fn halted(
+    kernel: &Kernel<'_>,
+    end: Option<&EndFile>,
+    child: &mut Child,
+    name: &str,
+    early: &dyn Fn() -> bool,
+) -> bool {
     let clearing = clear(kernel, child, name, early);
     match emptied(kernel, child.id(), name, clearing != Clearing::Unsent) {
         Emptied::Unread => false,
         read => {
-            let reaped = reaped(kernel, child, name).is_some();
+            let reaped = reaped(kernel, end, child, name).is_some();
             reaped && clearing == Clearing::Complete && read == Emptied::Empty
         }
     }
@@ -539,6 +601,9 @@ pub(super) fn settled(
 
 pub(super) struct Request<'a> {
     pub(super) drain: bool,
+    /// `Some(path)` requests an end file at `path`.
+    pub(super) end: Option<&'a Path>,
+    pub(super) stated: Duration,
     /// The bound on the launch; [`LAUNCH`] for the tool.
     pub(super) launch: Duration,
     pub(super) limit: Duration,
@@ -606,14 +671,14 @@ enum Launch {
     Cut(u8),
 }
 
-/// `returned` takes the answer of the thread that starts a command, without blocking. A thread
-/// that ended with no answer reads as a start that failed.
-fn returned(taken: &Receiver<io::Result<Child>>) -> Option<io::Result<Child>> {
+/// `returned` polls for the worker's result. A worker that ended with no result reads as a call
+/// that failed.
+fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
     match taken.try_recv() {
-        Ok(started) => Some(started),
+        Ok(answer) => Some(answer),
         Err(TryRecvError::Empty) => None,
         Err(TryRecvError::Disconnected) => Some(Err(io::Error::other(
-            "the thread that starts the command ended with no answer",
+            "the thread that makes the call ended with no answer",
         ))),
     }
 }
@@ -637,6 +702,7 @@ fn launched(
     request: &Request<'_>,
     kernel: &Kernel<'_>,
     interrupt: &Interrupt,
+    end: Option<&EndFile>,
     name: &str,
 ) -> Launch {
     let mut command = Command::new(request.program);
@@ -695,7 +761,7 @@ fn launched(
         Ok(returned(&taken))
     });
     let ended = match handed_back {
-        Ok(Some(Ok(mut child))) => halted(kernel, &mut child, name, &|| true),
+        Ok(Some(Ok(mut child))) => halted(kernel, end, &mut child, name, &|| true),
         Ok(Some(Err(_))) => true,
         _ => {
             (kernel.say)(format!(
@@ -711,12 +777,28 @@ fn launched(
     })
 }
 
-/// `supervised` starts the request's command in a session of its own, waits for its end up to the
+/// `supervised` creates the request's end file, starts the request's command in a session of its
+/// own, waits for its end up to the
 /// limit or a signal recorded in `interrupt`, clears its group where [`settled`] says so, reaps it
 /// and returns the tool's exit code. The caller has installed the handlers that record into
-/// `interrupt` and is the command's only waiter.
+/// `interrupt` and is the command's only waiter. If [`EndFile::created`] returns `Err`,
+/// `supervised` returns [`UNREAD`] ahead of the command's start.
 pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: &Interrupt) -> u8 {
     let name = request.program.to_string_lossy();
+    let end = match request.end {
+        None => None,
+        Some(file) => match EndFile::created(kernel, request.stated, file) {
+            Ok(end) => Some(end),
+            Err(error) => {
+                (kernel.say)(format!(
+                    "deadline: the end file {} of {name} was not created: {error}; {name} is not started",
+                    file.to_string_lossy()
+                ));
+                return UNREAD;
+            }
+        },
+    };
+    let end = end.as_ref();
     if let Err(reason) = probed(kernel, PROBE) {
         (kernel.say)(format!("deadline: {reason}; {name} is not started"));
         return UNREAD;
@@ -724,7 +806,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     if let Some(signal) = interrupt.recorded() {
         return by_signal(signal);
     }
-    let (mut child, _alive) = match launched(request, kernel, interrupt, &name) {
+    let (mut child, _alive) = match launched(request, kernel, interrupt, end, &name) {
         Launch::Started(child, alive) => (child, alive),
         Launch::Failed(error) => {
             (kernel.say)(format!("deadline: {name} is not started: {error}"));
@@ -749,7 +831,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
                     && emptied(kernel, pid, &name, true) == Emptied::Empty;
                 emptied && clearing == Clearing::Complete
             };
-            let code = reaped(kernel, &mut child, &name);
+            let code = reaped(kernel, end, &mut child, &name);
             code.filter(|_| cleared).unwrap_or(UNREAD)
         }
         End::Gone => {
@@ -759,7 +841,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
             UNREAD
         }
         End::Signal(signal) => {
-            if stopped(kernel, &mut child, &name) {
+            if stopped(kernel, end, &mut child, &name) {
                 by_signal(signal)
             } else {
                 UNREAD
@@ -770,7 +852,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
                 "deadline: {name} passed {}; stopping it",
                 request.shown
             ));
-            if stopped(kernel, &mut child, &name) {
+            if stopped(kernel, end, &mut child, &name) {
                 TIMED_OUT
             } else {
                 UNREAD
@@ -780,7 +862,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
             (kernel.say)(format!(
                 "deadline: the state of {name} ({pid}) cannot be read: {error}; stopping it"
             ));
-            stopped(kernel, &mut child, &name);
+            stopped(kernel, end, &mut child, &name);
             UNREAD
         }
     }
@@ -829,23 +911,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = process::refuse_ignored_sigchld() {
         return refused(&sentence);
     }
-    // `create_new` rejects existing paths; `execve` closes the child's copy of the descriptor.
-    let end = match end.map(File::create_new).transpose() {
-        Ok(end) => end,
-        Err(error) => {
-            let file = end.map_or_else(Default::default, |file| file.to_string_lossy());
-            return refused(&format!(
-                "the end file {file} of {name} was not created: {error}"
-            ));
-        }
-    };
-    let ended = |status| end.as_ref().map_or(Ok(()), |file| stated(file, status));
-    let kernel = Kernel {
-        ended: &ended,
-        ..kernel
-    };
     let request = Request {
         drain,
+        end: end.map(Path::new),
+        stated: STATED,
         launch: LAUNCH,
         limit,
         shown: shown.into_owned(),

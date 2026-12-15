@@ -193,7 +193,8 @@ unset COPY_PID
 # own left to list. A TERM that reaches the launcher ahead of its `exec` ends
 # the launcher's shell alone: the build check it started runs on to its end,
 # outside the lane, and no command starts. The
-# tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
+# tool ends inside its grace of 30 seconds and its reap of 10 seconds, and with
+# `--end FILE` inside two more waits of 10 seconds each for the end file, which
 # bounds that wait. The handler waits only where its `kill` found the tool.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
@@ -249,9 +250,9 @@ trap on_signal TERM INT
 # the two 10-second waits of its probe, the 60 seconds of the command's launch, the command's limit, the tool's
 # grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait has a 30-second timeout.
 # With `--end FILE` the tool creates FILE ahead of the command's start and writes one line to it behind its reap
-# of the command. Both are calls to the file system on the tool's own thread, outside every bound above: a file
-# system that does not answer holds the tool, and this shell's wait, for as long. The tool exits 125 for a file it
-# could not create, which starts no command, and for an end it read and could not write.
+# of the command. The tool waits up to 10 seconds on the monotonic clock for the create and up to 10 seconds for
+# the write. The tool exits 125 if either wait times out. It exits 125 as well for a
+# file it could not create and an end it read and could not write. A file that was not created starts no command.
 deadline() {
   local code=0 started
   STARTING=1
