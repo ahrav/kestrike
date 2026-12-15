@@ -461,6 +461,7 @@ fn stopped(
         Ok(descriptor) => descriptor,
         Err(error) => {
             let sent = by_id(pid, group, signal).and_then(|()| by_id(pid, group, libc::SIGCONT));
+            let halted = Instant::now();
             say(&format!(
                 "reach-measure: {name} ({pid}) cannot be held: {error}; stopping it"
             ));
@@ -469,14 +470,9 @@ fn stopped(
                     "reach-measure: the stop of {name} ({pid}) failed: {error}"
                 ));
             }
-            let mut state = ended_within(pid, ESCALATE);
-            if state == Some(false) {
-                if group {
-                    let _ = by_id(pid, true, libc::SIGKILL);
-                }
+            let state = escalated(pid, group, (halted, None), || {
                 let _ = child.kill();
-                state = ended_within(pid, REAP);
-            }
+            });
             if group && state == Some(true) {
                 let _ = drained(pid, signal, name);
             }
@@ -496,14 +492,14 @@ fn stopped(
             ));
         }
     };
-    let mut forced = false;
+    let mut marks = Marks::default();
     match ended(
         &descriptor,
         (stop, group.then_some(pid)),
         open,
         name,
         halt,
-        &mut forced,
+        &mut marks,
     ) {
         Ok(true) => {}
         Ok(false) => {
@@ -517,14 +513,10 @@ fn stopped(
             say(&format!(
                 "reach-measure: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
-            let mut state = ended_within(pid, ESCALATE);
-            if state == Some(false) {
-                if group {
-                    let _ = by_id(pid, true, libc::SIGKILL);
-                }
+            let halted = marks.halted.unwrap_or_else(Instant::now);
+            let state = escalated(pid, group, (halted, marks.killed), || {
                 let _ = process::killed_through(&descriptor);
-                state = ended_within(pid, REAP);
-            }
+            });
             if group && state == Some(true) {
                 let _ = drained(pid, signal, name);
             }
@@ -536,6 +528,7 @@ fn stopped(
         let _ = child.wait();
         return UNREAD;
     }
+    let forced = marks.killed.is_some();
     match child.wait() {
         Ok(status) if forced && !group && status.signal() == Some(libc::SIGKILL) => {
             say(&format!(
@@ -627,37 +620,34 @@ fn emptied(pid: u32, bound: Duration) -> Result<(), Option<io::Error>> {
 /// `INTERRUPT` recorded a signal. If the child remains alive for [`ESCALATE`] after `halt`,
 /// `ended` attempts to send SIGKILL through `descriptor`, and it returns `Ok(false)` if the child
 /// remains alive for [`REAP`] after that. Before it returns a wait error, `ended` calls `halt` if
-/// `halt` is still pending. `ended` sets `forced` when it attempts to send SIGKILL through
-/// `descriptor`.
+/// `halt` is still pending. `ended` records in `marks` when it called `halt` and when it attempted
+/// to send SIGKILL through `descriptor`.
 fn ended(
     descriptor: &OwnedFd,
     (stop, leader): (RawFd, Option<u32>),
     open: &libc::sigset_t,
     name: &str,
     halt: impl FnOnce(),
-    forced: &mut bool,
+    marks: &mut Marks,
 ) -> io::Result<bool> {
     let mut halt = Some(halt);
     let mut watching = true;
-    let mut halted: Option<Instant> = None;
-    let mut killed: Option<Instant> = None;
     let ended = loop {
-        if halted.is_none()
+        if marks.halted.is_none()
             && (!watching || INTERRUPT.recorded().is_some())
             && let Some(halt) = halt.take()
         {
             halt();
-            halted = Some(Instant::now());
+            marks.halted = Some(Instant::now());
         }
         let mut left = None;
-        if let Some(at) = halted {
-            if killed.is_none() && at.elapsed() >= ESCALATE {
+        if let Some(at) = marks.halted {
+            if marks.killed.is_none() && at.elapsed() >= ESCALATE {
                 if let Some(leader) = leader {
                     let _ = by_id(leader, true, libc::SIGKILL);
                 }
                 let sent = process::killed_through(descriptor);
-                killed = Some(Instant::now());
-                *forced = true;
+                marks.killed = Some(Instant::now());
                 say(&format!(
                     "reach-measure: {name} ran {} seconds after its stop; it got SIGKILL",
                     ESCALATE.as_secs()
@@ -668,11 +658,11 @@ fn ended(
                     ));
                 }
             }
-            let time = match killed {
+            let time = match marks.killed {
                 Some(sent) => REAP.saturating_sub(sent.elapsed()),
                 None => ESCALATE.saturating_sub(at.elapsed()),
             };
-            if killed.is_some() && time.is_zero() {
+            if marks.killed.is_some() && time.is_zero() {
                 break Ok(ready_now(descriptor.as_raw_fd(), open));
             }
             left = Some(timespec(time));
@@ -690,8 +680,44 @@ fn ended(
         && let Some(halt) = halt.take()
     {
         halt();
+        marks.halted = Some(Instant::now());
     }
     ended
+}
+
+/// The instants at which [`ended`] called its `halt` and attempted its SIGKILL.
+#[derive(Default)]
+struct Marks {
+    halted: Option<Instant>,
+    killed: Option<Instant>,
+}
+
+/// `escalated` leaves `pid` unreaped. With `killed` empty it waits for the child's end until
+/// [`ESCALATE`] after `halted`. If [`ended_within`] reports `Some(false)`, `escalated` calls
+/// `kill`. If `group` is true, `escalated` first attempts to send SIGKILL to the group. The
+/// [`REAP`] deadline starts when `kill` returns. With `killed` set it waits until [`REAP`] after
+/// `killed`. It answers as [`ended_within`] does.
+fn escalated(
+    pid: u32,
+    group: bool,
+    (halted, killed): (Instant, Option<Instant>),
+    kill: impl FnOnce(),
+) -> Option<bool> {
+    let killed = match killed {
+        Some(at) => at,
+        None => {
+            let state = ended_within(pid, ESCALATE.saturating_sub(halted.elapsed()));
+            if state != Some(false) {
+                return state;
+            }
+            if group {
+                let _ = by_id(pid, true, libc::SIGKILL);
+            }
+            kill();
+            Instant::now()
+        }
+    };
+    ended_within(pid, REAP.saturating_sub(killed.elapsed()))
 }
 
 fn chosen() -> io::Result<libc::c_int> {

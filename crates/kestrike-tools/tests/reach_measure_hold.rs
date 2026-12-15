@@ -846,3 +846,89 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     assert_eq!(code, Some(143), "{log}");
     drop(joiner);
 }
+
+/// `timed_polls_fail` adds to `command` a hook that installs a seccomp filter under which each
+/// `ppoll` of one descriptor with a timeout fails with `ENOMEM`; every other call runs.
+fn timed_polls_fail(command: &mut Command) {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf,
+        k,
+    };
+    let args = std::mem::offset_of!(libc::seccomp_data, args);
+    let word = |at: usize, half: usize| u32::try_from(args + at * 8 + half * 4).expect("an offset");
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let ppoll = u32::try_from(libc::SYS_ppoll).expect("a call number");
+    let failed = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOMEM).expect("an error number");
+    let mut filter = vec![
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 7, ppoll),
+        statement(load, 0, 0, word(1, 0)),
+        statement(equal, 0, 5, 1),
+        statement(load, 0, 0, word(2, 0)),
+        statement(equal, 0, 2, 0),
+        statement(load, 0, 0, word(2, 1)),
+        statement(equal, 1, 0, 0),
+        statement(libc::BPF_RET, 0, 0, failed),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let len = u16::try_from(filter.len()).expect("a filter length");
+    // SAFETY: Between `fork` and `exec`, the hook calls the async-signal-safe `prctl` and
+    // `syscall`; `filter` was allocated before the fork and lives in the hook.
+    unsafe {
+        command.pre_exec(move || {
+            let program = libc::sock_fprog {
+                len,
+                filter: filter.as_mut_ptr(),
+            };
+            let (on, none): (libc::c_long, libc::c_long) = (1, 0);
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, none, none, none) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+            let read = &raw const program;
+            if libc::syscall(libc::SYS_seccomp, mode, none, read, none, none, none) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
+    let case = Case::new();
+    let pid = case.path("pid");
+    let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let err = File::create(case.path("err")).expect("the log");
+    let mut hold = Hold::started_with(&case, &words, false, err.into(), timed_polls_fail);
+    let child = case.written("pid");
+    let began = Instant::now();
+    hold.signal(libc::SIGTERM);
+    let late = Duration::from_secs(20);
+    thread::sleep(late);
+    hold.stop();
+    let line = hold.line_within((ESCALATE + PROMPT).saturating_sub(began.elapsed()));
+    let took = began.elapsed();
+    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    assert!(
+        log.contains("reach-measure: the wait for sh"),
+        "premise: the wait fails behind the close of the stop end: {log}"
+    );
+    assert_eq!(
+        line.as_deref(),
+        Some("125\n"),
+        "the child {child}, {took:?}: {log}"
+    );
+    assert!(
+        took >= ESCALATE - LOOK,
+        "the SIGKILL came {took:?} after the stop"
+    );
+    let gone = state(child).is_none_or(|state| state == b'Z');
+    assert!(gone, "the child {child} outlives the SIGKILL");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125));
+}
