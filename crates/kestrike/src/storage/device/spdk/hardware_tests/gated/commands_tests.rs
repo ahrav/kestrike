@@ -1670,7 +1670,7 @@ fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched
     std::fs::remove_dir(&dir).unwrap();
 }
 
-mod custody {
+pub(super) mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1688,13 +1688,13 @@ mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
-    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+    pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
-    pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+    pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
-    pub(super) struct Watched {
-        pub(super) binder: Binder,
-        pub(super) log: Log,
+    pub(in super::super) struct Watched {
+        pub(in super::super) binder: Binder,
+        pub(in super::super) log: Log,
     }
 
     impl Watched {
@@ -1805,15 +1805,15 @@ mod custody {
         }
     }
 
-    pub(super) struct Cycle {
-        pub(super) root: PathBuf,
-        pub(super) state: PathBuf,
-        pub(super) host: Host,
-        pub(super) vars: HashMap<String, String>,
+    pub(in super::super) struct Cycle {
+        pub(in super::super) root: PathBuf,
+        pub(in super::super) state: PathBuf,
+        pub(in super::super) host: Host,
+        pub(in super::super) vars: HashMap<String, String>,
     }
 
     impl Cycle {
-        pub(super) fn new() -> Self {
+        pub(in super::super) fn new() -> Self {
             let owner = std::fs::metadata("/proc/self").unwrap().uid();
             let states = std::env::var_os("HOME")
                 .map_or_else(std::env::temp_dir, PathBuf::from)
@@ -1863,15 +1863,15 @@ mod custody {
             }
         }
 
-        pub(super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        pub(in super::super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
             |name| self.vars.get(name).map(std::ffi::OsString::from)
         }
 
-        pub(super) fn base(&self) -> super::super::super::cell::inputs::Base {
+        pub(in super::super) fn base(&self) -> super::super::super::cell::inputs::Base {
             Reader(&self.var()).base().unwrap()
         }
 
-        pub(super) fn started(&mut self, ordinal: u64) {
+        pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
@@ -1895,7 +1895,7 @@ mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
-        pub(super) fn kind(
+        pub(in super::super) fn kind(
             &self,
             log: &Log,
         ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -1908,7 +1908,7 @@ mod custody {
             }
         }
 
-        pub(super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
+        pub(in super::super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
@@ -1922,11 +1922,11 @@ mod custody {
         }
     }
 
-    pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
+    pub(in super::super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
         state::read(state, &record_name("end", ordinal)).unwrap()
     }
 
-    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+    pub(in super::super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
         let text = state::read(state, &record_name("open", ordinal))
             .unwrap()
             .unwrap();

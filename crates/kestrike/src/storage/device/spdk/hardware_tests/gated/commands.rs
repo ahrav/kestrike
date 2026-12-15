@@ -33,7 +33,7 @@ const VERSION_BYTES: usize = 8;
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
-fn usage(why: &str) -> i32 {
+pub(super) fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
     2
 }
@@ -666,4 +666,10 @@ fn owner() {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     commands::run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
+fn prepare() {
+    commands::run(super::authority::prepare_command);
 }
