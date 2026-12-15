@@ -10,11 +10,13 @@ pub const CASE: &str = "verification/statements/keyops-safety.qnt";
 pub const KEYOPS: &str = "--case verification/statements/keyops-safety.qnt --main keyopsSafety \
      --invariant safety --seed 1 --max-samples 20 --max-steps 10";
 
+pub const MODULE: &str = "module keyopsSafety {\n  val safety = true\n  val _safety = true\n}\n";
+
 pub fn tree() -> Scratch {
     let scratch = fresh();
     let statements = scratch.path().join(STATEMENTS);
     fs::create_dir_all(&statements).expect("the statements directory");
-    fs::write(scratch.path().join(CASE), "module keyopsSafety {}\n").expect("a case module");
+    fs::write(scratch.path().join(CASE), MODULE).expect("a case module");
     scratch
 }
 
@@ -189,6 +191,213 @@ fn a_linked_statements_directory_is_refused() {
         .expect_err("a linked parent")
         .detail;
     assert_eq!(detail, "verification is no directory of the tree");
+}
+
+fn declared(case: &str, models: &[(&str, &str)], invariant: &str) -> Judged<Selectors> {
+    let scratch = tree();
+    fs::write(scratch.path().join(CASE), case).expect("a case module");
+    if !models.is_empty() {
+        fs::create_dir(scratch.path().join(MODELS)).expect("the models directory");
+    }
+    for (name, text) in models {
+        fs::write(scratch.path().join(MODELS).join(name), text).expect("a model");
+    }
+    let text = KEYOPS.replace("--invariant safety", &format!("--invariant {invariant}"));
+    Selectors::parse(&words(&text), scratch.path())
+}
+
+#[test]
+fn an_invariant_declared_by_a_val_or_def_of_the_case_or_a_model_it_imports_is_selected() {
+    let importing = "module keyopsSafety {\n  import keyops.* from \"../../quint/keyops\"\n}\n";
+    let keyops = "module keyops {\n  import store.* from \"./store\"\n  val safety = held\n}\n";
+    let store = "module store {\n  pure def held = true\n  def reached(n) = n > 0\n}\n";
+    let models = [("keyops.qnt", keyops), ("store.qnt", store)];
+    for invariant in ["safety", "held", "reached"] {
+        let chosen = declared(importing, &models, invariant).expect("a declared invariant");
+        assert_eq!(chosen.invariant, invariant);
+        let read: Vec<(&str, String)> = chosen
+            .read()
+            .iter()
+            .map(|(file, digest)| (file.as_str(), digest.clone()))
+            .collect();
+        let digest = |text: &str| crate::tree::sha256(text.as_bytes());
+        assert_eq!(
+            read,
+            [
+                (CASE, digest(importing)),
+                ("quint/keyops.qnt", digest(keyops)),
+                ("quint/store.qnt", digest(store)),
+            ]
+        );
+    }
+    let own = "module keyopsSafety {\n  /* action safety = x' = 1 */\n  val safety = \"var safety\" != \"\"\n}\n";
+    assert_eq!(
+        declared(own, &[], "safety").expect("a val").invariant,
+        "safety"
+    );
+}
+
+#[test]
+fn an_invariant_declared_by_an_action_or_by_no_val_or_def_is_refused() {
+    let file = CASE;
+    let kinds = [
+        ("action step = x' = x + 1", "step", "action"),
+        ("temporal live = always(ok)", "live", "temporal"),
+        ("run trial = init.then(step)", "trial", "run"),
+        ("var x: int", "x", "var"),
+        ("const N: int", "N", "const"),
+        (
+            "action step = { nondet pick = oneOf(S) x' = pick }",
+            "pick",
+            "nondet",
+        ),
+    ];
+    for (declaration, invariant, kind) in kinds {
+        let case =
+            format!("module keyopsSafety {{\n  val {invariant}2 = true\n  {declaration}\n}}\n");
+        let detail = declared(&case, &[], invariant)
+            .expect_err("another kind")
+            .detail;
+        assert_eq!(
+            detail,
+            format!(
+                "--invariant {invariant} is declared by {kind} in {file}, not by val or def alone"
+            )
+        );
+    }
+    let both = "module keyopsSafety {\n  val step = true\n  action step = x' = 1\n}\n";
+    let detail = declared(both, &[], "step")
+        .expect_err("a val beside an action")
+        .detail;
+    assert_eq!(
+        detail,
+        format!("--invariant step is declared by action in {file}, not by val or def alone")
+    );
+    let imported = "module keyopsSafety {\n  import keyops.* from \"../../quint/keyops\"\n}\n";
+    let model = [("keyops.qnt", "module keyops {\n  action step = x' = 1\n}\n")];
+    let detail = declared(imported, &model, "step")
+        .expect_err("an imported action")
+        .detail;
+    assert_eq!(
+        detail,
+        "--invariant step is declared by action in quint/keyops.qnt, not by val or def alone"
+    );
+    let absent = "--invariant safety is declared by no val or def of \
+                  verification/statements/keyops-safety.qnt or the files it imports";
+    for case in [
+        "module keyopsSafety {}\n",
+        "module keyopsSafety {\n  // val safety = true\n}\n",
+        "module keyopsSafety {\n  /* val safety = true */\n}\n",
+        "module keyopsSafety {\n  val other = \"val safety\"\n}\n",
+        "module keyopsSafety {\n  val other = safety\n}\n",
+    ] {
+        let detail = declared(case, &[], "safety")
+            .expect_err("no declaration")
+            .detail;
+        assert_eq!(detail, absent, "{case}");
+    }
+    for (case, what) in [
+        (
+            "module keyopsSafety {\n  /* val safety = true\n",
+            "block comment",
+        ),
+        ("module keyopsSafety {\n  val safety = \"true\n", "string"),
+    ] {
+        let detail = declared(case, &[], "safety")
+            .expect_err("an unclosed text")
+            .detail;
+        assert_eq!(detail, format!("{file} holds an unclosed {what}"));
+    }
+}
+
+#[test]
+fn an_import_outside_the_models_directory_is_refused() {
+    let importing = |from: &str| {
+        format!(
+            "module keyopsSafety {{\n  import helper.* from \"{from}\"\n  val safety = true\n}}\n"
+        )
+    };
+    let file = CASE;
+    let outside = |from: &str, resolved: &str| {
+        format!(
+            "{file} imports \"{from}\", which resolves to {resolved}, not a file quint/<name>.qnt"
+        )
+    };
+    let cases = [
+        (
+            "./helper",
+            outside("./helper", "verification/statements/helper.qnt"),
+        ),
+        ("../helper", outside("../helper", "verification/helper.qnt")),
+        (
+            "../../quint/deep/keyops",
+            outside("../../quint/deep/keyops", "quint/deep/keyops.qnt"),
+        ),
+        (
+            "../../quint/keyops.qnt",
+            outside("../../quint/keyops.qnt", "quint/keyops.qnt.qnt"),
+        ),
+        (
+            "../../../quint/keyops",
+            format!("{file} imports \"../../../quint/keyops\", which leaves the tree"),
+        ),
+    ];
+    for (from, reason) in cases {
+        let detail = declared(&importing(from), &[], "safety")
+            .expect_err("outside")
+            .detail;
+        assert_eq!(detail, reason, "{from}");
+    }
+    let nested = [(
+        "keyops.qnt",
+        "module keyops {\n  import helper.* from \"../verification/statements/helper\"\n}\n",
+    )];
+    let detail = declared(&importing("../../quint/keyops"), &nested, "safety")
+        .expect_err("a transitive import outside")
+        .detail;
+    assert_eq!(
+        detail,
+        "quint/keyops.qnt imports \"../verification/statements/helper\", which resolves to \
+         verification/statements/helper.qnt, not a file quint/<name>.qnt"
+    );
+    let detail = declared(
+        &importing("../../quint/absent"),
+        &[("keyops.qnt", "")],
+        "safety",
+    )
+    .expect_err("an absent model")
+    .detail;
+    assert_eq!(
+        detail,
+        format!("{file} imports quint/absent.qnt, which is no regular file of the tree")
+    );
+    let scratch = tree();
+    fs::write(scratch.path().join(CASE), importing("../../quint/keyops")).expect("a case");
+    fs::create_dir(scratch.path().join(MODELS)).expect("the models directory");
+    fs::write(scratch.path().join("kept.qnt"), "module keyops {}\n").expect("a model");
+    symlink(
+        scratch.path().join("kept.qnt"),
+        scratch.path().join("quint/keyops.qnt"),
+    )
+    .expect("a link");
+    let detail = Selectors::parse(&words(KEYOPS), scratch.path())
+        .expect_err("a linked model")
+        .detail;
+    assert_eq!(
+        detail,
+        format!("{file} imports quint/keyops.qnt, which is no regular file of the tree")
+    );
+    fs::remove_file(scratch.path().join("quint/keyops.qnt")).expect("the link");
+    fs::remove_dir(scratch.path().join(MODELS)).expect("the models directory");
+    symlink(
+        scratch.path().join(STATEMENTS),
+        scratch.path().join("quint"),
+    )
+    .expect("a linked directory");
+    let detail = Selectors::parse(&words(KEYOPS), scratch.path())
+        .expect_err("a linked models directory")
+        .detail;
+    assert_eq!(detail, "quint is no directory of the tree");
 }
 
 #[test]
@@ -474,5 +683,20 @@ fn output_outside_the_decision_lines_is_a_tool_failure() {
     ];
     for (code, out, err, reason) in cases {
         assert_eq!(judged(code, out, err), refuse(reason), "{out}\n{err}");
+    }
+    for line in [
+        "error: [QNT404] Name 'safety' not found",
+        "error: Argument error",
+    ] {
+        let printed = format!("{passed}{line}\n");
+        let reported = format!("{line}\n");
+        let on_out = judged(0, &printed, "");
+        assert_eq!(
+            on_out,
+            refuse(outside(0, "no error line")),
+            "{line} on stdout"
+        );
+        let on_err = judged(0, &passed, &reported);
+        assert_eq!(on_err, refuse(outside(0, line)), "{line} on stderr");
     }
 }
