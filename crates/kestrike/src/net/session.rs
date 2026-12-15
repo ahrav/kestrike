@@ -796,13 +796,16 @@ impl Sessions {
         true
     }
 
-    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport.
+    /// Returns `sequence` to `peer`'s active session when it is the newest sequence the session handed out, so the next take hands it out again. Any other `sequence` leaves the send cursor where it stands.
+    ///
+    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport. A caller that returns several sequences of one session returns them newest first.
     #[inline]
     pub(super) fn give_back(&mut self, peer: PeerId, sequence: u64) {
         if let Ok(state) = self.peer_mut(peer)
             && let Some(active) = state.active.as_mut()
+            && sequence.checked_add(1) == Some(active.send)
         {
-            active.send = active.send.min(sequence);
+            active.send = sequence;
         }
     }
 

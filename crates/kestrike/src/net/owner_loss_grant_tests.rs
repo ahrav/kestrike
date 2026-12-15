@@ -1841,6 +1841,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let unencoded = [refused, unencodable];
     let put_error = [on(Kind::PutError)];
     let regained = [unencodable, on(Complete), other];
+    let withdrawn = [Data, Complete, Error].map(on);
     let late = Trial {
         specs: &errors,
         send: LAST,
@@ -2114,6 +2115,23 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
         ),
         (
+            "a DATA frame, a COMPLETE and an ERROR of one peer, the loss latched at the call's own reading: all \
+             three sequences go back, and the ERROR leaves under the first of them",
+            Trial {
+                specs: &withdrawn,
+                gone_at: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: 3,
+                offered: vec![vec![(3, FIRST)]],
+                taken: 1,
+                readings: 3,
+                next: Ok(FIRST + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
             "a closed transport behind a peer's last two sequences and a third ERROR: both offered frames \
              are charged, all three count as sent, and the session ends once",
             Trial {
@@ -2210,7 +2228,7 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
 }
 
 #[test]
-fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_lower_sequences() {
+fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_its_newest_sequence() {
     scene(&PRINCIPALS, |mut scene| {
         let peer = PeerId(0);
         let sessions = &mut scene.owner.sessions;
@@ -2227,14 +2245,28 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_lower_sequences() {
             Ok(FIRST + 1),
             "a sequence above the cursor leaves the cursor where it stands"
         );
+        sessions.give_back(peer, FIRST + 1);
         sessions.give_back(peer, FIRST);
         assert_eq!(
             sessions.take_sequence(peer),
             Ok(FIRST),
-            "the caller took two sequences, offered neither and gives back the lower: it becomes the next one"
+            "the caller took two sequences, offered neither and gives them back newest first: the lower becomes the next one"
+        );
+        assert_eq!(sessions.take_sequence(peer), Ok(FIRST + 1));
+        sessions.give_back(peer, FIRST);
+        assert_eq!(
+            [sessions.take_sequence(peer), sessions.take_sequence(peer)],
+            [Ok(FIRST + 2), Ok(FIRST + 3)],
+            "the caller took two sequences, offered the higher and gives back the lower: the cursor stays, so no later take hands out the offered sequence again"
         );
         sessions.set_send(peer, LAST);
         assert_eq!(sessions.take_sequence(peer), Ok(LAST));
+        sessions.give_back(peer, LAST);
+        assert_eq!(
+            sessions.take_sequence(peer),
+            Ok(LAST),
+            "the last usable sequence, given back, is the next one"
+        );
         assert_eq!(sessions.take_sequence(peer), Err(SessionReject::Exhausted));
         assert!(
             sessions.active(peer).is_some(),

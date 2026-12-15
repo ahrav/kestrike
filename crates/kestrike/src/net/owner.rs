@@ -5743,7 +5743,8 @@ fn restore(
     staged: &[Option<Staged<'_, '_>>],
     spent: u64,
 ) {
-    for (at, (encoded, slot)) in headers.iter().zip(staged).enumerate() {
+    // `Sessions::give_back` takes back only the newest sequence of a session, so the walk runs from the last slot to the first.
+    for (at, (encoded, slot)) in headers.iter().zip(staged).enumerate().rev() {
         if spent >> at & 1 == 0
             && let (Some(frame), Some(sequence)) = (slot, raw_sequence(encoded))
         {
