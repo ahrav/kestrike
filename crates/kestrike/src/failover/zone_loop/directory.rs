@@ -218,7 +218,7 @@ mod sealed {
 /// let _ = HostProjection::project(Vec::new());
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0061
 /// use kestrike::failover::zone_loop::directory::*;
 /// fn build<P: Projection>() {
 ///     let _ = P::project(Vec::new());
