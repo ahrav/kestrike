@@ -21,7 +21,8 @@ enum Site {
 
 /// When a loss query unwinds on a live device, the volume arm alone carries the loss. The loss persists after `close` returns `Quiesced::AllReturned`.
 #[test]
-fn a_loss_query_that_unwinds_under_the_arm_leaves_the_volume_lost_with_readiness_withdrawn() {
+fn a_driver_call_or_loss_query_that_unwinds_under_the_arm_leaves_the_volume_lost_with_readiness_withdrawn()
+ {
     for site in [Site::IsLost, Site::Close, Site::Service, Site::Housekeeping] {
         for unwinds in [true, false] {
             let row = format!("{site:?}, unwinds {unwinds}");

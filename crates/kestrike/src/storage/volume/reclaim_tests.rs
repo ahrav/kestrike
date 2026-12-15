@@ -931,10 +931,14 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
             !dev.table.recorded_loss(),
             "premise: unwinds at {unwinds_at:?}: the table recorded no loss"
         );
-        let withdrawn = dev.readiness() != ready;
+        let readiness = dev.readiness();
         assert_eq!(
-            (withdrawn, dev.is_lost()),
-            (unwinds_at.is_some(), unwinds_at.is_some()),
+            (readiness, dev.is_lost()),
+            if unwinds_at.is_some() {
+                (crate::storage::readiness::State::Withheld, true)
+            } else {
+                (ready, false)
+            },
             "unwinds at {unwinds_at:?}: the query that unwound withdraws the readiness ahead of any later read, and leaves the volume lost"
         );
         time.set(1_100);
