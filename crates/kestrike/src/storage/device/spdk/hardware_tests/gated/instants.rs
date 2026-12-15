@@ -113,7 +113,14 @@ impl Instant {
 
     /// Whether the instant holds the capture pass or its Publish while the owner serves.
     pub(crate) fn pass(self) -> bool {
-        !self.held() && self != Self::Streaming
+        match self {
+            Self::WalkDone
+            | Self::UnitWritten
+            | Self::UnitsVerified
+            | Self::PublishSubmitted
+            | Self::PublishCommitted => true,
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => false,
+        }
     }
 
     /// Whether the instant holds the lane thread at the pass's Publish.
@@ -355,9 +362,14 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 }
 
 /// `ask_for` publishes an ask of the owner of start `ordinal`, numbered one above the ask that stands, and returns
-/// its number. The owner answers an ask whose number is above the last it answered, so a command that asks behind
-/// another's asks is answered too. It answers an ask for a pass once it let one go, which waits for the tenure's
-/// first Publish; a tenure that no pass instant armed has no pass to let go and answers with its record.
+/// its number. The owner answers an ask whose number is above the last it answered, and every record it writes
+/// from then on states that number, so a command reads its answer in any record whose `ask` is its number or a
+/// higher one. One command asks at a time: an ask that replaces an unanswered one takes its place, and the
+/// owner then does only what the later ask wants.
+///
+/// The owner answers an ask for a pass once it let one go, which waits for the tenure's first Publish and, behind
+/// a released pass, for the idle pass; beside a pass that is owed or held it answers at once and lets none go. A
+/// tenure that no pass instant armed has no pass to let go and answers with its record.
 ///
 /// # Errors
 ///
@@ -463,12 +475,17 @@ impl Outstanding {
         }
     }
 
-    /// The operations outstanding of the kind `instant` holds at; `None` for an instant that holds at none.
+    /// The operations outstanding of the kind `instant` holds at; `None` for an instant that parks at none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            _ => None,
+            Instant::Streaming
+            | Instant::WalkDone
+            | Instant::UnitWritten
+            | Instant::UnitsVerified
+            | Instant::PublishSubmitted
+            | Instant::PublishCommitted => None,
         }
     }
 }
@@ -521,7 +538,8 @@ pub(crate) struct Record {
     ordinal: u64,
     /// The word of the instant held at, or [`ASKED`].
     pub(crate) instant: String,
-    /// The number of the ask the record answers; null at a hold.
+    /// The number of the last ask the owner answered, which the record answers where `instant` reads [`ASKED`];
+    /// null where the owner answered none.
     pub(crate) ask: Option<u64>,
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
@@ -544,16 +562,14 @@ impl Record {
 }
 
 /// What one serving turn shows its watch: the turn clock's reading, the wire's acts, the volume's report and the
-/// command table's outstanding commands, the count of the tenure's capture passes and stages that the duties
-/// refused or ended unpublished, a read of the checkpoint that the owner's view of the shard record names, the
-/// storage whose journal and lenses the watch reads, the tenure's session, and the directory and the publisher of
-/// the tenure's records.
+/// command table's outstanding commands, a read of the checkpoint that the owner's view of the shard record
+/// names, the storage whose journal and lenses the watch reads, the tenure's session, and the directory and the
+/// publisher of the tenure's records.
 pub(super) struct Turn<'t> {
     pub(super) now_us: u64,
     pub(super) acts: Acts,
     pub(super) report: VolumeReport,
     pub(super) table_commands: u64,
-    pub(super) unpublished: u64,
     pub(super) named: &'t dyn Fn() -> Option<NamedCheckpoint>,
     pub(super) storage: &'t Storage<TestPlatform>,
     pub(super) session: u64,
@@ -588,14 +604,20 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     Watching(std::marker::PhantomData)
 }
 
-/// `ended` tells the thread's watch that its tenure's serving loop returned, ahead of the join of the lane: a
-/// lane that a pass instant holds ends its job by unwinding it (LANE-ENDS-UNWOUND of `passes`).
-pub(super) fn ended() {
-    WATCH.with_borrow(|watch| {
-        if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
-            pass.ended();
-        }
-    });
+/// `Unhold` tells the thread's watch that its tenure ended when it drops: a lane that a pass instant holds ends
+/// its job by unwinding it (LANE-ENDS-UNWOUND of `passes`). The tenure binds one behind its duties and drops it
+/// ahead of the join of the lane, so an unwind that drops the duties finds no lane thread waiting in its hook.
+#[must_use = "the tenure's holds end when this guard drops"]
+pub(super) struct Unhold;
+
+impl Drop for Unhold {
+    fn drop(&mut self) {
+        WATCH.with_borrow(|watch| {
+            if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
+                pass.ended();
+            }
+        });
+    }
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
@@ -720,9 +742,8 @@ impl Watch {
         }
     }
 
-    /// Under a pass instant, each turn takes the duties' count of unpublished passes for the pass's hook, follows
-    /// an invalidation in flight to the turn its removal's record enters the journal, and publishes the record of a
-    /// hold at the instant's stage once. The owner's turn goes on.
+    /// Under a pass instant, each turn follows an invalidation in flight to the turn its removal's record enters
+    /// the journal, and publishes the record of a hold at the instant's stage once. The owner's turn goes on.
     fn passing(&mut self, turn: &Turn<'_>) {
         let Some(pass) = self.pass.as_mut() else {
             return;
@@ -731,18 +752,23 @@ impl Watch {
             let read = turn.storage.with_suffix(|log| (log.next_seq(), end(log)));
             read.ok()
         });
-        if !pass.turn(turn.unpublished) {
+        if !pass.turn() {
             return;
         }
         let word = pass.armed().word();
         let Some((journal, _)) = journal(turn.storage) else {
             return;
         };
-        if self.published(turn, word, journal, None)
+        if self.published(turn, word, journal, self.last_answered())
             && let Some(pass) = self.pass.as_mut()
         {
             pass.recorded();
         }
+    }
+
+    /// The number of the last ask the watch answered; `None` where it answered none.
+    fn last_answered(&self) -> Option<u64> {
+        (self.answered > 0).then_some(self.answered)
     }
 
     /// On the turn the wire takes an act, ahead of the act's first frame, an armed watch copies the holder of
@@ -795,7 +821,7 @@ impl Watch {
         if instant == Instant::SuffixWrite && !write_outstanding {
             return false;
         }
-        if !self.published(turn, instant.word(), journal, None) {
+        if !self.published(turn, instant.word(), journal, self.last_answered()) {
             return false;
         }
         self.parked = true;

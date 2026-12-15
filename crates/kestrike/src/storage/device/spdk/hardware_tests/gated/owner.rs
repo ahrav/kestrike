@@ -1468,6 +1468,9 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
+        // Bound behind the duties, so it drops ahead of them on every path and no drop of the lane joins a thread
+        // that waits in its hook.
+        let unhold = super::instants::Unhold;
         let link = std::rc::Rc::clone(&net);
         let wire = Wire::new(
             (&memory, &pool),
@@ -1520,22 +1523,16 @@ where
                 if let Err(why) = serving.turn(&gated, storage, now) {
                     return Some(turned(exit, why));
                 }
-                super::instants::turned(|| {
-                    let captures = duties.captures();
-                    let unpublished = (captures.refused.unwrap_or(0))
-                        .saturating_add(captures.abandoned.unwrap_or(0));
-                    super::instants::Turn {
-                        now_us: now,
-                        acts: serving.wire.acts(),
-                        report: owner.volume_report(),
-                        table_commands: u64::from(owner.report().retained.commands),
-                        unpublished,
-                        named: &checkpoint,
-                        storage,
-                        session: session.1,
-                        dir: &scope.dir,
-                        publish: &published,
-                    }
+                super::instants::turned(|| super::instants::Turn {
+                    now_us: now,
+                    acts: serving.wire.acts(),
+                    report: owner.volume_report(),
+                    table_commands: u64::from(owner.report().retained.commands),
+                    named: &checkpoint,
+                    storage,
+                    session: session.1,
+                    dir: &scope.dir,
+                    publish: &published,
                 });
                 match write {
                     Write::Idle => {
@@ -1595,7 +1592,7 @@ where
                     ends();
                 }
             });
-            super::instants::ended();
+            drop(unhold);
             duties.end()
         });
         if let Write::Running = write {
