@@ -3289,66 +3289,78 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
 {
     use super::binding::{RecordStep, Scripted};
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
-    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
-    let user = owner(dir);
-    let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
-    for (name, bytes) in standing {
-        std::fs::write(dir.join(name), bytes).unwrap();
-    }
-    let named = dir.join("cell-identity");
-    let planted = Planted::default();
-    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
-    let replaced = |state: &Path, line: &str| {
-        let (held, side, at) = (
-            std::rc::Rc::clone(&planted),
-            dir.join("side"),
-            named.clone(),
-        );
-        let replacing = move || {
-            std::fs::write(&side, "another\n").unwrap();
-            std::fs::rename(&side, &at).unwrap();
-            held.set(Some(identity_of(&at)));
+    for restore in [libc::EIO, libc::ENOENT] {
+        let scratch = Scratch::new();
+        let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+        let user = owner(dir);
+        let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
+        for (name, bytes) in standing {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let named = dir.join("cell-identity");
+        let planted = Planted::default();
+        let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+        let replaced = |state: &Path, line: &str| {
+            let (held, side, at) = (
+                std::rc::Rc::clone(&planted),
+                dir.join("side"),
+                named.clone(),
+            );
+            let replacing = move || {
+                std::fs::write(&side, "another\n").unwrap();
+                std::fs::rename(&side, &at).unwrap();
+                held.set(Some(identity_of(&at)));
+            };
+            state::TAKING.set(Some(Box::new(replacing)));
+            let (sync, eio) = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            let unreturned = Scripted::Errno(restore);
+            let unsynced = vec![(sync, Scripted::Pass), (sync, eio), (sync, unreturned)];
+            let claim = || {
+                let linked = super::ledger::linked;
+                super::measure::claimed_by(state, line, linked, state::sync_directory)
+            };
+            let (claimed, reached) =
+                super::owner_tests::scripted(unsynced, Box::new(|_| {}), claim);
+            let failed: Vec<_> = (reached.iter())
+                .filter(|step| matches!(step.1, Some(Scripted::Errno(_))))
+                .collect();
+            assert_eq!(
+                failed,
+                [&(sync, Some(eio)), &(sync, Some(unreturned))],
+                "the verdict's sync and the restore's sync: {reached:?}"
+            );
+            claimed
         };
-        state::TAKING.set(Some(Box::new(replacing)));
-        let (sync, eio) = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-        let unsynced = vec![(sync, Scripted::Pass), (sync, eio), (sync, eio)];
-        let claim = || {
-            super::measure::claimed_by(state, line, super::ledger::linked, state::sync_directory)
+        let run = || {
+            let admitted = admit_by(&inputs.base(), user, fresh, replaced)?;
+            let begun = begun(dir, &admitted.device, admitted.left);
+            begun.map_err(|(why, _)| why)
         };
-        let (claimed, reached) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), claim);
-        let failed =
-            |(at, outcome): &&(RecordStep, Option<Scripted>)| *at == sync && *outcome == Some(eio);
-        let failed = reached.iter().filter(failed).count();
-        assert_eq!(
-            failed, 2,
-            "the verdict's sync and the restore's sync: {reached:?}"
+        let refused = freed(run).unwrap_err();
+        assert!(
+            state::TAKING.take().is_none(),
+            "the rollback took the name aside"
         );
-        claimed
-    };
-    let run = || {
-        let admitted = admit_by(&inputs.base(), user, fresh, replaced)?;
-        let begun = begun(dir, &admitted.device, admitted.left);
-        begun.map_err(|(why, _)| why)
-    };
-    let refused = freed(run).unwrap_err();
-    assert!(
-        state::TAKING.take().is_none(),
-        "the rollback took the name aside"
-    );
-    assert!(
-        refused.starts_with("KESTRIKE_CELL_STATE: ")
-            && refused.contains("was linked and unsynced, and another entry stands at its name: ")
-            && refused.ends_with("is another entry than the file written"),
-        "the restore's sync fails behind a replaced identity: {refused}"
-    );
-    for (name, bytes) in standing {
-        let kept = state::read(dir, name).unwrap();
-        assert_eq!(kept.as_deref(), Some(bytes), "{name} survives");
+        let another = "was linked and unsynced, and another entry stands at its name: ";
+        let unsynced = concat!(
+            "is another entry than the file written, ",
+            "and the directory sync behind its return failed: "
+        );
+        assert!(
+            refused.starts_with("KESTRIKE_CELL_STATE: ")
+                && refused.contains(another)
+                && refused.contains(unsynced)
+                && refused.ends_with(&format!("(os error {restore})")),
+            "the restore's sync fails behind a replaced identity: {refused}"
+        );
+        for (name, bytes) in standing {
+            let kept = state::read(dir, name).unwrap();
+            assert_eq!(kept.as_deref(), Some(bytes), "{name} survives");
+        }
+        let other = std::fs::read_to_string(&named).ok();
+        assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
+        assert_eq!(Some(identity_of(&named)), planted.get(), "by its inode");
     }
-    let other = std::fs::read_to_string(&named).ok();
-    assert_eq!(other.as_deref(), Some("another\n"), "the other entry");
-    assert_eq!(Some(identity_of(&named)), planted.get(), "by its inode");
 }
 
 #[test]

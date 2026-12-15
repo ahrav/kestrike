@@ -696,6 +696,46 @@ fn a_file_that_arrives_between_a_removal_s_check_and_its_take_stays_at_the_name(
     assert_eq!(names(dir), [""; 0]);
 }
 
+#[test]
+fn a_removal_that_returns_another_writer_s_file_and_fails_its_sync_reports_both() {
+    use super::binding::{RecordStep, Scripted};
+    use super::state::{TAKING, remove_read, replaced, restored_unsynced};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let record = dir.join("record");
+    std::fs::write(&record, b"one\n").unwrap();
+    let arrived = std::rc::Rc::new(std::cell::Cell::new(None));
+    let arrive = {
+        let (record, side, arrived) = (record.clone(), dir.join("side"), arrived.clone());
+        move || {
+            std::fs::write(&side, b"two\n").unwrap();
+            std::fs::rename(&side, &record).unwrap();
+            arrived.set(Some(inode(&record)));
+        }
+    };
+    TAKING.set(Some(Box::new(arrive)));
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let remove = || remove_read(dir, "record", 8, |_| true);
+    let (removed, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), remove);
+    assert!(TAKING.take().is_none(), "premise: the file arrived");
+    assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
+    let refused = removed.unwrap_err();
+    assert!(
+        restored_unsynced(&refused) && !replaced(&refused),
+        "{refused}"
+    );
+    let told = refused.to_string();
+    let unsynced =
+        "is another entry than the file written, and the directory sync behind its return failed: ";
+    assert!(
+        told.contains(unsynced) && told.ends_with("(os error 5)"),
+        "{told}"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("two\n"));
+    assert_eq!(Some(inode(&record)), arrived.get(), "by its inode");
+    assert_eq!(names(dir), ["record"]);
+}
+
 /// After `unlinked` or `unlinked_unsynced` matches the aside entry's device and inode to `file`, a second lookup selects the entry to unlink. If a writer moves the matched file to `kept` and replaces the aside entry between lookups, the removal unlinks the replacement and returns `true`. Only `kept` remains, with the matched file's inode and bytes.
 #[test]
 fn a_file_swapped_onto_the_aside_name_between_a_removal_s_comparison_and_its_unlink_is_unlinked() {

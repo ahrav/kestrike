@@ -119,6 +119,29 @@ pub(crate) fn replaced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
 }
 
+/// `unlinked_by` returns an error carrying `RestoredUnsynced` when it takes aside a different file, renames that
+/// file back to its name, and the directory sync behind the rename fails.
+#[derive(Debug)]
+struct RestoredUnsynced(PathBuf, io::Error);
+
+impl fmt::Display for RestoredUnsynced {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (path, error) = (self.0.display(), &self.1);
+        write!(
+            text,
+            "{path} is another entry than the file written, and the directory sync behind its return failed: {error}"
+        )
+    }
+}
+
+impl std::error::Error for RestoredUnsynced {}
+
+/// `restored_unsynced` identifies a directory sync failure after `unlinked_by` restores a different file to its
+/// original name.
+pub(crate) fn restored_unsynced(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<RestoredUnsynced>())
+}
+
 #[cfg(test)]
 thread_local! {
     /// `PLACING` runs once between an install's file sync and its link.
@@ -290,6 +313,8 @@ pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bo
 
 /// `unlinked_unsynced` removes the entry at `dir/name` by the checks and renames of [`unlinked`]. It returns
 /// `Ok(true)` after unlinking the aside name, and the caller syncs `dir`.
+/// After restoring a different file to `dir/name`, `unlinked_unsynced` syncs `dir`. If the sync succeeds,
+/// [`replaced`] returns `true` for the resulting error. If the sync fails, [`restored_unsynced`] returns `true` for it.
 pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
     unlinked_by(dir, name, file, |taken| fs::remove_file(taken))
 }
@@ -330,11 +355,12 @@ fn unlinked_by(
                 let kept = format!("{taken} keeps the entry taken from {target}: {error}");
                 io::Error::new(error.kind(), kept)
             })?;
-            sync_directory(dir)?;
-            Err(match replaced(&unread) {
-                true => another(dir, name),
-                false => unread,
-            })
+            match (replaced(&unread), sync_directory(dir)) {
+                (true, Ok(())) => Err(another(dir, name)),
+                (true, Err(unsynced)) => Err(io::Error::other(RestoredUnsynced(target, unsynced))),
+                (false, Ok(())) => Err(unread),
+                (false, Err(unsynced)) => Err(unsynced),
+            }
         }
     }
 }

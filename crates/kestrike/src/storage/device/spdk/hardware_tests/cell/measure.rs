@@ -522,9 +522,11 @@ pub(crate) fn claim_kind(
         Ok(()) => Unclaimed::Refused(format!(
             "{name} was linked, unsynced and removed again: {unsynced}"
         )),
-        Err(left) if state::replaced(&left) => Unclaimed::Refused(format!(
-            "{name} was linked and unsynced, and another entry stands at its name: {unsynced}; {left}"
-        )),
+        Err(left) if state::replaced(&left) || state::restored_unsynced(&left) => {
+            Unclaimed::Refused(format!(
+                "{name} was linked and unsynced, and another entry stands at its name: {unsynced}; {left}"
+            ))
+        }
         Err(left) => Unclaimed::Left(format!(
             "{name} was linked and unsynced, and its removal is unproven: {unsynced}; {left}"
         )),
@@ -605,17 +607,10 @@ fn linked_claim(
     if linked.is_ok() {
         installed().map_err(unread)?;
     }
-    let rollback = || {
-        let failed = match state::unlinked_unsynced(state, super::record::IDENTITY, file) {
-            Ok(_) => return Ok(()),
-            Err(failed) if state::replaced(&failed) => return Err(failed),
-            Err(failed) => failed,
-        };
-        match installed() {
-            Err(standing) if state::replaced(&standing) => Err(standing),
-            _ if failed.kind() == io::ErrorKind::NotFound => Err(io::Error::other(failed)),
-            _ => Err(failed),
-        }
+    let rollback = || match state::unlinked_unsynced(state, super::record::IDENTITY, file) {
+        Ok(_) => Ok(()),
+        Err(failed) if failed.kind() == io::ErrorKind::NotFound => Err(io::Error::other(failed)),
+        Err(failed) => Err(failed),
     };
     let claimed = claim_kind(linked, || verdict_sync(state), rollback)?;
     match claimed {
