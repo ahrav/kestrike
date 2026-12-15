@@ -2632,13 +2632,14 @@ The ends:
   led: SIGTERM to the group, a wait of up to 30 seconds while a pass over `/proc` finds a running member
   of the group or fails, SIGKILL, and a wait of up to 10 seconds behind the SIGKILL until a pass finds
   no running member. Without `--drain` the group's other members get no signal.
-- The limit passes: once the clock reads the limit spent, the tool takes one more reading of the
-  command's state. A reading that finds it running
+- The limit passes: the wait takes its last reading of the command's state behind a clock reading
+  that found the limit spent. Where that reading finds the command running and no signal is
+  recorded, the tool takes one further reading. A further reading that finds it running
   prints `deadline: <command> passed <limit>; stopping it` on standard error, with the command's first
   word and the limit as given, and clears the group: SIGTERM, a wait of up to 30 seconds for the
   command's end and for the end of the group's other members, SIGKILL, and inside 10 seconds behind
   it the command's end, a pass that finds no other running member, and the reap.
-  The tool exits 124. A command that the reading at the limit finds ended returns its own status,
+  The tool exits 124. A command that either of the two readings finds ended returns its own status,
   whatever the clock reads.
 - SIGTERM, SIGINT or SIGHUP is recorded when the tool judges its wait for the command: the tool
   clears the group as at the limit, prints no line of the limit, and exits 128 plus the signal's
@@ -2737,8 +2738,10 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
 behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
 
-Each wait reads the clock ahead of each reading of its state and ends at its bound behind a reading
-that began with the bound spent, so a line that names a bound follows a reading taken at or behind it.
+Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
+expired ends behind a reading that began with the bound spent, so a line that names a bound follows
+a reading that began at or behind it. Behind a reading the wait reads the clock again and asks for a
+pause of at most the time left, and for none where nothing is left.
 Between two readings of a wait the tool pauses by one `clock_nanosleep` call on the monotonic clock
 (`paused` and `polled` of `crates/kestrike-tools/src/tools/lane_supervise/poll.rs`): 0.5 milliseconds
 at first, doubling up to 20 milliseconds, and up to 100 milliseconds in the waits of a stop. A pause

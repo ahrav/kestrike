@@ -35,11 +35,12 @@ pub(super) fn paused(time: Duration) -> io::Result<()> {
 /// A value or error from `step` takes precedence over deadline expiry and cancellation. After
 /// `step` returns `Ok(None)`, `polled` returns `Ok(None)` if the pre-step clock reading reached
 /// the deadline or `ended()` then returns true. `polled` calls `step` once after it observes
-/// deadline expiry. When polling continues, `polled` calls `pause` once. The backoff starts at
-/// the smaller of [`FIRST_PAUSE`] and `cap` and doubles up to `cap`. The time left at the
-/// pre-step reading caps the duration passed to `pause`. If adding `limit` to the initial clock
-/// reading overflows, `polled` continues until `step` yields a value, `ended()` signals
-/// cancellation, or `step` or `pause` returns an error.
+/// deadline expiry. When polling continues, `polled` calls `pause` at most once. The backoff
+/// starts at the smaller of [`FIRST_PAUSE`] and `cap` and doubles up to `cap`. A second clock
+/// reading after the step caps the duration passed to `pause`, and `polled` skips the pause when
+/// that reading reached the deadline. If adding `limit` to the initial clock reading overflows,
+/// `polled` continues until `step` yields a value, `ended()` signals cancellation, or `step` or
+/// `pause` returns an error.
 ///
 /// # Errors
 ///
@@ -64,20 +65,24 @@ fn polled_on<T>(
     mut step: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
     let cutoff = now().checked_add(limit);
+    let left = || cutoff.map(|cutoff| cutoff.saturating_duration_since(now()));
     let mut time = FIRST_PAUSE.min(cap);
     loop {
-        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(now()));
+        let spent = left() == Some(Duration::ZERO);
         if let Some(value) = step()? {
             return Ok(Some(value));
         }
-        if left == Some(Duration::ZERO) || ended() {
+        if spent || ended() {
             return Ok(None);
         }
-        pause(left.map_or(time, |left| time.min(left))).map_err(|error| {
-            let text = format!("the pause between two readings failed: {error}");
-            io::Error::new(error.kind(), text)
-        })?;
-        time = (time * 2).min(cap);
+        let left = left();
+        if left != Some(Duration::ZERO) {
+            pause(left.map_or(time, |left| time.min(left))).map_err(|error| {
+                let text = format!("the pause between two readings failed: {error}");
+                io::Error::new(error.kind(), text)
+            })?;
+        }
+        time = time.saturating_mul(2).min(cap);
     }
 }
 
