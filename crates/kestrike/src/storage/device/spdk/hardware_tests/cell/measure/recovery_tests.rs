@@ -8,7 +8,7 @@ use super::super::device::unmarked;
 use super::super::measure_steps_tests::{freed, made_host};
 use super::super::owner::{KEEPING, KEPT, keep_store};
 use super::super::owner_tests::{Scratch, scripted, shape};
-use super::{Tenures, driven};
+use super::{Stopped, Tenures, Untenured, driven};
 use crate::native::Environment;
 
 fn stored(dir: &Path, watermark: &str) {
@@ -35,8 +35,24 @@ fn private(dir: &Path) {
     std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
 }
 
-fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce()) {
-    driven_under(root, locked, given, rebound, Box::new(|_| {}));
+type Driven = Result<((), Stopped), Untenured>;
+
+/// `arena` prefixes each `try_arena` error with `"arena "` when constructing a `Refused`.
+fn recovered(ended: &Driven) -> bool {
+    match ended {
+        Ok(_) => true,
+        Err(refused) => refused.why().starts_with("arena "),
+    }
+}
+
+fn stores(dir: &Path) -> (Vec<String>, Option<String>, Option<String>) {
+    let (mut names, live, kept) = standing(dir);
+    names.retain(|name| name.starts_with(crate::soak::STORE_DIR));
+    (names, live, kept)
+}
+
+fn driven_behind(root: &Path, locked: &Path, given: &Path, rebound: impl FnOnce()) -> Driven {
+    driven_under(root, locked, given, rebound, Box::new(|_| {}))
 }
 
 fn driven_under(
@@ -45,7 +61,7 @@ fn driven_under(
     given: &Path,
     rebound: impl FnOnce(),
     observe: Box<dyn FnMut(RecordStep)>,
-) {
+) -> Driven {
     let mappings = Record::sample();
     mappings.write(locked);
     let (instance, boot) = mappings.pair();
@@ -76,8 +92,9 @@ fn driven_under(
     };
     let (mut io, mut custody) = (None, None);
     let drive = || driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
-    let ((lock, _), _) = scripted(Vec::new(), observe, drive);
+    let ((lock, ended), _) = scripted(Vec::new(), observe, drive);
     assert!(lock.is_some());
+    ended
 }
 
 #[test]
@@ -99,12 +116,13 @@ fn a_retargeted_ancestor_alias_leaves_the_recovery_in_the_directory_the_lock_hol
     let alias = links.path().join("alias");
     std::os::unix::fs::symlink(ours.path(), &alias).unwrap();
     let given = alias.join("state");
-    driven_behind(ours.path(), &locked, &given, || {
+    let ended = driven_behind(ours.path(), &locked, &given, || {
         std::fs::remove_file(&alias).unwrap();
         std::os::unix::fs::symlink(other.path(), &alias).unwrap();
         let through = std::fs::canonicalize(&given).unwrap();
         assert_eq!(through, std::fs::canonicalize(&elsewhere).unwrap());
     });
+    assert!(recovered(&ended), "{ended:?}");
 
     let (names, live, kept) = standing(&locked);
     assert_eq!((live.as_deref(), kept), (Some("the locked run\n"), None));
@@ -133,10 +151,11 @@ fn a_directory_that_takes_the_lock_s_saved_path_keeps_its_stores_while_the_held_
     let marks = (before.1.as_deref(), before.2.as_deref());
     assert_eq!(marks, (Some("the other run\n"), Some("the other volume\n")));
 
-    driven_behind(root, &locked, &locked, || {
+    let ended = driven_behind(root, &locked, &locked, || {
         std::fs::rename(&locked, &moved).unwrap();
         std::fs::rename(&elsewhere, &locked).unwrap();
     });
+    assert!(recovered(&ended), "{ended:?}");
 
     let (names, live, kept) = standing(&moved);
     let held = "the directory the lock holds";
@@ -183,7 +202,8 @@ fn directories_that_move_at_the_first_directory_open_of_a_kept_only_install_leav
             std::fs::rename(&other, &from).unwrap();
         }
     });
-    driven_under(root, &locked, &locked, || {}, observe);
+    let ended = driven_under(root, &locked, &locked, || {}, observe);
+    assert!(recovered(&ended), "{ended:?}");
 
     let renamed = Some(Some("the locked run\n".to_owned()));
     let premise = "premise: the move ran behind the install's rename";
@@ -200,4 +220,71 @@ fn directories_that_move_at_the_first_directory_open_of_a_kept_only_install_leav
         "{held}: {names:?}"
     );
     assert_eq!(standing(&locked), before, "the directory at the saved path");
+}
+
+/// Held recovery installs the kept store through the lock's directory descriptor. Named recovery refuses the symlink at the saved path, preserving the kept store and its keep marker.
+#[test]
+fn a_link_at_the_lock_s_saved_path_is_refused_by_the_named_recovery_and_passed_by_the_held_one() {
+    let _quiet = spawn_quiet();
+    let ours = Scratch::new();
+    let root = ours.path();
+    let (locked, moved) = (root.join("state"), root.join("moved"));
+    private(&locked);
+    stored(&locked, "the locked run\n");
+    assert_eq!(keep_store(&locked), Ok(()));
+    let before = stores(&locked);
+    assert_eq!(before.2.as_deref(), Some("the locked run\n"));
+
+    let ended = driven_behind(root, &locked, &locked, || {
+        std::fs::rename(&locked, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &locked).unwrap();
+    });
+
+    let link = std::fs::symlink_metadata(&locked).unwrap();
+    assert!(link.file_type().is_symlink(), "premise: the link stands");
+    if include_str!("../binding.rs") == include_str!("../binding_start.rs") {
+        let refused = ended.expect_err("the named recovery passed a link");
+        assert_eq!(refused.why(), "the state directory is no private directory");
+        assert_eq!(stores(&moved), before, "the directory behind the link");
+        return;
+    }
+    assert!(recovered(&ended), "{ended:?}");
+    let (names, live, kept) = standing(&moved);
+    assert_eq!((live.as_deref(), kept), (Some("the locked run\n"), None));
+    assert!(!names.iter().any(|name| name == KEEPING), "{names:?}");
+}
+
+/// When the held directory's kept store lacks `KEEPING`, `driven` propagates the recovery refusal and leaves both the held directory and the directory at the saved path unchanged.
+#[test]
+fn a_recovery_refused_in_the_held_directory_is_driven_s_refusal_and_the_directory_at_the_saved_path_keeps_its_stores()
+ {
+    if include_str!("../binding.rs") == include_str!("../binding_start.rs") {
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let ours = Scratch::new();
+    let root = ours.path();
+    let (locked, elsewhere, moved) = (root.join("state"), root.join("other"), root.join("moved"));
+    private(&locked);
+    private(&elsewhere);
+    stored(&locked, "the locked run\n");
+    assert_eq!(keep_store(&locked), Ok(()));
+    std::fs::remove_file(locked.join(KEEPING)).unwrap();
+    stored(&elsewhere, "the other volume\n");
+    assert_eq!(keep_store(&elsewhere), Ok(()));
+    stored(&elsewhere, "the other run\n");
+    let (held, other) = (stores(&locked), standing(&elsewhere));
+    assert_eq!(held.2.as_deref(), Some("the locked run\n"));
+    assert_eq!(other.2.as_deref(), Some("the other volume\n"));
+
+    let ended = driven_behind(root, &locked, &locked, || {
+        std::fs::rename(&locked, &moved).unwrap();
+        std::fs::rename(&elsewhere, &locked).unwrap();
+    });
+
+    let refused = ended.expect_err("the recovery of a kept store with no keep marker");
+    let unmarked = "the kept soak-store is refused, and it and the soak-store stand as they were: no keep marker stands, so no keep moved it aside";
+    assert_eq!(refused.why(), unmarked);
+    assert_eq!(stores(&moved), held, "the directory the lock holds");
+    assert_eq!(standing(&locked), other, "the directory at the saved path");
 }
