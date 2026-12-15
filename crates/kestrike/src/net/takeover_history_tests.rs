@@ -940,9 +940,9 @@ impl World {
     /// payload fails the header's chunk checksum before the change or passes it behind, or `byte` lies past the
     /// unit's counted rows.
     fn lie_about_unit(&mut self, unit: u32, byte: usize) -> u32 {
-        let listed = |(_, lie): &(u32, Lie)| matches!(lie, Lie::Misdirected { .. });
+        let misdirected = |(_, lie): &(u32, Lie)| matches!(lie, Lie::Misdirected { .. });
         assert!(
-            !self.lies.iter().any(listed),
+            !self.lies.iter().any(misdirected),
             "one misdirected read a world"
         );
         let from = (self.a.media.borrow().len() / IO_UNIT) as u32 - 1;
