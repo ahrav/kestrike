@@ -1,3 +1,5 @@
+//! `Index::value` resolves rule expressions against the bindings that patterns put in scope.
+//!
 //! A pattern binding shadows any enclosing binding with the same name during scope lookup.
 //!
 //! Initializers read the enclosing bindings before their patterns enter scope.
@@ -21,6 +23,13 @@ pub(super) fn single_name(pat: &Pat) -> Option<&syn::PatIdent> {
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
     }
+}
+
+pub(super) fn constant_shaped(name: &str) -> bool {
+    name.len() > 1
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 pub(super) fn borrows_mut(pat: &Pat) -> bool {
@@ -74,12 +83,8 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[usize]>)> Visit<'ast> for Names<'_,
 
 impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
-        self.bind_name(name(ident), binding);
-    }
-
-    pub(super) fn bind_name(&mut self, name: String, binding: Binding) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, binding);
+            scope.insert(name(ident), binding);
         }
     }
 
@@ -207,11 +212,7 @@ impl Index {
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
                     };
                 }
-                if name.len() > 1
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                {
+                if constant_shaped(name) {
                     Value::Constant(parts)
                 } else {
                     Value::Unbound(name.clone(), self.function)

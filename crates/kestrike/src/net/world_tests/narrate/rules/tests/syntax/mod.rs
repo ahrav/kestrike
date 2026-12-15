@@ -107,13 +107,13 @@ enum Event {
     },
     /// A call, whose arguments can reach a helper's rule parameter.
     Call(Call),
-    /// A path in value position, with the local callable it names.
+    /// A path expression or a `use` rename, with the function id of a local callable it names.
     Reference(Vec<String>, Option<usize>),
     /// `HistoryName` records the final segment of a path.
     HistoryName(String),
     /// The value of a cooked string literal.
     Text(String),
-    /// The words and possible constant names of a token stream the walk leaves unparsed.
+    /// Unparsed tokens, or a constant header in parsed macro input as a possible declaration.
     Opaque {
         name: String,
         words: BTreeSet<String>,
@@ -126,7 +126,7 @@ enum Event {
     Error(String),
 }
 
-/// The item `Site::owner` indexes; `words` counts each word in that item's source.
+/// An entry of `File::owners`, which `Site::owner` indexes; `words` counts each word it owns.
 #[derive(Default)]
 struct Owner {
     candidate: Option<String>,
