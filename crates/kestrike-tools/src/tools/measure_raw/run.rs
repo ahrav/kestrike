@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::NAME;
 use super::bounded::{Unfinished, Watch, unfinished, within};
-use super::children::{self, Output, Patience, Step};
+use super::children::{self, Output, Patience, Starts, Step};
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
 use super::record::{self, Collected, Facts, Held, Outcome};
@@ -135,7 +135,9 @@ The command waits for the start of each step's supervisor on a thread of its own
 step's bound or a recorded signal. A start that has not returned by then refuses the run and
 stays on its thread. Where that start still hands back a supervisor, the thread opens the
 supervisor's process descriptor, requires it to answer as a child of the command, and stops the
-supervisor through it with SIGTERM, SIGKILL and the waits below.
+supervisor through it with SIGTERM, SIGKILL and the waits below. The thread stops that
+supervisor only while the command lives, so the command's wait for every child, below, first
+waits for that thread to end.
 A step's exit 124 is its limit; 125 to 127 and 128 plus a signal's number can be the
 supervisor's own.
 The command holds each child it started to a bound of its own on the limit. At that bound, and
@@ -151,13 +153,19 @@ unfinished: the step's process group then got SIGTERM alone or no signal and may
 Behind its steps, whatever their outcome, the command waits for every child it has: a
 supervisor it could not stop, and each process of the run that the kernel handed to it, such as
 one fio left outside the step's process group. It reaps each as it ends and sends none a
-signal, for it holds no descriptor of theirs. The wait ends once waitpid for any child reads
+signal, for it holds no descriptor of theirs. While the thread of a start it left still runs,
+the command calls waitpid for no child and reaps none, so that thread is the one waiter of a
+supervisor its start hands back. The wait ends once no such thread runs and waitpid for any
+child reads
 ECHILD, and at the latest at the limit's last 10 seconds or 10 seconds behind the command's
 first reading there of a recorded signal. The command reads that bound and the recorded signals
 behind each child it reaps and behind each wait that finds none ended. A process that still
 runs at that end refuses the
 run: the diagnostic names the count the command reaped and says that a process of the run
-outlived the bound, the record states exit 1 and the command exits 1. So an exit 0 means that
+outlived the bound, the record states exit 1 and the command exits 1. The thread of a left
+start that still runs at that end refuses the run as well: the diagnostic says that the step's
+supervisor may run, since the start can still hand one back and the command's exit ends the
+thread that would stop it. So an exit 0 means that
 no process of the run lives. The kernel hands the command a process whose parent has exited; a
 process the run started through another service, such as a service manager, is outside that
 wait.
@@ -190,7 +198,8 @@ samples_sha256 and fio_version are those of a cell-samples that reads, its five 
 those of a cell-receipt that binds those samples, and each other one is null. Where the command
 read the two files for the judge, a file reads only if it holds the bytes of its memory file.
 Where a process of the
-run still runs at the end of the command's wait, the command reads neither file and states
+run or the thread of a left start still runs at the end of the command's wait, the command
+reads neither file and states
 each of those members as null: such a process can still write them. Where those
 members put the record above 65,536 bytes, fio_version is null, and then the five receipt
 members as well.
@@ -272,6 +281,7 @@ struct Admitted {
     state: State,
     timed_s: u64,
     bounds: Bounds,
+    starts: Starts,
 }
 
 type Closed = (String, Collected);
@@ -546,6 +556,7 @@ fn admitted(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
         top,
         state,
         bounds,
+        starts: Starts::default(),
     })
 }
 
@@ -709,7 +720,8 @@ impl Admitted {
         };
         let home = self.state.home();
         let held = (bound, &INTERRUPT);
-        let started = children::started(&self.image, &self.top, &home, &step, held, &PATIENCE)?;
+        let (image, starts) = (&self.image, &self.starts);
+        let started = children::started(image, &self.top, &home, &step, held, &PATIENCE, starts)?;
         match children::ended(started, bound, &INTERRUPT, &PATIENCE)? {
             (0, kept) => Ok(kept),
             (TIMED_OUT, _) => Err(format!("{name} passed its {seconds} s and was stopped")),
@@ -916,7 +928,7 @@ impl Run {
             self.say(&reason);
             pair
         });
-        let alone = match children::alone(bounds.close, &INTERRUPT, SETTLE) {
+        let alone = match children::alone(bounds.close, &INTERRUPT, SETTLE, &self.admitted.starts) {
             Ok(0) => true,
             Ok(count) => {
                 self.say(&format!(

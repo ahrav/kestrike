@@ -101,9 +101,23 @@ enum Slot {
     Left,
 }
 
-/// The any-child wait of `alone` can reap `child` and free its id for another process, so a
-/// signal goes through the descriptor only once `waitid` answers for it as a child of the
-/// command.
+/// `Starts` holds the worker threads for which `launched` set `Slot::Left`. Each thread ends
+/// after its start returns and, for a child the start hands back, after `stopped_late` returns.
+#[derive(Default)]
+pub(super) struct Starts(Mutex<Vec<JoinHandle<()>>>);
+
+impl Starts {
+    fn left(&self, start: JoinHandle<()>) {
+        let mut threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.push(start);
+    }
+
+    fn out(&self) -> bool {
+        let threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.iter().any(|start| !start.is_finished())
+    }
+}
+
 fn stopped_late(mut child: Child, name: &str, patience: &Patience) {
     let Ok(handle) = process::pidfd(child.id()) else {
         return;
@@ -120,19 +134,20 @@ fn stopped_late(mut child: Child, name: &str, patience: &Patience) {
 
 /// A worker runs `start`; the caller waits for its result until `bound` or a recorded signal.
 /// If the caller sets `Slot::Left` before the worker hands off the child, the worker passes
-/// the child to `stopped_late`.
+/// the child to `stopped_late`, and the caller adds the worker's thread to `starts`.
 fn launched(
     start: impl FnOnce() -> io::Result<Child> + Send + 'static,
     name: &str,
     bound: Instant,
     interrupt: &Interrupt,
     patience: &Patience,
+    starts: &Starts,
 ) -> Result<(Child, Sender<()>), String> {
     let unstarted = |error: io::Error| format!("the supervisor of {name} does not start: {error}");
     let slot = Arc::new(Mutex::new(Slot::Waiting));
     let (alive, ended) = mpsc::channel::<()>();
     let (handed, label, late) = (Arc::clone(&slot), name.to_owned(), *patience);
-    thread::Builder::new()
+    let worker = thread::Builder::new()
         .spawn(move || {
             let started = start();
             let mut slot = handed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -171,6 +186,7 @@ fn launched(
         Some(Ok(child)) => Ok((child, alive)),
         Some(Err(error)) => Err(unstarted(error)),
         None => {
+            starts.left(worker);
             let cause = match interrupt.recorded() {
                 Some(signal) => format!("ahead of signal {signal}"),
                 None => format!("by the bound the command holds {name} to"),
@@ -191,6 +207,7 @@ pub(super) fn started(
     step: &Step<'_>,
     (bound, interrupt): (Instant, &Interrupt),
     patience: &Patience,
+    starts: &Starts,
 ) -> Result<Started, String> {
     let environ: Environ = std::env::vars_os().collect();
     let name = step.name;
@@ -217,7 +234,7 @@ pub(super) fn started(
             Ok(())
         })
     };
-    let (child, alive) = launched(start, name, bound, interrupt, patience)?;
+    let (child, alive) = launched(start, name, bound, interrupt, patience, starts)?;
     let mut started = Started::of(child, name, patience)?;
     started.alive = Some(alive);
     Ok(started)
@@ -352,29 +369,38 @@ pub(super) fn childless() -> io::Result<bool> {
     }
 }
 
+/// `alone` waits for any child once every thread of `starts` has ended, so each such thread is
+/// the sole waiter for the child its start hands back. A thread of `starts` that runs at the
+/// cutoff is an error: its start can still hand back a supervisor.
 pub(super) fn alone(
     bound: Instant,
     interrupt: &Interrupt,
     grace: Duration,
+    starts: &Starts,
 ) -> Result<usize, String> {
-    reaped_to(bound, interrupt, grace, &mut any_child)
+    reaped_to(bound, interrupt, grace, starts, &mut any_child)
 }
 
 fn reaped_to(
     bound: Instant,
     interrupt: &Interrupt,
     grace: Duration,
+    starts: &Starts,
     wait: &mut dyn FnMut() -> io::Result<Wait>,
 ) -> Result<usize, String> {
     let (mut reaped, mut cutoff, mut signal) = (0_usize, bound, None);
     let mut pause = FIRST_PAUSE;
     loop {
-        let found = wait().map_err(|error| {
-            format!(
-                "the wait for the run's processes failed: {error}; the command reaped \
-                 {reaped} of them, and a process of the run may still run"
-            )
-        })?;
+        let out = starts.out();
+        let found = match out {
+            true => Wait::Running,
+            false => wait().map_err(|error| {
+                format!(
+                    "the wait for the run's processes failed: {error}; the command reaped \
+                     {reaped} of them, and a process of the run may still run"
+                )
+            })?,
+        };
         match found {
             Wait::Childless => return Ok(reaped),
             Wait::Reaped => reaped = reaped.saturating_add(1),
@@ -400,11 +426,18 @@ fn reaped_to(
                 Some(signal) => format!("{} s behind signal {signal}", grace.as_secs()),
                 None => "at the end of the wait that KESTRIKE_CELL_LIMIT_S leaves".to_owned(),
             };
-            return Err(format!(
-                "a process of the run outlived the bound: the command reaped {reaped} of the \
-                 processes the run left to it, and one or more still run {cause}; the command \
-                 holds no descriptor for them and sent them no signal"
-            ));
+            return Err(match out {
+                true => format!(
+                    "the thread of a start the command left still runs {cause}: the start has \
+                     not returned, or the thread still stops the supervisor the start handed \
+                     back, so that supervisor may run; the command reaped no process of the run"
+                ),
+                false => format!(
+                    "a process of the run outlived the bound: the command reaped {reaped} of \
+                     the processes the run left to it, and one or more still run {cause}; the \
+                     command holds no descriptor for them and sent them no signal"
+                ),
+            });
         }
         if found == Wait::Running {
             std::thread::sleep(pause.min(left));
