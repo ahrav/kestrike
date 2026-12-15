@@ -333,3 +333,7 @@ pub const LOOM: Lane = Lane {
     },
     plan: loom,
 };
+
+#[cfg(test)]
+#[path = "lanes_tests.rs"]
+mod tests;

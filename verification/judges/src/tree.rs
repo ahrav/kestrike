@@ -125,7 +125,14 @@ pub struct Copier<'a> {
 impl Copier<'_> {
     pub fn stopped(&self) -> Option<i32> {
         match self.context.stop.load(Ordering::SeqCst) {
-            0 if self.until.saturating_duration_since(Instant::now()).as_secs() > 0 => None,
+            0 if self
+                .until
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                > 0 =>
+            {
+                None
+            }
             0 => Some(124),
             signal => Some(128 + signal),
         }

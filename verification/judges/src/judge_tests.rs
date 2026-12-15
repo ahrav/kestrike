@@ -444,64 +444,6 @@ fn a_test_target_of_another_package_or_of_two_members_is_refused() {
     );
 }
 
-#[test]
-fn each_lane_runs_the_contracts_commands() {
-    let plan = |lane: &Lane, words: &[String]| {
-        let parsed = words::parse(lane.selectors, launched(words, &["--receipt", "r"]));
-        (lane.plan)(&parsed.expect("the words parse").selected)
-            .expect("a plan")
-            .command()
-    };
-    let path = PATH;
-    let workspace = json!({
-        "env": {
-            "CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG": "line-tables-only",
-            "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
-            "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-            "KESTRIKE_REQUIRE_BODY": "1",
-        },
-        "phases": {
-            "cargo-version": ["cargo", "+1.99.0", "--version"],
-            "rustc-version": ["rustc", "+1.99.0", "--version"],
-            "cargo-metadata": ["cargo", "+1.99.0", "metadata", "--locked", "--no-deps", "--format-version", "1"],
-            "build": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--no-run"],
-            "run": ["cargo", "+1.99.0", "test", "--locked", "--workspace", "--lib", "--", "--exact", path,
-                "--test-threads=1", "--show-output"],
-        },
-    });
-    assert_eq!(plan(&WORKSPACE, &workspace_words()), workspace);
-    let unit = plan(&WORKSPACE, &unit_words());
-    assert_eq!(
-        unit["phases"]["build"],
-        json!([
-            "cargo",
-            "+1.99.0",
-            "test",
-            "--locked",
-            "--workspace",
-            "--test",
-            "storage_unit",
-            "--no-run"
-        ])
-    );
-    let module = "durable_prefix_model";
-    let loom = json!({
-        "env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "RUSTFLAGS": "--cfg loom"},
-        "phases": {
-            "cargo-version": ["cargo", "+1.99.0", "--version"],
-            "rustc-version": ["rustc", "+1.99.0", "--version"],
-            "loom-tree": ["cargo", "+1.99.0", "tree", "--locked", "-p", "kestrike", "-i", "loom", "--target",
-                "all", "--depth", "0"],
-            "cargo-metadata": ["cargo", "+1.99.0", "metadata", "--locked", "--no-deps", "--format-version", "1"],
-            "build": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module,
-                "--no-run"],
-            "run": ["cargo", "+1.99.0", "test", "--locked", "-p", "kestrike", "--lib", "--release", module, "--",
-                "--exact", LOOM_PATH, "--show-output"],
-        },
-    });
-    assert_eq!(plan(&LOOM, &loom_words()), loom);
-}
-
 fn launched(words: &[String], tail: &[&str]) -> Vec<OsString> {
     let head = ["judge", "verification/judges/workspace-judge"];
     let words = words.iter().map(String::as_str);

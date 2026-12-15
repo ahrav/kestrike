@@ -3,14 +3,14 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
 mod judge;
-mod lanes;
+pub mod lanes;
 pub mod ledger;
 pub mod phase;
 pub mod receipt;
 pub mod scratch;
 mod tree;
 pub mod verdict;
-mod words;
+pub mod words;
 
 pub use judge::judge;
 pub use lanes::{LOOM, Lane, WORKSPACE};
