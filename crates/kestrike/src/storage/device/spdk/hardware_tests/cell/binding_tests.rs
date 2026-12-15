@@ -10942,6 +10942,7 @@ fn the_kernel_read_polls_a_listing_answer_of_the_resolution_and_ends_at_one_that
     ];
     use super::measure::Unlocated;
     assert!(Unlocated::told("Namespaces(0)".to_owned()).absent);
+    assert!(!Unlocated::told("Namespaces(1)".to_owned()).absent);
     assert!(!Unlocated::told("Namespaces(2)".to_owned()).absent);
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let rows = both.iter().chain(if head_form { head } else { start });

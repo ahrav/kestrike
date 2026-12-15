@@ -820,8 +820,8 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
     assert_eq!(bound.overrides(), restored);
     let stood = stood.take();
     assert_eq!(
-        stood, [false; 3],
-        "the window's reading and the wait's two come after the record's removal"
+        stood, [false; 4],
+        "the window and its wait read the clock after the record's removal"
     );
 }
 
@@ -860,7 +860,14 @@ fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
             stop_asked: &|| false,
             pause: &|delay, _| std::thread::sleep(delay),
         };
-        hand.back(locked(&bound.state), Some(&binding), false);
+        let mut reported = None;
+        hand.back_with(locked(&bound.state), Some(&binding), false, |why| {
+            reported = Some(why)
+        });
+        assert_eq!(
+            reported.as_deref(),
+            Some("the volume's block node did not return by the end of the hand-back's limit")
+        );
         assert_eq!(bound.record(), None, "the release removed the record");
         assert_eq!(readings.get(), 2, "the window's reading and the wait's one");
         assert_eq!(*binder.2.borrow(), ["release_under"], "no read of the node");
@@ -1227,26 +1234,52 @@ fn a_parting_of_kind_ebs_ends_clean_only_behind_a_read_of_the_released_record_s_
 #[test]
 fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parting_s_end_and_a_failed_one_with_no_read_behind_an_end_that_has_passed()
  {
-    use super::measure::{Reads, Stopped::Clean};
+    use super::measure::{Ahead, OpenedNode, Reads, Stopped::Clean, kernel_node_by};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    };
     const END: u64 = 10_000_000;
     let _quiet = super::binding::spawn_quiet();
     let rows = [
-        ("a read inside the end", Some(END), Ended::Clean, 1),
-        ("an end already passed", Some(1), Ended::Failed, 0),
-        ("a zero end", Some(0), Ended::Failed, 0),
-        ("an unread end", None, Ended::Failed, 0),
+        ("a read inside the end", Some(END), false, Ended::Clean, 1),
+        (
+            "an open that spends the window",
+            Some(END),
+            true,
+            Ended::Failed,
+            0,
+        ),
+        ("an end already passed", Some(1), false, Ended::Failed, 0),
+        ("a zero end", Some(0), false, Ended::Failed, 0),
+        ("an unread end", None, false, Ended::Failed, 0),
     ];
-    for (row, until, ended, reads) in rows {
+    for (row, until, expires_on_open, ended, reads) in rows {
         let bound = Bound::on("nvme");
         let (base, binding) = parting_on(&bound);
         let state = bound.state.as_path();
         let (_, boot) = bound.mappings.pair();
         let binder = bound.binder();
         assert!(!super::commands::Owner::waits_behind_its_bind(&binder));
-        let (now, read) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
-        let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, _: &dyn Fn() -> bool| {
-            read.set(read.get() + 1);
-            whole_node(host, serial, whole, super::measure::NO_END)
+        let rdev = planted_ebs_block(&binder, &binding);
+        let (now, reads_started) = (Arc::new(AtomicU64::new(1)), Arc::new(AtomicUsize::new(0)));
+        let counted = |host: &dyn Reads, serial: &str, whole: &Recorded, ahead: Ahead<'_>| {
+            let now = Arc::clone(&now);
+            let started = Arc::clone(&reads_started);
+            let open: super::measure::Opener = Box::new(move |_| {
+                if expires_on_open {
+                    now.store(END, Ordering::Release);
+                }
+                Some(OpenedNode {
+                    rdev,
+                    block: true,
+                    first_block: Box::new(move |block| {
+                        started.fetch_add(1, Ordering::Relaxed);
+                        Ok(block.len())
+                    }),
+                })
+            });
+            kernel_node_by(host, serial, whole, open, ahead)
         };
         let hand = Hand {
             base: &base,
@@ -1254,7 +1287,7 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             serial: SERIAL,
             binder: &binder,
             early: false,
-            clock: &|| stepped(&now),
+            clock: &|| Some(now.load(Ordering::Acquire)),
             read: &counted,
             wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
             stop_asked: &|| false,
@@ -1271,27 +1304,17 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
             Some(end_record(&base, 1, ended)),
             "{row}: the end record"
         );
-        assert_eq!(read.get(), reads, "{row}: the reads of the block node");
+        assert_eq!(
+            reads_started.load(Ordering::Relaxed),
+            reads,
+            "{row}: the first-block reads"
+        );
         assert_eq!(bound.record(), None, "{row}: the release ran");
     }
 }
 
-#[test]
-fn an_ebs_owner_publishes_status_one_while_the_real_node_read_is_still_held() {
-    use super::measure::{
-        NodeRead, OpenedNode, ReadDeadline, kernel_node_by, node_entry, read_started,
-    };
-    use std::cell::{Cell, RefCell};
-    use std::sync::mpsc;
-    use std::time::Duration;
-    const BOUND: Duration = Duration::from_secs(10);
-    const END: u64 = 800_000;
-    let _quiet = super::binding::spawn_quiet();
-    let bound = Bound::on("nvme");
-    let (base, binding) = parting_on(&bound);
-    let state = bound.state.as_path();
-    let (_, boot) = bound.mappings.pair();
-    let binder = bound.binder();
+fn planted_ebs_block(binder: &super::binding::Binder, binding: &Recorded) -> u64 {
+    use super::measure::node_entry;
     let sys = binder.host().sys();
     let rdev = libc::makedev(259, 3);
     let entry = node_entry(sys, rdev);
@@ -1311,6 +1334,24 @@ fn an_ebs_owner_publishes_status_one_while_the_real_node_read_is_still_held() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, data).unwrap();
     }
+    rdev
+}
+
+#[test]
+fn an_ebs_owner_publishes_status_one_while_the_real_node_read_is_still_held() {
+    use super::measure::{NodeRead, OpenedNode, ReadDeadline, kernel_node_by, read_started};
+    use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const BOUND: Duration = Duration::from_secs(10);
+    const END: u64 = 800_000;
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = parting_on(&bound);
+    let state = bound.state.as_path();
+    let (_, boot) = bound.mappings.pair();
+    let binder = bound.binder();
+    let rdev = planted_ebs_block(&binder, &binding);
     let (entered, in_read) = mpsc::channel();
     let (unblock, held) = mpsc::channel();
     let (finished, returned) = mpsc::channel();
