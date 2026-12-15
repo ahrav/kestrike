@@ -364,6 +364,8 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
             "backup.t\u{ad}mp",
             "backup.tmp\u{200b}",
             "backup\u{e9}.TMP",
+            "backup.tmp.",
+            "backup.TMP..",
         ] {
             let dir = scratch("staging-name");
             let entries = [dir.join(name), dir.join(format!("{name}.tmp"))];
@@ -406,6 +408,7 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
             "backuptmp",
             "tmp",
             "backup\u{e9}.tm",
+            "backup.tm.",
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());

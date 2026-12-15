@@ -34,9 +34,12 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
 /// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
-/// `staged_record` treats a trailing period as significant: `record.tmp.` returns `None`.
+/// `staged_record` drops trailing periods before the match, as a FAT-family directory does: `record.tmp.` matches.
+/// A directory that equates names by a further rule can resolve another spelling to a staging entry.
 pub(crate) fn staged_record(name: &[u8]) -> Option<Vec<u8>> {
     let mut ascii: Vec<u8> = name.iter().copied().filter(u8::is_ascii).collect();
+    let kept = ascii.iter().rposition(|&byte| byte != b'.');
+    ascii.truncate(kept.map_or(0, |last| last + 1));
     let at = ascii.len().checked_sub(STAGING_SUFFIX.len())?;
     if !ascii[at..].eq_ignore_ascii_case(STAGING_SUFFIX.as_bytes()) {
         return None;

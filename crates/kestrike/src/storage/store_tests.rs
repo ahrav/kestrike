@@ -1922,6 +1922,7 @@ fn watermark_round_trips_through_its_file_log() {
         (".tmp", true),
         ("mark.t\u{ad}mp", true),
         ("mark.tmp\u{200b}", true),
+        ("mark.tmp.", true),
         ("", false),
         ("..", false),
         ("mark/", false),
