@@ -2485,11 +2485,16 @@ the tool ahead of the grant ends the tool with 128 plus the number of the signal
 of its stop signal for a close of the stop end, and no command starts; a close or a further byte
 that already stands behind the grant when the tool reads it counts as such a stop. Behind the grant
 a stop is the close of the stop end, a further byte on it, or a SIGHUP,
-SIGINT or SIGTERM to the tool. The thread that starts the command forks no child once the tool has
-read a stop. A stop during the start sends SIGKILL, through a process
+SIGINT or SIGTERM to the tool. The thread that starts the command reads, once and ahead of its fork,
+a flag that the tool sets behind its read of a stop: a stop whose flag that read finds starts no
+child, and a child that the thread forks before the flag is set takes the SIGKILL of a stop during the start. A stop during the start sends SIGKILL, through a process
 descriptor, to the child that reported its process ID from its last hook ahead of `execve`, and with
-`--group` to its group as soon as that child reads as running, and the tool reaps that child once
-the start returns it, within 10 seconds of the first SIGKILL. A process ID that
+`--group` to its group as soon as that child reads as running. A poll of that descriptor that fails
+leaves the answer to a `waitid` that keeps the child unreaped, and a `waitid` that reads no child or
+fails sends no SIGKILL at that look. The tool reaps that child once
+the start returns it, within 10 seconds of the first SIGKILL; with `--group` it first keeps the
+ended child unreaped until a scan of `/proc` finds no running member of its group, and writes 125
+where a member runs 10 seconds behind the group's SIGKILL. A process ID that
 the tool read and could not open a descriptor on stays with it for the next try. It writes 128 plus
 the number of that signal or stop signal where that SIGKILL ended the child, the child's own status
 where the child had ended ahead of that SIGKILL, and 125 where the start does not return within 10
@@ -2507,7 +2512,7 @@ signal, and the tool writes 125 where a member runs 10 seconds behind the SIGKIL
 command's own status, so its status line comes behind the end of every member;
 `timeout --foreground` leaves each batch worker in that group. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
-end unreaped and drain its group the same way ahead of their 125, and send a signal by ID only while a wait that reaps nothing reads the child as running. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes the command's status and a line feed to the status end in one
+end unreaped and drain its group the same way ahead of their 125, and send a signal by ID only while a wait that reaps nothing reads the child as running. Both keep the deadline of their SIGKILL at 60 seconds behind the stop signal, and the wait-error path keeps a SIGKILL that the failed wait had already sent and its 10-second reap bound. At the bound of the reap behind a SIGKILL the tool takes one more look at the process descriptor. Behind the reap the tool writes the command's status and a line feed to the status end in one
 write that does not block, 128 plus the signal's number for a command that a signal ended and 125
 for an end it did not read, and closes the status end. It then waits for the close of the stop end,
 reading and dropping each byte that comes ahead of it, and exits with that status, or with 125 where
