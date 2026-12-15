@@ -14,7 +14,7 @@ use crate::failover::serving::Cause;
 use crate::host::renewal::Renewal;
 use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
-use crate::storage::owner_fixture::{read_tokens, write_tokens};
+use crate::storage::owner_fixture::{read_tokens, write_tokens, writes_logged_from};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
 use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
@@ -1409,10 +1409,10 @@ fn a_deferred_draw_taken_under_another_state_directory_s_lock_refuses_before_tha
 fn staged_fill(scene: &mut Scene<'_, '_, '_, '_>) -> Option<crate::storage::device::CommandToken> {
     let control = scene.soak.device.clone().unwrap();
     for _ in 0..400 {
-        let before = write_tokens(&control).len();
+        let before = control.logged();
         scene.step_at_zero_age();
         if scene.soak.filling.is_some()
-            && let Some(&token) = write_tokens(&control).get(before)
+            && let Some(&token) = writes_logged_from(&control, before).first()
         {
             return Some(token);
         }
@@ -3717,10 +3717,10 @@ fn a_marked_fill_whose_writes_complete_in_the_close_s_polls_is_aborted_and_never
             if submitted(&scene.soak) {
                 break;
             }
-            let before = write_tokens(&control).len();
+            let before = control.logged();
             scene.step_at_zero_age();
             if scene.soak.filling.is_some() {
-                for token in write_tokens(&control).into_iter().skip(before) {
+                for token in writes_logged_from(&control, before) {
                     control.hold(token);
                     held.push(token);
                 }
@@ -4352,10 +4352,10 @@ fn staged_write(
     mut records: Option<&mut Renewal<'_>>,
 ) -> (u8, crate::storage::device::CommandToken) {
     for _ in 0..400 {
-        let before = write_tokens(control).len();
+        let before = control.logged();
         step_at_zero_age(soak, records.as_deref_mut());
         if soak.filling.is_some()
-            && let Some(&staged) = write_tokens(control).get(before)
+            && let Some(&staged) = writes_logged_from(control, before).first()
         {
             let fill = soak.filling.as_ref().expect("premise: an open fill");
             assert!(!fill.paused, "premise: no pause marked the fill");
@@ -4478,10 +4478,10 @@ fn whole_fill_held(
         if submitted(soak) {
             break;
         }
-        let before = write_tokens(&control).len();
+        let before = control.logged();
         step_at_zero_age(soak, records.as_deref_mut());
         if soak.filling.is_some() {
-            for token in write_tokens(&control).into_iter().skip(before) {
+            for token in writes_logged_from(&control, before) {
                 control.hold(token);
                 held.push(token);
             }

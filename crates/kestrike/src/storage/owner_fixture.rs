@@ -654,6 +654,31 @@ pub(crate) fn write_tokens(control: &SimControl) -> Vec<CommandToken> {
         .collect()
 }
 
+/// `writes_logged_from` returns write tokens in submission order, starting at event index `from` as counted by
+/// [`SimControl::logged`].
+///
+/// # Panics
+///
+/// `writes_logged_from` panics if the bounded log already dropped an event at or past `from`.
+pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
+    let evicted = control.evicted();
+    assert!(
+        evicted <= from,
+        "the event log dropped {} events at or past {from}",
+        evicted - from
+    );
+    let held = usize::try_from(from - evicted).expect("the log's length fits usize");
+    control
+        .events()
+        .iter()
+        .skip(held)
+        .filter_map(|event| match event {
+            Event::Submitted(token, Operation::Write) => Some(*token),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
     control
