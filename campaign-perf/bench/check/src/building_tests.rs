@@ -1,40 +1,17 @@
 use std::fs;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use std::os::unix::fs::PermissionsExt as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::building::{
-    Link, Staged, artifact, assignments, bench, bounded, built, executable, finish, listed, probed,
-    refused, unpublish,
+    Capture, LINE_LIMIT, Link, NAMES, Said, Staged, TURN, artifact, assignments, bench, bounded,
+    built, executable, finish, lines, listed, probed, refused, unpublish,
 };
-
-/// Each case gets a fresh directory by exclusive create under the system's temporary directory.
-/// `Scratch` attempts to remove the directory and its contents on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(case: &str) -> Self {
-        let base = std::env::temp_dir();
-        for attempt in 0..100u32 {
-            let path = base.join(format!("check-{case}-{}-{attempt}", std::process::id()));
-            if fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
-                return Self(path);
-            }
-        }
-        panic!(
-            "no scratch directory could be made under {}",
-            base.display()
-        );
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::custody::Lock;
+use crate::custody_tests::Scratch;
+use crate::system_tests::gone;
 
 fn recipe_in(scratch: &Scratch, block: &str) -> &'static Path {
     let text = format!("{}\n\n```bash\n{block}\n```\n", crate::recipe::SECTION);
@@ -97,10 +74,8 @@ fn the_block_s_refused_names_are_refused_and_the_dev_profile_values_pass() {
 
 #[test]
 fn the_recipe_block_s_refused_names_are_refused_here() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md"
-    );
+    let path = crate::custody_tests::repository()
+        .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md");
     let text = fs::read_to_string(path).expect("the recipe reads");
     let section = text
         .split_once(crate::recipe::SECTION)
@@ -300,18 +275,48 @@ fn a_missing_bench_lock_leaves_the_two_products_published_and_names_its_cause() 
     assert!(bench(&top).is_err_and(|cause| cause.contains("campaign-perf/bench/src/main.rs")));
 }
 
+fn earlier(scratch: &Scratch) -> PathBuf {
+    let out = scratch.0.join("target/campaign-perf");
+    fs::create_dir_all(&out).expect("made");
+    for name in NAMES {
+        fs::write(out.join(name), b"earlier").expect("an earlier executable stands");
+    }
+    out
+}
+
 #[test]
 fn a_refused_build_leaves_no_published_executable() {
     let scratch = Scratch::new("withdrawn");
-    let out = scratch.0.join("target/campaign-perf");
-    fs::create_dir_all(&out).expect("made");
-    for name in crate::building::NAMES {
-        fs::write(out.join(name), b"earlier").expect("an earlier executable stands");
-    }
-    assert!(built(&scratch.0, Path::new("absent.md"), false).is_err());
-    for name in crate::building::NAMES {
+    let out = earlier(&scratch);
+    assert!(built(&scratch.0, Path::new("absent.md"), false, Duration::ZERO).is_err());
+    for name in NAMES {
         assert!(!out.join(name).exists(), "{name}");
     }
+}
+
+#[test]
+fn a_build_waits_on_the_turn_another_build_holds_and_leaves_its_executables() {
+    let scratch = Scratch::new("turn");
+    let out = earlier(&scratch);
+    let held = Lock::take(&scratch.0.join("target").join(TURN), Duration::ZERO).expect("taken");
+    let refusal = built(
+        &scratch.0,
+        Path::new("absent.md"),
+        false,
+        Duration::from_millis(300),
+    )
+    .expect_err("the turn is held");
+    assert!(refusal.contains("another holder held"), "{refusal}");
+    for name in NAMES {
+        assert_eq!(
+            fs::read(out.join(name)).expect("kept"),
+            b"earlier",
+            "{name}"
+        );
+    }
+    drop(held);
+    assert!(built(&scratch.0, Path::new("absent.md"), false, Duration::ZERO).is_err());
+    assert!(NAMES.iter().all(|name| !out.join(name).exists()));
 }
 
 #[test]
@@ -345,13 +350,15 @@ fn a_staged_executable_publishes_its_bytes_at_mode_0755_and_leaves_no_staged_nam
 }
 
 #[test]
-fn unpublishing_removes_the_three_names_and_refuses_a_directory() {
+fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
     let scratch = Scratch::new("unpublish");
-    for name in ["measure", "kestrike-tools"] {
+    for name in ["measure", "kestrike-tools", "check"] {
         fs::write(scratch.0.join(name), b"x").expect("written");
     }
     unpublish(&scratch.0).expect("unpublished");
-    assert!(!scratch.0.join("measure").exists() && !scratch.0.join("kestrike-tools").exists());
+    for name in ["measure", "kestrike-tools", "check"] {
+        assert!(!scratch.0.join(name).exists(), "{name}");
+    }
     fs::create_dir(scratch.0.join("driver")).expect("a directory stands");
     assert!(unpublish(&scratch.0).is_err_and(|refusal| refusal.contains("is a directory")));
 }
@@ -363,6 +370,7 @@ fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
     let (status, said) = bounded(
         Path::new("/bin/sh"),
         &["-c", &script],
+        Capture::Stdout,
         16 << 20,
         crate::building::RUN_LIMIT,
     )
@@ -372,33 +380,204 @@ fn a_listing_longer_than_the_part_the_check_reads_is_read_whole() {
     assert_eq!(listed(&said), Ok(()));
 }
 
+fn shell(
+    script: &str,
+    capture: Capture,
+    limit: usize,
+) -> Result<(std::process::ExitStatus, String), String> {
+    bounded(
+        Path::new("/bin/sh"),
+        &["-c", script],
+        capture,
+        limit,
+        crate::building::RUN_LIMIT,
+    )
+}
+
 #[test]
 fn output_above_its_limit_is_drained_and_refused() {
-    let limit = crate::building::RUN_LIMIT;
-    let refusal = bounded(Path::new("/bin/sh"), &["-c", "seq 1 200000"], 65536, limit)
-        .expect_err("the output passes its limit");
+    let refusal =
+        shell("seq 1 200000", Capture::Stdout, 65536).expect_err("the output passes its limit");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let exact = "head -c 65536 /dev/zero | tr '\\0' a";
-    let refusal = bounded(Path::new("/bin/sh"), &["-c", exact], 65536, limit)
-        .expect_err("output of the limit's length is refused");
+    let refusal =
+        shell(exact, Capture::Stdout, 65536).expect_err("output of the limit's length is refused");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let under = "head -c 65535 /dev/zero | tr '\\0' a";
-    let (status, said) = bounded(Path::new("/bin/sh"), &["-c", under], 65536, limit).expect("read");
+    let (status, said) = shell(under, Capture::Stdout, 65536).expect("read");
     assert!(status.success() && said.len() == 65535);
 }
 
 #[test]
-fn a_descendant_that_holds_the_output_open_ends_at_the_deadline() {
-    let started = std::time::Instant::now();
+fn the_probe_s_capture_holds_standard_error_under_its_limit_and_its_result_line() {
+    let result = "echo 'test result: ok. 1 passed; 0 failed; 0 ignored' >&2";
+    let (status, said) = shell(result, Capture::Combined, 65536).expect("read");
+    assert!(probed(status.success(), &said), "{said}");
+    let (status, said) = shell(result, Capture::Stdout, 65536).expect("read");
+    assert!(!probed(status.success(), &said), "{said}");
+    let loud = "head -c 65536 /dev/zero | tr '\\0' a >&2";
+    let refusal = shell(loud, Capture::Combined, 65536).expect_err("standard error counts");
+    assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
+    let split = "head -c 40000 /dev/zero | tr '\\0' a; head -c 30000 /dev/zero | tr '\\0' b >&2";
+    let refusal = shell(split, Capture::Combined, 65536).expect_err("both streams count");
+    assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
+}
+
+fn pid_in(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.ends_with('\n')
+        {
+            return text.trim().parse().expect("a process id");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} stays unwritten",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_descendant_that_holds_the_output_open_ends_at_the_deadline_with_its_group() {
+    let scratch = Scratch::new("held-open");
+    let pidfile = scratch.0.join("descendant");
+    let script = format!("sleep 60 & echo $! > '{}'; exit 0", pidfile.display());
+    let started = Instant::now();
     let refusal = bounded(
         Path::new("/bin/sh"),
-        &["-c", "sleep 60 & exit 0"],
+        &["-c", &script],
+        Capture::Stdout,
         65536,
         Duration::from_secs(1),
     )
     .expect_err("the open output is refused");
-    assert!(refusal.contains("stayed open"), "{refusal}");
+    assert!(refusal.contains("held its output open"), "{refusal}");
     assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(gone(pid_in(&pidfile)));
+}
+
+#[test]
+fn a_leader_whose_descendant_holds_its_output_stays_unreaped_until_the_output_ends() {
+    let scratch = Scratch::new("unreaped");
+    let pidfile = scratch.0.join("leader");
+    let script = format!("echo $$ > '{}'; sleep 2 & exit 0", pidfile.display());
+    let watched = pidfile.clone();
+    let watcher = std::thread::spawn(move || {
+        let pid = pid_in(&watched);
+        std::thread::sleep(Duration::from_millis(700));
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        stat.and_then(|stat| {
+            let (_, rest) = stat.rsplit_once(')')?;
+            rest.split_whitespace().next().map(str::to_owned)
+        })
+    });
+    let (status, _) = bounded(
+        Path::new("/bin/sh"),
+        &["-c", &script],
+        Capture::Stdout,
+        65536,
+        Duration::from_secs(30),
+    )
+    .expect("the output ends inside the limit");
+    assert!(status.success(), "{status}");
+    let state = watcher.join().expect("the watcher ends");
+    assert_eq!(
+        state.as_deref(),
+        Some("Z"),
+        "the leader was reaped while its output stood open"
+    );
+}
+
+const PATHLESS: &str = "CHECK_PATHLESS_CASE";
+
+#[test]
+fn a_timeout_ends_the_group_with_no_program_on_the_path() {
+    if let Some(dir) = std::env::var_os(PATHLESS) {
+        let dir = PathBuf::from(dir);
+        let sleep = std::env::var("CHECK_SLEEP").expect("the sleep program");
+        for (case, ending) in [("live", "wait"), ("exited", "exit 0")] {
+            let pidfile = dir.join(case);
+            let script = format!("'{sleep}' 60 & echo $! > '{}'; {ending}", pidfile.display());
+            let refusal = bounded(
+                Path::new("/bin/sh"),
+                &["-c", &script],
+                Capture::Stdout,
+                65536,
+                Duration::from_secs(1),
+            )
+            .expect_err("the deadline passes");
+            assert!(refusal.contains("past 1 seconds"), "{case}: {refusal}");
+            let pid = pid_in(&pidfile);
+            assert!(
+                gone(pid),
+                "{case}: the descendant {pid} outlived the deadline"
+            );
+        }
+        return;
+    }
+    let paths = std::env::var_os("PATH").expect("a path");
+    let sleep = std::env::split_paths(&paths)
+        .map(|dir| dir.join("sleep"))
+        .find(|path| path.is_file())
+        .expect("a sleep program");
+    let scratch = Scratch::new("pathless");
+    let status = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "building_tests::a_timeout_ends_the_group_with_no_program_on_the_path",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env_clear()
+        .env("PATH", "")
+        .env(PATHLESS, &scratch.0)
+        .env("CHECK_SLEEP", &sleep)
+        .output()
+        .expect("the child starts");
+    assert!(status.status.success(), "{status:?}");
+}
+
+#[test]
+fn a_line_past_the_limit_is_refused_and_a_line_at_it_is_read() {
+    let mut text = vec![b'a'; LINE_LIMIT];
+    text.push(b'\n');
+    text.extend_from_slice(b"last");
+    let mut seen = Vec::new();
+    lines(&text[..], |line| seen.push(line.len())).expect("read");
+    assert_eq!(seen, [LINE_LIMIT, 4]);
+    let over = vec![b'a'; LINE_LIMIT + 1];
+    let mut count = 0;
+    let refused = lines(&over[..], |_| count += 1);
+    assert!(refused.is_err_and(|error| error.to_string().contains("passes")));
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn the_build_s_output_keeps_two_lines_of_a_kind_at_most() {
+    let tools = "{\"reason\":\"compiler-artifact\",\"package_id\":\"t\",\"executable\":\"/t/release/kestrike-tools\",\"fresh\":true}";
+    let library = "{\"reason\":\"compiler-artifact\",\"package_id\":\"l\",\"executable\":null,\"fresh\":true}";
+    let mut said = Said::default();
+    for _ in 0..1000 {
+        assert!(said.message(tools.as_bytes()));
+        assert!(said.message(library.as_bytes()));
+    }
+    assert!(!said.message(b"{\"reason\":\"build-finished\",\"success\":true}"));
+    assert_eq!(said.artifacts.len(), 2);
+    assert!(artifact(&said.artifacts).is_err());
+    let mut one = Said::default();
+    assert!(one.message(library.as_bytes()) && one.message(tools.as_bytes()));
+    assert_eq!(
+        artifact(&one.artifacts),
+        Ok(PathBuf::from("/t/release/kestrike-tools"))
+    );
+    for _ in 0..1000 {
+        said.diagnostic("  Executable unittests src/lib.rs (target/release/deps/kestrike-0a1b)");
+        said.diagnostic("   Compiling kestrike v0.1.0");
+    }
+    assert_eq!(said.executables.lines().count(), 2);
+    assert!(executable(&said.executables).is_err());
 }
 
 #[test]

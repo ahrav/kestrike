@@ -108,10 +108,8 @@ fn a_recipe_with_no_section_or_two_is_refused() {
 
 #[test]
 fn the_repository_s_recipe_assigns_the_measure_tick_once() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md"
-    );
+    let path = crate::custody_tests::repository()
+        .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md");
     let text = std::fs::read_to_string(path).expect("the recipe reads");
     let assignments = measure_assignments(&text).expect("the recipe holds one measure build line");
     let [found] = assignments.as_slice() else {

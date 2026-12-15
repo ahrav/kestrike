@@ -1,11 +1,15 @@
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::custody::{Lock, trusted};
+use crate::custody::{Lock, private, trusted};
 
 pub(crate) struct Scratch(pub(crate) PathBuf);
+
+pub(crate) fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
 
 impl Scratch {
     pub(crate) fn new(case: &str) -> Self {
@@ -52,6 +56,7 @@ fn a_directory_others_may_write_or_a_linked_one_is_refused() {
         .create(&kept)
         .expect("made");
     assert_eq!(trusted(&kept), Ok(()));
+    assert!(private(&kept).is_err());
     assert!(trusted(&sticky).is_err());
     let linked = scratch.0.join("linked");
     std::os::unix::fs::symlink(&kept, &linked).expect("linked");
@@ -82,6 +87,15 @@ fn a_link_at_the_lock_s_name_is_refused_and_its_target_is_left_absent() {
     assert!(!target.exists());
     fs::write(&target, b"").expect("written");
     assert!(Lock::take(&path, Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn a_wait_past_the_clock_s_range_is_refused_without_a_panic() {
+    let scratch = Scratch::new("forever");
+    let refusal = Lock::take(&scratch.0.join("device.lock"), Duration::MAX)
+        .err()
+        .expect("refused");
+    assert!(refusal.contains("clock's range"), "{refusal}");
 }
 
 #[test]

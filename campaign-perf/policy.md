@@ -12,9 +12,10 @@ working value here in the head lead's words, and the row's numbers equal it.
 ## ebs-hit-path
 
 One run is one measure run of the cell's committed measure command on the bound ebs
-volume of c-ebs-6: the workload `campaign-perf/workload.json` with the seed the run file
-names, under the shape record `campaign-perf/shape.json`, class `characterization`, in
-a fresh state directory under a fresh run name. The workload is the short workload the
+volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the run
+file names, under the shape record `campaign-perf/bench/shape.json`, class
+`characterization`, in a fresh state directory under a fresh run name. The workload is the
+short workload the
 head lead ruled: `verification/measurement/targets/workload-ebs.json` with its object
 sizes, weights, keys, miss share and seeds kept, at `rates.concurrency` 16, the
 closed-loop depth at which c-ebs-6's raw ceiling sets reach their plateau (which also
@@ -26,6 +27,14 @@ since a refill that reaches its cap cuts the run. The shape record is the
 derived shape of the ebs ceiling section at depth 16 (**working**, until the head lead
 rules which shape the ceiling runs read): 16 read operations, 16 read commands, no
 read-ahead, buffers of 262,144 bytes, a command table of 24 and one metadata command.
+
+A harness task changes none of `campaign-perf/bench/check/`,
+`campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
+contract's correctness check and the unit's two inputs, and they stand under
+`campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
+contract in its session, smoke and doctor copies. The driver's own files are
+`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
+`campaign-perf/bench/src/` and its run files.
 
 The metric is `hit_throughput`, and higher is better: the body bytes a second of the
 saturation phase's get rows that read `hit`, as the measure's judge computes its line
@@ -46,7 +55,9 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   rows that read `hit`. It may fall by at most 1 percent (**working**).
 - Worst block (`max_block_regression`): no block of a session may be more than
   5 percent worse than its baseline (**working**).
-- Correctness command: `check verify`, one measure run that fails by an assertion (status
+- Correctness command: `target/campaign-perf/check verify`, the check that `check build`
+  publishes beside the measure, run as it stands so that every status the judge reads is
+  the check's own. It makes one measure run that fails by an assertion (status
   101) where the measure exits non-zero, where a get row of the saturation phase reads
   `error`, or where that phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure or where the run's
@@ -54,10 +65,25 @@ the run's `MEASURE` line and prints it as `METRIC hit_throughput=<number>`.
   each hit chunk with its key's pattern and writes a mismatch as `error`; a device error
   writes `error` too, so a candidate can be refused for a device fault and is never kept
   on a wrong byte of a saturation get.
+- The commit `check verify` hands the measure as `KESTRIKE_CELL_COMMIT`: the base commit
+  that `CAMPAIGN_PERF_BASE_COMMIT` names, which `env_pass` carries to a judged command
+  where the campaign's driver sets it, and otherwise the Git tree id of the checkout's
+  files, the id `git write-tree` gives for its regular files and links outside `.git`,
+  `target/` and every directory a `CACHEDIR.TAG` marks. In a session copy those files
+  are the tree the judge laid from the freeze commit and the session's surface; on a
+  clean checkout the id is its head's tree. The check never reads the head of a Git
+  repository that encloses the copy. It names the commit and its source, `base-commit`
+  or `tree`, in the file `check-commit` of the run directory and on the first line of its
+  standard output.
 - Oracle mutants, two, on two lines of the surface: one flips a byte of what
   `ValidatedChunk::bytes` (`crates/kestrike/src/storage/volume/read.rs`) hands its
   caller, and one flips a byte of the buffer the checksum loop of
-  `crates/kestrike/src/storage/volume/tick.rs` reads. Each must fail `check verify`.
+  `crates/kestrike/src/storage/volume/tick.rs` reads. Each must fail `check verify`. A
+  mutant's trigger is one the short workload reaches: the cell's records use windows of
+  8,192 bytes, so a get of the largest class (a payload of 241,059 bytes) hands its chunk
+  from byte 232 of a 262,144-byte buffer. A trigger on a chunk that starts 64 KiB or more
+  into its buffer fires on no chunk of this workload; one on a chunk that ends there fires
+  on every large-object hit.
 - Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
   `storage/record/crc32c.rs` under `crates/kestrike/src/`, from reading the hit path.
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
@@ -90,14 +116,18 @@ run once its confirmation holds.
   device's latency at the same depth and load. No `METRIC` line carries it; the ebs
   seal's append seals it, and no sealed target holds it at the start commit.
 - The driver is a std-only Rust package under `campaign-perf/bench/` with its own
-  `[workspace]` and lock: no shell file, no `[[bench]]` target, no benchmark harness
-  crate, and no file that spells the measure tick's variable whole. The bench command
-  is the built driver followed by a committed run file under `campaign-perf/bench/`.
-  A `bench-driver` finding goes to the head lead.
+  `[workspace]` and lock, beside the check under `campaign-perf/bench/check/`, a package
+  of its own `[workspace]` and lock: no shell file, no `[[bench]]` target, no benchmark
+  harness crate, and no file that spells the measure tick's variable whole. The bench
+  command is the built driver followed by a committed run file under
+  `campaign-perf/bench/`. A `bench-driver` finding goes to the head lead.
 - `check build` takes the measure tick's assignment from the measure build line of the
   cell's start recipe (its section "A later build of the kind") and builds the three
   executables through the one link `CAMPAIGN_PERF_BUILD_LINK` names, under its lock,
-  so two copies of one tree give the same bytes.
+  so two copies of one tree give the same bytes. It holds `target/campaign-perf.lock` of
+  its checkout from before it withdraws the published executables until it ends, so one
+  build of a checkout runs at a time. It reads the probe case's standard output and
+  standard error through one pipe, under the recipe's bound of 65,536 bytes.
 - Each measure run runs as root in the host's PID namespace, as the cell's recipe
   starts it, and judged commands keep their cleared environment; the cell's device,
   volume serial, manifest, state root and build link pass by name through `env_pass`,
@@ -106,23 +136,48 @@ run once its confirmation holds.
   no-IOMMU mode.
 - A run overwrites the metadata units of the volume `CAMPAIGN_PERF_DEVICE` names and
   writes the workload's objects inside the run's bytes: the variable names a disposable
-  volume of this cell alone, and `check verify` starts no measure unless that device's
-  serial, as `/sys/block/<name>/device/serial` states it, equals `CAMPAIGN_PERF_VOLUME`.
+  volume of this cell alone, and `check verify` and the driver start no measure unless
+  that device's serial, as `/sys/block/<name>/device/serial` states it without its
+  trailing newline and trailing spaces and read while the run holds `device.lock`,
+  equals `CAMPAIGN_PERF_VOLUME`, which is not empty.
 - Every measure run on the cell's volume holds the lock `device.lock` under
   `CAMPAIGN_PERF_STATE_ROOT` from before its state directory is made until the measure
   exits; `check verify` takes it, the driver takes the same lock, and a run that cannot
-  take it within its limit exits 128. `CAMPAIGN_PERF_STATE_ROOT` and the link's directory
-  are directories that root alone may change.
+  take it within 120 seconds, or within its limit where that is shorter, exits 128. Under
+  the lock, and in this order, the run reads the stop marks and bind records of the state
+  root's run directories, the volume's serial and the root's free bytes, and only then
+  makes its state directory. The contract's `kill_seconds` stays at or above `--limit-s`
+  plus 300 seconds, which hold the wait and the measure's teardown.
+- `CAMPAIGN_PERF_STATE_ROOT` stands outside `/run`, `/var/run`, the cell's device
+  directory `/var/lib/kestrike-cell` and its staging names
+  `/var/lib/.kestrike-cell.staging.<pid>`, and holds none of them; it and each directory
+  above it are owned by root or the run's user and writable by neither group nor others,
+  with no exemption for a sticky directory. The link's directory follows the same rule,
+  where a sticky ancestor is admitted.
+- The state root holds run directories and `device.lock` alone: `check verify` and the
+  driver start no measure while it holds a link or another entry, or a run directory
+  that someone other than root or the run's user owns or that its group or others may
+  write.
 - A run whose stop stays unproven leaves `cell-unstopped` in its state directory, and
   the host reboots before the next bind: `check verify` and the driver start no measure
   while a run directory under `CAMPAIGN_PERF_STATE_ROOT` holds such a mark of the current
-  boot. The run directories stay under the state root until the host has rebooted after
-  the last of them; the operator archives and removes older ones between sessions so the
-  state root's file system keeps room for a run.
-- `check build` publishes the measure executable and `kestrike-tools` once both pass, and
-  then builds the driver; a refused driver step exits 1, names its cause and leaves those
-  two published. `check build --survey` stops before the driver step and exits 0, for the
-  survey's runs before the driver exists.
+  boot, or of no boot. A run killed between its bind and the cell's mark, or between its
+  release's restore and the removal of its bind record, leaves the record `mappings` in
+  its state directory or in its handoff `cell-release/`: `check verify` and the driver
+  start no measure while a run directory holds such a record of the current boot, or of
+  no boot, until the cell's pass that empties that directory or a reboot ends it. Each
+  reads a mark or a record through one descriptor opened without blocking and refuses one
+  whose device and inode differ from the entry it typed.
+- A run directory that holds no stop mark and no bind record may be archived and removed
+  between sessions; one that holds either stays until the host has rebooted or the cell's
+  pass has emptied it. `check verify` starts no measure while the state root's file
+  system holds fewer than 9 GiB that an unprivileged writer may take, the judge's 8 GiB
+  bound on a samples file and the measure's 1 GiB bound on a record; a run at the short
+  workload writes about 66 MB.
+- `check build` publishes the measure executable, `kestrike-tools` and the check itself
+  once both pass, and then builds the driver; a refused driver step exits 1, names its
+  cause and leaves those three published. `check build --survey` stops before the driver
+  step and exits 0, for the survey's runs before the driver exists.
 - A measured run on c-ebs-6 waits while a ceiling set, a series or exercise of the
   cell, or another session holds it; the host lock orders the contract's own.
 

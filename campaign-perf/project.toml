@@ -11,6 +11,7 @@ env_pass = [
   "CAMPAIGN_PERF_VOLUME",
   "CAMPAIGN_PERF_WC_MANIFEST",
   "CAMPAIGN_PERF_STATE_ROOT",
+  "CAMPAIGN_PERF_BASE_COMMIT",
   "KESTRIKE_ALLOW_NO_IOMMU",
 ]
 
@@ -28,11 +29,11 @@ CARGO_NET_OFFLINE = "true"
 
 [commands]
 build = [
-  "cargo", "run", "--quiet", "--locked", "--release", "--manifest-path", "campaign-perf/check/Cargo.toml", "--",
+  "cargo", "run", "--quiet", "--locked", "--release", "--manifest-path", "campaign-perf/bench/check/Cargo.toml", "--",
   "build", "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
 ]
 correctness = [
-  "cargo", "run", "--quiet", "--locked", "--release", "--manifest-path", "campaign-perf/check/Cargo.toml", "--",
+  "target/campaign-perf/check",
   "verify", "--bytes", "68719476736", "--seed", "1", "--limit-s", "5400",
 ]
 

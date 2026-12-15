@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufRead as _, Read as _};
+use std::io::{self, BufRead as _, Read};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::custody::{self, Lock};
 use crate::recipe::{self, Assignment};
+use crate::system;
 
 pub(crate) const OUT: &str = "target/campaign-perf";
 
@@ -19,7 +20,11 @@ pub(crate) const TOOLS_NAME: &str = "kestrike-tools";
 
 pub(crate) const DRIVER_NAME: &str = "driver";
 
-pub(crate) const NAMES: [&str; 3] = [MEASURE_NAME, TOOLS_NAME, DRIVER_NAME];
+pub(crate) const CHECK_NAME: &str = "check";
+
+pub(crate) const NAMES: [&str; 4] = [MEASURE_NAME, TOOLS_NAME, CHECK_NAME, DRIVER_NAME];
+
+pub(crate) const TURN: &str = "campaign-perf.lock";
 
 pub(crate) const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
 
@@ -27,6 +32,8 @@ const PROBE: &str =
     "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
 
 const MEASURE_CASE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure: test";
+
+const UNIT_TESTS: &str = "Executable unittests src/lib.rs (";
 
 const ARMED: [&str; 2] = [
     "an_armed_refusal_fails_the_thread_s_next_allocation_or_growth_once_and_counts_it",
@@ -36,11 +43,12 @@ const ARMED: [&str; 2] = [
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
 pub(crate) const OUTPUT_LIMIT: usize = 65536;
 const LISTING_LIMIT: usize = 64 << 20;
+pub(crate) const LINE_LIMIT: usize = 1 << 20;
 
-const LOCK_LIMIT: Duration = Duration::from_secs(1800);
+pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(1800);
 
 pub(crate) fn build(top: &Path, recipe: &Path, survey: bool) -> ExitCode {
-    match built(top, recipe, survey) {
+    match built(top, recipe, survey, LOCK_LIMIT) {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("check build: {reason}");
@@ -49,8 +57,16 @@ pub(crate) fn build(top: &Path, recipe: &Path, survey: bool) -> ExitCode {
     }
 }
 
-pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), String> {
+/// `built` holds `target/campaign-perf.lock` from before it withdraws the published executables until
+/// it returns, and waits up to `limit` for it and for the build link's lock.
+pub(crate) fn built(
+    top: &Path,
+    recipe: &Path,
+    survey: bool,
+    limit: Duration,
+) -> Result<(), String> {
     let target = directory(&top.join("target"))?;
+    let turn = Lock::take(&target.join(TURN), limit)?;
     let out = directory(&top.join(OUT))?;
     unpublish(&out)?;
     let names: Vec<String> = std::env::vars_os()
@@ -70,7 +86,7 @@ pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), Strin
         ));
     }
     let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
-    let held = Link::point(&path, top, LOCK_LIMIT)?;
+    let held = Link::point(&path, top, limit)?;
     let root = format!("{}/Cargo.toml", held.path);
     let tools_arguments = [
         "build",
@@ -101,7 +117,10 @@ pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), Strin
     unarmed(&measure.path)?;
     let said = cargo(top, &target, &tools_arguments, &[], &held)?;
     let tools = Staged::copy(&artifact(&said.artifacts)?, &out, TOOLS_NAME)?;
-    finish(&out, vec![measure, tools], &held, || {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("the check's own executable cannot be found: {error}"))?;
+    let check = Staged::copy(&exe, &out, CHECK_NAME)?;
+    finish(&out, vec![measure, tools, check], &held, || {
         if survey {
             return Ok(None);
         }
@@ -111,11 +130,11 @@ pub(crate) fn built(top: &Path, recipe: &Path, survey: bool) -> Result<(), Strin
         Staged::copy(&artifact(&said.artifacts)?, &out, DRIVER_NAME).map(Some)
     })?;
     drop(held);
+    drop(turn);
     Ok(())
 }
 
-/// `finish` publishes `staged` and then runs the driver step, so a refused driver step leaves the
-/// measure executable and `kestrike-tools` published and names its cause.
+/// If the driver step refuses to run, `measure`, `kestrike-tools`, and `check` remain published.
 pub(crate) fn finish(
     out: &Path,
     staged: Vec<Staged>,
@@ -130,7 +149,7 @@ pub(crate) fn finish(
     }
     sync_directory(out)?;
     let driver = driver().map_err(|cause| {
-        format!("the driver step: {cause}; {MEASURE_NAME} and {TOOLS_NAME} stand published")
+        format!("the driver step: {cause}; {MEASURE_NAME}, {TOOLS_NAME} and {CHECK_NAME} stand published")
     })?;
     if let Some(driver) = driver {
         held.unmoved()?;
@@ -205,10 +224,7 @@ fn measure(
 pub(crate) fn executable(said: &str) -> Result<&str, String> {
     let found: Vec<&str> = said
         .lines()
-        .filter_map(|line| {
-            line.trim_start()
-                .strip_prefix("Executable unittests src/lib.rs (")
-        })
+        .filter_map(|line| line.trim_start().strip_prefix(UNIT_TESTS))
         .filter_map(|rest| rest.strip_suffix(')'))
         .collect();
     match found.as_slice() {
@@ -239,11 +255,67 @@ pub(crate) fn artifact(lines: &[String]) -> Result<PathBuf, String> {
     }
 }
 
+#[derive(Debug, Default)]
 pub(crate) struct Said {
     pub(crate) executables: String,
     pub(crate) artifacts: Vec<String>,
+    kept: usize,
 }
 
+impl Said {
+    pub(crate) fn diagnostic(&mut self, line: &str) {
+        if self.kept < KEPT && line.trim_start().starts_with(UNIT_TESTS) {
+            self.kept += 1;
+            self.executables.push_str(line);
+            self.executables.push('\n');
+        }
+    }
+
+    /// A `true` result tells the caller to suppress the line on stdout, even when `artifacts` is full.
+    pub(crate) fn message(&mut self, line: &[u8]) -> bool {
+        if !line.starts_with(b"{\"reason\":\"compiler-artifact\"") {
+            return false;
+        }
+        if self.artifacts.len() < KEPT && holds(line, b",\"executable\":\"") {
+            self.artifacts
+                .push(String::from_utf8_lossy(line).into_owned());
+        }
+        true
+    }
+}
+
+/// `KEPT` lines of one kind tell one line from more than one.
+const KEPT: usize = 2;
+
+/// `lines` hands each line of `source` to `take` without its newline, and returns an error for a line
+/// longer than [`LINE_LIMIT`] bytes.
+pub(crate) fn lines(source: impl Read, mut take: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut reader = io::BufReader::new(source);
+    let mut bytes = Vec::new();
+    let cap = u64::try_from(LINE_LIMIT + 1).unwrap_or(u64::MAX);
+    loop {
+        bytes.clear();
+        let read = (&mut reader).take(cap).read_until(b'\n', &mut bytes)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        } else if read > LINE_LIMIT {
+            return Err(io::Error::other(format!(
+                "a line passes {LINE_LIMIT} bytes"
+            )));
+        }
+        take(&bytes);
+    }
+}
+
+fn holds(line: &[u8], part: &[u8]) -> bool {
+    line.windows(part.len()).any(|window| window == part)
+}
+
+/// `cargo` waits for both readers to finish before reaping Cargo, so each signal to Cargo's process
+/// group on a read fault targets the original process group.
 fn cargo(
     top: &Path,
     target: &Path,
@@ -265,6 +337,7 @@ fn cargo(
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TERM_QUIET", "false")
         .env("CARGO_TERM_VERBOSE", "false")
+        .process_group(0)
         .stdin(Stdio::from(held_input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -274,64 +347,64 @@ fn cargo(
     let mut child = command
         .spawn()
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
+    let group = child.id();
     let stdout = child.stdout.take();
     let messages = std::thread::spawn(move || {
-        let mut artifacts = Vec::new();
-        for line in stdout
-            .into_iter()
-            .flat_map(|out| io::BufReader::new(out).lines())
-        {
-            match line {
-                Ok(line) if line.starts_with("{\"reason\":\"compiler-artifact\"") => {
-                    artifacts.push(line);
+        let mut said = Said::default();
+        let read = stdout.map(|out| {
+            lines(out, |line| {
+                if !said.message(line) {
+                    println!("{}", String::from_utf8_lossy(line));
                 }
-                Ok(line) => println!("{line}"),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(artifacts)
+            })
+        });
+        let read = read.transpose().map(drop);
+        let signalled = read.as_ref().err().map(|_| system::end_group(group));
+        (read, signalled, said.artifacts)
     });
-    let mut executables = String::new();
-    let mut unread = None;
-    if let Some(stderr) = child.stderr.take() {
-        let mut reader = io::BufReader::new(stderr);
-        let mut bytes = Vec::new();
-        loop {
-            bytes.clear();
-            match reader.read_until(b'\n', &mut bytes) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) => {
-                    unread = Some(error);
-                    let _ = child.kill();
-                    break;
-                }
-            }
-            let line = String::from_utf8_lossy(&bytes);
-            let line = line.trim_end_matches('\n');
+    let mut said = Said::default();
+    let read = child.stderr.take().map(|stderr| {
+        lines(stderr, |line| {
+            let line = String::from_utf8_lossy(line);
             eprintln!("{line}");
-            if line.trim_start().starts_with("Executable ") {
-                executables.push_str(line);
-                executables.push('\n');
-            }
+            said.diagnostic(&line);
+        })
+    });
+    let read = read.transpose().map(drop);
+    let mut faults = Vec::new();
+    if let Err(error) = &read {
+        faults.push(format!("its diagnostics cannot be read: {error}"));
+        if let Err(error) = system::end_group(group) {
+            faults.push(format!("its process group cannot be signalled: {error}"));
         }
     }
+    let artifacts = match messages.join() {
+        Ok((read, signalled, artifacts)) => {
+            if let Err(error) = read {
+                faults.push(format!("its messages cannot be read: {error}"));
+            }
+            if let Some(Err(error)) = signalled {
+                faults.push(format!("its process group cannot be signalled: {error}"));
+            }
+            artifacts
+        }
+        Err(_) => {
+            faults.push("the reader of its messages panicked".to_owned());
+            if let Err(error) = system::end_group(group) {
+                faults.push(format!("its process group cannot be signalled: {error}"));
+            }
+            Vec::new()
+        }
+    };
     let status = child
         .wait()
         .map_err(|error| format!("{shown}: cannot be waited on: {error}"))?;
-    let artifacts = messages
-        .join()
-        .map_err(|_| format!("{shown}: the reader of its messages panicked"))?;
-    if let Some(error) = unread {
-        return Err(format!("{shown}: its output cannot be read: {error}"));
+    if !faults.is_empty() {
+        return Err(format!("{shown}: {}", faults.join("; ")));
     }
-    let artifacts =
-        artifacts.map_err(|error| format!("{shown}: its messages cannot be read: {error}"))?;
     if status.success() {
-        Ok(Said {
-            executables,
-            artifacts,
-        })
+        said.artifacts = artifacts;
+        Ok(said)
     } else {
         Err(format!("{shown} exited {status}"))
     }
@@ -341,6 +414,7 @@ fn probe(measure: &Path) -> Result<(), String> {
     let (status, said) = bounded(
         measure,
         &["--ignored", "--exact", PROBE],
+        Capture::Combined,
         OUTPUT_LIMIT,
         RUN_LIMIT,
     )?;
@@ -363,7 +437,13 @@ pub(crate) fn probed(success: bool, said: &str) -> bool {
 }
 
 fn unarmed(measure: &Path) -> Result<(), String> {
-    let (status, said) = bounded(measure, &["--list"], LISTING_LIMIT, RUN_LIMIT)?;
+    let (status, said) = bounded(
+        measure,
+        &["--list"],
+        Capture::Stdout,
+        LISTING_LIMIT,
+        RUN_LIMIT,
+    )?;
     if !status.success() {
         return Err(format!("{} --list exited {status}", measure.display()));
     }
@@ -384,67 +464,106 @@ pub(crate) fn listed(said: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capture {
+    Stdout,
+    Combined,
+}
+
+const REAP_LIMIT: Duration = Duration::from_secs(5);
+
+/// `bounded` keeps the child unreaped so its PID remains reserved while cleanup targets its process
+/// group.
 pub(crate) fn bounded(
     program: &Path,
     arguments: &[&str],
+    capture: Capture,
     limit: usize,
     run_limit: Duration,
 ) -> Result<(ExitStatus, String), String> {
     let shown = format!("{} {}", program.display(), arguments.join(" "));
-    let mut child = Command::new(program)
+    let deadline = Instant::now().checked_add(run_limit).ok_or_else(|| {
+        format!(
+            "{shown}: a limit of {} seconds passes the clock's range",
+            run_limit.as_secs()
+        )
+    })?;
+    let failed = |error: io::Error| format!("{shown}: cannot start: {error}");
+    let mut command = Command::new(program);
+    command
         .args(arguments)
         .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|error| format!("{shown}: cannot start: {error}"))?;
+        .stdin(Stdio::null());
+    let mut combined = None;
+    match capture {
+        Capture::Stdout => {
+            command.stdout(Stdio::piped()).stderr(Stdio::inherit());
+        }
+        Capture::Combined => {
+            let (reader, writer) = io::pipe().map_err(failed)?;
+            command
+                .stdout(writer.try_clone().map_err(failed)?)
+                .stderr(writer);
+            combined = Some(reader);
+        }
+    }
+    let spawned = command.spawn();
+    drop(command);
+    let mut child = spawned.map_err(failed)?;
     let group = child.id();
-    let stdout = child.stdout.take();
+    let source: Box<dyn Read + Send> = match (combined, child.stdout.take()) {
+        (Some(reader), _) => Box::new(reader),
+        (None, Some(stdout)) => Box::new(stdout),
+        (None, None) => {
+            return Err(ended(&mut child, group, format!("{shown}: no output pipe")));
+        }
+    };
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let mut source = source;
         let (mut said, mut total) = (Vec::new(), 0usize);
-        let read = stdout.map(|mut stdout| -> io::Result<()> {
-            let mut chunk = [0u8; 8192];
-            loop {
-                let count = stdout.read(&mut chunk)?;
-                if count == 0 {
-                    return Ok(());
+        let mut chunk = [0u8; 8192];
+        let read = loop {
+            match source.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(count) => {
+                    total = total.saturating_add(count);
+                    let room = limit.saturating_sub(said.len()).min(count);
+                    said.extend_from_slice(&chunk[..room]);
                 }
-                total = total.saturating_add(count);
-                let room = limit.saturating_sub(said.len()).min(count);
-                said.extend_from_slice(&chunk[..room]);
+                Err(error) => break Err(error),
             }
-        });
-        let _ = sender.send((read.transpose(), said, total));
+        };
+        let _ = sender.send((read, said, total));
     });
-    let deadline = Instant::now() + run_limit;
-    let ended = |child: &mut std::process::Child| {
-        end(group);
-        let _ = child.kill();
-        let _ = child.wait();
+    let left = deadline.saturating_duration_since(Instant::now());
+    let (read, said, total) = match receiver.recv_timeout(left) {
+        Ok(output) => output,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let reason = format!(
+                "{shown} ran or held its output open past {} seconds",
+                run_limit.as_secs()
+            );
+            return Err(ended(&mut child, group, reason));
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let reason = format!("{shown}: the reader of its output ended");
+            return Err(ended(&mut child, group, reason));
+        }
     };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                ended(&mut child);
-                return Err(format!("{shown} ran past {} seconds", run_limit.as_secs()));
+                let reason = format!("{shown} ran past {} seconds", run_limit.as_secs());
+                return Err(ended(&mut child, group, reason));
             }
             Err(error) => {
-                ended(&mut child);
-                return Err(format!("{shown}: cannot be waited on: {error}"));
+                let reason = format!("{shown}: cannot be waited on: {error}");
+                return Err(ended(&mut child, group, reason));
             }
         }
-    };
-    let left = deadline.saturating_duration_since(Instant::now());
-    let Ok((read, said, total)) = receiver.recv_timeout(left) else {
-        end(group);
-        return Err(format!(
-            "{shown}: its output stayed open past {} seconds",
-            run_limit.as_secs()
-        ));
     };
     read.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
     if total >= limit {
@@ -454,13 +573,27 @@ pub(crate) fn bounded(
     Ok((status, said))
 }
 
-fn end(group: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{group}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+/// `ended` targets the unreaped child's process group, then waits up to [`REAP_LIMIT`] for the child
+/// to exit.
+fn ended(child: &mut std::process::Child, group: u32, reason: String) -> String {
+    let signalled = system::end_group(group);
+    let _ = child.kill();
+    let deadline = Instant::now() + REAP_LIMIT;
+    let reaped = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => break false,
+        }
+    };
+    match (signalled, reaped) {
+        (Err(error), _) => format!("{reason}; its process group cannot be signalled: {error}"),
+        (Ok(()), false) => format!(
+            "{reason}; it stayed unreaped {} seconds behind SIGKILL",
+            REAP_LIMIT.as_secs()
+        ),
+        (Ok(()), true) => reason,
+    }
 }
 
 fn directory(path: &Path) -> Result<PathBuf, String> {

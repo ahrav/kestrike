@@ -169,10 +169,8 @@ fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
 
 #[test]
 fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/merged.jsonl"
-    );
+    let path = crate::custody_tests::repository()
+        .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/merged.jsonl");
     let file = std::fs::File::open(path).expect("the recorded samples file opens");
     let counted = Saturation {
         gets: 20,
