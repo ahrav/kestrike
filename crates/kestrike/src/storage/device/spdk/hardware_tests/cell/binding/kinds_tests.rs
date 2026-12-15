@@ -3677,6 +3677,55 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
 }
 
 #[test]
+fn a_retry_read_that_answers_another_device_at_its_window_s_end_names_the_window() {
+    let _quiet = spawn_quiet();
+    const WINDOW: Duration = Duration::from_millis(200);
+    let named = "release: override failed: the recorded address does not show the recorded device inside the 200 ms its caller had left behind the release's own bind, in 200 ms of waiting: the last read answered Duplicate; device now";
+    let inside = "release: override failed: the recorded address does not show the recorded device: the read answered Duplicate; device now";
+    let rows = [
+        ("a retry that ends at 200 ms", 40_000, 10_000, named),
+        ("a retry that ends at 199 ms", 40_500, 9_000, inside),
+    ];
+    for (row, overshoot_us, reading_us, words) in rows {
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let before = (handed.cell.record(), listing(&handed.cell.state));
+        let settles = std::cell::Cell::new(0);
+        let listed = |settle: u32| {
+            settles.set(settle);
+            if settle == 2 {
+                (1..=3).for_each(|step| late.step(step));
+                let pair = INSTANCE_STORAGE;
+                planted(
+                    &handed.cell.host,
+                    "nvme3",
+                    "0000:00:1d.0",
+                    LOCAL_SERIAL,
+                    pair,
+                );
+            }
+        };
+        let kernel = Moved {
+            overshoot: Duration::from_micros(overshoot_us),
+            reading: Duration::from_micros(reading_us),
+            ..handed.settling(true, &listed)
+        };
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let window = || WINDOW;
+        let released =
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, &window));
+        let refused = released.unwrap_err();
+        assert_eq!(settles.get(), 2, "{row}: {refused}");
+        assert!(refused.starts_with(words), "{row}: {refused}");
+        let after = (handed.cell.record(), listing(&handed.cell.state));
+        assert_eq!(after, before, "{row}");
+        assert_eq!(handed.device().2, "nvme", "{row}");
+    }
+}
+
+#[test]
 fn a_retry_read_that_shows_the_device_at_its_window_s_end_is_refused_behind_the_release_s_own_bind()
 {
     let _quiet = spawn_quiet();

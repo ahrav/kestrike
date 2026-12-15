@@ -693,10 +693,14 @@ impl<K: Kernel> Restoring<'_, K> {
                 }
                 Err(unsighted) => unsighted,
             };
-            if !(self.bound.get() && listing) {
-                return Err(format!("{UNSHOWN}: the read answered {answer}"));
-            }
             let last = format!("the last read answered {answer}");
+            if !(self.bound.get() && listing) {
+                let late = retry.then(|| spent(self.window()));
+                return match late.filter(|(within, waited)| waited >= within) {
+                    Some(late) => Err(past(late, &last)),
+                    None => Err(format!("{UNSHOWN}: the read answered {answer}")),
+                };
+            }
             let (within, waited) = spent(self.window());
             if waited < within {
                 self.kernel.settle((within - waited).min(NODE_POLL));
