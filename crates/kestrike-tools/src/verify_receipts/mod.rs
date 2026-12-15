@@ -135,6 +135,7 @@ pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
+pub use records::unlisted;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub(crate) use register::{c_name, kind_at, open_at};
 pub use regression::Regressions;
