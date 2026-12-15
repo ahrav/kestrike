@@ -425,10 +425,25 @@ fn helper() {
         unsafe { libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut()) },
         0
     );
-    let words: &[&str] = if case == "environment" {
-        &["env"]
-    } else {
-        &["sleep", "30"]
+    if case == "fsize" {
+        let limit = libc::rlimit {
+            rlim_cur: 1 << 20,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        // SAFETY: `limit` is a live `rlimit`, and lowering the soft limit needs no privilege.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+        assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+    }
+    let storm = (case == "interrupted").then(interrupting);
+    let words: &[&str] = match case.as_str() {
+        "environment" => &["env"],
+        "fsize" => &["sh", "-c", "head -c 2097152 /dev/zero"],
+        "interrupted" => &[
+            "sh",
+            "-c",
+            "for i in 1 2 3 4 5 6 7 8; do echo x; sleep 0.3; done",
+        ],
+        _ => &["sleep", "30"],
     };
     let argv: Vec<String> = words.iter().map(|word| word.to_string()).collect();
     let env = [("KESTRIKE_REQUIRE_BODY".to_owned(), "1".to_owned())];
@@ -445,10 +460,56 @@ fn helper() {
         grace: 10,
         stop: &stop,
     };
-    match run(&phase, &context, &mut Clock::default()) {
+    let ran = run(&phase, &context, &mut Clock::default());
+    if let Some((halt, storm)) = storm {
+        halt.store(true, Ordering::SeqCst);
+        let sent = storm.join().expect("the storm thread");
+        println!("helper: sent {sent} signals");
+    }
+    match ran {
         Ok(status) => println!("helper: ran: {status:?}"),
         Err(verdict) => println!("helper: refused: {}", verdict.detail),
     }
+}
+
+extern "C" fn noted(_: libc::c_int) {}
+
+/// Installs a SIGUSR1 handler without `SA_RESTART` and starts a thread that sends SIGUSR1 to
+/// each other thread of the process every millisecond until the returned flag is set.
+fn interrupting() -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    thread::JoinHandle<usize>,
+) {
+    // SAFETY: an all-zero `sigaction` is SIG_DFL with no flags and an empty mask.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = noted as *const () as libc::sighandler_t;
+    // SAFETY: `noted` is an async-signal-safe handler, and the helper process runs one case.
+    let set = unsafe { libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) };
+    assert_eq!(set, 0);
+    let halt = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&halt);
+    let storm = thread::spawn(move || {
+        // SAFETY: `getpid` and `gettid` take no operands.
+        let (process, own) = unsafe { (libc::getpid(), libc::gettid()) };
+        let mut sent = 0;
+        while !seen.load(Ordering::SeqCst) {
+            for task in std::fs::read_dir("/proc/self/task").expect("the thread list") {
+                let tid: libc::pid_t = task
+                    .expect("a thread")
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse().ok())
+                    .expect("a thread id");
+                // SAFETY: `tgkill` takes integer operands; a thread that has ended is ESRCH.
+                if tid != own && unsafe { libc::tgkill(process, tid, libc::SIGUSR1) } == 0 {
+                    sent += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        sent
+    });
+    (halt, storm)
 }
 
 fn helper_process(case: &str, dir: &Path) -> std::process::Command {
@@ -584,7 +645,7 @@ fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
         assert!(Instant::now() < until, "the group holds two members");
         thread::sleep(POLL);
     }
-    drop(Owned::take(child).expect("the child's descriptor"));
+    drop(Owned::take(child, signalled).expect("the child's descriptor"));
     assert!(gone(pid));
     // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to fill.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -597,6 +658,16 @@ fn an_owned_child_dropped_early_takes_its_group_and_is_reaped() {
 
 fn with_seams(script: &str, seconds: u64, seams: Seams) -> (Judged<Status>, Duration, Scratch) {
     let scratch = fresh();
+    let (status, took) = with_seams_in(&scratch, script, seconds, seams);
+    (status, took, scratch)
+}
+
+fn with_seams_in(
+    scratch: &Scratch,
+    script: &str,
+    seconds: u64,
+    seams: Seams,
+) -> (Judged<Status>, Duration) {
     let argv: Vec<String> = ["sh", "-c", script]
         .iter()
         .map(|word| word.to_string())
@@ -616,7 +687,7 @@ fn with_seams(script: &str, seconds: u64, seams: Seams) -> (Judged<Status>, Dura
     };
     let began = Instant::now();
     let status = run_with(&phase, &context, &mut Clock::default(), seams);
-    (status, began.elapsed(), scratch)
+    (status, began.elapsed())
 }
 
 #[test]
@@ -664,7 +735,7 @@ fn a_deadline_already_passed_stops_the_group_at_the_first_poll() {
         .process_group(0)
         .spawn()
         .expect("a child");
-    let mut owned = Owned::take(child).expect("the child's descriptor");
+    let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
     let (done, events) = mpsc::channel();
     let ended = |index: usize| {
         let done = done.clone();
@@ -1111,7 +1182,7 @@ fn a_stop_or_deadline_at_the_first_look_at_an_ended_child_is_recorded_as_the_sto
             .spawn()
             .expect("a child");
         let pid = child.id() as libc::pid_t;
-        let mut owned = Owned::take(child).expect("the child's descriptor");
+        let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
         let until = Instant::now() + Duration::from_secs(5);
         while !zombie(pid) {
             assert!(Instant::now() < until, "the child exits");
@@ -1158,7 +1229,7 @@ fn a_traced_childs_stop_is_no_end() {
     }
     let child = command.spawn().expect("a traced child");
     let pid = child.id() as libc::pid_t;
-    let mut owned = Owned::take(child).expect("the child's descriptor");
+    let mut owned = Owned::take(child, signalled).expect("the child's descriptor");
     let until = Instant::now() + Duration::from_secs(5);
     while state(pid).as_deref() != Some("t") {
         assert!(Instant::now() < until, "the child stops at its exec");
@@ -1337,4 +1408,257 @@ fn a_leader_another_waiter_reaps_after_its_exit_was_seen_is_refused() {
         assert!(detail.contains("another waiter reaped it"), "{detail}");
         assert!(gone(leader));
     });
+}
+
+#[test]
+fn a_handled_signal_on_the_runners_threads_leaves_the_copies_whole() {
+    let scratch = fresh();
+    let output = helper_process("interrupted", scratch.path())
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("helper: ran: Exited(0)"), "{printed}");
+    assert_eq!(
+        std::fs::read_to_string(scratch.path().join("stand-in.out")).expect("the stream"),
+        "x\n".repeat(8)
+    );
+}
+
+#[test]
+fn a_file_size_limit_below_a_stream_file_is_refused_before_any_file() {
+    let scratch = fresh();
+    let output = helper_process("fsize", scratch.path())
+        .output()
+        .expect("the helper");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        printed.contains("helper: refused: the judge's file-size limit of 1048576 bytes"),
+        "{:?}: {printed}",
+        output.status
+    );
+    assert_eq!(entries(&scratch), 0);
+}
+
+#[test]
+fn an_existing_status_is_refused_before_any_file_or_program() {
+    let scratch = fresh();
+    std::fs::write(scratch.path().join("stand-in.status"), "exit 0\n").expect("a status");
+    let (status, _) = with_seams_in(&scratch, "touch ran", 60, SEAMS);
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(
+        detail.ends_with("stand-in.status already exists"),
+        "{detail}"
+    );
+    assert!(!scratch.path().join("ran").exists());
+    assert_eq!(entries(&scratch), 1);
+}
+
+#[test]
+fn a_status_appears_only_once_its_text_is_synced() {
+    fn unseen(file: &File) -> io::Result<()> {
+        let named = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        if named.to_string_lossy().ends_with("stand-in.status") {
+            return Err(io::Error::other("the status is named before its sync"));
+        }
+        file.sync_all()
+    }
+    let (status, _, scratch) = with_seams(
+        "exit 0",
+        60,
+        Seams {
+            record: unseen,
+            ..SEAMS
+        },
+    );
+    assert_eq!(status.expect("the phase runs"), Status::Exited(0));
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+    assert!(!scratch.path().join("stand-in.status.partial").exists());
+    let detail = write(&scratch.path().join("stand-in.status"), "exit 1\n")
+        .expect_err("a second status")
+        .detail;
+    assert!(detail.contains("File exists"), "{detail}");
+    assert_eq!(recorded(&scratch, "status"), "exit 0\n");
+    assert!(!scratch.path().join("stand-in.status.partial").exists());
+}
+
+fn old_kernel(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
+    if signal == 0 && flags & libc::PIDFD_SIGNAL_PROCESS_GROUP != 0 {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    signalled(pin, signal, flags)
+}
+
+#[test]
+fn a_kernel_that_cannot_signal_a_group_through_a_descriptor_runs_no_phase() {
+    let (status, _, scratch) = with_seams(
+        "touch ran",
+        60,
+        Seams {
+            signal: old_kernel,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(detail.contains("which takes Linux 6.9"), "{detail}");
+    assert!(!scratch.path().join("ran").exists());
+    assert_eq!(entries(&scratch), 0);
+}
+
+fn refusing_sigterm(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
+    if signal == libc::SIGTERM {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
+    signalled(pin, signal, flags)
+}
+
+#[test]
+fn a_group_signal_the_kernel_refuses_refuses_the_phase() {
+    let (status, took, scratch) = with_seams(
+        "sleep 30",
+        1,
+        Seams {
+            signal: refusing_sigterm,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(
+        detail.contains(&format!("sending signal {}", libc::SIGTERM)),
+        "{detail}"
+    );
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+    assert!(group_gone(&scratch));
+}
+
+#[test]
+fn a_late_sync_failure_of_an_ended_stream_refuses_a_stopped_phase() {
+    fn late(_: &File) -> io::Result<()> {
+        thread::sleep(Duration::from_millis(2500));
+        Err(io::Error::other("a late failed sync"))
+    }
+    let (status, _, scratch) = with_seams(
+        "exec >/dev/null 2>&1; sleep 30",
+        1,
+        Seams {
+            stream: late,
+            ..SEAMS
+        },
+    );
+    let detail = status.expect_err("a refused phase").detail;
+    assert!(detail.contains("a late failed sync"), "{detail}");
+    assert!(!scratch.path().join("stand-in.status").exists());
+}
+
+#[test]
+fn a_descriptor_the_judge_holds_without_cloexec_stays_out_of_the_phase() {
+    let scratch = fresh();
+    let held = scratch.path().join("held");
+    std::fs::write(&held, "x").expect("a file");
+    let named = CString::new(held.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: `named` is a NUL-terminated path; the descriptor goes to an `OwnedFd` at once.
+    let held = unsafe { OwnedFd::from_raw_fd(libc::open(named.as_ptr(), libc::O_RDONLY)) };
+    let fd = held.as_raw_fd();
+    assert!(fd > 2);
+    let script = format!("if [ -e /proc/$$/fd/{fd} ]; then echo leaked; else echo closed; fi");
+    let (status, _, ran) = stand_in(&script, 60, 10, &AtomicI32::new(0));
+    drop(held);
+    assert_eq!(status, Status::Exited(0));
+    assert_eq!(recorded(&ran, "out"), "closed\n");
+}
+
+#[test]
+fn a_program_with_no_interpreter_line_is_unstarted_and_runs_no_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = fresh();
+    let plain = scratch.path().join("plain");
+    std::fs::write(&plain, "touch ran\n").expect("a program");
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    let argv = vec!["./plain".to_owned()];
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &[],
+        seconds: 60,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 10,
+        stop: &stop,
+    };
+    let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
+    assert_eq!(status, Status::Unstarted);
+    assert!(!scratch.path().join("ran").exists());
+    let err = recorded(&scratch, "err");
+    assert!(err.starts_with("./plain: Exec format error"), "{err}");
+}
+
+const LEAVER: &str = "KESTRIKE_JUDGES_PHASE_LEAVER";
+
+#[test]
+fn leaver() {
+    if std::env::var_os(LEAVER).is_none() {
+        return;
+    }
+    let mut other = Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a process of another group");
+    let group = other.id() as libc::pid_t;
+    // SAFETY: `setpgid` and `signal` take integer operands and change only this process.
+    unsafe {
+        assert_eq!(libc::setpgid(0, group), 0);
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+    }
+    println!("other {group}");
+    let _ = other.wait();
+}
+
+#[test]
+fn a_leader_that_leaves_its_group_takes_the_sigkill_itself() {
+    let scratch = fresh();
+    let exe = std::env::current_exe().expect("the test binary");
+    let argv: Vec<String> = [
+        exe.to_str().expect("a UTF-8 path"),
+        "--exact",
+        "phase::tests::leaver",
+        "--nocapture",
+        "--test-threads=1",
+    ]
+    .iter()
+    .map(|word| word.to_string())
+    .collect();
+    let env = [(LEAVER.to_owned(), "1".to_owned())];
+    let phase = Phase {
+        name: "stand-in",
+        argv: &argv,
+        cwd: scratch.path(),
+        env: &env,
+        seconds: 2,
+    };
+    let stop = AtomicI32::new(0);
+    let context = Context {
+        dir: scratch.path(),
+        grace: 1,
+        stop: &stop,
+    };
+    let status = run(&phase, &context, &mut Clock::default()).expect("the phase runs");
+    let leader = pgid(&scratch);
+    let out = recorded(&scratch, "out");
+    let other: libc::pid_t = out
+        .lines()
+        .find_map(|line| line.rsplit_once("other ").map(|(_, group)| group.trim()))
+        .and_then(|group| group.parse().ok())
+        .unwrap_or_else(|| panic!("the other group: {out} {}", recorded(&scratch, "err")));
+    // SAFETY: the other group's sleep outlives this case by tens of seconds, so its group id
+    // names it here.
+    unsafe { libc::kill(-other, libc::SIGKILL) };
+    assert_eq!(status, Status::Sent(124));
+    assert_eq!(state(leader), None, "the leader is reaped");
 }

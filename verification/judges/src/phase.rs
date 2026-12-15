@@ -1,6 +1,8 @@
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -112,18 +114,48 @@ pub fn write(path: &Path, text: &str) -> Judged<()> {
     written(path, text, File::sync_all)
 }
 
-/// Writes `text` into a new file at `path` and syncs it. On a write or sync error, `written`
-/// attempts to remove the file it created and names a removal that failed.
-fn written(path: &Path, text: &str, sync: Sync) -> Judged<()> {
-    let mut file = create(path)?;
-    let done = file.write_all(text.as_bytes()).and_then(|()| sync(&file));
+/// Writes `text` into a new file `<path>.partial`, syncs it, and renames it to `path` with
+/// `RENAME_NOREPLACE`, so `path` appears once its text is written and synced. On an error
+/// before the rename, `written` attempts to remove the file it created and names a removal
+/// that failed.
+fn written(path: &Path, text: &str, sync: Flush) -> Judged<()> {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".partial");
+    let staged = PathBuf::from(staged);
+    let mut file = create(&staged)?;
+    let done = file
+        .write_all(text.as_bytes())
+        .and_then(|()| sync(&file))
+        .and_then(|()| renamed(&staged, path));
     done.map_err(|error| {
-        let kept = match std::fs::remove_file(path) {
+        let kept = match std::fs::remove_file(&staged) {
             Ok(()) => String::new(),
-            Err(removal) => format!(", and removing it failed: {removal}"),
+            Err(removal) => format!(", and removing {} failed: {removal}", staged.display()),
         };
         refuse(format!("{}: {error}{kept}", path.display()))
     })
+}
+
+fn renamed(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (cstring(from.as_os_str())?, cstring(to.as_os_str())?);
+    // SAFETY: both names are NUL-terminated paths that live through the call.
+    let done = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    match done {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn cstring(text: &std::ffi::OsStr) -> io::Result<CString> {
+    CString::new(text.as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
 }
 
 fn leaf(name: &str) -> bool {
@@ -146,12 +178,57 @@ fn waitable() -> Judged<()> {
     Ok(())
 }
 
+/// Refuses a kernel that cannot signal a process group through a process descriptor (Linux 6.9
+/// added `PIDFD_SIGNAL_PROCESS_GROUP`), by signal 0 through a descriptor of the judge itself.
+/// `ESRCH` says that the judge leads no group, and the kernel took the flag.
+fn grouped(send: Signaller) -> Judged<()> {
+    let pin = pidfd(std::process::id() as libc::pid_t).map_err(|error| {
+        refuse(format!(
+            "opening a process descriptor of the judge: {error}"
+        ))
+    })?;
+    match send(&pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
+        Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(refuse(format!(
+            "signalling a process group through a process descriptor, which takes Linux 6.9: \
+             {error}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a soft file-size limit under which a stream file of `READ_LIMIT + 1` bytes would
+/// raise SIGXFSZ in the judge.
+fn unlimited() -> Judged<()> {
+    // SAFETY: an all-zero `rlimit` is a valid value for `getrlimit` to fill.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: `limit` is a live, writable `rlimit`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
+        let error = io::Error::last_os_error();
+        return Err(refuse(format!(
+            "reading the judge's file-size limit: {error}"
+        )));
+    }
+    if limit.rlim_cur != libc::RLIM_INFINITY && limit.rlim_cur <= READ_LIMIT {
+        return Err(refuse(format!(
+            "the judge's file-size limit of {} bytes is below a stream file's {} bytes",
+            limit.rlim_cur,
+            READ_LIMIT + 1
+        )));
+    }
+    Ok(())
+}
+
 fn pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes two integer operands, passed at the width of C's `long`.
+    // SAFETY: `pidfd_open` takes two integer operands; the call passes six words of C's `long`,
+    // the unused ones zero.
     let fd = unsafe {
         libc::syscall(
             libc::SYS_pidfd_open,
             libc::c_long::from(pid),
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
             0 as libc::c_long,
         )
     };
@@ -167,7 +244,7 @@ fn pidfd(pid: libc::pid_t) -> io::Result<OwnedFd> {
 /// binds the signal target to the original process identity across PID reuse.
 fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
     // SAFETY: `pidfd_send_signal` takes a descriptor, a signal number, a null `siginfo_t` and
-    // flags; each operand is passed at the width of C's `long`.
+    // flags; the call passes six words of C's `long`, the unused ones zero.
     let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
@@ -175,6 +252,8 @@ fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Res
             libc::c_long::from(signal),
             std::ptr::null::<libc::siginfo_t>() as libc::c_long,
             libc::c_long::from(flags),
+            0 as libc::c_long,
+            0 as libc::c_long,
         )
     };
     match sent {
@@ -223,10 +302,11 @@ const UNREAPED: libc::c_int = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
 struct Owned {
     pid: libc::pid_t,
     pin: Option<OwnedFd>,
+    send: Signaller,
 }
 
 impl Owned {
-    fn take(child: Child) -> Judged<Owned> {
+    fn take(child: Child, send: Signaller) -> Judged<Owned> {
         let pid = child.id() as libc::pid_t;
         let pin = match pidfd(pid) {
             Ok(pin) => pin,
@@ -240,7 +320,10 @@ impl Owned {
                 // call so its PID still identifies its process group.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
                 let mut child = child;
-                let _ = thread::Builder::new().spawn(move || child.wait());
+                let _ = thread::Builder::new().spawn(move || {
+                    masked();
+                    child.wait()
+                });
                 return Err(refuse(format!(
                     "opening a process descriptor of process {pid}: {error}"
                 )));
@@ -249,6 +332,7 @@ impl Owned {
         let mut owned = Owned {
             pid,
             pin: Some(pin),
+            send,
         };
         let Some(pin) = &owned.pin else {
             return Err(refuse(format!("process {pid} has no descriptor")));
@@ -259,18 +343,40 @@ impl Owned {
             }
             return Err(refuse(format!("waiting for process {pid}: {error}")));
         }
-        match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
-            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(refuse(format!(
-                "signalling the group of process {pid} through its descriptor, which takes \
-                 Linux 6.9: {error}"
-            ))),
+        match send(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => {
+                // SAFETY: the child is unreaped, so its PID still names its process group.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                Err(refuse(format!(
+                    "signalling the group of process {pid} through its descriptor, which takes \
+                     Linux 6.9: {error}"
+                )))
+            }
             _ => Ok(owned),
         }
     }
 
-    fn signal(&self, signal: libc::c_int) {
-        if let Some(pin) = &self.pin {
-            let _ = signalled(pin, signal, libc::PIDFD_SIGNAL_PROCESS_GROUP);
+    /// Sends `signal` to the group the child leads; an empty group (`ESRCH`) is no error.
+    fn signal(&self, signal: libc::c_int) -> Judged<()> {
+        self.sent(signal, libc::PIDFD_SIGNAL_PROCESS_GROUP)
+    }
+
+    /// Sends SIGKILL to the child itself and then to the group it leads.
+    fn killed(&self) -> Judged<()> {
+        self.sent(libc::SIGKILL, 0)?;
+        self.sent(libc::SIGKILL, libc::PIDFD_SIGNAL_PROCESS_GROUP)
+    }
+
+    fn sent(&self, signal: libc::c_int, flags: libc::c_uint) -> Judged<()> {
+        let Some(pin) = &self.pin else {
+            return Ok(());
+        };
+        match (self.send)(pin, signal, flags) {
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(refuse(format!(
+                "sending signal {signal} to process {} or its group: {error}",
+                self.pid
+            ))),
+            _ => Ok(()),
         }
     }
 
@@ -321,8 +427,10 @@ impl Owned {
 
     fn hand_off(&mut self) {
         if let Some(pin) = self.pin.take() {
-            let _ = thread::Builder::new()
-                .spawn(move || while let Ok(None) = waited(&pin, libc::WEXITED) {});
+            let _ = thread::Builder::new().spawn(move || {
+                masked();
+                while let Ok(None) = waited(&pin, libc::WEXITED) {}
+            });
         }
     }
 }
@@ -354,14 +462,17 @@ enum Event {
     Noted(io::Result<()>),
 }
 
-type Sync = fn(&File) -> io::Result<()>;
+type Flush = fn(&File) -> io::Result<()>;
+
+type Signaller = fn(&OwnedFd, libc::c_int, libc::c_uint) -> io::Result<()>;
 
 #[derive(Clone, Copy)]
 struct Seams {
-    stream: Sync,
-    record: Sync,
+    stream: Flush,
+    record: Flush,
     start: fn(usize) -> io::Result<()>,
     opened: fn(),
+    signal: Signaller,
 }
 
 fn started(_: usize) -> io::Result<()> {
@@ -375,7 +486,32 @@ const SEAMS: Seams = Seams {
     record: File::sync_all,
     start: started,
     opened,
+    signal: signalled,
 };
+
+/// Blocks every signal but the ones a fault raises in the calling thread, so that a handler
+/// installed without `SA_RESTART` runs on another thread of the judge and interrupts none of
+/// the runner's copies, records and waits.
+fn masked() {
+    // SAFETY: an all-zero `sigset_t` is a valid value for `sigfillset` to fill.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `set` is a live `sigset_t`, and each call changes only it and this thread's mask.
+    unsafe {
+        libc::sigfillset(&mut set);
+        for kept in [
+            libc::SIGSEGV,
+            libc::SIGBUS,
+            libc::SIGFPE,
+            libc::SIGILL,
+            libc::SIGTRAP,
+            libc::SIGSYS,
+            libc::SIGABRT,
+        ] {
+            libc::sigdelset(&mut set, kept);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
 
 fn capture(from: &mut impl Read, mut to: &File, limit: u64) -> io::Result<()> {
     let kept = io::copy(&mut from.by_ref().take(limit + 1), &mut to)?;
@@ -393,14 +529,17 @@ fn copier(
     done: mpsc::Sender<Event>,
 ) -> io::Result<thread::JoinHandle<()>> {
     (seams.start)(index)?;
-    thread::Builder::new().spawn(move || match capture(&mut from, &to, READ_LIMIT) {
-        Ok(()) => {
-            let _ = done.send(Event::Ended(index, Ok(())));
-            let _ = done.send(Event::Synced(index, (seams.stream)(&to)));
-        }
-        Err(error) => {
-            let _ = done.send(Event::Ended(index, Err(error)));
-            let _ = io::copy(&mut from, &mut io::sink());
+    thread::Builder::new().spawn(move || {
+        masked();
+        match capture(&mut from, &to, READ_LIMIT) {
+            Ok(()) => {
+                let _ = done.send(Event::Ended(index, Ok(())));
+                let _ = done.send(Event::Synced(index, (seams.stream)(&to)));
+            }
+            Err(error) => {
+                let _ = done.send(Event::Ended(index, Err(error)));
+                let _ = io::copy(&mut from, &mut io::sink());
+            }
         }
     })
 }
@@ -408,10 +547,11 @@ fn copier(
 fn noter(
     pid: libc::pid_t,
     mut to: File,
-    sync: Sync,
+    sync: Flush,
     done: mpsc::Sender<Event>,
 ) -> io::Result<thread::JoinHandle<()>> {
     thread::Builder::new().spawn(move || {
+        masked();
         let noted = to
             .write_all(format!("{pid}\n").as_bytes())
             .and_then(|()| sync(&to));
@@ -419,28 +559,88 @@ fn noter(
     })
 }
 
+fn environment(phase: &Phase) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = PASSED
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| (OsString::from(key), value)))
+        .collect();
+    for (key, value) in phase.env {
+        env.retain(|(held, _)| held != key.as_str());
+        env.push((key.into(), value.into()));
+    }
+    env
+}
+
+/// Finds `program` as `execvp` does: a name with a slash stands as given, and another name is
+/// looked up in each directory of the phase's `PATH` (`/bin:/usr/bin` when it has none),
+/// relative to the phase's directory. An error is the `errno` of the failed lookup.
+fn resolved(program: &str, env: &[(OsString, OsString)], cwd: &Path) -> Result<CString, i32> {
+    if program.is_empty() {
+        return Err(libc::ENOENT);
+    }
+    if program.contains('/') {
+        return CString::new(program).map_err(|_| libc::EINVAL);
+    }
+    let path = env.iter().find(|(key, _)| key == "PATH").map_or_else(
+        || OsString::from("/bin:/usr/bin"),
+        |(_, value)| value.clone(),
+    );
+    let mut denied = false;
+    for dir in std::env::split_paths(&path) {
+        let candidate = cwd.join(dir).join(program);
+        let Ok(named) = cstring(candidate.as_os_str()) else {
+            continue;
+        };
+        // SAFETY: `named` is a NUL-terminated path that lives through the call.
+        let runnable = unsafe { libc::access(named.as_ptr(), libc::X_OK) } == 0;
+        match std::fs::metadata(&candidate) {
+            Ok(meta) if meta.is_file() && runnable => return Ok(named),
+            Ok(_) => denied = true,
+            Err(_) => {}
+        }
+    }
+    Err(if denied { libc::EACCES } else { libc::ENOENT })
+}
+
 fn command(program: &str, args: &[String], phase: &Phase) -> Command {
+    let env = environment(phase);
     let mut command = Command::new(program);
     command
         .args(args)
         .current_dir(phase.cwd)
         .env_clear()
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    for key in PASSED {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    command.envs(phase.env.iter().map(|(key, value)| (key, value)));
+    let path = resolved(program, &env, phase.cwd);
+    let words = |text: OsString| CString::new(text.into_vec()).unwrap_or_default();
+    let argv: Vec<CString> = std::iter::once(OsString::from(program))
+        .chain(args.iter().map(OsString::from))
+        .map(words)
+        .collect();
+    let envp: Vec<CString> = env
+        .into_iter()
+        .map(|(mut key, value)| {
+            key.push("=");
+            key.push(value);
+            words(key)
+        })
+        .collect();
+    let mut pointers: Vec<usize> = argv.iter().map(|word| word.as_ptr() as usize).collect();
+    pointers.push(0);
+    let split = pointers.len();
+    pointers.extend(envp.iter().map(|word| word.as_ptr() as usize));
+    pointers.push(0);
     let parent = std::process::id() as libc::pid_t;
     let (killed, zero) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
-    // SAFETY: the hook runs in the forked child ahead of `exec`. It allocates nothing and makes
-    // only the system calls `prctl` and `getppid`, with `prctl`'s four operands at the width of
-    // C's `unsigned long`. The parent check after `prctl` finds a judge that died before the
-    // parent-death signal was armed.
+    // SAFETY: the hook runs in the forked child after `std` has set the streams, the directory
+    // and the group. It allocates nothing and makes only the system calls `prctl`, `getppid`,
+    // `close_range` and `execve`, each operand at the width its call takes. The parent check
+    // after `prctl` finds a judge that died before the parent-death signal was armed.
+    // `pointers` holds the addresses of `argv`'s and `envp`'s strings, each list ended by zero;
+    // the closure owns both lists, so each address stays valid through `execve`.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, killed, zero, zero, zero) != 0 {
@@ -449,7 +649,29 @@ fn command(program: &str, args: &[String], phase: &Phase) -> Command {
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
-            Ok(())
+            let marked = libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_long,
+                libc::c_uint::MAX as libc::c_long,
+                libc::CLOSE_RANGE_CLOEXEC as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+            );
+            if marked != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let path = match &path {
+                Ok(path) => path.as_ptr(),
+                Err(errno) => return Err(io::Error::from_raw_os_error(*errno)),
+            };
+            let _ = (&argv, &envp);
+            libc::execve(
+                path,
+                pointers.as_ptr().cast::<*const libc::c_char>(),
+                pointers[split..].as_ptr().cast::<*const libc::c_char>(),
+            );
+            Err(io::Error::last_os_error())
         });
     }
     command
@@ -491,7 +713,14 @@ fn run_with(phase: &Phase, context: &Context, clock: &mut Clock, seams: Seams) -
         return Err(range());
     }
     waitable()?;
+    grouped(seams.signal)?;
+    unlimited()?;
     let status = file(dir, name, "status");
+    match std::fs::symlink_metadata(&status) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(refuse(format!("{} already exists", status.display()))),
+        Err(error) => return Err(refuse(format!("{}: {error}", status.display()))),
+    }
     let stop = |status: &Path| -> Judged<Option<Status>> {
         let Some(stop) = stopped(context.stop) else {
             return Ok(None);
@@ -545,7 +774,7 @@ fn supervise(
 ) -> Judged<Status> {
     let (dir, name) = (context.dir, phase.name);
     let piped = (child.stdout.take(), child.stderr.take());
-    let mut owned = Owned::take(child)?;
+    let mut owned = Owned::take(child, seams.signal)?;
     let (Some(stdout), Some(stderr)) = piped else {
         return Err(refuse(format!("the {name} phase's streams are not piped")));
     };
@@ -678,7 +907,7 @@ fn watch(
             match reason {
                 Some(reason) => {
                     if !done {
-                        owned.signal(libc::SIGTERM);
+                        owned.signal(libc::SIGTERM)?;
                     }
                     sent = Some((reason, now));
                 }
@@ -692,7 +921,7 @@ fn watch(
             }
             match killed {
                 None if now.duration_since(*at) >= grace => {
-                    owned.signal(libc::SIGKILL);
+                    owned.killed()?;
                     killed = Some(now);
                 }
                 Some(at) if now.duration_since(at) >= grace => break,
@@ -701,7 +930,7 @@ fn watch(
         }
         thread::sleep(POLL);
     }
-    owned.signal(libc::SIGKILL);
+    owned.killed()?;
     if observed.is_none() {
         observed = owned.observe()?;
     }
@@ -747,7 +976,9 @@ fn settled(
 ) -> Judged<()> {
     let (bound, began) = (Duration::from_secs(grace.max(1)), Instant::now());
     let pending = |streams: &Streams| {
-        streams.noted.is_none() || (waits && streams.synced.iter().any(Option::is_none))
+        streams.noted.is_none()
+            || (0..2)
+                .any(|index| streams.synced[index].is_none() && (waits || streams.ended[index]))
     };
     let absorb = |streams: &mut Streams, event: Event| -> Judged<()> {
         match event {
@@ -757,7 +988,7 @@ fn settled(
                 let stream = STREAMS[index];
                 return Err(refuse(format!("the stream {name}.{stream}: {error}")));
             }
-            Event::Ended(_, Ok(())) => {}
+            Event::Ended(index, Ok(())) => streams.ended[index] = true,
         }
         Ok(())
     };
