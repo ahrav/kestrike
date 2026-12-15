@@ -63,7 +63,21 @@ const PASSED: [&str; 10] = [
 ];
 
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
-pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()>;
+pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Put {
+    /// The write renames the record into place, as `state::publish` does.
+    Replacing,
+    First,
+}
+
+pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
+    match form {
+        Put::Replacing => state::publish(dir, name, bytes),
+        Put::First => state::lodged_first(dir, name, bytes),
+    }
+}
 
 fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
@@ -222,6 +236,9 @@ pub(crate) trait Owner: Steps {
 
     fn passed(&self) -> Vec<(String, String)>;
 
+    /// `read_names` lists the full names of all unit variables the kind's owner reads.
+    fn read_names(&self) -> Vec<String>;
+
     fn recorded_serial(&self) -> Result<Option<String>, String>;
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
@@ -273,6 +290,10 @@ impl Owner for Binder {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn read_names(&self) -> Vec<String> {
         Vec::new()
     }
 
@@ -960,9 +981,7 @@ impl Hand<'_> {
         bound: Result<(OwnerLock, E), Untenured>,
         binding: &Recorded,
     ) -> Option<(OwnerLock, E)> {
-        let noted = |code: &str| {
-            open_published(self.base, self.ordinal, &refusal(code), &mut state::publish)
-        };
+        let noted = |code: &str| open_published(self.base, self.ordinal, &refusal(code), &mut put);
         let untenured = match bound {
             Ok(bound) => return Some(bound),
             Err(untenured) => untenured,
@@ -1129,7 +1148,7 @@ pub(crate) fn held_last<E>(
     let Err((refused, reason)) = roomy else {
         return Some((lock, env));
     };
-    open_published(base, ordinal, &refusal(&refused.code), &mut state::publish);
+    open_published(base, ordinal, &refusal(&refused.code), &mut put);
     if let Err(unfinished) = teardown(env) {
         told(format_args!("{unfinished}"));
     }
@@ -1247,7 +1266,7 @@ fn confirmed(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> Held {
-    let Err(error) = publish(dir, name, line.as_bytes()) else {
+    let Err(error) = publish(dir, name, line.as_bytes(), Put::Replacing) else {
         return Held::Confirmed;
     };
     if over.is_none() && (state::replaced(&error) || state::foreign_staging(&error)) {
@@ -1295,35 +1314,66 @@ fn confirmed(
     read
 }
 
-/// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
-/// no driver runs. Behind a publish whose error `state::replaced` reads true for, of the line or of the spare, the
-/// entry at `name` is another writer's: `published` makes no further write and removes nothing.
+/// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
+/// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
+/// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
+/// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
+/// exactly when the recovery makes that link, and `Unpublished::foreign` is true exactly when the spare's install
+/// returns `Ok(false)` or an error matching `state::replaced`.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
     (line, spare): (&str, &str),
     publish: Publish<'_>,
     notes: &mut Vec<String>,
-) -> std::io::Result<()> {
-    let Err(error) = publish(dir, name, line.as_bytes()) else {
+) -> Result<(), Unpublished> {
+    let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
         return Ok(());
     };
+    let kept = |error| Unpublished {
+        error,
+        spared: false,
+        foreign: false,
+    };
     if state::replaced(&error) {
-        return Err(error);
+        notes.push(format!("{name} holds another writer's entry, which stays"));
+        return Err(kept(error));
     }
-    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
-    // another file there.
-    if !state::foreign_staging(&error) {
-        match publish(dir, name, spare.as_bytes()) {
-            Ok(()) => return Err(error),
-            Err(taken) if state::replaced(&taken) => return Err(error),
-            Err(_) => {}
-        }
+    if state::foreign_staging(&error) {
+        notes.push(format!(
+            "{name}'s staging name holds another writer's entry, which stays"
+        ));
+        return Err(kept(error));
     }
-    if let Err(kept) = state::remove(dir, name) {
+    let own = |bytes: &[u8]| bytes == line.as_bytes();
+    let spared = state::remove_read(dir, name, state::TEXT_LIMIT, own)
+        .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
+    let foreign = match &spared {
+        Ok(spared) => !spared,
+        Err(error) => state::replaced(error),
+    };
+    if foreign {
+        notes.push(format!(
+            "{name} holds an entry of no confirmed publication, which stays"
+        ));
+    } else if let Err(kept) = &spared {
         notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
-    Err(error)
+    Err(Unpublished {
+        error,
+        spared: matches!(spared, Ok(true)),
+        foreign,
+    })
+}
+
+/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
+/// `name`, and `foreign` whether the spare's install returned `Ok(false)` or an error matching `state::replaced`.
+#[derive(Debug)]
+pub(crate) struct Unpublished {
+    pub(crate) error: std::io::Error,
+    pub(crate) spared: bool,
+    pub(crate) foreign: bool,
 }
 
 /// The diagnostics of `open_published` wait in the owner's `said` scope, which `owned` opens, and are written
@@ -1355,8 +1405,8 @@ fn open_noted(
     let name = record_name("open", ordinal);
     match published(&base.state, &name, (&line, &spare), publish, notes) {
         Ok(()) => true,
-        Err(error) => {
-            notes.push(format!("the open record: {:?}", error.kind()));
+        Err(failed) => {
+            notes.push(format!("the open record: {:?}", failed.error.kind()));
             false
         }
     }
@@ -1389,7 +1439,7 @@ fn tenure(
     binder: &dyn Owner,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
+    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut put);
     let hand = Hand {
         base,
         ordinal,
@@ -1625,7 +1675,7 @@ fn served(
 /// steps, and the clean line replaces the pending line by a rename: an entry that another writer puts at the name
 /// between a check and its rename is replaced, and the publication then succeeds over it.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
-    end_published_by(base, ordinal, ended, &mut state::publish)
+    end_published_by(base, ordinal, ended, &mut put)
 }
 
 pub(crate) fn end_published_by(
@@ -1662,7 +1712,7 @@ pub(crate) fn end_published_by(
             return 1;
         }
     }
-    if let Err(error) = publish(&within, &name, pending.as_bytes()) {
+    if let Err(error) = publish(&within, &name, pending.as_bytes(), Put::Replacing) {
         told(format_args!("the end record: {:?}", error.kind()));
         failed_lodged(&within, &name, &spare);
         return 1;
@@ -2176,7 +2226,7 @@ pub(crate) fn submit_bound(
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record.
+/// record. The unit unsets each name that start owns or the kind reads and the launch leaves unset.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -2194,6 +2244,7 @@ pub(crate) fn submitted(
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
     let unset: Vec<String> = owned_names()
+        .chain(binder.read_names())
         .filter(|name| env.iter().all(|(set, _)| set != name))
         .collect();
     let unit = unit_name(base, ordinal);
@@ -2418,7 +2469,7 @@ pub(crate) fn announced(
     workload_sha256: &str,
 ) -> Result<Deferred, Deferred> {
     let mut notes = Vec::new();
-    if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
+    if !open_noted(base, ordinal, record, &mut put, &mut notes) {
         return Err(Deferred(notes));
     }
     let dir = &base.state;
@@ -2429,7 +2480,7 @@ pub(crate) fn announced(
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
     let published = (base, ordinal, workload_sha256);
-    let writer: (Publish<'_>, Admission<'_>) = (&mut state::publish, &mut || true);
+    let writer: (Publish<'_>, Admission<'_>) = (&mut put, &mut || true);
     match ready_confirmed(&within, published, writer, &mut notes) {
         true => Ok(Deferred(notes)),
         false => Err(Deferred(notes)),
@@ -2475,7 +2526,7 @@ pub(crate) fn ready_confirmed(
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = publish(within, &name, pending.as_bytes()) {
+    if let Err(error) = publish(within, &name, pending.as_bytes(), Put::Replacing) {
         if withdrew(&error) {
             notes.push(UNWRITTEN.to_owned());
             return false;
