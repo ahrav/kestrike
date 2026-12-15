@@ -115,6 +115,12 @@ fn warm_volume_from_refuses_two_blocks_in_a_row_of_one_encoding() {
     warm_volume_from(0, &[suffix_block as SuffixEncoder; 2]);
 }
 
+#[test]
+#[should_panic(expected = "the certified end lies within the suffix")]
+fn warm_volume_from_refuses_a_certified_end_past_the_suffix() {
+    warm_volume_from(2, &[suffix_block as SuffixEncoder]);
+}
+
 fn warm_volume_encoded(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
@@ -1042,9 +1048,10 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     }
 }
 
-/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A: it parks
-/// `Retire` at the tenure's `(g, owner, E)` under each standing state, and holds at that tenure under every withdrawal
-/// with no flip request and under a closed authority.
+/// `short_of_live` applies STORED-FORMAT-RETIRES to a `ForeignFormat` outcome at slot B as at slot A. Under each
+/// standing state a report-basis authority parks `Retire` at the tenure's `(g, owner, E)`, and a record-basis one
+/// ends `Exit::Fault` with `SINGLE_REACH_FOREIGN`. A withdrawal with a flip request parks `Retire` at the flip's
+/// target; a withdrawal with no flip request and a closed authority hold at the tenure.
 #[test]
 fn a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b() {
     for version in [0x8003, 0x8005] {
@@ -1064,6 +1071,10 @@ fn retirement_over(foreign: MetadataOutcome) {
     let tenure = authority(State::Closed, epoch, None).tenure;
     assert_eq!(tenure.0, target.generation, "premise: one generation");
     let held = Exit::Held { recovery: target };
+    let MetadataOutcome::ForeignFormat { slot, version } = foreign else {
+        panic!("premise: a foreign outcome: {foreign:?}");
+    };
+    let unsupported = MetadataOutcome::Unsupported { slot, version };
     let causes = [
         Cause::Flipped,
         Cause::LaterTenure,
@@ -1092,7 +1103,21 @@ fn retirement_over(foreign: MetadataOutcome) {
             Exit::Retire(target),
             "{state:?}"
         );
+        assert_eq!(
+            short_of_live(&standing, unsupported, target),
+            held,
+            "{state:?}: {unsupported:?}"
+        );
     }
+    let unbased = crate::storage::AuthorityReport {
+        basis: None,
+        ..authority(State::PreBoundary, epoch, None)
+    };
+    assert_eq!(
+        short_of_live(&unbased, foreign, target),
+        Exit::Retire(target),
+        "PreBoundary with no basis"
+    );
     let unread = MetadataOutcome::SlotUnreadable {
         slot: crate::storage::Slot::B,
     };
@@ -1139,6 +1164,11 @@ fn retirement_over(foreign: MetadataOutcome) {
             "{state:?}"
         );
         assert_eq!(short_of_live(&standing, unread, target), held, "{state:?}");
+        assert_eq!(
+            short_of_live(&standing, unsupported, target),
+            held,
+            "{state:?}: {unsupported:?}"
+        );
     }
     for state in [State::Withdrawn, State::Closed] {
         let withdrawn = record(authority(state, epoch, Some(Cause::Flipped)));
