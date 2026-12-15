@@ -7,10 +7,13 @@
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner]` between
 //! the two. The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
-//! order, each once. Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and
-//! every other line at most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
+//! order, each once. The value starts at the line's first byte and ends directly ahead of the
+//! line feed: white space between its tokens is taken, and white space around it is refused.
+//! Line 1 holds at most [`HEADER_MAX_BYTES`] bytes ahead of its line feed and every other line at
+//! most [`LINE_MAX_BYTES`], and a longer line is refused before it is parsed.
 //!
-//! Held here: every stamp and count is a whole number; `intended_us <= attempted_us <= start_us
+//! Held here: every stamp and count is a whole number; a GET ends as `hit`, `miss`, `refused` or
+//! `error` and a fill as `acked`, `refused` or `error`; `intended_us <= attempted_us <= start_us
 //! <= end_us` in every row, with `attempted_us` equal to `start_us` in `load` and `saturation`; a
 //! row is intended at or behind its phase's `begin_us` and ends at or ahead of its `end_us`, and
 //! a phase begins at or behind the end of the one before it; `load` holds fills alone and
@@ -188,6 +191,9 @@ fn value(line: &[u8], number: usize) -> Result<Value, String> {
     };
     if body.len() > limit {
         return Err(refuse(format!("is longer than {limit} bytes")));
+    }
+    if body.trim_ascii() != body {
+        return Err(refuse("holds white space around its value".to_owned()));
     }
     reader::parse(body).map_err(|fault| refuse(fault.to_string()))
 }
