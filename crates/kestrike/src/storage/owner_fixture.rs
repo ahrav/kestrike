@@ -644,24 +644,24 @@ pub(crate) fn last_read(control: &SimControl) -> Option<CommandToken> {
 
 /// Write tokens the device accepted, in submission order.
 pub(crate) fn write_tokens(control: &SimControl) -> Vec<CommandToken> {
-    control
-        .events()
-        .iter()
-        .filter_map(|event| match event {
-            Event::Submitted(token, Operation::Write) => Some(*token),
-            _ => None,
-        })
-        .collect()
+    writes_logged_from(control, control.evicted())
 }
 
 /// `writes_logged_from` returns write tokens in submission order, starting at event index `from` as counted by
-/// [`SimControl::logged`].
+/// [`SimControl::logged`]. The cursor must come from the same device and log epoch as `control` at the time of the
+/// call.
 ///
 /// # Panics
 ///
-/// `writes_logged_from` panics if the bounded log already dropped an event at or past `from`.
+/// `writes_logged_from` panics if the bounded log already dropped an event at or past `from`, or if `from` is past
+/// the log's end.
 pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
     let evicted = control.evicted();
+    let logged = control.logged();
+    assert!(
+        from <= logged,
+        "the cursor {from} is past the log's end at {logged}"
+    );
     assert!(
         evicted <= from,
         "the event log dropped {} events at or past {from}",
@@ -1234,4 +1234,17 @@ fn holders_refuse_a_copy_with_a_malformed_slot_word() {
 fn holders_refuse_a_copy_taken_under_a_held_pool_gate() {
     let storage = storage(8);
     with_pool_held(&storage, || Holders::of(&storage));
+}
+
+#[test]
+fn writes_logged_from_reads_an_empty_suffix_at_the_log_end() {
+    let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
+    assert_eq!(writes_logged_from(&control, control.logged()), []);
+}
+
+#[test]
+#[should_panic(expected = "past the log's end")]
+fn writes_logged_from_refuses_a_cursor_past_the_log_end() {
+    let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
+    let _past = writes_logged_from(&control, control.logged() + 1);
 }

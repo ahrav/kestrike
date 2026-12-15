@@ -2880,6 +2880,7 @@ fn a_confirming_write_whose_reply_is_lost_and_whose_reread_passes_ends_confirm_u
     for write in [2, 3] {
         let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
         let fenced = fences(&store);
+        let start = shard_version(&store);
         let refused = fresh_with_a_confirm_reply(
             &store,
             write,
@@ -2890,6 +2891,11 @@ fn a_confirming_write_whose_reply_is_lost_and_whose_reread_passes_ends_confirm_u
             refused.check,
             SingleReachCheck::Confirm(StoreError::Unknown),
             "shard write {write}: the reread passes and confirms nothing"
+        );
+        assert_eq!(
+            shard_version(&store) - start,
+            write,
+            "shard write {write}: the bump, at write 3 the other writer's rewrite, and the confirming write whose reply was lost commit"
         );
         assert_eq!(
             crate::host::recover::single_exit(&refused, Role::Fresh).0,

@@ -2964,8 +2964,8 @@ fn the_hold_file_stands_whatever_its_bytes_until_a_release_removes_it() {
     assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
 }
 
-/// Rename publishes the hold during both the initial write and release write-back. An unlink failure preserves the
-/// original file bytes.
+/// Rename publishes the hold during both the initial write and release write-back. A scripted unlink errno fails the
+/// step ahead of its call, so the original file keeps its bytes.
 #[test]
 fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_step_left_it() {
     let setup = owner_setup();
@@ -3152,22 +3152,16 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                     "{at}: the release wrote the hold back with its record"
                 );
                 assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+                let removed = [
+                    RecordStep::Probe,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::Unlink,
+                    RecordStep::DirectorySync,
+                    RecordStep::Probe,
+                ];
                 assert_eq!(
                     steps,
-                    [
-                        RecordStep::Probe,
-                        RecordStep::DirectoryOpen,
-                        RecordStep::Unlink,
-                        RecordStep::DirectorySync,
-                        RecordStep::Probe,
-                        RecordStep::TemporaryUnlink,
-                        RecordStep::Create,
-                        RecordStep::Write,
-                        RecordStep::FileSync,
-                        RecordStep::Rename,
-                        RecordStep::DirectoryOpen,
-                        RecordStep::DirectorySync
-                    ],
+                    [&removed[..], &WRITE[..]].concat(),
                     "{at}: the write-back runs through its own directory sync"
                 );
             }
@@ -3195,37 +3189,52 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         (RecordStep::DirectoryOpen, true),
         (RecordStep::DirectorySync, true),
     ] {
-        local.hold(&own).unwrap();
-        // The removal's directory open is the first occurrence of that step and takes the scripted pass.
-        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-        if second == RecordStep::DirectoryOpen {
-            outcomes.push((second, Scripted::Pass));
+        for through_the_lock in [false, true] {
+            let at = format!("{second:?} through the lock: {through_the_lock}");
+            local.hold(&own).unwrap();
+            // The removal's directory open is the first occurrence of that step and takes the scripted pass.
+            let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+            if second == RecordStep::DirectoryOpen {
+                outcomes.push((second, Scripted::Pass));
+            }
+            outcomes.push((second, Scripted::Errno(libc::EIO)));
+            SCRIPT.set(Some(Script {
+                outcomes,
+                reached: vec![],
+                observe: Box::new(|_| {}),
+            }));
+            let released = match through_the_lock {
+                true => setup.lock.release_held(&own),
+                false => local.release_hold(&own),
+            };
+            let left = SCRIPT.take().unwrap().outcomes;
+            assert!(left.is_empty(), "{at}: a fault was left: {left:?}");
+            assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+            assert_eq!(
+                fs::symlink_metadata(&path).err().map(|error| error.kind()),
+                (!stands).then_some(std::io::ErrorKind::NotFound),
+                "a write-back that fails at {at}"
+            );
+            if stands {
+                assert_eq!(
+                    LocalRecord::decode(&fs::read(&path).unwrap()),
+                    Ok(own.clone()),
+                    "{at}: the written-back hold reads as its record"
+                );
+                assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+                assert_eq!(local.held(&own), Ok(true), "{at}");
+            }
+            assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
+            assert_eq!(local.held(&own), Ok(false), "{at}");
+            local.hold(&own).unwrap();
+            assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
+            assert_eq!(
+                fs::read_dir(&setup.state).unwrap().count(),
+                entries,
+                "{at}: no staging file stays"
+            );
         }
-        outcomes.push((second, Scripted::Errno(libc::EIO)));
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let released = setup.lock.release_held(&own);
-        let left = SCRIPT.take().unwrap().outcomes;
-        assert!(left.is_empty(), "{second:?}: a fault was left: {left:?}");
-        assert_eq!(released, Err(AdmissionError::DurableWrite), "{second:?}");
-        assert_eq!(
-            fs::symlink_metadata(&path).err().map(|error| error.kind()),
-            (!stands).then_some(std::io::ErrorKind::NotFound),
-            "a write-back that fails at {second:?}"
-        );
-        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
-        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
-        assert_eq!(local.held(&own), Ok(false), "{second:?}");
-        local.hold(&own).unwrap();
-        assert_eq!(setup.lock.release_held(&own), Ok(()), "{second:?}");
-        assert_eq!(
-            fs::read_dir(&setup.state).unwrap().count(),
-            entries,
-            "{second:?}: no staging file stays"
-        );
     }
 }
 
@@ -3690,8 +3699,13 @@ fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directo
             let refused = restart
                 .run(&mut client(&store), &setup.lock, &mut script)
                 .map(drop);
-            let reached = SCRIPT.take().unwrap().reached;
-            let reached = reached.into_iter().map(|reached| reached.0);
+            let script_left = SCRIPT.take().unwrap();
+            assert!(
+                script_left.outcomes.is_empty(),
+                "{step:?} with errno {errno}: the scripted fault was consumed: {:?}",
+                script_left.outcomes
+            );
+            let reached = script_left.reached.into_iter().map(|reached| reached.0);
             let reached: Vec<_> = reached.filter(|at| *at != RecordStep::Probe).collect();
             let step = format!("{step:?} with errno {errno}");
             assert_eq!(
@@ -3699,15 +3713,13 @@ fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directo
                 Err(SingleReachCheck::Release(AdmissionError::DurableWrite)),
                 "{step}"
             );
+            let expected = match stage {
+                2 => [&removal[..], &WRITE[..]].concat(),
+                _ => removal[..=stage].to_vec(),
+            };
             assert_eq!(
-                reached[..=stage],
-                removal[..=stage],
-                "{step}: the removal ends at its failed step"
-            );
-            assert_eq!(
-                reached.len() > stage + 1,
-                stage == 2,
-                "{step}: the write-back runs behind a completed unlink alone: {reached:?}"
+                reached, expected,
+                "{step}: the removal ends at its scripted fault, and a write-back follows the failed sync alone"
             );
             assert_eq!(shard_now(&store).attempts, 2, "behind its own bump");
             assert!(!script.calls().contains(&"mint"), "{:?}", script.calls());

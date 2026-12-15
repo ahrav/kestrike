@@ -623,6 +623,99 @@ fn an_outside_symbolic_link_to_a_record_moved_aside_around_the_scan_is_refused_a
 }
 
 #[test]
+fn still_store_refuses_a_file_at_the_store_name_behind_a_scan_that_listed_the_store() {
+    let state = state("receipt-store-filed");
+    let store = state.join(STORE_DIR);
+    fs::create_dir(&store).unwrap();
+    let outside = state.with_extension("receipt");
+    fs::write(&outside, b"a receipt").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let scanned = alias(&lock, &fs::metadata(&outside).unwrap());
+    let aside = state.with_extension("store-aside");
+    fs::rename(&store, &aside).unwrap();
+    fs::write(&store, b"no directory").unwrap();
+    let checked = match &scanned {
+        Ok(Some(scanned)) => Some(still_store(&lock, Some(scanned))),
+        _ => None,
+    };
+    drop(scanned);
+    drop(lock);
+    fs::remove_file(&store).unwrap();
+    fs::remove_dir(&aside).unwrap();
+    fs::remove_file(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        checked,
+        Some(Err(store_lookup(std::io::ErrorKind::NotADirectory.into()))),
+        "premise: the scan listed the store; still_store reports the lookup of a file at the store's name"
+    );
+}
+
+#[test]
+fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_named_file_elsewhere_opens()
+ {
+    let state = state("receipt-existing-case");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let names = [
+        ("Authority".to_owned(), AUTHORITY_NAME.to_owned()),
+        (
+            format!("{HOST_KEY_NAME}{STAGING_SUFFIX}").to_ascii_uppercase(),
+            format!("{HOST_KEY_NAME}{STAGING_SUFFIX}"),
+        ),
+        ("Soak-Store".to_owned(), STORE_DIR.to_owned()),
+    ];
+    let mut results = Vec::new();
+    for (name, canonical) in names {
+        let inside = state.join(&name);
+        let beside = outside.join(&name);
+        fs::write(&inside, b"an existing file").unwrap();
+        fs::write(&beside, b"an existing file").unwrap();
+        let apart = fs::symlink_metadata(state.join(&canonical))
+            .err()
+            .map(|error| error.kind());
+        let refused = open_receipt(&inside, &lock).err();
+        let kept = fs::read(&inside).ok();
+        let opened = open_receipt(&beside, &lock).map(drop);
+        let truncated = fs::read(&beside).ok();
+        fs::remove_file(&inside).unwrap();
+        fs::remove_file(&beside).unwrap();
+        results.push((name, apart, refused, kept, opened, truncated));
+    }
+    drop(lock);
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    for (name, apart, refused, kept, opened, truncated) in results {
+        assert_eq!(
+            apart,
+            Some(std::io::ErrorKind::NotFound),
+            "{name}: premise: the scratch directory tells the spellings apart"
+        );
+        assert_eq!(
+            refused,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "{name}: an existing receipt at a reserved spelling in the locked directory"
+        );
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"an existing file"[..]),
+            "{name}: the refused file keeps its bytes"
+        );
+        assert_eq!(
+            opened,
+            Ok(()),
+            "{name}: the same name outside the state opens"
+        );
+        assert_eq!(
+            truncated.as_deref(),
+            Some(&b""[..]),
+            "{name}: and is truncated"
+        );
+    }
+}
+
+#[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
     let state = state("receipt-listed-missing");
