@@ -395,8 +395,12 @@ fn said_to(err: io::Result<OwnedFd>, line: String, end: Option<Instant>) {
     }
 }
 
+fn standard_error() -> io::Result<OwnedFd> {
+    io::stderr().as_fd().try_clone_to_owned()
+}
+
 fn said(line: String, end: Option<Instant>) {
-    said_to(io::stderr().as_fd().try_clone_to_owned(), line, end);
+    said_to(standard_error(), line, end);
 }
 
 fn printed(
@@ -760,14 +764,13 @@ impl Admitted {
 struct Run {
     inputs: Arc<Inputs>,
     admitted: Arc<Admitted>,
+    err: fn() -> io::Result<OwnedFd>,
 }
 
 impl Run {
     fn say(&self, reason: &str) {
-        said(
-            format!("{NAME}: {reason}\n"),
-            Some(self.admitted.bounds.end),
-        );
+        let end = Some(self.admitted.bounds.end);
+        said_to((self.err)(), format!("{NAME}: {reason}\n"), end);
     }
 
     fn held<T: Send + 'static>(
@@ -954,6 +957,12 @@ impl Run {
         1
     }
 
+    fn superseded(&self, reason: &str, collected: Collected, pair: Arc<Pair>) -> u8 {
+        let code = self.refused(Left::Collected(Box::new(collected)), Some(pair));
+        self.say(&format!("{RECORD} of exit 0 is not published: {reason}"));
+        code
+    }
+
     fn printed(&self, lines: Vec<u8>) -> Result<(), String> {
         let out = io::stdout().as_fd().try_clone_to_owned();
         printed(out, lines, self.admitted.bounds.last, &INTERRUPT)
@@ -992,8 +1001,7 @@ impl Run {
         match self.published(text, Some(&INTERRUPT)) {
             Ok(()) => {}
             Err(Unpublished::Refused(reason)) if INTERRUPT.recorded().is_some() => {
-                self.say(&format!("{RECORD} of exit 0 is not published: {reason}"));
-                return self.refused(Left::Collected(Box::new(collected)), Some(pair));
+                return self.superseded(&reason, collected, pair);
             }
             Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) => {
                 self.say(&format!("{RECORD} is not published: {reason}"));
@@ -1030,8 +1038,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     };
     match admitted(top, &inputs, begun) {
         Ok(admitted) => {
-            let admitted = Arc::new(admitted);
-            Run { inputs, admitted }.finished()
+            let (admitted, err) = (Arc::new(admitted), standard_error);
+            let run = Run {
+                inputs,
+                admitted,
+                err,
+            };
+            run.finished()
         }
         Err(reason) => {
             said(format!("{NAME}: {reason}\n"), None);

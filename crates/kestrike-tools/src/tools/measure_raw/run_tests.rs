@@ -49,7 +49,36 @@ fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
     Run {
         inputs: Arc::new(inputs),
         admitted: Arc::new(admitted),
+        err: standard_error,
     }
+}
+
+static UNREAD: std::sync::OnceLock<(io::PipeReader, OwnedFd)> = std::sync::OnceLock::new();
+
+fn unread() -> io::Result<OwnedFd> {
+    UNREAD.get_or_init(full_pipe).1.try_clone()
+}
+
+#[test]
+fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    let scratch = Scratch::new("measure-raw-run-superseded");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(600));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = unread;
+    let pair = Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    });
+    let begun = Instant::now();
+    let code = run.superseded("signal 15 arrived", Collected::default(), pair);
+    assert_eq!(code, 1);
+    assert!(
+        begun.elapsed() >= last,
+        "the diagnostic took the time a standard error that takes no byte leaves it"
+    );
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(record.ends_with("\"exit\": 1}\n"), "{record}");
 }
 
 #[test]
