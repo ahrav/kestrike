@@ -186,9 +186,9 @@ pub(super) struct Drawn<'d> {
     pub(super) links: [u16; 2],
 }
 
-/// Source slots client 0 of [`scene_drawn`] and [`scene_unformatted`]
-/// holds, and its spare as well; client 1 holds none, except in a
-/// [`scene_relaunching`] scene that gives it a count.
+/// Source slots client 0 of [`scene_drawn`], [`scenes_drawn`] and
+/// [`scene_unformatted`] holds, and its spare as well; client 1 holds none,
+/// except in a [`scene_relaunching`] scene that gives it a count.
 pub(crate) const SOURCES: u32 = 4;
 
 /// [`scene_over`] whose owner and clients start from the drawn nonces and
@@ -378,12 +378,17 @@ fn scene_incarnations(
 /// of several. `body` takes the scenes in the order of `cells`, and a scene
 /// is built whole as `body` takes it: its links launch, its owner starts
 /// and its clients open their sessions after everything `body` did with
-/// the scene before it.
+/// the scene before it. Every scene's arenas and pools are made before the
+/// first scene is taken, each arena with a maintenance buffer of the
+/// thread's device unit, and a scene's device reads that unit when the
+/// scene is taken: the unit must stay as it is from this call until the
+/// last scene is taken.
 ///
 /// # Panics
 ///
-/// If `body` returns with a scene left untaken, or a link drew a fault
-/// that was no recorded choice.
+/// If `body` returns with a scene left untaken, or with a link still
+/// holding a draw the chooser refused. A body that reports the refusal as
+/// its run's defect takes it from the link first.
 pub(super) fn scenes_drawn(
     cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
     config: OwnerConfig,
@@ -411,7 +416,7 @@ pub(super) fn scenes_drawn(
     recorded(&links);
 }
 
-/// Asserts that every fault each of `links` drew was a recorded choice.
+/// Asserts that no link of `links` still holds a draw the chooser refused.
 fn recorded(links: &[Rc<RefCell<Net<'_>>>]) {
     for net in links {
         assert_eq!(

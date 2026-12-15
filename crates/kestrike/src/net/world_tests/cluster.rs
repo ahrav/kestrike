@@ -3764,7 +3764,8 @@ type Body<'b> = dyn FnMut(Vec<Box<dyn Cell + '_>>) + 'b;
 /// `cells` and then those partitions. Every partition's storage is made
 /// first and every scene's memory lives in one scope; from there each
 /// partition is built whole, from its links' launch to its `Part`, before
-/// the next partition's links launch.
+/// the next partition's links launch. The thread's device unit must stay
+/// as it is from this call until `body` runs.
 fn nest<'c>(
     at: usize,
     (setups, draws, versioned): (&[Setup], &Draws, bool),
