@@ -219,7 +219,7 @@ pub(crate) struct Wide {
 }
 
 impl Wide {
-    /// A slot B candidate at area block `block`. [`feed`](Self::feed) computes the candidate's byte offset, `block * area.layout().unit`, from the area supplied with the first block; the root there must record that offset as its unit, and an offset past `u32::MAX` reads `Invalid` before a fold begins.
+    /// A slot B candidate at area block `block`. [`feed`](Self::feed) uses its `area` argument to check the candidate's first block.
     pub(crate) fn candidate(block: u64) -> Self {
         Self {
             fold: None,
@@ -237,14 +237,23 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// The caller supplies the bytes from [`block`](Self::block) in `area`. For a candidate's first block, the recorded unit must equal `block * area.layout().unit`. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if the product exceeds `u32::MAX` or [`Fold::begin`] returns `None`.
+    /// The caller supplies `area.layout().unit` bytes from [`block`](Self::block) in `area`. A candidate's first block must record its byte offset (`block * area.layout().unit`) as its unit. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if that offset exceeds `u32::MAX`, if [`Fold::begin`] returns `None` because the magic or the recorded unit differs, or if the crc over the whole root fails.
     ///
     /// # Panics
     ///
-    /// `feed` panics if a candidate's first block has a length other than `area.layout().unit`. [`Fold::piece`] panics if a later block differs in length from the first.
+    /// `feed` panics if `bytes.len()` differs from `area.layout().unit`. For the first block, `feed` checks the length before reading the header. For a continuation, [`Fold::piece`] panics first if the length differs from the first block's length.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match self.fold {
-            Some(fold) => fold.piece(bytes),
+            Some(fold) => {
+                let folded = fold.piece(bytes);
+                assert_eq!(
+                    bytes.len(),
+                    area.layout().unit as usize,
+                    "a continuation is one area unit: block {}",
+                    self.next
+                );
+                folded
+            }
             None => {
                 assert_eq!(
                     bytes.len(),

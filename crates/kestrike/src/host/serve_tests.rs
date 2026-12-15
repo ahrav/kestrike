@@ -19,7 +19,7 @@ use crate::host::{Exit, HostGate};
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
-use crate::storage::device::sim::{Media, SimControl, sim_attached};
+use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, Reserving, arena_with, foreign};
 use crate::storage::portable::scripted::ScriptedClock;
@@ -937,15 +937,15 @@ pub(crate) fn restart_over(
     store: &Shared,
     media: &Media,
 ) -> (Exit, Target, Option<MetadataOutcome>, usize) {
-    let (exit, target, outcome, (_, writes)) = restart_counting(store, media);
-    (exit, target, outcome, writes)
+    let (exit, target, outcome, control) = restart_observed(store, media);
+    (exit, target, outcome, control.accepted(Operation::Write))
 }
 
-/// Like [`restart_over`], `restart_counting` reports accepted device operations, but its final field is a `(reads, writes)` count pair.
-fn restart_counting(
+/// `restart_observed` returns the device control used during restart bring-up as its fourth field.
+fn restart_observed(
     store: &Shared,
     media: &Media,
-) -> (Exit, Target, Option<MetadataOutcome>, (usize, usize)) {
+) -> (Exit, Target, Option<MetadataOutcome>, SimControl) {
     let registry = own_holds();
     let (arena, clock) = (arena_with(16, 9), Ticking::default());
     let (acquired, control) = restarted((store, &registry, media), &arena, &clock);
@@ -957,11 +957,30 @@ fn restart_counting(
         (OWNER, DEPTH),
         (&control, turns(&control)),
     );
-    let accepted = (
-        control.accepted(Operation::Read),
-        control.accepted(Operation::Write),
+    (exit, target, outcome, control)
+}
+
+/// `accepted_reads` returns `(start, byte length)` pairs in acceptance order. It panics if the capture overflows or its read count differs from `control.accepted(Operation::Read)`.
+fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
+    let capture = control.capture();
+    assert!(
+        !capture.overflow,
+        "the capture holds every accepted command"
     );
-    (exit, target, outcome, accepted)
+    let reads: Vec<(u64, u32)> = capture
+        .events
+        .iter()
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some((device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads.len(), control.accepted(Operation::Read));
+    reads
 }
 
 fn cold_store() -> Shared {
@@ -1037,19 +1056,18 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
         panic!("premise: the volume written on the sealed area holds two sealed roots");
     };
     assert_eq!(a, b, "premise: one format");
+    for slot in [0, IO_UNIT] {
+        assert_eq!(
+            media.borrow()[slot + 8..slot + 10],
+            crate::storage::RECOVERY_SEALED_VERSION.to_le_bytes(),
+            "premise: the root at byte {slot} records the sealed version"
+        );
+    }
     media.borrow_mut()[..IO_UNIT].fill(0);
     assert_eq!(
         root_formats(&media, IO_UNIT as u32),
         [None, Some(b)],
         "premise: slot B alone holds a sealed root"
-    );
-    let version: [u8; 2] = media.borrow()[IO_UNIT + 8..IO_UNIT + 10]
-        .try_into()
-        .expect("two bytes");
-    assert_eq!(
-        version,
-        crate::storage::RECOVERY_SEALED_VERSION.to_le_bytes(),
-        "premise: slot B's root records the sealed version"
     );
     assert_eq!(
         facts(BUFFER).block_write,
@@ -1058,7 +1076,8 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
     );
     let store = cold_store();
     let before = media.borrow().clone();
-    let (exit, target, outcome, (reads, writes)) = restart_counting(&store, &media);
+    let (exit, target, outcome, control) = restart_observed(&store, &media);
+    let (reads, writes) = (accepted_reads(&control), control.accepted(Operation::Write));
     assert_eq!(
         outcome,
         Some(MetadataOutcome::ForeignFormat {
@@ -1073,7 +1092,11 @@ fn a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_an
         "a stored-format refusal requests the retirement"
     );
     assert_eq!(writes, 0, "the device accepts no write");
-    assert_eq!(reads, 2, "the two root probes are the attach's reads");
+    assert_eq!(
+        reads,
+        [(0, IO_UNIT as u32), (IO_UNIT as u64, IO_UNIT as u32)],
+        "the two root probes, slot A then slot B, are the attach's reads"
+    );
     assert!(*media.borrow() == before, "the media is unchanged");
 }
 
