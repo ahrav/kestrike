@@ -295,10 +295,10 @@ pub(crate) trait Reads {
         pair: (&str, &str),
     ) -> Result<Option<(Recorded, bool)>, String>;
 
-    fn located(&self, serial: &str) -> Result<Resolved, Unlocated>;
+    fn resolved(&self, serial: &str) -> Result<Resolved, String>;
 
-    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        (self.located(serial)).map_err(|unlocated| unlocated.answer)
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.resolved(serial).map_err(Unlocated::told)
     }
 }
 
@@ -312,14 +312,6 @@ pub(crate) struct Unlocated {
 }
 
 impl Unlocated {
-    pub(crate) fn stated(answer: String) -> Self {
-        Self {
-            answer,
-            absent: false,
-            unread: None,
-        }
-    }
-
     pub(crate) fn told(answer: String) -> Self {
         let absent = matches!(answer.as_str(), "NotFound" | "Namespaces(0)");
         let named = answer.strip_prefix("Attribute(\"");
@@ -477,8 +469,8 @@ impl Reads for Host {
         binding::held(lock, pair)
     }
 
-    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
-        Host::resolved(self, serial).map_err(Unlocated::told)
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Host::resolved(self, serial)
     }
 }
 
@@ -495,8 +487,8 @@ impl Reads for Binder {
         binding::held(lock, pair)
     }
 
-    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
-        Binder::host(self).located(serial)
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Binder::host(self).resolved(serial)
     }
 }
 

@@ -4580,6 +4580,10 @@ impl Reads for Unbinding<'_> {
         self.kind.held(lock, pair)
     }
 
+    fn resolved(&self, serial: &str) -> Result<super::super::Resolved, String> {
+        self.kind.resolved(serial)
+    }
+
     fn located(
         &self,
         serial: &str,

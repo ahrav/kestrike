@@ -1044,7 +1044,7 @@ fn an_owner_of_kind_ebs_writes_a_clean_end_record_behind_a_read_inside_its_parti
 
 #[test]
 fn a_resolution_answer_that_stays_ends_the_read_behind_the_parting_s_release_and_the_hand_back_s() {
-    use super::measure::{Unlocated, kernel_node};
+    use super::measure::kernel_node;
     const UNREAD: &str = "the block node is unread: the serial's resolution answered Duplicate";
     let _quiet = super::binding::spawn_quiet();
     let rows = [("Duplicate", true), ("NotFound", false)];
@@ -1058,10 +1058,10 @@ fn a_resolution_answer_that_stays_ends_the_read_behind_the_parting_s_release_and
             let answers = std::cell::Cell::new(0);
             let once = || {
                 answers.set(answers.get() + 1);
-                (answers.get() == 1).then(|| Unlocated::told(answer.to_owned()))
+                (answers.get() == 1).then(|| answer.to_owned())
             };
             let seams = Seams {
-                located: Some(&once),
+                resolved: Some(&once),
                 ..Seams::default()
             };
             let binder = Told(bound.binder(), Ok(None), Default::default(), seams);
@@ -13076,7 +13076,7 @@ struct Seams<'h> {
     passed: &'h [(&'h str, &'h str)],
     case: Option<&'static str>,
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
-    located: Option<&'h dyn Fn() -> Option<super::measure::Unlocated>>,
+    resolved: Option<&'h dyn Fn() -> Option<String>>,
 }
 
 impl super::measure::Reads for Told<'_> {
@@ -13097,12 +13097,12 @@ impl super::measure::Reads for Told<'_> {
         held
     }
 
-    fn located(&self, serial: &str) -> Result<super::binding::Resolved, super::measure::Unlocated> {
+    fn resolved(&self, serial: &str) -> Result<super::binding::Resolved, String> {
         self.2.borrow_mut().push("resolved");
-        if let Some(answer) = self.3.located.and_then(|located| located()) {
+        if let Some(answer) = self.3.resolved.and_then(|resolved| resolved()) {
             return Err(answer);
         }
-        super::measure::Reads::located(&self.0, serial)
+        super::measure::Reads::resolved(&self.0, serial)
     }
 }
 

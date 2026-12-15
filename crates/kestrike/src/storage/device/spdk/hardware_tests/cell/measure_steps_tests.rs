@@ -3911,9 +3911,8 @@ impl super::measure::Reads for Told<'_> {
         self.held.clone()
     }
 
-    fn located(&self, _: &str) -> Result<super::binding::Resolved, super::measure::Unlocated> {
-        let told = "a told controller".to_owned();
-        Err(super::measure::Unlocated::stated(told))
+    fn resolved(&self, _: &str) -> Result<super::binding::Resolved, String> {
+        Err("a told controller".to_owned())
     }
 }
 

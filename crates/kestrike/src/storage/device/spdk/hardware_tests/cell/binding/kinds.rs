@@ -327,10 +327,19 @@ impl Reads for Local {
         self.stated.standing(&mappings, check).map(Some)
     }
 
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        (self.located(serial)).map_err(|unlocated| unlocated.answer)
+    }
+
     fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        let stays = |answer: String| Unlocated {
+            answer,
+            absent: false,
+            unread: None,
+        };
         if serial != self.stated.serial {
             let why = format!("the serial {serial:?} is not the stated one");
-            return Err(Unlocated::stated(why));
+            return Err(stays(why));
         }
         let controller = (self.host().0.resolve(&self.stated.request())).map_err(unlocated)?;
         let stated = (
@@ -342,7 +351,7 @@ impl Reads for Local {
             true => Ok(Resolved(controller)),
             false => {
                 let why = "the controller's kind, PCI pair or serial is not the stated one";
-                Err(Unlocated::stated(why.to_owned()))
+                Err(stays(why.to_owned()))
             }
         }
     }
