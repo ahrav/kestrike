@@ -91,8 +91,8 @@ impl Cycle {
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
         readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
-        if let Some(instant) = given.instant {
-            assert_eq!(super::commands::armed(&self.exercise, (instant, given)), 0);
+        if given.instant.is_some() {
+            assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
     }
 
@@ -1122,7 +1122,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
 }
 
 #[test]
-fn a_fill_with_no_instant_fails_at_its_limit_behind_a_record_that_counts_an_act_as_not_owed() {
+fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     let cycle = Cycle::new();
     let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
     (record.ask, record.owed) = (Some(1), 3);
@@ -1133,8 +1133,11 @@ fn a_fill_with_no_instant_fails_at_its_limit_behind_a_record_that_counts_an_act_
         now += 200_000_000;
         Some(now)
     };
-    let unowed = settled((cycle.dir(), cycle.base(), 1), 4, &mut clock).unwrap_err();
-    assert!(unowed.contains("counts 3 of 4"), "{unowed}");
+    let unanswered = settled((cycle.dir(), cycle.base(), 1), 4, &mut clock).unwrap_err();
+    assert!(
+        unanswered.contains("stated no record for ask 2"),
+        "a record that answers an earlier ask does not answer this one: {unanswered}"
+    );
 }
 
 /// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
