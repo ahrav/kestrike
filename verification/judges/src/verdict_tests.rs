@@ -1107,3 +1107,22 @@ fn a_lone_foreign_panic_and_a_header_without_its_thread_id_name_the_failure() {
         "a lone foreign panic",
     );
 }
+
+#[test]
+fn a_stdout_section_without_its_banner_or_with_a_lone_blank_line_is_refused() {
+    let unbannered = block_passed("body ran").replace(&format!("---- {PATH} stdout ----\n"), "");
+    refused(
+        &out(&unbannered),
+        RAN,
+        0,
+        "a stdout section without its banner",
+    );
+    let blank =
+        block_passed("body ran").replace(&format!("---- {PATH} stdout ----\nbody ran\n"), "\n");
+    refused(
+        &out(&blank),
+        RAN,
+        0,
+        "a lone blank line before the closing lines",
+    );
+}
