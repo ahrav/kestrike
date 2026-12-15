@@ -1,0 +1,670 @@
+//! The capture tenure over the cell's simulated rig.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::super::cell::binding::Records;
+use super::super::cell::ops::Class;
+use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
+use super::super::cell::phases::Plan;
+use super::super::cell::samples::{FILE_LIMIT, Samples};
+use super::super::cell::shape::Planner;
+use super::super::cell::sim::Sim;
+use super::super::cell::state;
+use super::super::cell::tape::Tape;
+use super::pass::{Flight, GAP_S, pace_us};
+use super::tenure::{Arm, Captured, SHARE_PERCENT, Spanned, Stand, Stretch, captured};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
+use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
+
+pub(super) const TAPE: &str =
+    include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
+pub(super) const FIRST_US: u64 = 5_000_000;
+pub(super) const STEP_US: u64 = 250;
+
+/// A state directory of the calling case alone, removed at its drop.
+pub(super) struct Dir(PathBuf);
+
+impl Dir {
+    pub(super) fn new() -> Self {
+        Self(crate::scratch::own_dir(&std::env::temp_dir(), "io2", 0o700))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let removed = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+/// The plan of the golden tape: eight objects of the large class, three gets a second.
+pub(super) fn plan() -> Plan {
+    Plan {
+        shape: Shape {
+            bytes: 64 * 1024 * 1024,
+            keys: 8 + 9,
+            classes: vec![
+                Class {
+                    metadata: 64,
+                    body: 4096,
+                },
+                Class {
+                    metadata: 256,
+                    body: 1024 * 1024,
+                },
+            ],
+            concurrency: 2,
+            record: None,
+            cpus: None,
+        },
+        run: "made-run-1".to_owned(),
+        population: 8,
+        rate: 3,
+        steady_s: 2,
+        saturation_s: 1,
+        restart_span_s: 3,
+        refill_cap_s: 60,
+        limit_us: u64::MAX,
+        samples_limit: FILE_LIMIT,
+    }
+}
+
+/// The simulated rig is its own stand: both stretches run over it, and it makes each session at the open that takes it.
+impl<'a> Stand<'a> for Sim<'a> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        Ok(dir.to_owned())
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(self, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+/// A simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us` on the case's clock. It is its own stand.
+pub(super) struct Hooked<'a, 'h> {
+    pub(super) sim: Sim<'a>,
+    pub(super) now: &'h Cell<u64>,
+    pub(super) at_us: u64,
+    pub(super) hook: Option<fn(&Storage<TestPlatform>)>,
+}
+
+impl<'a> Rig<'a> for Hooked<'a, '_> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.sim.step(volume, out);
+        if self.now.get() >= self.at_us
+            && let Some(hook) = self.hook.take()
+        {
+            hook(volume.storage());
+        }
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+impl<'a> CellRig<'a> for Hooked<'a, '_> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> Planner {
+        self.sim.planner()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut Records> {
+        self.sim.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        self.sim.device_dir()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.sim.stop_driver(disk)
+    }
+}
+
+impl<'a> Stand<'a> for Hooked<'a, '_> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        Ok(dir.to_owned())
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(self, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+/// Runs the capture tenure of `plan` over `stand` in `dir`, on a clock that gains [`STEP_US`] at each reading behind `now`.
+pub(super) fn clocked<'a, S: Stand<'a>>(
+    stand: &mut S,
+    plan: &Plan,
+    dir: &Path,
+    now: &Cell<u64>,
+) -> Captured {
+    let tape = Tape::parse(TAPE).unwrap();
+    captured(stand, dir, plan, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    })
+}
+
+/// Runs the capture tenure of `plan` over a simulated rig that `set` prepared, and returns what it left with the rig's count of stopped drivers.
+fn simulated(plan: &Plan, dir: &Dir, set: impl FnOnce(&mut Sim<'_>)) -> (Captured, u32) {
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    set(&mut sim);
+    let ran = clocked(&mut sim, plan, dir.path(), &Cell::new(FIRST_US));
+    (ran, sim.stops)
+}
+
+/// Runs the capture tenure of `plan` over a simulated rig as it is built.
+pub(super) fn played(plan: &Plan, dir: &Dir) -> (Captured, u32) {
+    simulated(plan, dir, |_| {})
+}
+
+/// Runs the capture tenure of `plan` over a simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us`.
+pub(super) fn hooked(
+    plan: &Plan,
+    dir: &Dir,
+    at_us: u64,
+    hook: fn(&Storage<TestPlatform>),
+) -> (Captured, u32) {
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us,
+        hook: Some(hook),
+    };
+    let ran = clocked(&mut rig, plan, dir.path(), &now);
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    (ran, rig.sim.stops)
+}
+
+/// One phase of a samples text: its word, its opening and closing readings, and each row's intended time, start, end, operation, key, outcome and bytes.
+struct Phase {
+    word: String,
+    begin_us: u64,
+    command_us: Option<u64>,
+    end_us: u64,
+    rows: Vec<(u64, u64, u64, String, u64, String, u64)>,
+}
+
+fn phases(text: &str) -> Vec<Phase> {
+    let mut phases: Vec<Phase> = Vec::new();
+    for line in text.lines().skip(1) {
+        let value: Value = serde_json::from_str(line).unwrap();
+        let word = |value: &Value| value.as_str().unwrap().to_owned();
+        if let Some(row) = value.as_array() {
+            let number = |at: usize| row[at].as_u64().unwrap();
+            let row = (
+                number(0),
+                number(1),
+                number(2),
+                word(&row[3]),
+                number(4),
+                word(&row[6]),
+                number(5),
+            );
+            phases.last_mut().unwrap().rows.push(row);
+        } else if let Some(begin_us) = value["begin_us"].as_u64() {
+            phases.push(Phase {
+                word: word(&value["phase"]),
+                begin_us,
+                command_us: value["command_us"].as_u64(),
+                end_us: 0,
+                rows: Vec::new(),
+            });
+        } else {
+            let open = phases.last_mut().unwrap();
+            assert_eq!(value["phase"], open.word.as_str(), "{line}");
+            open.end_us = value["end_us"].as_u64().unwrap();
+        }
+    }
+    phases
+}
+
+/// The capture tenure opens cold behind its zeroing, and its samples file holds the tape's header, `load`, `restart` and `refill` with no row, and the two capture spans: the steady rows whose key lies below the population, each at its intended time, and the saturation rows in a closed cycle, every one a get that hit. One pass stood in flight through both spans at the pace of its units, and ran intact to its end behind the saturation.
+#[test]
+fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fill() {
+    let (plan, dir) = (plan(), Dir::new());
+    let (ran, stops) = played(&plan, &dir);
+    assert_eq!(
+        (&ran.cut, stops),
+        (&None, 2),
+        "the zeroing's driver and the tenure's"
+    );
+    let open = ran.open.as_ref().unwrap();
+    assert_eq!(
+        (open.open, open.owner_file, &open.cut),
+        (Opened::Cold, false, &None)
+    );
+    assert!(ran.samples.whole() && ran.stands());
+    let text = ran.samples.text();
+    let tape = Tape::parse(TAPE).unwrap();
+    let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let golden = tape.header();
+    let stated = serde_json::json!({
+        "form": 1, "kind": golden.kind, "seed": golden.seed,
+        "workload_sha256": golden.workload_sha256, "run": plan.run,
+    });
+    assert_eq!(header, stated);
+    let (fill, miss) = ("\"fill\"", "\"miss\"");
+    assert!(!text.contains(fill) && !text.contains(miss), "{text}");
+
+    let phases = phases(text);
+    let words: Vec<&str> = phases.iter().map(|phase| phase.word.as_str()).collect();
+    assert_eq!(words, ["load", "steady", "saturation", "restart", "refill"]);
+    let [load, steady, saturation, restart, refill] = phases.as_slice() else {
+        panic!("{text}");
+    };
+    for empty in [load, restart, refill] {
+        assert!(empty.rows.is_empty(), "{}: {text}", empty.word);
+    }
+    assert!(load.begin_us < load.end_us && load.end_us <= steady.begin_us);
+    assert!(steady.end_us <= saturation.begin_us);
+    let behind = Some(restart.begin_us);
+    assert!(saturation.end_us <= restart.begin_us && restart.command_us == behind);
+    let ends = (
+        restart.end_us,
+        refill.begin_us,
+        refill.command_us,
+        refill.end_us,
+    );
+    assert_eq!(
+        ends,
+        (restart.begin_us, restart.begin_us, behind, restart.begin_us)
+    );
+
+    let steady_rows = (plan.rate * plan.steady_s) as usize;
+    let hits = (tape.open()[..steady_rows].iter()).filter(|row| row.request.key < plan.population);
+    let intended: Vec<(u64, u64)> = hits
+        .map(|row| (steady.begin_us + row.offset_us.unwrap(), row.request.key))
+        .collect();
+    assert_eq!(
+        intended.len(),
+        4,
+        "premise: two of the six steady rows read a new key"
+    );
+    let played = |phase: &Phase| -> Vec<(u64, u64)> {
+        (phase.rows.iter().map(|row| (row.0, row.4))).collect()
+    };
+    assert_eq!(played(steady), intended);
+    let cycle = tape.saturation().iter().map(|row| row.request.key).cycle();
+    let cycled: Vec<u64> = cycle.take(saturation.rows.len()).collect();
+    let keys: Vec<u64> = saturation.rows.iter().map(|row| row.4).collect();
+    assert_eq!(keys, cycled);
+    assert!(
+        saturation.rows.len() > tape.saturation().len(),
+        "the cycle wraps"
+    );
+    for row in steady.rows.iter().chain(&saturation.rows) {
+        assert_eq!((row.3.as_str(), row.5.as_str()), ("get", "hit"), "{row:?}");
+        assert!(row.6 > 0, "a hit of some bytes: {row:?}");
+    }
+    for span in [steady, saturation] {
+        let ordered = |row: &(u64, u64, u64, String, u64, String, u64)| {
+            span.begin_us <= row.0 && row.0 <= row.1 && row.1 <= row.2 && row.2 <= span.end_us
+        };
+        assert!(span.rows.iter().all(ordered), "{}: {text}", span.word);
+    }
+    assert!(
+        saturation.rows.iter().all(|row| row.0 == row.1),
+        "a closed cycle"
+    );
+    let second = 1_000_000;
+    assert!(saturation.end_us - saturation.begin_us >= plan.saturation_s * second);
+
+    let spanned = |phase: &'static str, span: &Phase| {
+        let length_us = span.end_us - span.begin_us;
+        Spanned {
+            phase,
+            length_us,
+            flight: Flight {
+                in_flight_us: length_us,
+                released_us: 0,
+            },
+        }
+    };
+    let both = vec![spanned("steady", steady), spanned("saturation", saturation)];
+    assert_eq!(ran.spans, both);
+    let outlast = (plan.steady_s + GAP_S + plan.saturation_s) * second;
+    assert!(ran.units > 0 && ran.intact);
+    assert_eq!(ran.pace_us, pace_us(outlast, ran.units));
+    let spans = saturation.end_us - steady.begin_us;
+    assert!(
+        u64::from(ran.units - 1) * ran.pace_us > spans,
+        "the last unit waits behind both spans"
+    );
+    assert!(
+        restart.begin_us - steady.begin_us < u64::from(ran.units - 1) * ran.pace_us,
+        "behind the saturation the pass ends ahead of its last unit's paced time"
+    );
+}
+
+/// The capture arm stands only over a tenure with no cut, an intact pass, a whole samples file and two spans that each held: one of these alone, changed in a tenure that stands, stands the arm down.
+#[test]
+fn the_capture_arm_stands_only_over_an_uncut_intact_whole_tenure_whose_two_spans_held() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut ran = played(&plan, &dir).0;
+    assert!(ran.stands());
+    let share = (ran.spans[1].length_us * SHARE_PERCENT).div_ceil(100);
+    assert!(share > 0, "premise: a span of some length");
+    ran.spans[1].flight.in_flight_us = share - 1;
+    assert!(!ran.stands(), "a microsecond under the share");
+    ran.spans[1].flight.in_flight_us = share;
+    assert!(ran.stands(), "at the share");
+    ran.spans[0].flight.released_us = 1;
+    assert!(!ran.stands(), "a microsecond released");
+    ran.spans[0].flight.released_us = 0;
+    ran.intact = false;
+    assert!(!ran.stands(), "a pass that is not intact");
+    ran.intact = true;
+    let saturation = ran.spans.pop().unwrap();
+    assert!(!ran.stands(), "one span");
+    ran.spans.push(saturation);
+    ran.cut = Some(Cut::new("made"));
+    assert!(!ran.stands(), "a cut");
+    ran.cut = None;
+    assert!(ran.stands());
+    let mut open = Samples::bounded(FILE_LIMIT);
+    open.begin("load", FIRST_US, None).unwrap();
+    ran.samples = open;
+    assert!(!ran.stands(), "a samples file with a phase open");
+}
+
+/// A get of a key the load did not fill misses: the span is cut there, no fill follows, and the tenure is stopped.
+#[test]
+fn a_get_that_misses_cuts_its_capture_span_ahead_of_the_fill_and_stops_the_tenure() {
+    let dir = Dir::new();
+    let plan = Plan {
+        population: 10,
+        ..plan()
+    };
+    let (ran, stops) = played(&plan, &dir);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    let missed = "steady: the get of key 8 missed, and a capture span sends no fill";
+    assert_eq!((cut, stops), (Some(missed), 2));
+    assert!(!ran.stands() && !ran.intact && !ran.samples.whole());
+    assert!(ran.spans.is_empty() && !ran.samples.text().contains("\"fill\""));
+}
+
+/// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record, and a stop that fails behind a cut span is named behind that cut.
+#[test]
+fn a_refused_open_and_a_failed_stop_behind_a_cut_are_named_in_the_tenure_s_cut() {
+    let (plan, dir) = (plan(), Dir::new());
+    let (ran, stops) = simulated(&plan, &dir, |sim| sim.store_refuses = true);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, stops), (Some("open refused store"), 1));
+    let open = ran.open.as_ref().unwrap();
+    assert_eq!(open.reason_code, "store");
+    assert!(!ran.stands() && ran.spans.is_empty());
+
+    let missing = Plan {
+        population: 10,
+        ..self::plan()
+    };
+    let (ran, stops) = simulated(&missing, &dir, |sim| sim.stop_refused_at = Some(2));
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    let missed = "steady: the get of key 8 missed, and a capture span sends no fill";
+    assert_eq!(
+        (cut, stops),
+        (Some(format!("{missed}; stop stop-driver").as_str()), 2)
+    );
+}
+
+/// A pass that stays at one turn behind the capture `saturation` cuts the tenure there with its turn, and the tenure is stopped. The cut falls a gap's length behind that span's close: a run whose limit lies half a second ahead of that reads its limit first, and a run whose limit lies half a second behind it reads the pass's cut.
+#[test]
+fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_close() {
+    let hold: fn(&Storage<TestPlatform>) = |storage| {
+        std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+    };
+    let stayed = "capture-end: the pass stood at Unit(Write(1)) 30 s behind the capture saturation";
+    let held = |limit_us: u64| {
+        let plan = Plan { limit_us, ..plan() };
+        let (ran, stops) = hooked(&plan, &Dir::new(), FIRST_US + 600_000, hold);
+        assert!(!ran.stands() && !ran.intact && stops == 2);
+        ran
+    };
+    let ran = held(u64::MAX);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), Some(stayed));
+    assert_eq!(ran.spans.len(), 2);
+    let closed = phases(ran.samples.text())[2].end_us;
+    let gap = GAP_S * 1_000_000;
+    let ahead = held(closed + gap - 500_000);
+    assert_eq!(ahead.cut.map(|cut| cut.what).as_deref(), Some("limit"));
+    let behind = held(closed + gap + 500_000);
+    assert_eq!(behind.cut.map(|cut| cut.what).as_deref(), Some(stayed));
+}
+
+/// A pass that an abandonment ends, and a pass that an unrecorded insertion releases, each leave the capture arm standing down: the pass's word leaves in flight at the read behind the change, so neither span holds its share, and the pass ends early at its next unit write, behind the saturation. The tenure itself runs to its stop with a whole samples file.
+#[test]
+fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
+    let abandon: fn(&Storage<TestPlatform>) = |storage| {
+        storage.pool().capture_membership_lock().unwrap().abandon();
+    };
+    let release: fn(&Storage<TestPlatform>) = |storage| {
+        storage
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .joined(false);
+    };
+    let whole = {
+        let (plan, dir) = (plan(), Dir::new());
+        played(&plan, &dir).0.spans
+    };
+    let mid_steady = FIRST_US + 600_000;
+    for (hook, word, released) in [(abandon, "Abandoned", false), (release, "Released", true)] {
+        let (plan, dir) = (plan(), Dir::new());
+        let (ran, stops) = hooked(&plan, &dir, mid_steady, hook);
+        let cut = ran.cut.as_ref().map(|cut| cut.what.clone());
+        assert_eq!(cut, Some(format!("capture-unit 1: {word}")), "{word}");
+        assert!(
+            ran.samples.whole() && stops == 2,
+            "{word}: the tenure ran to its stop"
+        );
+        assert!(!ran.intact && !ran.stands(), "{word}");
+        let [steady, saturation] = ran.spans.as_slice() else {
+            panic!("{word}: {:?}", ran.spans);
+        };
+        let lengths = (steady.length_us, saturation.length_us);
+        assert_eq!(lengths, (whole[0].length_us, whole[1].length_us), "{word}");
+        let flown = steady.flight.in_flight_us;
+        assert!(
+            flown > 0 && flown * 100 < steady.length_us * SHARE_PERCENT,
+            "{word}: {steady:?}"
+        );
+        assert_eq!(saturation.flight.in_flight_us, 0, "{word}");
+        let behind = (steady.flight.released_us > 0, saturation.flight.released_us);
+        let expected = match released {
+            true => (true, saturation.length_us),
+            false => (false, 0),
+        };
+        assert_eq!(behind, expected, "{word}: {:?}", ran.spans);
+        assert!(!steady.held() && !saturation.held(), "{word}");
+    }
+}
+
+/// A stand over a simulated rig that admits `held` for whatever directory it is given.
+struct Elsewhere<'a> {
+    sim: Sim<'a>,
+    held: PathBuf,
+}
+
+impl<'a> Stand<'a> for Elsewhere<'a> {
+    fn admits(&self, _: &Path) -> Result<PathBuf, Cut> {
+        Ok(self.held.clone())
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+/// The tenure's zeroing and its open act in the directory its stand admits and in no other: of an owner file in the directory the tenure was given and one in the admitted directory, the zeroing removes the admitted directory's alone, and the open finds none.
+#[test]
+fn the_capture_tenure_zeroes_and_opens_in_the_directory_its_stand_admits() {
+    let (plan, given, held) = (plan(), Dir::new(), Dir::new());
+    let owner = |dir: &Dir| dir.path().join(state::OWNER);
+    for dir in [&given, &held] {
+        std::fs::write(owner(dir), "an owner file\n").unwrap();
+    }
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Elsewhere {
+        sim: Sim::shaped(&arena, &plan.shape),
+        held: held.path().to_owned(),
+    };
+    let ran = clocked(&mut stand, &plan, given.path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, None);
+    let open = ran.open.as_ref().unwrap();
+    assert_eq!((open.open, open.owner_file), (Opened::Cold, false));
+    let kept = std::fs::read_to_string(owner(&given)).map_err(|error| error.kind());
+    assert_eq!(
+        kept.as_deref(),
+        Ok("an owner file\n"),
+        "the directory it was given"
+    );
+    let removed = std::fs::symlink_metadata(owner(&held)).map_err(|error| error.kind());
+    assert_eq!(
+        removed.err(),
+        Some(std::io::ErrorKind::NotFound),
+        "the admitted directory"
+    );
+}
+
+/// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it.
+#[test]
+fn a_span_holds_at_95_percent_in_flight_and_no_released_time() {
+    let span = |in_flight_us: u64, released_us: u64| Spanned {
+        phase: "steady",
+        length_us: 1_000_000,
+        flight: Flight {
+            in_flight_us,
+            released_us,
+        },
+    };
+    assert_eq!(SHARE_PERCENT, 95);
+    assert!(span(1_000_000, 0).held() && span(950_000, 0).held());
+    assert!(!span(949_999, 0).held() && !span(0, 0).held());
+    assert!(!span(1_000_000, 1).held() && !span(950_000, 50_000).held());
+    let empty = Spanned {
+        length_us: 0,
+        ..span(0, 0)
+    };
+    assert!(empty.held(), "a span of no length holds its share");
+}
+
+/// A reading at the run's limit inside a span cuts the tenure with `limit` and stops it; a plan with no slot cuts it ahead of its zeroing.
+#[test]
+fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none() {
+    let dir = Dir::new();
+    let limited = Plan {
+        limit_us: FIRST_US + 600_000,
+        ..plan()
+    };
+    let (ran, stops) = played(&limited, &dir);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, stops), (Some("limit"), 2));
+    assert!(!ran.stands() && !ran.intact && ran.open.is_some());
+    let steady = "{\"phase\":\"steady\",\"begin_us\":";
+    assert!(
+        ran.spans.is_empty() && ran.samples.text().contains(steady),
+        "the limit fell inside the capture steady"
+    );
+
+    let mut slotless = plan();
+    slotless.shape.concurrency = 0;
+    let (ran, stops) = played(&slotless, &dir);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, stops), (Some("concurrency"), 0));
+    assert!(ran.open.is_none() && ran.samples.text().is_empty());
+}

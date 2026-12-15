@@ -1,0 +1,406 @@
+//! The capture pass of the capture arm: one pass a run through the storage's own capture calls, in the order a tenure's duties take them, one transition a step. The pass starts at the capture `steady`'s opening reading, walks the membership `UNIT_ENTRIES` slots a step, takes the side list, encodes the cut on the owner's thread, writes and reads back one checkpoint unit at a time, proves the cut intact and ends. It publishes nothing: the stage ends unpublished and its slot leaves the set.
+//!
+//! Unit writes are paced at one interval: the least whole number of microseconds that, taken once for each unit of the stage, sums past the two capture spans and [`GAP_S`] between them. The first write is due at the encode, so the last is staged one interval short of that sum. A pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. The capture spans send no fill, so no change releases it.
+
+use super::super::cell::binding::seal;
+use super::super::cell::owner::Cut;
+use crate::failover::records::{Layout, UNIT_ENTRIES};
+use crate::net::ownership::Shard;
+use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoint, Units};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::RigVolume;
+use crate::storage::{
+    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, Storage, UnitDone, UnitRefused,
+};
+
+/// The seconds between the two capture spans that the pace of the unit writes allows for. A working value.
+pub(crate) const GAP_S: u64 = 30;
+
+/// What one read of the storage says of the pass: in flight (started, unreleased and not ended), released, or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Word {
+    InFlight,
+    Released,
+    Out,
+}
+
+/// The transition the pass's next step tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Idle,
+    Walk,
+    Save,
+    Encode,
+    Unit(Unit),
+    Prove,
+    Finish,
+    Ended,
+}
+
+/// The command of one checkpoint unit that the pass stages next (`Write`, `Read`) or waits on (`Written`, `Reading`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Write(u32),
+    Written(u32),
+    Read(u32),
+    Reading(u32),
+}
+
+enum Stage {
+    Idle,
+    Walking(checkpoint::Cut),
+    Saving(checkpoint::Cut),
+    Encoding(checkpoint::Cut),
+    Unit(StagedCheckpoint, Unit),
+    Proving(StagedCheckpoint),
+    /// The stage a pass ends over, held until the first try at the pass's end has returned it to the set.
+    Finishing(Option<StagedCheckpoint>),
+    Ended,
+}
+
+/// The microseconds of one capture span that the pass stood in flight and released, summed over the reads of [`Pass::step`] and of the span's close.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Flight {
+    pub(crate) in_flight_us: u64,
+    pub(crate) released_us: u64,
+}
+
+struct Span {
+    read_us: u64,
+    flight: Flight,
+}
+
+pub(crate) struct Pass<'s> {
+    storage: &'s Storage<TestPlatform>,
+    tenure: (Shard, u64),
+    policy: CapturePolicy,
+    possible: PossiblyNamed,
+    reached: Stage,
+    counter: u32,
+    outlast_us: u64,
+    units: u32,
+    pace_us: u64,
+    due_us: u64,
+    paced: bool,
+    intact: bool,
+    ended_early: Option<Cut>,
+    span: Option<Span>,
+}
+
+/// The least whole number of microseconds that, taken once for each of `units` unit writes, sums past `outlast_us`.
+pub(crate) fn pace_us(outlast_us: u64, units: u32) -> u64 {
+    (outlast_us / u64::from(units.max(1))).saturating_add(1)
+}
+
+fn nanos(now_us: u64) -> u64 {
+    now_us.saturating_mul(1_000)
+}
+
+fn unlimited() -> EngineBudget {
+    EngineBudget::new(usize::MAX)
+}
+
+impl<'s> Pass<'s> {
+    /// A pass over `volume`'s storage for a checkpoint of `layout`, with unit writes paced by [`pace_us`] of `outlast_us`. No call of the storage is made: [`start`](Self::start) starts the pass.
+    pub(crate) fn new<D: Disk>(
+        volume: &RigVolume<'s, '_, D>,
+        layout: Layout,
+        outlast_us: u64,
+    ) -> Result<Self, Cut> {
+        let storage = volume.storage();
+        let tenure = (volume.tenure().shard(), volume.session());
+        let members = layout.entries as usize;
+        // The pass paces its unit writes itself, so the policy's own intervals are the least it takes, and its side list holds the whole snapshot.
+        let config = CaptureConfig {
+            n_max: members,
+            slot_bound: storage.pool().records().len(),
+            byte_trigger: 1,
+            time_ceiling_ns: u64::MAX,
+            paced_unit_ns: 1,
+            fast_unit_ns: 1,
+            decision_ns: 1,
+            max_removals_per_second: 1,
+            q_cap: members,
+            extent_words: members,
+        };
+        let policy = CapturePolicy::new(config, 0, &mut unlimited())
+            .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
+        Ok(Self {
+            storage,
+            tenure,
+            policy,
+            possible: PossiblyNamed::new(tenure, layout, None),
+            reached: Stage::Idle,
+            counter: 0,
+            outlast_us,
+            units: 0,
+            pace_us: 0,
+            due_us: 0,
+            paced: true,
+            intact: false,
+            ended_early: None,
+            span: None,
+        })
+    }
+
+    /// Starts the pass at the reading `now_us`: the load's bytes are its byte trigger.
+    pub(crate) fn start(&mut self, now_us: u64) -> Result<(), Cut> {
+        self.policy.changed_bytes(u64::MAX);
+        let free = self.possible.free_slot().is_some();
+        let started =
+            (self.storage).try_start_capture(&mut self.policy, nanos(now_us), false, false, free);
+        match started {
+            Ok(Some(started)) => {
+                self.counter = started.counter;
+                self.reached = Stage::Walking(checkpoint::Cut::new());
+                Ok(())
+            }
+            Ok(None) => Err(Cut::new("capture-start: no pass is due")),
+            Err(error) => Err(Cut::new(format!("capture-start {error:?}"))),
+        }
+    }
+
+    pub(crate) fn turn(&self) -> Turn {
+        match &self.reached {
+            Stage::Idle => Turn::Idle,
+            Stage::Walking(_) => Turn::Walk,
+            Stage::Saving(_) => Turn::Save,
+            Stage::Encoding(_) => Turn::Encode,
+            Stage::Unit(_, unit) => Turn::Unit(*unit),
+            Stage::Proving(_) => Turn::Prove,
+            Stage::Finishing(_) => Turn::Finish,
+            Stage::Ended => Turn::Ended,
+        }
+    }
+
+    /// The units of the stage; 0 until the encode.
+    pub(crate) fn units(&self) -> u32 {
+        self.units
+    }
+
+    /// The interval of the unit writes in microseconds; 0 until the encode.
+    pub(crate) fn pace_us(&self) -> u64 {
+        self.pace_us
+    }
+
+    /// Whether the pass ran to its end, with its cut proven intact and no early end.
+    pub(crate) fn intact(&self) -> bool {
+        self.intact && self.ended_early.is_none() && matches!(self.reached, Stage::Ended)
+    }
+
+    /// What ended the pass early.
+    pub(crate) fn ended_early(&self) -> Option<&Cut> {
+        self.ended_early.as_ref()
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        matches!(self.reached, Stage::Ended)
+    }
+
+    /// Ends the pacing: each later unit write is staged at the first step that finds the journal cell free.
+    pub(crate) fn unpace(&mut self) {
+        self.paced = false;
+    }
+
+    /// One read of the storage's word for the pass: a probe unit that submits nothing passes only while the pass is in flight, and a released pass refuses it as released.
+    pub(crate) fn word(&self) -> Word {
+        match self.storage.submit_capture_unit(self.counter, || ()) {
+            Ok(()) => Word::InFlight,
+            Err(CaptureError::Released) => Word::Released,
+            Err(_) => Word::Out,
+        }
+    }
+
+    /// Opens a capture span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads.
+    pub(crate) fn open(&mut self, begin_us: u64) {
+        self.span = Some(Span {
+            read_us: begin_us,
+            flight: Flight::default(),
+        });
+    }
+
+    /// Closes the open span at `end_us` with one more read and returns its sums.
+    pub(crate) fn close(&mut self, end_us: u64) -> Flight {
+        self.read(end_us);
+        self.span
+            .take()
+            .map_or(Flight::default(), |span| span.flight)
+    }
+
+    fn read(&mut self, now_us: u64) {
+        let word = self.word();
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        let elapsed = now_us.saturating_sub(span.read_us);
+        span.read_us = span.read_us.max(now_us);
+        match word {
+            Word::InFlight => span.flight.in_flight_us += elapsed,
+            Word::Released => span.flight.released_us += elapsed,
+            Word::Out => {}
+        }
+    }
+
+    /// Makes at most one transition of the pass over `volume` at the reading `now_us`, then reads the pass's word for the open span.
+    pub(crate) fn step<D: Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>, now_us: u64) {
+        self.reached = match std::mem::replace(&mut self.reached, Stage::Ended) {
+            Stage::Idle => Stage::Idle,
+            Stage::Walking(cut) => self.walk(cut),
+            Stage::Saving(cut) => self.save(cut),
+            Stage::Encoding(cut) => self.encode(&cut, now_us),
+            Stage::Unit(staged, unit) => self.unit(volume, staged, unit, now_us),
+            Stage::Proving(staged) => self.prove(staged),
+            Stage::Finishing(staged) => self.finish(staged),
+            Stage::Ended => Stage::Ended,
+        };
+        if self.span.is_some() {
+            self.read(now_us);
+        }
+    }
+
+    fn early(&mut self, why: String, staged: Option<StagedCheckpoint>) -> Stage {
+        self.ended_early.get_or_insert_with(|| Cut::new(why));
+        Stage::Finishing(staged)
+    }
+
+    fn walk(&mut self, mut cut: checkpoint::Cut) -> Stage {
+        let (budget, mut copied) = (unlimited(), true);
+        let visited = (self.storage).capture_visit(self.counter, UNIT_ENTRIES as usize, |entry| {
+            copied = copied && cut.push(entry, &budget).is_ok();
+        });
+        match visited {
+            _ if !copied => self.early("capture-walk: no memory for the cut".to_owned(), None),
+            Ok(0) => Stage::Saving(cut),
+            Ok(_) | Err(CaptureError::Unavailable) => Stage::Walking(cut),
+            Err(error) => self.early(format!("capture-walk {error:?}"), None),
+        }
+    }
+
+    fn save(&mut self, mut cut: checkpoint::Cut) -> Stage {
+        match self.storage.capture_saved(self.counter) {
+            Ok(saved) => {
+                cut.save(saved);
+                Stage::Encoding(cut)
+            }
+            Err(CaptureError::Unavailable) => Stage::Saving(cut),
+            Err(error) => self.early(format!("capture-saved {error:?}"), None),
+        }
+    }
+
+    /// Reserves the stage's slot and encodes the whole cut on the calling thread. The first unit write is due at once, and each later one a pace behind the write before it.
+    fn encode(&mut self, cut: &checkpoint::Cut, now_us: u64) -> Stage {
+        let checkpoint = Checkpoint {
+            shard: self.tenure.0,
+            session: self.tenure.1,
+            capture: self.counter,
+        };
+        let Some(seal) = seal(self.storage) else {
+            return self.early("capture-encode: no block-write verdict".to_owned(), None);
+        };
+        let reservation = match self.possible.reserve_stage(checkpoint, cut) {
+            Ok(reservation) => reservation,
+            Err(refusal) => return self.early(format!("capture-reserve {refusal:?}"), None),
+        };
+        let kept = &mut Units::new();
+        match StagedCheckpoint::encode(seal, reservation, (cut, kept), &unlimited()) {
+            Ok(staged) => {
+                self.units = staged.units().len() as u32;
+                self.pace_us = pace_us(self.outlast_us, self.units);
+                self.due_us = now_us;
+                Stage::Unit(staged, Unit::Write(0))
+            }
+            Err((refusal, reservation)) => {
+                self.possible.release(reservation);
+                self.early(format!("capture-encode {refusal:?}"), None)
+            }
+        }
+    }
+
+    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
+    fn unit<D: Disk>(
+        &mut self,
+        volume: &mut RigVolume<'_, '_, D>,
+        mut staged: StagedCheckpoint,
+        unit: Unit,
+        now_us: u64,
+    ) -> Stage {
+        let waits = |refused: UnitRefused| {
+            use UnitRefused::{Buffer, Busy, Unadmitted};
+            matches!(refused, Busy | Buffer | Unadmitted)
+        };
+        let next = match unit {
+            Unit::Write(at) if at >= self.units => return Stage::Proving(staged),
+            Unit::Write(_) if self.paced && now_us < self.due_us => Ok(unit),
+            Unit::Write(at) => {
+                let possible = &self.possible;
+                let written = (self.storage).submit_capture_unit(self.counter, || {
+                    volume.stage_unit_write(possible, &mut staged, at)
+                });
+                match written {
+                    Ok(Ok(())) => {
+                        self.due_us = now_us.saturating_add(self.pace_us);
+                        Ok(Unit::Written(at))
+                    }
+                    Ok(Err(refused)) if waits(refused) => Ok(unit),
+                    Err(CaptureError::Unavailable) => Ok(unit),
+                    Ok(Err(refused)) => Err(format!("capture-unit {at}: write {refused:?}")),
+                    Err(error) => Err(format!("capture-unit {at}: {error:?}")),
+                }
+            }
+            Unit::Written(at) => match volume.take_unit_for(&mut staged) {
+                None => Ok(unit),
+                Some(UnitDone::Written { .. }) => Ok(Unit::Read(at)),
+                Some(done) => Err(format!("capture-unit {at}: {done:?}")),
+            },
+            Unit::Read(at) => match volume.stage_unit_read(&self.possible, (staged.slot(), at)) {
+                Ok(()) => Ok(Unit::Reading(at)),
+                Err(refused) if waits(refused) => Ok(unit),
+                Err(refused) => Err(format!("capture-unit {at}: read {refused:?}")),
+            },
+            Unit::Reading(at) => match volume.take_unit_for(&mut staged) {
+                None => Ok(unit),
+                Some(UnitDone::Read { .. }) if !staged.unit_verified(at) => {
+                    Err(format!("capture-unit {at}: read back other bytes"))
+                }
+                Some(UnitDone::Read { .. }) if at + 1 >= self.units => {
+                    return Stage::Proving(staged);
+                }
+                Some(UnitDone::Read { .. }) => Ok(Unit::Write(at + 1)),
+                Some(done) => Err(format!("capture-unit {at}: {done:?}")),
+            },
+        };
+        match next {
+            Ok(unit) => Stage::Unit(staged, unit),
+            Err(why) => self.early(why, Some(staged)),
+        }
+    }
+
+    /// Takes the proof that the cut may publish. The proof requires the tenure's suffix, so the tenure sends no fill behind it.
+    fn prove(&mut self, staged: StagedCheckpoint) -> Stage {
+        match self.storage.cut_intact(self.tenure, self.counter) {
+            Ok(_) => {
+                self.intact = true;
+                Stage::Finishing(Some(staged))
+            }
+            Err(CaptureError::Unavailable) => Stage::Proving(staged),
+            Err(error) => self.early(format!("capture-proof {error:?}"), Some(staged)),
+        }
+    }
+
+    /// Ends the stage unpublished over the set, then the pass in the storage; a busy capture mutex keeps the pass's end for a later step. A storage that refuses the end otherwise ends the pass early, so a pass that read intact stands only where the storage ended it.
+    fn finish(&mut self, staged: Option<StagedCheckpoint>) -> Stage {
+        if let Some(staged) = staged {
+            staged.abandon(&mut self.possible);
+        }
+        match (self.storage).finish_capture(&mut self.policy, self.counter) {
+            Ok(()) => Stage::Ended,
+            Err(CaptureError::Unavailable) => Stage::Finishing(None),
+            Err(error) => {
+                self.policy.finished();
+                let refused = || Cut::new(format!("capture-finish {error:?}"));
+                self.ended_early.get_or_insert_with(refused);
+                Stage::Ended
+            }
+        }
+    }
+}
