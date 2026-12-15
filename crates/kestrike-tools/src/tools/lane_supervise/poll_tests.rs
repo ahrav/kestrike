@@ -1,9 +1,9 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{paused, polled};
+use super::{paused, polled, polled_on};
 
 const HANG: Duration = Duration::from_secs(60);
 
@@ -56,6 +56,95 @@ fn a_wait_whose_pauses_return_at_once_ends_at_its_limit_and_at_its_caller_s_end(
         Ok(None::<()>)
     });
     assert_eq!((waited.expect("no step fails"), steps.get()), (None, 3));
+}
+
+/// The test requires `polled_on` to call `step` again immediately when the first step advances
+/// the clock to the deadline.
+#[test]
+fn a_wait_whose_limit_passes_during_a_step_takes_one_more_step_behind_the_limit() {
+    let limit = Duration::from_secs(5);
+    let began = Instant::now();
+    let clock = Cell::new(began);
+    let mut steps = Vec::new();
+    let pause = |time: Duration| -> io::Result<()> { panic!("a pause of {time:?}") };
+    let waited = polled_on(&|| clock.get(), limit, HANG, &|| false, &pause, || {
+        assert!(steps.len() < 2, "a third step");
+        steps.push(clock.get() - began);
+        clock.set(began + limit);
+        Ok(None::<()>)
+    });
+    assert_eq!(waited.expect("no step fails"), None);
+    assert_eq!(steps, [Duration::ZERO, limit]);
+}
+
+#[test]
+fn a_step_s_value_or_error_at_the_limit_and_at_its_caller_s_end_is_the_wait_s_result() {
+    let limit = Duration::from_secs(5);
+    let pause = |time: Duration| -> io::Result<()> { panic!("a pause of {time:?}") };
+    for (fails, result) in [(false, Ok(Some(7))), (true, Err(Some(libc::EIO)))] {
+        let began = Instant::now();
+        let clock = Cell::new(began);
+        let mut steps = 0;
+        let waited = polled_on(&|| clock.get(), limit, HANG, &|| false, &pause, || {
+            steps += 1;
+            assert!(steps <= 2, "a third step");
+            clock.set(began + limit);
+            match (steps, fails) {
+                (1, _) => Ok(None),
+                (_, false) => Ok(Some(7)),
+                (_, true) => Err(io::Error::from_raw_os_error(libc::EIO)),
+            }
+        });
+        assert_eq!(waited.map_err(|error| error.raw_os_error()), result);
+        assert_eq!(steps, 2);
+    }
+    let valued = polled(HANG, HANG, &|| true, &pause, || Ok(Some(7)));
+    assert_eq!(valued.expect("the first step answers"), Some(7));
+}
+
+#[test]
+fn a_wait_s_pauses_double_to_its_cap_and_are_cut_to_the_time_left_behind_a_step() {
+    let micros = Duration::from_micros;
+    let began = Instant::now();
+    let clock = Cell::new(began);
+    let (mut steps, pauses) = (Vec::new(), RefCell::new(Vec::new()));
+    let pause = |time: Duration| {
+        assert!(pauses.borrow().len() < 5, "a sixth pause");
+        pauses.borrow_mut().push(time);
+        clock.set(clock.get() + time);
+        Ok(())
+    };
+    let (limit, cap) = (micros(6100), micros(2000));
+    let waited = polled_on(&|| clock.get(), limit, cap, &|| false, &pause, || {
+        assert!(steps.len() < 6, "a seventh step");
+        steps.push(clock.get() - began);
+        clock.set(clock.get() + micros(100));
+        Ok(None::<()>)
+    });
+    assert_eq!(waited.expect("no step fails"), None);
+    assert_eq!(
+        pauses.into_inner(),
+        [500, 1000, 2000, 2000, 100].map(micros)
+    );
+    assert_eq!(steps, [0, 600, 1700, 3800, 5900, 6100].map(micros));
+}
+
+#[test]
+fn a_wait_under_the_largest_cap_doubles_its_pause_without_overflow() {
+    let began = Instant::now();
+    let mut steps = 0;
+    let waited = polled_on(
+        &|| began,
+        HANG,
+        Duration::MAX,
+        &|| false,
+        &|_| Ok(()),
+        || {
+            steps += 1;
+            Ok((steps > 80).then_some(steps))
+        },
+    );
+    assert_eq!(waited.expect("no step fails"), Some(81));
 }
 
 /// A step's value ends the wait ahead of any pause, and a failed pause ends it with the words

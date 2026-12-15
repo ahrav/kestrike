@@ -4781,6 +4781,75 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
     }
 }
 
+#[test]
+fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let held = crate::host::agent::tests::held_unsent_final(&read, run)
+        .entry
+        .expect("the unsent hold's entry");
+    assert!(held.held_unsent() && !held.held_restart() && !held.held_load());
+    assert!(held.recovery.refused_bump_hold() && !held.recovery.unknown_bump_hold());
+    assert_eq!(
+        held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(held)
+    );
+    let unknown = crate::host::agent::tests::held_final(&read, run)
+        .entry
+        .expect("the held restart's entry");
+    assert!(!unknown.held_unsent());
+    let departures = [
+        (
+            "served",
+            VolumeEntry {
+                served: Some(0),
+                ..held
+            },
+        ),
+        (
+            "role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+        (
+            "metadata",
+            VolumeEntry {
+                metadata: Some(Metadata::Unloadable),
+                ..held
+            },
+        ),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.held_unsent(), "{name}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&departed)),
+            Err(ReportError::Field),
+            "{name}"
+        );
+        let other_phase = VolumeEntry {
+            phase: Some(Phase::Parked),
+            ..departed
+        };
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&other_phase)),
+            Ok(other_phase),
+            "{name} under phase parked"
+        );
+    }
+    let untenured = VolumeEntry {
+        tenure: None,
+        served: Some(0),
+        ..held
+    };
+    assert_eq!(
+        VolumeEntry::decode(&entry_bytes(&untenured)),
+        Ok(untenured),
+        "an entry with no tenure decodes"
+    );
+}
+
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
 /// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
 /// when the load's stage recorded one, and a recovery part other than the unknown-bump hold, with every other field
