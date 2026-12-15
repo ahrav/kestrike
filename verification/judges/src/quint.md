@@ -21,8 +21,9 @@ At the root of the copy the judge runs the Quint lane's form:
 quint run <case> --main M --backend typescript --seed S --max-samples N --max-steps K --invariant I --witnesses I
 ```
 
-`quint` is a Node.js script that runs under the first `node` on `PATH`. The lane has no build
-phase.
+`quint` is a Node.js script that runs under the first `node` on `PATH`. Where `JUDGE_NODE` names
+a `node`, the judge puts its directory first on the `PATH` of every phase, the probes included,
+and the command in the receipt holds that `PATH`. The lane has no build phase.
 
 ## Decision lines
 
@@ -45,3 +46,12 @@ hold them.
 | --- | --- | --- |
 | `node` | `node --version`, its one line less the leading `v` | `node` |
 | `quint` | `quint --version`, its one line, under the probed `node` | `quint` |
+
+`JUDGE_NODE` and `JUDGE_QUINT` name the tools by absolute paths; where one is unset, the phases
+start `node` or `quint` from `PATH`. The receipt records the sha256 of each, the file that
+`quint`'s link names for `quint`.
+
+## Receipt inputs
+
+The sha256 of the case module, of every tracked `.qnt` file under `quint/`, and of
+`verification/quint/package-lock.json`.

@@ -10,12 +10,13 @@ pub mod quint;
 pub mod receipt;
 pub mod scratch;
 pub mod tlc;
+mod tools;
 mod tree;
 pub mod verdict;
 mod words;
 
 pub use judge::judge;
-pub use lanes::{LOOM, Lane, WORKSPACE};
+pub use lanes::{LOOM, Lane, QUINT, TLC, WORKSPACE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

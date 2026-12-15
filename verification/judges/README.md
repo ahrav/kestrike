@@ -1,15 +1,20 @@
 # kestrike-judges
 
-The judges of the verification contract's `workspace` and `loom` lanes. A
-judge decides one row of `verification/ledger.json` per run: it runs one
-cargo test by package, target and exact path on a fresh scratch copy of the
-tree, decides the outcome from the tool's recorded output, and writes one
-receipt. The two binaries, `workspace` and `loom`, share one library.
+The judges of the verification contract's `workspace`, `loom`, `tlc` and
+`quint` lanes. A judge decides one row of `verification/ledger.json` per run:
+it runs one check on a fresh scratch copy of the tree, decides the outcome
+from the tool's recorded output, and writes one receipt. The `workspace` and
+`loom` judges run one cargo test by package, target and exact path; the `tlc`
+judge checks one `Safety` conjunct of one TLA+ model; the `quint` judge checks
+one invariant of one case module by simulation. The four binaries share one
+library; [`tlc`](src/tlc.md) and [`quint`](src/quint.md) document their
+lanes' selectors, commands, decision lines and pins.
 
 ## Launchers and words
 
 A grader runs a judge from the repository's root through its launcher,
-`verification/judges/workspace-judge` or `verification/judges/loom-judge`.
+`verification/judges/workspace-judge`, `loom-judge`, `tlc-judge` or
+`quint-judge`.
 Each launcher is one `#!` line that `env -S` splits into a `cargo run` of the
 lane's binary with its build output under `~/.cache/kestrike-judges`; the
 binary reads the launcher path, the word after `--`, as its name. A launcher
@@ -22,6 +27,9 @@ as a tool failure.
 
 - `workspace`: `--package P`, `--target lib` or `--target test:NAME`, `--test PATH`.
 - `loom`: `--package P`, `--module M`, `--test PATH`, where `M` is a module of `PATH`.
+- `tlc`: `--model tla/<Model>MC.tla`, `--config tla/<Model>.cfg`, `--invariant NAME`.
+- `quint`: `--case verification/statements/<file>.qnt`, `--main M`, `--invariant I`,
+  `--seed S`, `--max-samples N`, `--max-steps K`.
 
 The runner's words, `--receipt FILE` and `--mutant` or `--evidence DIR`, may
 stand anywhere among the words after the launcher path. The words less the runner's must equal the
@@ -32,6 +40,10 @@ and a `tools` list of `verification/project.yaml` that repeats a tool or
 holds an item other than `- <name> <version>` exit 2.
 
 ## Outcomes
+
+The table below gives the outcomes of the `workspace` and `loom` lanes; the
+`tlc` and `quint` documents give the decision lines of their lanes, under the
+same four exit codes.
 
 | Exit | Outcome | When |
 | --- | --- | --- |
@@ -59,17 +71,20 @@ A live or a mutant run:
 1. requires the root to be the top of its Git work tree, lists its tracked
    files with `git ls-files`, copies each into a
    fresh scratch directory under `TMPDIR` (mode 0700, outside the root), and
-   takes the sha256 of each input: each tracked file under `crates/` and
-   `.cargo/`, the root `Cargo.toml` and `Cargo.lock`;
+   takes the sha256 of each input of the lane: for `workspace` and `loom`
+   each tracked file under `crates/` and `.cargo/`, the root `Cargo.toml` and
+   `Cargo.lock`; for `tlc` and `quint` the files their documents name;
 2. writes `record.json` into the new directory `FILE.evidence/`;
 3. for `--mutant`, replaces the row's `mutant.old` with `mutant.new` in the
    copy's `mutant.path`, where `old` occurs exactly once;
-4. makes the copy a Git work tree with an index of its files, which the
+4. for `tlc`, writes the rewritten configuration `tla/<Model>.judge.cfg`
+   into the copy, from the copy's own configuration;
+5. makes the copy a Git work tree with an index of its files, which the
    workspace's build script that judges the index reads;
-5. runs the version probes, the build phase and the run phase, each with its
-   streams, status and process group id written into `FILE.evidence/`, and
-   stops at the first phase that decides the outcome;
-6. removes the scratch directory, build output included, and publishes the
+6. runs the version probes, the build phase where the lane has one, and the
+   run phase, each with its streams, status and process group id written into
+   `FILE.evidence/`, and stops at the first phase that decides the outcome;
+7. removes the scratch directory, build output included, and publishes the
    receipt at `FILE`.
 
 `--evidence DIR` runs nothing: it reads `DIR/record.json`, refuses a record
@@ -149,20 +164,23 @@ word of `cargo +1.99.0 --version` must equal the `cargo` pin, that of
 `rustc +1.99.0 --version` the `rustc` pin, and, for `loom`, the version of
 `cargo tree`'s first line less its `v` the `loom` pin. The receipt records
 each probe's line and the sha256 of the `cargo` and `rustc` that `PATH`
-names, the programs the judge starts.
+names, the programs the judge starts. The `tlc` and `quint` lanes' pins are
+those of their documents: `java` and `tla2tools` (with the jar's sha256
+against `jar.sha256` of `verification/tlc/expected.json`), and `node` and
+`quint`.
 
 ## Deadlines and bounds
 
 These are working values, in whole seconds, on `CLOCK_MONOTONIC`, the clock
 of Rust's `Instant` on Linux, which stops while the host is suspended:
 
-| Bound | `workspace` | `loom` |
-| --- | --- | --- |
-| each version probe and each Git step of the copy | 60 | 60 |
-| the tree copy, its Git steps included | 600 | 600 |
-| the build phase | 1200 | 1200 |
-| the run phase | 1200 | 3600 |
-| grace from SIGTERM to SIGKILL | 10 | 10 |
+| Bound | `workspace` | `loom` | `tlc` | `quint` |
+| --- | --- | --- | --- | --- |
+| each version probe and each Git step of the copy | 60 | 60 | 60 | 60 |
+| the tree copy, its Git steps included | 600 | 600 | 600 | 600 |
+| the build phase | 1200 | 1200 | 300 (SANY) | none |
+| the run phase | 1200 | 3600 | 3600 (TLC) | 1800 (`quint run`) |
+| grace from SIGTERM to SIGKILL | 10 | 10 | 10 | 10 |
 
 A phase's deadline runs from its spawn to its exit and the end of both its
 output streams, and each phase of each run starts its own. On expiry, on the
@@ -215,5 +233,5 @@ cargo clippy --locked --manifest-path verification/judges/Cargo.toml --all-targe
 rustfmt --edition 2024 --check verification/judges/src/*.rs verification/judges/src/bin/*.rs
 ```
 
-The cases run no cargo test of the repository: the lanes' cases decide
-recorded evidence, and the phase cases run `sh` stand-ins.
+The cases run no tool: the lanes' cases decide recorded evidence, and the
+phase cases run `sh` stand-ins.

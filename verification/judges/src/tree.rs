@@ -19,13 +19,6 @@ pub fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub fn input(path: &str) -> bool {
-    path.starts_with("crates/")
-        || path.starts_with(".cargo/")
-        || path == "Cargo.toml"
-        || path == "Cargo.lock"
-}
-
 pub fn relative(path: &str) -> bool {
     let path = Path::new(path);
     !path.as_os_str().is_empty()
@@ -130,7 +123,7 @@ impl Copier<'_> {
         }
     }
 
-    pub fn copy(&self, root: &Path) -> Judged<Copied> {
+    pub fn copy(&self, root: &Path, input: &dyn Fn(&str) -> bool) -> Judged<Copied> {
         let top = git(
             &["rev-parse", "--show-cdup"],
             root,

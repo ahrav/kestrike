@@ -111,7 +111,7 @@ impl Fixture {
             ),
         )
         .expect("the words parse");
-        let plan = (lane.plan)(&parsed.selected).expect("a plan");
+        let plan = (lane.plan)(&parsed.selected, &self.root).expect("a plan");
         let dir = self.path(&format!("evidence-{}", phases.len()));
         fs::create_dir(&dir).expect("the evidence directory");
         let record = json!({
@@ -368,7 +368,7 @@ fn a_test_target_row_is_judged_in_that_targets_binary() {
 fn each_lane_runs_the_contracts_commands() {
     let plan = |lane: &Lane, words: &[String]| {
         let parsed = words::parse(lane.selectors, launched(words, &["--receipt", "r"]));
-        (lane.plan)(&parsed.expect("the words parse").selected)
+        (lane.plan)(&parsed.expect("the words parse").selected, Path::new("/"))
             .expect("a plan")
             .command()
     };

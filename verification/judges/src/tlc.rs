@@ -5,7 +5,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::{Judged, Outcome, Verdict, ledger, phase, refuse};
+use crate::lanes::{Check, Plan, Probe, Stream};
+use crate::{Judged, Outcome, Verdict, ledger, phase, refuse, tools};
 
 pub const DECLARATION: &str = "verification/tlc/expected.json";
 
@@ -127,6 +128,59 @@ impl Selectors {
         .map(str::to_owned)
         .to_vec()
     }
+}
+
+fn jar(path: Option<&std::ffi::OsStr>) -> Judged<String> {
+    let named = tools::named("JUDGE_TLA_TOOLS_JAR", "tla2tools.jar")?;
+    if named.contains('/') {
+        return Ok(named);
+    }
+    let found = tools::located(&named, path, false).ok();
+    Ok(found
+        .and_then(|found| found.to_str().map(str::to_owned))
+        .unwrap_or(named))
+}
+
+pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
+    let declaration = ledger::json(&root.join(DECLARATION))?;
+    let selectors = Selectors::parse(selected, &declaration)?;
+    let declared = declaration
+        .get("jar")
+        .and_then(|jar| jar.get("sha256"))
+        .and_then(Value::as_str)
+        .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| refuse(format!("{DECLARATION} declares no jar.sha256")))?;
+    let java = tools::named("JUDGE_JAVA", "java")?;
+    let jar = jar(std::env::var_os("PATH").as_deref())?;
+    let probes = vec![
+        Probe {
+            name: "java-version",
+            tool: "java",
+            argv: vec![java.clone(), "-version".to_owned()],
+            stream: Stream::Err,
+            version: java_version,
+            file: None,
+            declared: None,
+        },
+        Probe {
+            name: "jar-manifest",
+            tool: "tla2tools",
+            argv: extract(&java, &jar),
+            stream: Stream::File(MANIFEST),
+            version: manifest_version,
+            file: Some(jar.clone()),
+            declared: Some(declared.to_owned()),
+        },
+    ];
+    Ok(Plan {
+        env: Vec::new(),
+        probes,
+        build: Some(selectors.sany(&java, &jar)),
+        run: selectors.tlc(&java, &jar),
+        dir: "tla",
+        inputs: vec!["tla/".to_owned(), DECLARATION.to_owned()],
+        check: Check::Tlc(selectors),
+    })
 }
 
 fn keyword(line: &str) -> Option<&str> {

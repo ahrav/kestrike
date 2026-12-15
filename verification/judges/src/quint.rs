@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::{Judged, Outcome, Verdict, refuse};
+use crate::lanes::{Check, Plan, Probe, Stream};
+use crate::{Judged, Outcome, Verdict, refuse, tools};
 
 pub const STATEMENTS: &str = "verification/statements/";
 
@@ -169,6 +170,43 @@ pub fn node_version(out: &str) -> Option<(&str, &str)> {
 
 pub fn quint_version(out: &str) -> Option<(&str, &str)> {
     one_line(out).map(|line| (line, line))
+}
+
+pub fn plan(selected: &BTreeMap<String, String>, root: &Path) -> Judged<Plan> {
+    let selectors = Selectors::parse(selected, root)?;
+    let node = tools::named("JUDGE_NODE", "node")?;
+    let quint = tools::named("JUDGE_QUINT", "quint")?;
+    let env = if node.contains('/') {
+        let path = std::env::var("PATH").unwrap_or_default();
+        vec![("PATH".to_owned(), search(&node, &path)?)]
+    } else {
+        Vec::new()
+    };
+    let probe = |name, tool, argv: &str, version| Probe {
+        name,
+        tool,
+        argv: vec![argv.to_owned(), "--version".to_owned()],
+        stream: Stream::Out,
+        version,
+        file: None,
+        declared: None,
+    };
+    Ok(Plan {
+        env,
+        probes: vec![
+            probe("node-version", "node", &node, node_version),
+            probe("quint-version", "quint", &quint, quint_version),
+        ],
+        build: None,
+        run: selectors.run(&quint),
+        dir: "",
+        inputs: vec![
+            selectors.case.clone(),
+            "quint/*.qnt".to_owned(),
+            LOCK.to_owned(),
+        ],
+        check: Check::Quint(selectors),
+    })
 }
 
 fn witnessed(line: &str, invariant: &str) -> Option<(u64, u64)> {

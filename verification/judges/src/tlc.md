@@ -51,3 +51,16 @@ error of its own.
 | `java` | the quoted version on the first line of `java -version`'s standard error | `java` |
 | the jar | its sha256 | `jar.sha256` of `verification/tlc/expected.json` |
 | the jar | `Implementation-Version` of `META-INF/MANIFEST.MF`, which the JDK's own `jar` tool extracts: `java -m jdk.jartool/sun.tools.jar.Main --extract --file <jar> META-INF/MANIFEST.MF` | `tla2tools` |
+
+`JUDGE_JAVA` and `JUDGE_TLA_TOOLS_JAR` name the tools by absolute paths. Where `JUDGE_JAVA` is
+unset, the phases start `java` from `PATH`; where `JUDGE_TLA_TOOLS_JAR` is unset, the judge takes
+the first regular file `tla2tools.jar` in a directory of `PATH`. The probes, the build phase
+(SANY) and the run phase (TLC) all start the same `java` with the same jar, and the receipt
+records the sha256 of both. The probe `jar-manifest` runs in its own directory
+`jar-manifest.dir` of the evidence, which then holds the extracted manifest, so `--evidence`
+reads the same manifest again. A replay takes the same tool variables as the run it replays,
+since the command it compares holds the tools' paths.
+
+## Receipt inputs
+
+The sha256 of every tracked file under `tla/` and of `verification/tlc/expected.json`.

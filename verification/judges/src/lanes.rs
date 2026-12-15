@@ -1,27 +1,80 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::phase::Bounds;
 use crate::words::{name, test_path};
-use crate::{Judged, refuse};
+use crate::{Judged, Verdict, quint, refuse, tlc, verdict};
 
 pub const TOOLCHAIN: &str = "+1.99.0";
+
+/// `Stream` selects the input for `Probe::version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Out,
+    Err,
+    File(&'static str),
+}
 
 pub struct Probe {
     pub name: &'static str,
     pub tool: &'static str,
     pub argv: Vec<String>,
+    pub stream: Stream,
     pub version: fn(&str) -> Option<(&str, &str)>,
+    pub file: Option<String>,
+    pub declared: Option<String>,
+}
+
+impl Probe {
+    pub fn start(&self) -> &str {
+        self.file.as_deref().unwrap_or(&self.argv[0])
+    }
+}
+
+pub enum Check {
+    Libtest { stem: String, path: String },
+    Tlc(tlc::Selectors),
+    Quint(quint::Selectors),
+}
+
+impl Check {
+    pub fn prepare(&self, tree: &Path) -> Judged<()> {
+        match self {
+            Check::Tlc(selectors) => selectors.prepare(tree),
+            Check::Libtest { .. } | Check::Quint(_) => Ok(()),
+        }
+    }
+
+    pub fn built(&self, code: i32, out: &str, err: &str) -> Judged<()> {
+        match self {
+            Check::Tlc(selectors) => tlc::sany(code, out, &selectors.module()),
+            _ if code == 0 => Ok(()),
+            _ => {
+                let error = verdict::first_error(err);
+                Err(refuse(format!("the build failed, exit {code}: {error}")))
+            }
+        }
+    }
+
+    pub fn verdict(&self, code: i32, out: &str, err: &str) -> Verdict {
+        match self {
+            Check::Libtest { stem, path } => verdict::libtest(out, err, code, stem, path),
+            Check::Tlc(selectors) => tlc::verdict(code, out, err, selectors.invariant()),
+            Check::Quint(selectors) => quint::verdict(code, out, err, selectors),
+        }
+    }
 }
 
 pub struct Plan {
     pub env: Vec<(String, String)>,
     pub probes: Vec<Probe>,
-    pub build: Vec<String>,
+    pub build: Option<Vec<String>>,
     pub run: Vec<String>,
-    pub stem: String,
-    pub path: String,
+    pub dir: &'static str,
+    pub inputs: Vec<String>,
+    pub check: Check,
 }
 
 impl Plan {
@@ -36,9 +89,24 @@ impl Plan {
             .iter()
             .map(|probe| (probe.name, probe.argv.as_slice()))
             .collect();
-        phases.insert("build", &self.build);
+        if let Some(build) = &self.build {
+            phases.insert("build", build);
+        }
         phases.insert("run", &self.run);
-        json!({ "env": env, "phases": phases })
+        match self.dir {
+            "" => json!({ "env": env, "phases": phases }),
+            dir => json!({ "env": env, "phases": phases, "dir": dir }),
+        }
+    }
+
+    /// The first `*` of an input separates the required path prefix and suffix. Literal
+    /// inputs ending in `/` match by prefix; other literal inputs match exactly.
+    pub fn covers(&self, path: &str) -> bool {
+        self.inputs.iter().any(|input| match input.split_once('*') {
+            Some((dir, suffix)) => path.starts_with(dir) && path.ends_with(suffix),
+            None if input.ends_with('/') => path.starts_with(input.as_str()),
+            None => path == input,
+        })
     }
 }
 
@@ -46,10 +114,10 @@ pub struct Lane {
     pub name: &'static str,
     pub selectors: &'static [&'static str],
     pub bounds: Bounds,
-    pub plan: fn(&BTreeMap<String, String>) -> Judged<Plan>,
+    pub plan: fn(&BTreeMap<String, String>, &Path) -> Judged<Plan>,
 }
 
-fn words(text: &[&str]) -> Vec<String> {
+pub fn words(text: &[&str]) -> Vec<String> {
     text.iter().map(|word| word.to_string()).collect()
 }
 
@@ -76,13 +144,19 @@ fn versions() -> Vec<Probe> {
             name: "cargo-version",
             tool: "cargo",
             argv: words(&["cargo", TOOLCHAIN, "--version"]),
+            stream: Stream::Out,
             version: second_word,
+            file: None,
+            declared: None,
         },
         Probe {
             name: "rustc-version",
             tool: "rustc",
             argv: words(&["rustc", TOOLCHAIN, "--version"]),
+            stream: Stream::Out,
             version: second_word,
+            file: None,
+            declared: None,
         },
     ]
 }
@@ -105,7 +179,7 @@ fn path(chosen: &BTreeMap<String, String>) -> Judged<&str> {
         .ok_or_else(|| refuse(format!("{path} is no test path")))
 }
 
-fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+pub fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -118,7 +192,11 @@ fn phases(base: &[&str], tail: &[&str]) -> (Vec<String>, Vec<String>) {
     (words(&build), words(&run))
 }
 
-fn workspace(chosen: &BTreeMap<String, String>) -> Judged<Plan> {
+fn cargo_inputs() -> Vec<String> {
+    words(&["crates/", ".cargo/", "Cargo.toml", "Cargo.lock"])
+}
+
+fn workspace(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let target = selected(chosen, "--target");
@@ -144,14 +222,18 @@ fn workspace(chosen: &BTreeMap<String, String>) -> Judged<Plan> {
             ("KESTRIKE_REQUIRE_BODY", "1"),
         ]),
         probes: versions(),
-        build,
+        build: Some(build),
         run,
-        stem: stem.replace('-', "_"),
-        path: path.to_owned(),
+        dir: "",
+        inputs: cargo_inputs(),
+        check: Check::Libtest {
+            stem: stem.replace('-', "_"),
+            path: path.to_owned(),
+        },
     })
 }
 
-fn loom(chosen: &BTreeMap<String, String>) -> Judged<Plan> {
+fn loom(chosen: &BTreeMap<String, String>, _: &Path) -> Judged<Plan> {
     let package = package(chosen)?;
     let path = path(chosen)?;
     let module = selected(chosen, "--module");
@@ -169,7 +251,10 @@ fn loom(chosen: &BTreeMap<String, String>) -> Judged<Plan> {
         name: "loom-tree",
         tool: "loom",
         argv: words(&[&tree[..], &["--target", "all", "--depth", "0"]].concat()),
+        stream: Stream::Out,
         version: loom_version,
+        file: None,
+        declared: None,
     });
     let base = [
         "cargo",
@@ -189,10 +274,14 @@ fn loom(chosen: &BTreeMap<String, String>) -> Judged<Plan> {
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
         ]),
         probes,
-        build,
+        build: Some(build),
         run,
-        stem: package.replace('-', "_"),
-        path: path.to_owned(),
+        dir: "",
+        inputs: cargo_inputs(),
+        check: Check::Libtest {
+            stem: package.replace('-', "_"),
+            path: path.to_owned(),
+        },
     })
 }
 
@@ -220,4 +309,30 @@ pub const LOOM: Lane = Lane {
         grace: 10,
     },
     plan: loom,
+};
+
+pub const TLC: Lane = Lane {
+    name: "tlc",
+    selectors: &tlc::SELECTORS,
+    bounds: Bounds {
+        probe: 60,
+        copy: 600,
+        build: 300,
+        run: 3600,
+        grace: 10,
+    },
+    plan: tlc::plan,
+};
+
+pub const QUINT: Lane = Lane {
+    name: "quint",
+    selectors: &quint::SELECTORS,
+    bounds: Bounds {
+        probe: 60,
+        copy: 600,
+        build: 0,
+        run: 1800,
+        grace: 10,
+    },
+    plan: quint::plan,
 };

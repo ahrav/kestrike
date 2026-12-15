@@ -1,0 +1,1 @@
+#!/usr/bin/env -S cargo +1.99.0 run --quiet --locked --release --manifest-path verification/judges/Cargo.toml --target-dir ${HOME}/.cache/kestrike-judges --bin tlc --

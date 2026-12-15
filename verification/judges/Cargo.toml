@@ -2,7 +2,7 @@
 name = "kestrike-judges"
 version = "0.1.0"
 edition = "2024"
-description = "Judges one row of the verification contract's ledger per run, on the workspace and loom lanes, and writes its receipt."
+description = "Judges one row of the verification contract's ledger per run, on the workspace, loom, TLC and Quint lanes, and writes its receipt."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
@@ -20,6 +20,14 @@ path = "src/bin/workspace.rs"
 [[bin]]
 name = "loom"
 path = "src/bin/loom.rs"
+
+[[bin]]
+name = "tlc"
+path = "src/bin/tlc.rs"
+
+[[bin]]
+name = "quint"
+path = "src/bin/quint.rs"
 
 # Cargo builds and resolves the judges as a workspace of their own, with their own lock.
 [workspace]

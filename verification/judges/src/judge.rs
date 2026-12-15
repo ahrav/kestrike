@@ -1,22 +1,25 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI32;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::lanes::{Lane, Plan};
+use crate::lanes::{Lane, Plan, Probe, Stream};
 use crate::phase::{self, Clock, Context, Phase, Status};
 use crate::words::{self, Mode, Words};
-use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tree, verdict};
+use crate::{Judged, Verdict, ledger, receipt, refuse, scratch, tools, tree, verdict};
 
-const SOURCES: [(&str, &[u8]); 16] = [
+const SOURCES: [(&str, &[u8]); 19] = [
     ("Cargo.lock", include_bytes!("../Cargo.lock")),
     ("Cargo.toml", include_bytes!("../Cargo.toml")),
     ("src/bin/loom.rs", include_bytes!("bin/loom.rs")),
+    ("src/bin/quint.rs", include_bytes!("bin/quint.rs")),
+    ("src/bin/tlc.rs", include_bytes!("bin/tlc.rs")),
     ("src/bin/workspace.rs", include_bytes!("bin/workspace.rs")),
     ("src/judge.rs", include_bytes!("judge.rs")),
     ("src/lanes.rs", include_bytes!("lanes.rs")),
@@ -27,6 +30,7 @@ const SOURCES: [(&str, &[u8]); 16] = [
     ("src/receipt.rs", include_bytes!("receipt.rs")),
     ("src/scratch.rs", include_bytes!("scratch.rs")),
     ("src/tlc.rs", include_bytes!("tlc.rs")),
+    ("src/tools.rs", include_bytes!("tools.rs")),
     ("src/tree.rs", include_bytes!("tree.rs")),
     ("src/verdict.rs", include_bytes!("verdict.rs")),
     ("src/words.rs", include_bytes!("words.rs")),
@@ -52,17 +56,24 @@ struct Prepared {
     starts: BTreeMap<String, String>,
 }
 
-fn started(name: &str) -> Judged<String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        let executable = std::fs::metadata(&candidate)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
-        if executable {
-            return Ok(tree::sha256(&ledger::read(&candidate)?));
+fn starts(plan: &Plan) -> Judged<BTreeMap<String, String>> {
+    let path = match plan.env.iter().find(|(key, _)| key == "PATH") {
+        Some((_, path)) => Some(OsString::from(path)),
+        None => std::env::var_os("PATH"),
+    };
+    let mut starts = BTreeMap::new();
+    for probe in &plan.probes {
+        for (start, executable) in [
+            (&probe.argv[0], true),
+            (&probe.start().to_owned(), probe.file.is_none()),
+        ] {
+            if !starts.contains_key(start) {
+                let found = tools::located(start, path.as_deref(), executable)?;
+                starts.insert(start.clone(), tools::digest(&found)?);
+            }
         }
     }
-    Err(refuse(format!("no {name} on PATH")))
+    Ok(starts)
 }
 
 fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
@@ -84,20 +95,16 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
             "the words `{own}` differ from row {id}'s judge words"
         )));
     }
-    let plan = (lane.plan)(&words.selected)?;
+    let plan = (lane.plan)(&words.selected, root)?;
     let tools: Vec<&str> = plan.probes.iter().map(|probe| probe.tool).collect();
     let pins = ledger::pins(&root.join(PROJECT), &tools)?;
     let target = receipt::target(root, &words.receipt)?;
-    let mut starts = BTreeMap::new();
+    let mut started = BTreeMap::new();
     if !matches!(words.mode, Mode::Replay(_)) {
         if words.mode == Mode::Mutant && row.mutant.is_none() {
             return Err(refuse(format!("row {} has no mutant", words.row)));
         }
-        for probe in &plan.probes {
-            if !starts.contains_key(&probe.argv[0]) {
-                starts.insert(probe.argv[0].clone(), started(&probe.argv[0])?);
-            }
-        }
+        started = starts(&plan)?;
         receipt::reserve(&target)?;
     }
     Ok(Prepared {
@@ -106,7 +113,7 @@ fn prepare(lane: &Lane, root: &Path, args: Vec<OsString>) -> Judged<Prepared> {
         plan,
         pins,
         target,
-        starts,
+        starts: started,
     })
 }
 
@@ -126,18 +133,41 @@ fn recorded(dir: &Path, name: &str) -> Judged<(i32, String, String)> {
     Ok((code, stream("out")?, stream("err")?))
 }
 
-type Live<'a> = dyn FnMut(&str, &[String], u64) -> Judged<()> + 'a;
+/// Where a phase starts: below the copy's top, or in its own directory `<name>.dir` of the
+/// evidence.
+enum At<'a> {
+    Copy(&'a str),
+    Own,
+}
+
+type Live<'a> = dyn FnMut(&str, &[String], At, u64) -> Judged<()> + 'a;
+
+fn own(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.dir"))
+}
+
+fn probed(probe: &Probe, dir: &Path, out: String, err: String) -> Judged<String> {
+    match probe.stream {
+        Stream::Out => Ok(out),
+        Stream::Err => Ok(err),
+        Stream::File(file) => ledger::text(&own(dir, probe.name).join(file)),
+    }
+}
 
 fn decide(
     lane: &Lane,
     prepared: &Prepared,
     dir: &Path,
-    lines: &mut BTreeMap<String, String>,
+    ran: &mut Ran,
     live: &mut Live,
 ) -> Judged<Verdict> {
     let plan = &prepared.plan;
     for probe in &plan.probes {
-        live(probe.name, &probe.argv, lane.bounds.probe)?;
+        let at = match probe.stream {
+            Stream::File(_) => At::Own,
+            Stream::Out | Stream::Err => At::Copy(""),
+        };
+        live(probe.name, &probe.argv, at, lane.bounds.probe)?;
         let (code, out, err) = recorded(dir, probe.name)?;
         if code != 0 {
             let error = verdict::first_error(&err);
@@ -146,10 +176,11 @@ fn decide(
                 probe.name
             )));
         }
-        let found = (probe.version)(&out);
+        let text = probed(probe, dir, out, err)?;
+        let found = (probe.version)(&text);
         let (line, version) =
             found.ok_or_else(|| refuse(format!("unparsed {} probe output", probe.name)))?;
-        lines.insert(probe.tool.to_owned(), line.to_owned());
+        ran.lines.insert(probe.tool.to_owned(), line.to_owned());
         let pin = &prepared.pins[probe.tool];
         if version != pin {
             let (tool, name) = (probe.tool, probe.name);
@@ -157,16 +188,24 @@ fn decide(
                 "drift: {tool} is pinned at {pin}; {name} printed `{line}`"
             )));
         }
+        if let Some(declared) = &probe.declared {
+            let found = ran.starts.get(probe.start()).and_then(Value::as_str);
+            if found != Some(declared.as_str()) {
+                let (tool, found) = (probe.tool, found.unwrap_or("unrecorded"));
+                return Err(refuse(format!(
+                    "drift: {tool} is declared at sha256 {declared}; its file holds {found}"
+                )));
+            }
+        }
     }
-    live("build", &plan.build, lane.bounds.build)?;
-    let (code, _, err) = recorded(dir, "build")?;
-    if code != 0 {
-        let error = verdict::first_error(&err);
-        return Err(refuse(format!("the build failed, exit {code}: {error}")));
+    if let Some(build) = &plan.build {
+        live("build", build, At::Copy(plan.dir), lane.bounds.build)?;
+        let (code, out, err) = recorded(dir, "build")?;
+        plan.check.built(code, &out, &err)?;
     }
-    live("run", &plan.run, lane.bounds.run)?;
+    live("run", &plan.run, At::Copy(plan.dir), lane.bounds.run)?;
     let (code, out, err) = recorded(dir, "run")?;
-    Ok(verdict::libtest(&out, &err, code, &plan.stem, &plan.path))
+    Ok(plan.check.verdict(code, &out, &err))
 }
 
 struct Ran {
@@ -193,7 +232,7 @@ fn live(
         probe: lane.bounds.probe,
         until: Instant::now() + Duration::from_secs(lane.bounds.copy),
     };
-    let copied = copier.copy(root)?;
+    let copied = copier.copy(root, &|path| prepared.plan.covers(path))?;
     ran.inputs = json!(copied.inputs);
     let record = json!({
         "row": prepared.words.row,
@@ -206,6 +245,7 @@ fn live(
     if let (Mode::Mutant, Some(mutant)) = (&prepared.words.mode, &prepared.row.mutant) {
         tree::mutate(&copied.tree, mutant)?;
     }
+    prepared.plan.check.prepare(&copied.tree)?;
     copier.index(&copied.tree)?;
     let mut env = prepared.plan.env.clone();
     let target = copied.tree.join("target").display().to_string();
@@ -215,19 +255,32 @@ fn live(
         grace: lane.bounds.grace,
         stop,
     };
-    let clock = &mut ran.clock;
-    let mut run = |name: &str, argv: &[String], seconds: u64| -> Judged<()> {
+    let dir = prepared.target.evidence();
+    let mut clock = Clock::default();
+    let mut run = |name: &str, argv: &[String], at: At, seconds: u64| -> Judged<()> {
+        let cwd = match at {
+            At::Copy(below) => copied.tree.join(below),
+            At::Own => {
+                let cwd = own(dir, name);
+                DirBuilder::new()
+                    .mode(0o700)
+                    .create(&cwd)
+                    .map_err(|error| refuse(format!("{}: {error}", cwd.display())))?;
+                cwd
+            }
+        };
         let step = Phase {
             name,
             argv,
-            cwd: &copied.tree,
+            cwd: &cwd,
             env: &env,
             seconds,
         };
-        phase::run(&step, &context, clock).map(|_| ())
+        phase::run(&step, &context, &mut clock).map(|_| ())
     };
-    let dir = prepared.target.evidence();
-    decide(lane, prepared, dir, &mut ran.lines, &mut run)
+    let decided = decide(lane, prepared, dir, ran, &mut run);
+    ran.clock = clock;
+    decided
 }
 
 fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged<Verdict> {
@@ -257,7 +310,7 @@ fn replay(lane: &Lane, prepared: &Prepared, dir: &Path, ran: &mut Ran) -> Judged
     };
     ran.inputs = inputs.clone();
     ran.starts = starts.clone();
-    decide(lane, prepared, dir, &mut ran.lines, &mut |_, _, _| Ok(()))
+    decide(lane, prepared, dir, ran, &mut |_, _, _, _| Ok(()))
 }
 
 fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
@@ -266,7 +319,7 @@ fn body(prepared: &Prepared, ran: &Ran, verdict: &Verdict) -> Value {
         let tool = json!({
             "pin": prepared.pins[probe.tool],
             "line": ran.lines.get(probe.tool),
-            "sha256": ran.starts.get(&probe.argv[0]),
+            "sha256": ran.starts.get(probe.start()),
         });
         tools.insert(probe.tool.to_owned(), tool);
     }
@@ -348,3 +401,7 @@ pub fn judge(
 #[cfg(test)]
 #[path = "judge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "judge_model_tests.rs"]
+mod model_tests;
