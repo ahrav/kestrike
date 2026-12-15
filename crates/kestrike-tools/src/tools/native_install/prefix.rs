@@ -16,7 +16,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::fis_controller::writable_and_searchable;
+use crate::tools::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
 
 pub const LISTED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-";
