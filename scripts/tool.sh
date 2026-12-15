@@ -45,6 +45,8 @@ function launch {
 # `unset -n` clears a caller's name reference itself before `unset -v` clears a variable with its attributes.
 # When /proc/self/fd/2 exists, the build's shell inherits the caller's standard error on descriptor 9 and
 # /dev/null on descriptor 2. Its standard input is /dev/null, so the caller's input stays whole for the binary.
+# `exec -c` gives `/usr/bin/env` and its loader an empty environment, and `env -i` gives the build's shell the
+# listed names alone.
 # `[[ -R $entry ]]` identifies a name reference before indirect expansion can read its target. Bash 5.2 under
 # nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes of a set name.
 if [[ ${1-} != --build ]]; then
@@ -65,10 +67,10 @@ if [[ ${1-} != --build ]]; then
           fields+=("$entry=${!entry}")
       done
       if [[ ${1-} == --fresh-build ]]; then
-        \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+        \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
           "${2-}" </dev/null
       else
-        \exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+        \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
           </dev/null
       fi
     fi

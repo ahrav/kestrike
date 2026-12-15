@@ -48,7 +48,8 @@ its bash is release 4.4 or later, `/usr/bin/env` and `/bin/bash` are executable 
 `/proc/self/cmdline` and `/proc/self/environ` are readable. The launcher therefore builds on Linux alone. On
 a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The caller's
-shell then starts the build's shell ahead of every other step: `/usr/bin/env -i` starts
+shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
+an empty environment, starts
 `/bin/bash --noprofile --norc -- <the launcher's file> --build`, with the directory of a
 [fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
 caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`,

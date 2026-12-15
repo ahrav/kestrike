@@ -2740,7 +2740,7 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
     assert!(
         trace
             .lines()
-            .any(|line| line.starts_with("\\exec /usr/bin/env -i")),
+            .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
         "{trace}"
     );
     for step in ["mapfile", "chunks"] {
@@ -2782,7 +2782,7 @@ fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
     assert!(
         trace
             .lines()
-            .any(|line| line.starts_with("\\exec /usr/bin/env -i")),
+            .any(|line| line.starts_with("\\exec -c /usr/bin/env -i")),
         "{trace}"
     );
     for step in [
@@ -3205,6 +3205,54 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
         let output = tree.call(&["scan-weakened-tests"]);
         let line = format!("tool.sh: no build outside a clean shell: {reason}\n");
         refused_unbuilt(&tree, reason, &output, &line, "");
+    }
+}
+
+#[test]
+fn the_build_s_first_program_starts_with_no_caller_variable() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let recorder = tree.at("recorder");
+    let record = tree.at("env.start");
+    fs::write(
+        &recorder,
+        format!(
+            "#!/bin/sh\n/usr/bin/cat /proc/self/environ > '{}'\nexec /usr/bin/env \"$@\"\n",
+            record.display()
+        ),
+    )
+    .expect("the recorder is written");
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+    let start = "/usr/bin/env -i \"${fields[@]}\"";
+    let recorded = format!("'{}' -i \"${{fields[@]}}\"", recorder.display());
+    patch(&tree, "the recorder", start, &recorded, 2);
+    let fresh = tree.at("fresh");
+    fs::create_dir(&fresh).expect("the directory is made");
+    let fresh = fresh.to_str().expect("the path reads as UTF-8");
+    let calls: [(&str, Vec<&str>); 2] = [
+        ("the shared start", vec!["scan-weakened-tests"]),
+        (
+            "the fresh start",
+            vec!["--fresh-build", fresh, "scan-weakened-tests"],
+        ),
+    ];
+    for (row, args) in calls {
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("KESTRIKE_OUTSIDE", "caller")],
+            &args,
+        );
+        assert_eq!(output.status.code(), Some(7), "{row}: {output:?}");
+        let fields = fs::read(&record).expect("the recorder ran");
+        fs::remove_file(&record).expect("the record is removed");
+        let fields = String::from_utf8_lossy(&fields);
+        for name in ["KESTRIKE_OUTSIDE=", "PATH="] {
+            assert!(
+                !fields.split('\0').any(|field| field.starts_with(name)),
+                "{row}: {fields:?}"
+            );
+        }
     }
 }
 
