@@ -277,12 +277,15 @@ fio-run's process group, and fio-run sends it no signal; fio's job processes can
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
 used again. The operator verifies that DEVICE is disposable and that
-nothing else uses it until fio exits, and keeps the directories of --job, --output and --receipt,
-and every directory that the resolution of those names passes through, writable by the operator
-alone during the run: fio opens --job and --output by name, and fio-run makes, checks, links and
-removes these names and syncs their directories by name, so another account that can rename or
-replace a directory on those paths can make one of those steps act on a file of the same name in
-another directory. A process running as the operator can write,
+nothing else uses it until fio exits, keeps DEVICE, and --device with it, naming that device from
+fio-run's first read of its identity to the second, and keeps every directory that the resolution
+of --device, --fio, --job, --output and --receipt passes through, a directory reached through a
+symbolic link included, writable by no account other than the operator's and root's during the
+run: fio-run opens --device and starts --fio by name, fio opens DEVICE, --job and --output by name,
+and fio-run makes --job, --output and the .part name, checks those names and --receipt, links the
+.part name to --receipt, removes the .part name and --receipt and syncs the directories of --output
+and --receipt by name, so another account that can rename or replace a directory on those paths
+can make one of those steps act on another file of the same name. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
 neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
 processes leave these files, their contents and their names alone. The receipt is one JSON
@@ -1650,7 +1653,10 @@ fn absent(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `staged` is the handle of `part`'s exclusive create, empty and at offset 0. `published` calls
+/// `staged` is the handle of `part`'s exclusive create. Where `staged` is a regular file, `published`
+/// checks its length and offset once at entry and returns `Err`, leaving the file and both names
+/// unchanged, if it holds a byte or stands past offset 0; another writer can change the file or its
+/// offset behind that check. `published` calls
 /// `calls.link` only after `calls.staged_sync` confirms that the complete receipt is synced. A
 /// check that finds another file at `part` or `path` leaves that entry in place and returns `Err`
 /// naming its path. `Ok(None)` means that the receipt stands at `path` and `part` is removed, and
@@ -1670,6 +1676,26 @@ pub fn published(
         staged_sync,
     } = calls;
     let unwritten = |reason: String| format!("{path:?}: the receipt is not written: {reason}");
+    let left = |reason: String| unwritten(format!("{reason}; {part:?} is left as it is"));
+    match staged.metadata() {
+        Ok(made) if made.is_file() => {
+            let offset = staged
+                .stream_position()
+                .map_err(|error| left(format!("the staged file's offset is unread: {error}")))?;
+            if made.len() != 0 || offset != 0 {
+                return Err(left(format!(
+                    "the staged file holds {} bytes at offset {offset}, and the receipt is \
+                     written only to an empty staged file at offset 0",
+                    made.len()
+                )));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            let unheld = format!("the staged file's handle gives no attributes: {error}");
+            return Err(left(unheld));
+        }
+    }
     let written = staged
         .write_all(bytes)
         .map_err(|error| (error, "which is not written whole"))

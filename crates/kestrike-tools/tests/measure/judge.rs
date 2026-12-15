@@ -800,12 +800,16 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     run in sessions of their own. A caller that ends a run starts fio-run in a process group of \
     its own, ends that group and waits until no process of the run, fio's jobs included, uses \
     DEVICE before DEVICE is used again. The operator verifies that DEVICE is disposable and that \
-    nothing else uses it until fio exits, and keeps the directories of --job, --output and \
-    --receipt, and every directory that the resolution of those names passes through, writable \
-    by the operator alone during the run: fio opens --job and --output by name, and fio-run \
-    makes, checks, links and removes these names and syncs their directories by name, so \
-    another account that can rename or replace a directory on those paths can make one of those \
-    steps act on a file of the same name in another directory. A process running as the \
+    nothing else uses it until fio exits, keeps DEVICE, and --device with it, naming that device \
+    from fio-run's first read of its identity to the second, and keeps every directory that the \
+    resolution of --device, --fio, --job, --output and --receipt passes through, a directory \
+    reached through a symbolic link included, writable by no account other than the operator's \
+    and root's during the run: fio-run opens --device and starts --fio by name, fio opens DEVICE, \
+    --job and --output by name, and fio-run makes --job, --output and the .part name, checks \
+    those names and --receipt, links the .part name to --receipt, removes the .part name and \
+    --receipt and syncs the directories of --output and --receipt by name, so another account \
+    that can rename or replace a directory on those paths can make one of those steps act on \
+    another file of the same name. A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
     receipt at any time, and neither their mode nor a comparison of fio-run stops it: until \
     fio-run exits, the operator's other processes leave these files, their contents and their \
@@ -6083,6 +6087,65 @@ fn hiding_link(from: &Path, to: &Path) -> std::io::Result<()> {
 fn emptying_link(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::hard_link(from, to)?;
     fs::remove_file(from)
+}
+
+fn unlinked_ahead(_: &Path) -> std::io::Result<()> {
+    panic!("a publication refused at its entry calls no unlink")
+}
+
+fn staged_ahead(_: &fs::File) -> std::io::Result<()> {
+    panic!("a publication refused at its entry calls no staged sync")
+}
+
+#[test]
+fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_left() {
+    use kestrike_tools::tools::measure_judge::published;
+    use std::io::{Seek, SeekFrom, Write};
+    let scratch = Scratch::new();
+    let gone = Some(std::io::ErrorKind::NotFound);
+    let untouched = Publication {
+        link: linked_ahead,
+        directory_sync: synced_ahead,
+        unlink: unlinked_ahead,
+        staged_sync: staged_ahead,
+    };
+    for (name, length, offset) in [("prefilled", FOREIGN.len(), 0), ("advanced", 0, 5)] {
+        let dir = scratch.0.join(name);
+        fs::create_dir(&dir).expect("the directory is made");
+        let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
+        let mut made = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .expect("the staging file is made");
+        made.write_all(&FOREIGN[..length])
+            .expect("the staging file takes its bytes");
+        drop(made);
+        let mut staged = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part)
+            .expect("the staging file opens at offset 0");
+        let at = staged
+            .seek(SeekFrom::Start(offset))
+            .expect("the handle moves to its offset");
+        assert_eq!(at, offset, "{name}");
+        let refusal = published(&path, &part, staged, WROTE, untouched);
+        let stated = format!(
+            "{path:?}: the receipt is not written: the staged file holds {length} bytes at offset \
+             {offset}, and the receipt is written only to an empty staged file at offset 0; \
+             {part:?} is left as it is"
+        );
+        assert_eq!(refusal, Err(stated), "{name}");
+        assert_eq!(
+            read(&part),
+            &FOREIGN[..length],
+            "{name}: the stage keeps its bytes and its length"
+        );
+        assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        fs::remove_file(&part).expect("the staging file is removed");
+        fs::remove_dir(&dir).expect("the directory is removed");
+    }
 }
 
 #[test]
