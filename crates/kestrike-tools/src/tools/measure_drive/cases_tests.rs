@@ -1,0 +1,16 @@
+//! The unit test files of the tool `measure-drive`, with the tool's items they name. The tool's
+//! root declares this one module, so a case joins or leaves the directory here.
+
+use super::{Admission, Cause, Client, Decided, Decision, Phase, Plan, StandIn, Stop};
+use super::{TURN_US, Tape, client, command, content, drive, samples, tape};
+
+mod bytes_tests;
+mod command_tests;
+mod planted_compare_tests;
+mod planted_loop_tests;
+mod read_back_tests;
+mod rows_tests;
+mod samples_tests;
+mod schedule_tests;
+mod seal_tests;
+mod support_tests;
