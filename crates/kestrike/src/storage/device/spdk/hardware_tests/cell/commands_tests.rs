@@ -4522,11 +4522,9 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         [1, 2].map(|ordinal| start_record(&held, ordinal, BOOT, (1_000_000, None, None), true));
     let open = open_record(&held, 2, &opened(Opened::Warm));
     for dir in &stocked {
-        let mut stocked = held.clone();
-        stocked.state.clone_from(dir);
         let ready = super::inputs::Base {
             state: scratch.held_at(dir),
-            ..stocked.clone()
+            ..held.clone()
         };
         readied(&ready, 2, &loaded_digest()).unwrap();
         state::publish(
