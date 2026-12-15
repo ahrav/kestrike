@@ -113,6 +113,11 @@ impl Values {
     }
 }
 
+pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
+    let page = crate::storage::os::HugepageSize::TwoMiB.bytes();
+    pools.backing_len().div_ceil(page) as u64
+}
+
 /// `sha256` is the digest of the record file's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
