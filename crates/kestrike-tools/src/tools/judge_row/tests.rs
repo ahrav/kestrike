@@ -3,15 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
 use std::path::Path;
 
 use super::{
-    Capture, Key, Run, Selection, Verdict, decide, detail, ending, judged, outcome, rendered,
-    request, row,
+    Capture, Key, Run, Selection, Verdict, decide, detail, ending, outcome, rendered, request, row,
 };
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
 
 const PIN: &str = "1.99.0";
 
@@ -390,38 +387,4 @@ fn a_row_is_read_by_its_id_with_its_statement_path_and_its_mutant() {
         assert_eq!(row(ledger, id).err().as_deref(), Some(said));
     }
     assert!(row("[", "d-a").is_err_and(|said| said.starts_with("the ledger is no JSON")));
-}
-
-/// A run reads the words and then the row. It starts no lane, so a command line in the grammar
-/// ends as every other lane word does: one line, exit 2 and no receipt.
-#[test]
-fn a_run_reads_the_words_and_the_row_and_refuses_the_lane_word_workspace_with_exit_2() {
-    let scratch = Scratch::new("judge-row");
-    let receipt = scratch.0.join("receipt.json");
-    let file = receipt.to_str().expect("a text path");
-    let run = |row: &str| {
-        let grammar = [
-            row,
-            "--lane",
-            "workspace",
-            "--test",
-            "a::b",
-            "--receipt",
-            file,
-        ];
-        let refused = ending(judged(&scratch.0, &words(&grammar))).expect_err("a refusal");
-        assert_eq!(
-            (refused.code, refused.stdout.as_str(), refused.named),
-            (2, "", true)
-        );
-        assert!(!receipt.exists(), "{row}: a receipt is written");
-        refused.stderr
-    };
-    assert!(run("d-a").starts_with("verification/ledger.json cannot be read: "));
-    fs::create_dir(scratch.0.join("verification")).expect("a directory");
-    let ledger = r#"{"rows": [{"id": "d-a", "statement": {"path": "s.rs"},
-        "mutant": {"path": "m.rs", "old": "1", "new": "2"}}]}"#;
-    fs::write(scratch.0.join("verification/ledger.json"), ledger).expect("a ledger");
-    assert_eq!(run("d-a"), "the judge runs no lane 'workspace'");
-    assert_eq!(run("d-b"), "the ledger holds no single row d-b");
 }

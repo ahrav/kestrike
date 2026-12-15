@@ -1,18 +1,15 @@
 //! The words of `judge-row` and the end of a run.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
 use super::decide::{CREDITED, FAILURE};
-use super::ledger::row;
+#[cfg(target_os = "linux")]
+use super::steps::judged;
 use crate::args::{Check, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::text::{Text, escaped};
 use crate::tools::json_field::document::{Stop, finish};
-
-/// The ledger a row is read from, relative to the tree's top.
-const LEDGER: &str = "verification/ledger.json";
 
 /// The cargo targets of `kestrike` a row's tests build in; the first stands for a command line
 /// that names none.
@@ -130,20 +127,16 @@ pub fn request(args: &[OsString]) -> Result<Request, String> {
     })
 }
 
-/// `judged` reads the words and the row they name from the ledger under `top`. It starts no
-/// lane, so a command line in the grammar is refused for its lane word as every other lane
-/// word is.
+/// `judged` on a system other than Linux reads the words and refuses the run, since the copy and
+/// the run of a lane need Linux.
 ///
 /// # Errors
 ///
-/// The reason of a refusal, which leaves no receipt: a command line of another form, a ledger
-/// that cannot be read or holds no such row, and the lane word `workspace`.
-pub fn judged(top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
-    let request = request(args)?;
-    let ledger = fs::read_to_string(top.join(LEDGER))
-        .map_err(|error| format!("{LEDGER} cannot be read: {error}"))?;
-    row(&ledger, &request.row)?;
-    Err("the judge runs no lane 'workspace'".to_owned())
+/// The reason of a command line of another form, else that the run needs Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn judged(_top: &Path, args: &[OsString]) -> Result<(u8, String), String> {
+    request(args)?;
+    Err("the run of a lane needs Linux".to_owned())
 }
 
 /// `ending` is how a run that `judged` returned ends: a credited run as its line, every other
@@ -162,8 +155,9 @@ pub fn ending(judged: Result<(u8, String), String>) -> Result<String, Stop> {
     }
 }
 
-/// `run` ends as [`ending`] ends [`judged`]: `judge-row: ` and the refusal's reason on standard
-/// error, exit 2 and no receipt.
+/// `run` judges one row and exits 0 credited, 1 mismatch, 2 tool failure or drift, 3 incomplete,
+/// each behind the line `<row>: <mode>: <outcome>: <detail>` on standard output and a written
+/// receipt. A refusal is `judge-row: ` and its reason on standard error, exit 2 and no receipt.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     finish(NAME, || ending(judged(top, args)))
 }

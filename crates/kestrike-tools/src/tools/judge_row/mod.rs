@@ -1,33 +1,45 @@
-//! The tool `judge-row` judges one row of `verification/ledger.json`.
+//! The tool `judge-row` judges one row of `verification/ledger.json` on a scratch copy of the
+//! committed tree.
 //!
 //! ```sh
 //! bash scripts/tool.sh judge-row ROW --lane workspace [--target TARGET] --test ID [--test ID]... \
 //!     --receipt FILE [--mutant]
 //! ```
 //!
-//! The modules hold the words of a command line, the reading of a row, the decision over what a
-//! run of the row's tests captured, and the receipt. The decision gives exit 0 for a credited
-//! run, 1 for a mismatch, 2 for a tool failure or a drifted toolchain and 3 for a run that
-//! stopped ahead of a verdict. The tool starts no lane: [`run`] reads the words and the row and
-//! refuses every lane word, `workspace` among them, with one line on standard error and exit 2,
-//! and writes no receipt.
+//! A run reads the row from the ledger of `HEAD`, copies that commit as a detached worktree into a
+//! new directory outside the tree, takes the digests of its inputs there, applies the row's mutant
+//! to the copy under `--mutant`, probes the toolchain, runs the row's tests in the copy with a
+//! build directory beside it, decides from the selected tests' result lines, removes the copy and
+//! writes one receipt. It exits 0 for a credited run, 1 for a mismatch, 2 for a tool failure or a
+//! drifted toolchain and 3 for a run that stopped ahead of a verdict. A refusal ahead of the
+//! decision is one line on standard error and exit 2, and leaves no receipt. The copy and the run
+//! need Linux.
 //!
-//! Invariants: exit 0 rests on the `ok` line of every selected test under one summary of the
-//! selected target with status 0, and a receipt's `key` holds no absolute path and no text the
-//! tracker-reference rule fails.
+//! Invariants: the tool writes inside its scratch directory and at the receipt's path alone, so a
+//! run leaves the tree, its index and its worktree list as it found them; exit 0 rests on the `ok`
+//! line of every selected test under one summary of the selected target with status 0; and a
+//! receipt's `key` holds no absolute path and no text the tracker-reference rule fails.
 
 pub const NAME: &str = "judge-row";
 
 mod command;
+#[cfg(target_os = "linux")]
+mod copy;
 mod decide;
+#[cfg(target_os = "linux")]
+mod lane;
 mod ledger;
 mod receipt;
+#[cfg(target_os = "linux")]
+mod steps;
 #[cfg(test)]
 mod tests;
 
-pub use command::{Request, Selection, TARGETS, ending, judged, request, run};
+pub use command::{Request, Selection, TARGETS, ending, request, run};
 pub use decide::{
     CREDITED, Capture, FAILURE, INCOMPLETE, LIMIT, MISMATCH, Verdict, decide, outcome, pinned,
 };
 pub use ledger::{Mutant, Row, row};
 pub use receipt::{Key, Run, detail, rendered};
+#[cfg(target_os = "linux")]
+pub use steps::judged;
