@@ -751,6 +751,74 @@ fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directo
 }
 
 #[test]
+fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_unsynced_cause() {
+    use super::Unsynced;
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let scripted = |step| {
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(step, Scripted::Errno(libc::ENOSPC))],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+    };
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let read = |error: &std::io::Error| (Unsynced::of(error), error.kind(), error.raw_os_error());
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (step, installed) in [
+        (RecordStep::Create, false),
+        (RecordStep::Write, false),
+        (RecordStep::FileSync, false),
+        (RecordStep::Rename, false),
+        (RecordStep::DirectoryOpen, true),
+        (RecordStep::DirectorySync, true),
+    ] {
+        let dir = scratch("unsynced");
+        let path = dir.join("record");
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        scripted(step);
+        let written = Mappings::write_kept(&path, b"the written record").map(drop);
+        let reached = SCRIPT.take().unwrap().reached;
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let error = written.unwrap_err();
+        let failed = Some(Scripted::Errno(libc::ENOSPC));
+        assert_eq!(reached.last(), Some(&(step, failed)), "{step:?}");
+        assert_eq!(error.to_string(), full.to_string(), "{step:?}");
+        seen.push((step, read(&error), bytes));
+        let (cause, bytes) = match installed {
+            true => ((true, full.kind(), None), &b"the written record"[..]),
+            false => (
+                (false, full.kind(), Some(libc::ENOSPC)),
+                &b"the earlier record"[..],
+            ),
+        };
+        expected.push((step, cause, bytes.to_vec()));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the failed step, (the unsynced cause, the kind, the errno), the bytes at the record's name)"
+    );
+
+    let dir = scratch("unsynced-held");
+    let directory = HeldDirectory::open(&dir).unwrap();
+    scripted(RecordStep::DirectorySync);
+    let written = Mappings::write_bytes_in(&directory, "record".as_ref(), b"the written record");
+    SCRIPT.take();
+    let bytes = fs::read(dir.join("record")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (read(&written.unwrap_err()), bytes),
+        (
+            (false, full.kind(), Some(libc::ENOSPC)),
+            b"the written record".to_vec()
+        ),
+        "the held writer's failed sync"
+    );
+}
+
+#[test]
 fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let mut seen = Vec::new();
