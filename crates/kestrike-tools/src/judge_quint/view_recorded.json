@@ -876,7 +876,7 @@
         "WithdrawnIsSilent",
         "safety"
       ],
-      "sha256": "1fc75a7f6840077b322f1f3246769e3870a58115bd2d0d1bb98eb0c6efbf889f"
+      "sha256": "6722bbfbfa009adeb7fc234b0b38a1e50113f8cb850ba806979210293a716c2c"
     },
     "window.qnt": {
       "properties": [
@@ -894,6 +894,9 @@
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
     "over": {
+      "changed": [
+        "quint/watermark.qnt"
+      ],
       "command": "LC_ALL=C.UTF-8 python3 -I -B record_view.py <overlay tree> joins.qnt preserve.qnt suffix.qnt watermark.qnt",
       "commit": "0bfaba22bc25f1423b80b7ae1a0d2228402707c0",
       "paths": [
