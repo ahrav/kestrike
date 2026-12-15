@@ -944,7 +944,7 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
         ),
         (
             "with a NUL byte behind the platform",
-            altered(&platform, &std::format!("make {flags} -Dplatform=v2\0x\n")),
+            altered(&platform, &std::format!("make {flags} -Dplatform=v2\0\n")),
             true,
         ),
         (
@@ -953,6 +953,11 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
             true,
         ),
         ("without the driver line", altered(&driver_line, ""), true),
+        (
+            "with a NUL byte behind the driver line",
+            altered(&driver_line, &std::format!("make {drivers}\0\n")),
+            true,
+        ),
         (
             "with the platform on the driver line",
             altered(
