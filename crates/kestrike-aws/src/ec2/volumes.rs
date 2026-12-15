@@ -273,6 +273,7 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
 /// a row with no `tagSet` reads as stating none. Any other row's layout
 /// is unknown, since an unreadable item can be its layout tag. A `tagSet`
 /// that is no set of items is `Unlisted`.
+/// A readable layout item with two `value` fields yields no layout.
 fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
     fn key(tag: &Element) -> Option<&str> {
         let mut keys = tag.children.iter().filter(|field| field.name == "key");
