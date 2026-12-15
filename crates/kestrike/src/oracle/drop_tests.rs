@@ -2586,7 +2586,9 @@ fn restored_twice_under_a_cover(evicted: bool, twice: Twice) -> (History, OpId) 
         Twice::AnotherVersion => invalidate(&mut s, 3),
         Twice::CoveredBehindTheSecondRestore => {}
     }
-    s.restore(K, A, OTHER_CUT);
+    if !inside {
+        s.restore(K, A, OTHER_CUT);
+    }
     if twice == Twice::CoveredBehindTheSecondRestore {
         invalidate(&mut s, 2);
     }
@@ -2643,6 +2645,15 @@ fn a_cover_ahead_of_the_only_restore_the_hit_can_follow_leaves_the_hit_unexplain
                 twice == Twice::RemovedInsideTheHit,
                 "{twice:?}"
             );
+            let restores = (rows.iter())
+                .filter(|row| row.kind == ActionKind::Restore)
+                .count();
+            let expected = if twice == Twice::RemovedInsideTheHit {
+                1
+            } else {
+                2
+            };
+            assert_eq!(restores, expected, "{twice:?}");
             let explained = check(&served);
             if !matches!(explained, Verdict::Pass(_)) {
                 unexpected.push(format!("{evicted} {twice:?}: {explained:?}"));
