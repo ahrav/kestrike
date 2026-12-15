@@ -1368,8 +1368,6 @@ pub(crate) fn published(
     })
 }
 
-/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
-/// `name`, and `foreign` whether the spare's install returned `Ok(false)` or an error matching `state::replaced`.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
