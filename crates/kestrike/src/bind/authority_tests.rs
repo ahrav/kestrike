@@ -5556,10 +5556,14 @@ fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_
 
 /// The pair is of one read by count: each admitted binding asks the held directory's reader for the `assignment`
 /// file once, so no second read can pair the binding with an assignment written in between. The verified
-/// assignment's own read shows that the count sees a read.
+/// assignment's own read shows that the count sees a read. Where a second signed assignment of the same instance
+/// and volume takes the file's place, the next pair is that assignment with the binding of its attachment, again
+/// from one read, so nothing of a pair is an earlier file's.
 #[test]
 fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
     use super::authority::ASSIGNMENT_READS;
+    use crate::failover::identity::Incarnation;
+    use crate::failover::record::Binding;
     let setup = Setup::new();
     for call in 1..=3 {
         let before = ASSIGNMENT_READS.get();
@@ -5573,6 +5577,39 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
     let before = ASSIGNMENT_READS.get();
     assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
     assert_eq!(ASSIGNMENT_READS.get() - before, 1);
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let second = Assignment {
+        attachment: "attach-2".into(),
+        incarnation: Incarnation::new(3).unwrap(),
+        ..sample()
+    };
+    assert_ne!(verified(&second), assignment());
+    for signed in [sample(), second] {
+        fs::remove_file(fresh.state.join("assignment")).unwrap();
+        private(
+            &fresh.state.join("assignment"),
+            &signed.sign(&HOST_KEY).unwrap(),
+        );
+        let named = Binding {
+            instance: signed.instance.clone(),
+            volume: signed.volume.clone(),
+            attachment: signed.attachment.clone(),
+        };
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((verified(&signed), named)),
+            "{}",
+            signed.attachment
+        );
+        assert_eq!(
+            ASSIGNMENT_READS.get() - before,
+            1,
+            "{}",
+            signed.attachment
+        );
+    }
 }
 
 /// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
