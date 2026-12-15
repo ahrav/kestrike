@@ -2154,70 +2154,81 @@ fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick
  {
     use crate::storage::gate_fixture;
     use crate::storage::volume_fixture::{attached, config_for};
-    let arena = gate_fixture::arena();
-    let (disk, control) = attached(config_for(7));
-    let (disk, registry) = gate_fixture::reserving(disk);
-    let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let read = table
-        .submit_read(buffer, DeviceRange::new(0, 4096).unwrap())
-        .map_err(|rejected| rejected.refusal)
-        .expect("the driver accepts the read");
-    let report = super::ReservationCommand::Report { not_before: 0 };
-    let unchecked = table.submit_reservation(report, 0).expect("a Report");
-    let checked = table.submit_reservation(report, 1).expect("a Report");
-    control.tick(64);
-    registry.borrow_mut().report_check_unwinds = true;
-    let mut out = Vec::with_capacity(4);
-    let polled = table.poll(&mut out);
-    assert!(
-        !registry.borrow().report_check_unwinds,
-        "premise: the first Report's check unwound"
-    );
-    let ended: Vec<(CommandToken, bool, Option<super::ReportError>)> = (out.iter())
-        .map(|terminal| match terminal {
-            Terminal::Read { token, .. } => (*token, true, None),
-            Terminal::Reservation {
-                token,
-                status,
-                report_error,
-            } => (*token, status.is_some(), *report_error),
-            other => panic!("another terminal: {other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        (ended, polled.delivered, polled.stale),
-        (
-            vec![
-                (read, true, None),
-                (unchecked, true, Some(super::ReportError::Unchecked)),
-                (checked, true, None),
-            ],
-            3,
-            0
-        ),
-        "each command of the pick ends once: the Report whose check unwound as refused under its device status, and the Report behind it checked"
-    );
-    assert_eq!(
-        (
-            table.reservation_report(unchecked).is_some(),
-            table.reservation_report(checked).is_some()
-        ),
-        (false, true),
-        "the table hands out the bytes of the checked Report alone"
-    );
-    assert_eq!(
-        (table.report().admission, table.recorded_loss()),
-        (Admission::Lost, true),
-        "a Report check that unwinds loses the table"
-    );
-    let mut later = Vec::with_capacity(4);
-    assert_eq!(table.poll(&mut later).delivered, 0);
-    assert_eq!(table.report().pending, 0);
-    drop((out, later, table));
-    assert!(arena.release().is_ok());
+    for second in [None, Some(super::ReportError::OwnHostIdKey)] {
+        let arena = gate_fixture::arena();
+        let (disk, control) = attached(config_for(7));
+        let (disk, registry) = gate_fixture::reserving(disk);
+        let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
+            .map_err(|(error, _)| error)
+            .unwrap();
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let read = table
+            .submit_read(buffer, DeviceRange::new(0, 4096).unwrap())
+            .map_err(|rejected| rejected.refusal)
+            .expect("the driver accepts the read");
+        let report = super::ReservationCommand::Report { not_before: 0 };
+        let unchecked = table.submit_reservation(report, 0).expect("a Report");
+        let checked = table.submit_reservation(report, 1).expect("a Report");
+        control.tick(64);
+        {
+            let mut registry = registry.borrow_mut();
+            registry.report_check_unwinds = true;
+            registry.report_check = second;
+        }
+        let mut out = Vec::with_capacity(4);
+        let polled = table.poll(&mut out);
+        assert!(
+            !registry.borrow().report_check_unwinds,
+            "premise: {second:?}: the first Report's check unwound"
+        );
+        let ended: Vec<(
+            CommandToken,
+            Option<DeviceStatus>,
+            Option<super::ReportError>,
+        )> = (out.iter())
+            .map(|terminal| match terminal {
+                Terminal::Read { token, status, .. } => (*token, Some(*status), None),
+                Terminal::Reservation {
+                    token,
+                    status,
+                    report_error,
+                } => (*token, *status, *report_error),
+                other => panic!("another terminal: {other:?}"),
+            })
+            .collect();
+        let done = Some(DeviceStatus::Nvme(0));
+        assert_eq!(
+            (ended, polled.delivered, polled.stale),
+            (
+                vec![
+                    (read, Some(DeviceStatus::Kernel(4096)), None),
+                    (unchecked, done, Some(super::ReportError::Unchecked)),
+                    (checked, done, second),
+                ],
+                3,
+                0
+            ),
+            "{second:?}: each command of the pick ends once under its device status: the Report whose check unwound as refused, and the Report behind it as its own check answered"
+        );
+        assert_eq!(
+            (
+                table.reservation_report(unchecked).is_some(),
+                table.reservation_report(checked).is_some()
+            ),
+            (false, second.is_none()),
+            "{second:?}: the table hands out the bytes of a Report its check passed alone"
+        );
+        assert_eq!(
+            (table.report().admission, table.recorded_loss()),
+            (Admission::Lost, true),
+            "{second:?}: a Report check that unwinds loses the table"
+        );
+        let mut later = Vec::with_capacity(4);
+        assert_eq!(table.poll(&mut later).delivered, 0);
+        assert_eq!(table.report().pending, 0);
+        drop((out, later, table));
+        assert!(arena.release().is_ok());
+    }
 }
 
 #[test]

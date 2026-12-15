@@ -182,6 +182,20 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.observe_driver_loss()
     }
 
+    /// A `call` that unwinds leaves the arm set and the readiness withdrawn, so the volume reads lost from then on.
+    pub(super) fn armed<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R
+    where
+        V: std::ops::Deref<Target = Self>,
+    {
+        let storage = volume.storage;
+        let earlier = volume.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&storage.readiness);
+        let result = call(&mut volume);
+        withdrawal.returned();
+        volume.armed.set(earlier);
+        result
+    }
+
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
     fn lose(&mut self) {
         self.lost = true;

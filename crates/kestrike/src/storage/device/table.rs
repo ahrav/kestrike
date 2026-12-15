@@ -1302,21 +1302,30 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             !recorded && self.disk.lost()
         }));
         // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick or the loss query unwinds.
-        if !matches!(picked, Ok(false)) {
-            self.record_loss();
+        match picked {
+            Ok(false) => self.delivered(out),
+            Ok(true) => {
+                self.record_loss();
+                self.delivered(out)
+            }
+            Err(payload) => {
+                self.record_loss();
+                self.delivered(out);
+                std::panic::resume_unwind(payload)
+            }
         }
-        let report = if self.scratch.is_empty() {
+    }
+
+    #[inline(always)]
+    fn delivered(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
+        if self.scratch.is_empty() {
             PollReport {
                 delivered: 0,
                 stale: 0,
             }
         } else {
             self.deliver(out)
-        };
-        if let Err(payload) = picked {
-            std::panic::resume_unwind(payload);
         }
-        report
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.

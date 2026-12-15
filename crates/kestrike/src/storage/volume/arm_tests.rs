@@ -1,0 +1,220 @@
+//! If a loss query unwinds under the arm, the volume loses readiness. The arm leaves the volume lost in that case and when the driver's quiesce unwinds in `close`. If a pick unwinds after pushing its terminal, the volume retains that terminal.
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::super::device::sim::{QuiesceMode, Unwind};
+use super::super::device::{Admission, QuiesceProgress, Quiesced};
+use super::super::readiness::State;
+use super::lifecycle_tests::dones;
+use super::volume_tests::{
+    CHUNK, SESSION, TICK, arena, attach, last_submitted, place, record, storage,
+};
+use super::{ReadRefusal, ReadStatus};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Site {
+    IsLost,
+    Close,
+    Service,
+}
+
+/// When a loss query unwinds on a live device, the volume arm alone carries the loss. The loss persists after `close` returns `Quiesced::AllReturned`.
+#[test]
+fn a_loss_query_that_unwinds_under_the_arm_leaves_the_volume_lost_with_readiness_withdrawn() {
+    for site in [Site::IsLost, Site::Close, Site::Service] {
+        for unwinds in [true, false] {
+            let row = format!("{site:?}, unwinds {unwinds}");
+            let storage = storage(1);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let ready = volume.readiness();
+            if unwinds {
+                control.unwind_next(Some(Unwind::LossQuery));
+            }
+            let queries = control.loss_queries();
+            let called = catch_unwind(AssertUnwindSafe(|| match site {
+                Site::IsLost => _ = volume.is_lost(),
+                Site::Close => _ = volume.close(),
+                Site::Service => volume.service_disk(),
+            }));
+            assert_eq!(
+                (called.is_err(), control.gone()),
+                (unwinds, false),
+                "premise: {row}: the call unwound where its loss query was scripted to, on a live device"
+            );
+            if unwinds {
+                assert_eq!(
+                    control.loss_queries() - queries,
+                    1,
+                    "premise: {row}: the call's first loss query unwound"
+                );
+            }
+            assert!(
+                !volume.table.recorded_loss(),
+                "premise: {row}: the table recorded no loss"
+            );
+            let readiness = match (site, unwinds) {
+                (_, true) => State::Withheld,
+                (Site::Close, false) => State::Closed,
+                (_, false) => ready,
+            };
+            assert_eq!(
+                volume.readiness(),
+                readiness,
+                "{row}: the readiness the call leaves, withdrawn where it unwound"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the arm the unwound call left set reads the volume lost"
+            );
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(
+                volume.close(),
+                QuiesceProgress::Quiesced(Quiesced::AllReturned),
+                "{row}"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the loss outlives the close"
+            );
+            drop(volume);
+            assert!(arena.release().is_ok(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_quiesce_that_unwinds_inside_close_leaves_the_volume_lost_by_the_arm_alone() {
+    for unwinds in [true, false] {
+        let row = format!("unwinds {unwinds}");
+        let storage = storage(1);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let record = record(0, 0, CHUNK, SESSION, 36);
+        place(&storage, &control, &record);
+        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+        control.hold(last_submitted(&control));
+        if unwinds {
+            control.unwind_next(Some(Unwind::Quiesce));
+        }
+        let closed = catch_unwind(AssertUnwindSafe(|| volume.close()));
+        assert_eq!(
+            (closed.is_err(), control.gone()),
+            (unwinds, false),
+            "premise: {row}: the driver's quiesce unwound where scripted, on a live device"
+        );
+        let table = volume.table_report();
+        assert_eq!(
+            (volume.table.recorded_loss(), table.admission, table.pending),
+            (false, Admission::Closed, 1),
+            "premise: {row}: the table recorded no loss, closed its admission and holds the read's command"
+        );
+        assert_eq!(
+            (volume.readiness(), volume.is_lost()),
+            (State::Closed, unwinds),
+            "{row}: the close applied ahead of its quiesce stands, and the arm left set reads the volume lost"
+        );
+        let refusal = if unwinds {
+            ReadRefusal::Lost
+        } else {
+            ReadRefusal::Closed
+        };
+        assert_eq!(
+            volume.read_raw(&record.read, u64::MAX).err(),
+            Some(refusal),
+            "{row}: a lost volume refuses a read Lost ahead of Closed"
+        );
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(
+            volume.close(),
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "{row}"
+        );
+        let mut out = Vec::with_capacity(4);
+        volume.poll_storage(0, &mut out);
+        let ended = if unwinds {
+            ReadStatus::Lost
+        } else {
+            ReadStatus::Quiesced
+        };
+        assert_eq!(
+            dones(&mut out),
+            [(op, ended)],
+            "{row}: the held read ends once at the proven stop"
+        );
+        assert_eq!(
+            volume.release().map_err(|_| ()),
+            Ok(Quiesced::DeviceStopped),
+            "{row}"
+        );
+        drop(out);
+        assert!(arena.release().is_ok(), "{row}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Storage,
+    Terminals,
+}
+
+#[test]
+fn a_pick_that_pushes_its_terminal_and_then_unwinds_hands_the_terminal_to_the_volume() {
+    for entry in [Entry::Storage, Entry::Terminals] {
+        for at in [Unwind::Pushed, Unwind::LossQuery] {
+            let row = format!("{entry:?}, unwind at {at:?}");
+            let storage = storage(1);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let record = record(0, 0, CHUNK, SESSION, 36);
+            place(&storage, &control, &record);
+            let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+            control.tick(64);
+            assert_eq!(
+                volume.table_report().pending,
+                1,
+                "premise: {row}: the read's command is outstanding with its completion posted"
+            );
+            control.unwind_next(Some(at));
+            let mut out = Vec::with_capacity(4);
+            let polled = catch_unwind(AssertUnwindSafe(|| match entry {
+                Entry::Storage => _ = volume.poll_storage(0, &mut out),
+                Entry::Terminals => volume.poll_terminals(0, &out),
+            }));
+            assert_eq!(
+                (polled.is_err(), out.len(), control.gone()),
+                (true, 0, false),
+                "premise: {row}: the call unwound behind the pick, with no event out, on a live device"
+            );
+            assert_eq!(
+                (
+                    volume.table_report().pending,
+                    volume.table.recorded_loss(),
+                    volume.is_lost()
+                ),
+                (0, true, true),
+                "{row}: the table delivered the terminal the pick pushed and recorded the loss before the unwind resumed"
+            );
+            volume.poll_storage(0, &mut out);
+            assert_eq!(
+                dones(&mut out),
+                [(op, ReadStatus::Lost)],
+                "{row}: the next tick applies the delivered terminal and ends the read Lost once, ahead of any stop"
+            );
+            control.set_quiesce(QuiesceMode::Reset);
+            assert!(
+                matches!(volume.close(), QuiesceProgress::Quiesced(_)),
+                "{row}"
+            );
+            assert!(volume.release().is_ok(), "{row}");
+            drop(out);
+            assert!(arena.release().is_ok(), "{row}");
+        }
+    }
+}

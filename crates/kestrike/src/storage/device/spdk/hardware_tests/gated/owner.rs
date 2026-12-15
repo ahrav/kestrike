@@ -118,6 +118,9 @@ thread_local! {
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
+    /// `UNBROUGHT_EXIT` holds the exit the gated owner last gave a tenure whose bring-up ended short of serving on
+    /// this thread, after its fallback ran.
+    pub(super) static UNBROUGHT_EXIT: RefCell<Option<Exit>> = const { RefCell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1270,6 +1273,7 @@ where
                 unpublished,
                 ..
             } = *unbrought;
+            UNBROUGHT_EXIT.with(|cell| *cell.borrow_mut() = Some(exit.clone()));
             let last = unpublished.map(|last| *last);
             let handed = last.filter(|last| hand_over(&link.status, *last, 1).is_ok());
             // Like the agent's caller, the gated owner takes the status from `link.status`. Only a take that
@@ -1287,7 +1291,18 @@ where
                 Ok(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))) | Err(_) => {
                     Some("unknown")
                 }
-                Ok(Fallback::Refused(_)) => Some("refused"),
+                Ok(Fallback::Refused(
+                    StoreError::Unavailable
+                    | StoreError::Refused(_)
+                    | StoreError::Absent
+                    | StoreError::Codec(_)
+                    | StoreError::Successor(_)
+                    | StoreError::Flip(_)
+                    | StoreError::Stale(_)
+                    | StoreError::AttemptsExhausted
+                    | StoreError::Withdrawn
+                    | StoreError::Namespace,
+                )) => Some("refused"),
             };
             let coded = |reason: OpenReason| Ending {
                 reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),

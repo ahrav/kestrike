@@ -2148,8 +2148,7 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
 
 #[test]
 fn a_changed_name_within_an_earlier_generation_the_record_already_names_is_refused() {
-    use crate::failover::records::{Record, SuccessorRule};
-    use crate::storage::store::{Outcome, Store, Write};
+    use crate::failover::records::SuccessorRule;
     let earlier = |epoch: u64| NamedCheckpoint {
         session: (2 << 32) | epoch,
         ..NAMED
@@ -2160,15 +2159,7 @@ fn a_changed_name_within_an_earlier_generation_the_record_already_names_is_refus
         checkpoint: Some(earlier(2)),
         ..record()
     };
-    let version = crate::storage::store_tests::stored(&store).0;
-    let written = store.clone().write(
-        &key(),
-        &Write::Exact {
-            expect: version,
-            value: stale.encode(),
-        },
-    );
-    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    put(&store, stale);
     let mut writer = client(&store);
     let read = writer.read::<ShardRecord>(key()).unwrap();
     assert_eq!(
