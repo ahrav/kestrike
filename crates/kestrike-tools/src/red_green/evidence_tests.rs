@@ -35,13 +35,19 @@ const F_SETSIG: libc::c_int = 10;
 #[cfg(target_os = "linux")]
 const LEASE_WAIT: Duration = Duration::from_secs(30);
 
+/// `NETWORK_WAIT` bounds how long [`write_leased`] repeats `F_SETLEASE` after `EAGAIN` for a file
+/// on NFS or SMB.
+#[cfg(target_os = "linux")]
+const NETWORK_WAIT: Duration = Duration::from_secs(2);
+
 /// `write_leased` requests a write lease on `file` and selects `SIGURG`, which the process ignores
-/// by default, for the lease-break signal. `write_leased` returns `false` on `EINVAL`, or on
-/// `EAGAIN` for a file on NFS or SMB.
+/// by default, for the lease-break signal. `write_leased` returns `false` on `EINVAL`, or when a
+/// file on NFS or SMB still answers `EAGAIN` after [`NETWORK_WAIT`].
 ///
 /// The kernel answers `EAGAIN` while another open file description of the file stands. A forked
 /// child can retain an inherited descriptor after the parent closes its copy, so `write_leased`
-/// retries after `EAGAIN` each millisecond for up to [`LEASE_WAIT`].
+/// retries after `EAGAIN` each millisecond, for up to [`NETWORK_WAIT`] on NFS or SMB and for up to
+/// [`LEASE_WAIT`] elsewhere.
 ///
 /// # Panics
 ///
@@ -50,11 +56,16 @@ const LEASE_WAIT: Duration = Duration::from_secs(30);
 /// and SMB once [`LEASE_WAIT`] has passed.
 #[cfg(target_os = "linux")]
 pub(crate) fn write_leased(file: &fs::File, shown: &Path) -> bool {
-    write_leased_within(file, shown, LEASE_WAIT)
+    write_leased_within(file, shown, LEASE_WAIT, &on_a_network_file_system)
 }
 
 #[cfg(target_os = "linux")]
-fn write_leased_within(file: &fs::File, shown: &Path, limit: Duration) -> bool {
+fn write_leased_within(
+    file: &fs::File,
+    shown: &Path,
+    limit: Duration,
+    networked: &dyn Fn(&fs::File) -> bool,
+) -> bool {
     let descriptor = file.as_raw_fd();
     // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
     let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
@@ -66,6 +77,7 @@ fn write_leased_within(file: &fs::File, shown: &Path, limit: Duration) -> bool {
         io::Error::last_os_error()
     );
     let began = Instant::now();
+    let mut classified = None;
     loop {
         // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
         let taken =
@@ -76,15 +88,21 @@ fn write_leased_within(file: &fs::File, shown: &Path, limit: Duration) -> bool {
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
             Some(libc::EINVAL) => return false,
-            Some(libc::EAGAIN) if on_a_network_file_system(file) => return false,
-            Some(libc::EAGAIN) if began.elapsed() < limit => {
+            Some(libc::EAGAIN) => {
+                let network = *classified.get_or_insert_with(|| networked(file));
+                let waited = began.elapsed();
+                if network && waited >= limit.min(NETWORK_WAIT) {
+                    return false;
+                }
+                if !network && waited >= limit {
+                    panic!(
+                        "{}: F_SETLEASE still answers EAGAIN after {limit:?}: another open file \
+                         description of the file, or another lease on it, outlasts the wait",
+                        shown.display()
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            Some(libc::EAGAIN) => panic!(
-                "{}: F_SETLEASE still answers EAGAIN after {limit:?}: another open file \
-                 description of the file, or another lease on it, outlasts the wait",
-                shown.display()
-            ),
             _ => panic!("{}: F_SETLEASE: {error}", shown.display()),
         }
     }
@@ -753,10 +771,14 @@ fn a_write_lease_refused_past_the_bound_panics_with_the_file_and_the_bound() {
     };
     let other = fs::File::open(&path).expect("the file opens");
     let file = fs::File::open(&path).expect("the file opens");
+    if on_a_network_file_system(&file) {
+        eprintln!("a refusal on NFS or SMB reads as no lease, so the property is not exercised");
+        return;
+    }
     let limit = Duration::from_millis(20);
     let began = Instant::now();
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        write_leased_within(&file, &path, limit)
+        write_leased_within(&file, &path, limit, &on_a_network_file_system)
     }));
     let took = began.elapsed();
     let payload = refused.expect_err("the request is refused while the other description stands");
@@ -774,6 +796,33 @@ fn a_write_lease_refused_past_the_bound_panics_with_the_file_and_the_bound() {
         write_leased(&file, &path),
         "the lease is granted once the other description closes"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refusal_on_a_network_file_system_is_retried_and_reads_as_no_lease_past_its_wait() {
+    let Some((_scratch, path)) = leasable() else {
+        return;
+    };
+    let other = fs::File::open(&path).expect("the file opens");
+    let file = fs::File::open(&path).expect("the file opens");
+    let limit = Duration::from_millis(20);
+    let began = Instant::now();
+    assert!(
+        !write_leased_within(&file, &path, limit, &|_| true),
+        "a refusal that stands reads as no lease"
+    );
+    let took = began.elapsed();
+    assert!(took >= limit, "{took:?}");
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(other);
+    });
+    assert!(
+        write_leased_within(&file, &path, LEASE_WAIT, &|_| true),
+        "the lease is granted once the other description closes"
+    );
+    closer.join().expect("the closer ends");
 }
 
 /// An announcement through links nested past `DEPTH` is an error, where a chain of `DEPTH` links resolves.
