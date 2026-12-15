@@ -3277,6 +3277,90 @@ fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     assert!(storage.is_closed(), "the failed suffix closes admission");
 }
 
+#[test]
+fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever_the_retries() {
+    use super::super::super::recovery::delta::Identity;
+    use super::super::super::volume_fixture::Unit;
+    use super::super::bootstrap_tests::{prefix_units_at, storage_at};
+    const UNIT: u32 = 12_288;
+    let _unit = Unit::hold(UNIT);
+    let storage = storage_at(UNIT);
+    storage.platform.ticks(&[Some(1)]);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    dev.volume.metadata.retries = u32::MAX;
+    let admitted = Layout {
+        units: prefix_units_at(UNIT),
+        slots: 3,
+        slot_units: 2,
+        entries: crate::failover::records::UNIT_ENTRIES as u32,
+    };
+    assert!(
+        dev.volume.admits_layout(&admitted),
+        "premise: the layout lies over the volume's metadata units"
+    );
+    let region =
+        admitted.units - crate::storage::recovery::delta::blocks(&admitted)..admitted.units;
+    assert_eq!(region, 15..18, "premise: the layout's delta units");
+    let area = &dev.volume.metadata.area;
+    let block = region.start * IO_UNIT as u64 / u64::from(UNIT);
+    assert!(
+        area.range(block).is_some() && region.clone().all(|unit| area.unit_range(unit).is_none()),
+        "premise: the area qualifies its own block over the delta region and no unit of it"
+    );
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 3,
+    };
+    let open = (SUFFIX_LIMITS, &admitted);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true));
+    let unspent = dev.volume.recovery_io_peak();
+    assert_eq!(
+        unspent.0, 0,
+        "premise: no window of the share holds a charge, so a block's take raises its peak"
+    );
+    let remove = Record::Remove {
+        identity: Identity {
+            key: key(1),
+            allocation: 1,
+            session: predecessor_session().get(),
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let recorded = storage.with_suffix(|log| log.append(1, &remove).is_ok());
+    assert_eq!(recorded, Ok(true), "premise: the open log takes the record");
+    dev.control.clear_capture();
+    let mut ticks = 0;
+    while dev.volume.metadata_outcome() == MetadataOutcome::Open && ticks < 8 {
+        tick(&mut dev.volume, &dev.control);
+        ticks += 1;
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(
+        dev.volume.recovery_io_peak(),
+        (IO_UNIT as u64, 0),
+        "the block was taken once, ahead of its unit's range"
+    );
+    let delta_writes = (submitted(&dev.control, Operation::Write).into_iter())
+        .filter(|&(_, start)| region.contains(&(start / IO_UNIT as u64)))
+        .count();
+    assert_eq!(
+        delta_writes, 0,
+        "no block was submitted to the delta region"
+    );
+    assert!(dev.volume.metadata.commands[JOURNAL].is_none());
+    let queued = storage.pool().capture_lock().unwrap().suffix.pending();
+    assert!(queued, "the log keeps the block with no write outstanding");
+    assert!(storage.is_closed(), "the failed suffix closes admission");
+}
+
 thread_local! {
     /// The barrier a retirement hook shares with its pool-gate holder. Per thread, so tests running in parallel
     /// never share one.
