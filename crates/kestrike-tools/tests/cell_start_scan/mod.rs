@@ -42,26 +42,36 @@ fn source(path: &Path) -> Result<String, String> {
     if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
         return Err(refused("the entry is no regular file"));
     }
+    let Some(bytes) = capped(opened(path)?).map_err(failed)? else {
+        return Err(refused("the file is longer than 4 MiB"));
+    };
+    String::from_utf8(bytes).map_err(|_| refused("stream did not contain valid UTF-8"))
+}
+
+/// If a symlink or FIFO replaces the checked entry before `open`, `O_NOFOLLOW` rejects the symlink
+/// and `O_NONBLOCK` prevents a wait for a FIFO writer.
+fn opened(path: &Path) -> Result<fs::File, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let refused = || format!("{}: the entry is no regular file", path.display());
     let mut options = fs::OpenOptions::new();
     options
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let file = match options.open(path) {
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(refused("the entry is no regular file"));
-        }
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(refused()),
         opened => opened.map_err(failed)?,
     };
     if !file.metadata().map_err(failed)?.is_file() {
-        return Err(refused("the entry is no regular file"));
+        return Err(refused());
     }
+    Ok(file)
+}
+
+/// `capped` reads one extra byte to distinguish EOF at [`LIMIT`] from oversized input.
+fn capped(input: impl Read) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
-    read.map_err(failed)?;
-    if bytes.len() > LIMIT {
-        return Err(refused("the file is longer than 4 MiB"));
-    }
-    String::from_utf8(bytes).map_err(|_| refused("stream did not contain valid UTF-8"))
+    input.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= LIMIT).then_some(bytes))
 }
 
 type Each<'a> = dyn FnMut(&str, &str) -> Result<(), String> + 'a;
@@ -167,9 +177,8 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
 /// identifier `head_form` after unrawing, `defines` counts one match in the file's tokens, and
 /// every attribute on that item has path `doc`.
 fn definition(text: &str) -> Result<String, String> {
-    let tokens: TokenStream = text.parse().map_err(|error| format!("{error}"))?;
+    let (tokens, file) = parsed(text)?;
     let all = defines(tokens);
-    let file = syn::parse_file(text).map_err(|error| error.to_string())?;
     let defined = file.items.iter().filter_map(|item| match item {
         syn::Item::Macro(item)
             if item
@@ -186,9 +195,7 @@ fn definition(text: &str) -> Result<String, String> {
         return Err(format!("{} definitions of head_form", defined.len()));
     };
     if all != 1 {
-        return Err(format!(
-            "{all} definitions or renames of head_form at any depth"
-        ));
+        return Err(format!("{all} token sequences {SEQUENCES} at any depth"));
     }
     if !item.attrs.iter().all(|attr| attr.path().is_ident("doc")) {
         return Err("head_form is defined under an attribute other than a doc comment".to_owned());
@@ -196,7 +203,17 @@ fn definition(text: &str) -> Result<String, String> {
     Ok(item.mac.tokens.to_string())
 }
 
-/// `defines` counts definitions or renames of `head_form` at any depth in `tokens`.
+/// `parsed` passes a leading shebang line's tokens to `syn::parse2`, which fails on them.
+fn parsed(text: &str) -> Result<(TokenStream, syn::File), String> {
+    let lexed = text.parse::<TokenStream>();
+    let tokens = lexed.map_err(|error| error.to_string())?;
+    let file = syn::parse2(tokens.clone()).map_err(|error| error.to_string())?;
+    Ok((tokens, file))
+}
+
+const SEQUENCES: &str = "`macro_rules ! head_form` or `as head_form`";
+
+/// `defines` counts [`SEQUENCES`] at any depth, so a cast `value as head_form` counts as a match.
 fn defines(tokens: TokenStream) -> usize {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let named = |tree: &TokenTree, word: &str| match tree {
@@ -222,8 +239,7 @@ fn defines(tokens: TokenStream) -> usize {
 fn defining(directory: &Path) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     walk(directory, directory, &mut |named, text| {
-        let tokens = text.parse::<TokenStream>();
-        let tokens = tokens.map_err(|error| format!("{named}: {error}"))?;
+        let (tokens, _) = parsed(text).map_err(|error| format!("{named}: {error}"))?;
         if defines(tokens) > 0 {
             found.push(named.to_owned());
         }
@@ -263,32 +279,36 @@ fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_dept
     assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
     let top =
         crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
-    let nested = "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n";
-    let wrapped = "head_form! {\n    macro_rules! r#head_form {\n        () => {};\n    }\n}\n";
+    let failed =
+        |name: &str, error: std::io::Error| format!("{}: {error}", top.join(name).display());
+    let write = |name: &str, text: &str| {
+        fs::write(top.join(name), text).map_err(|error| failed(name, error))
+    };
     let made = DirBuilder::new().mode(0o700).create(top.join("inner"));
-    let written = made
-        .and_then(|()| fs::write(top.join("inner/.rs"), "macro_rules! head_form {}\n"))
-        .and_then(|()| fs::write(top.join("inner/nested.rs"), nested))
-        .and_then(|()| fs::write(top.join("inner/wrapped.rs"), wrapped))
-        .and_then(|()| fs::write(top.join("other.rs"), "macro_rules! head_formed {}\n"))
-        .and_then(|()| fs::write(top.join("renamed.rs"), "use super::other as head_form;\n"))
-        .map_err(|error| error.to_string());
+    let made = made.map_err(|error| failed("inner", error));
+    let mut plants = rows::DEFINING.iter();
+    let written = made.and_then(|()| plants.try_for_each(|(name, text, _)| write(name, text)));
     let planted = written.clone().and_then(|()| defining(&top));
+    let unread = rows::UNREAD.map(|(name, text)| {
+        let read = written.clone().and_then(|()| write(name, text));
+        let read = read.and_then(|()| defining(&top));
+        let removed = fs::remove_file(top.join(name)).map_err(|error| failed(name, error));
+        (name, removed.and(read))
+    });
+    let link = top.join("inner/link.rs");
     let linked = written.and_then(|()| {
-        let link = symlink("nested.rs", top.join("inner/link.rs"));
-        link.map_err(|error| error.to_string())?;
+        symlink("nested.rs", &link).map_err(|error| failed("inner/link.rs", error))?;
         defining(&top)
     });
     let absent = defining(&top.join("absent"));
     fs::remove_dir_all(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
-    let expected = [
-        "inner/.rs",
-        "inner/nested.rs",
-        "inner/wrapped.rs",
-        "renamed.rs",
-    ];
-    assert_eq!(planted, Ok(expected.map(str::to_owned).to_vec()));
-    let link = top.join("inner/link.rs");
+    let listed = rows::DEFINING.iter().filter(|row| row.2);
+    let listed: Vec<String> = listed.map(|row| row.0.to_owned()).collect();
+    assert_eq!(planted, Ok(listed));
+    for (name, read) in unread {
+        let named = |error: &String| error.starts_with(&format!("{name}: "));
+        assert!(read.as_ref().is_err_and(named), "{name}: {read:?}");
+    }
     let refused = format!("{}: the entry is no regular file", link.display());
     assert_eq!(linked, Err(refused));
     let missing = format!("{}: ", top.join("absent").display());
@@ -714,12 +734,21 @@ fn limit_tree(case: &Path) -> Vec<String> {
     failed.into_iter().collect()
 }
 
+/// Both ends of the FIFO stay open across the rows, so an open of it returns with or without
+/// `O_NONBLOCK`.
 fn reader_tree(case: &Path) -> Vec<String> {
     let made = DirBuilder::new().mode(0o700).create(case);
     let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
     let planted = written.and_then(|()| Ok([("link.rs", link(case)?), ("pipe", pipe(case)?)]));
-    let planted = match planted {
-        Ok(planted) => planted,
+    let held = planted.and_then(|planted| {
+        let mut reader = fs::OpenOptions::new();
+        reader.read(true).custom_flags(libc::O_NONBLOCK);
+        let reader = reader.open(case.join("pipe"))?;
+        let writer = fs::OpenOptions::new().write(true).open(case.join("pipe"))?;
+        Ok((planted, reader, writer))
+    });
+    let (planted, _reader, _writer) = match held {
+        Ok(held) => held,
         Err(error) => return vec![format!("the reader's plants: {error}")],
     };
     let mut failed = Vec::new();
@@ -727,13 +756,32 @@ fn reader_tree(case: &Path) -> Vec<String> {
     if read.as_deref() != Ok("fn a() {}\n") {
         failed.push(format!("the reader of a regular file: {read:?}"));
     }
+    let flags = opened(&case.join("a.rs")).map(|file| rustix::fs::fcntl_getfl(&file));
+    let waits = |flags: rustix::fs::OFlags| !flags.contains(rustix::fs::OFlags::NONBLOCK);
+    if !matches!(flags, Ok(Ok(flags)) if !waits(flags)) {
+        failed.push(format!("the open of a regular file: flags {flags:?}"));
+    }
     for (named, expected) in planted {
-        let read = source(&case.join(named));
-        if read.as_ref() != Err(&expected) {
-            failed.push(format!(
-                "the reader of {named}: read {read:?}, expected {expected:?}"
-            ));
+        let path = case.join(named);
+        let reads = [
+            ("reader", source(&path)),
+            ("open", opened(&path).map(|_| String::new())),
+        ];
+        for (reader, read) in reads {
+            if read.as_ref() != Err(&expected) {
+                failed.push(format!(
+                    "the {reader} of {named}: read {read:?}, expected {expected:?}"
+                ));
+            }
         }
+    }
+    let mut long = std::io::Cursor::new(vec![b' '; LIMIT + 2]);
+    let read = capped(&mut long).map(|read| read.is_some());
+    if !matches!(read, Ok(false)) || long.position() != LIMIT as u64 + 1 {
+        let at = long.position();
+        failed.push(format!(
+            "the capped read of a stream of the limit and two bytes: {read:?} at byte {at}"
+        ));
     }
     #[cfg(target_os = "linux")]
     failed.extend(socket_row(case).err());

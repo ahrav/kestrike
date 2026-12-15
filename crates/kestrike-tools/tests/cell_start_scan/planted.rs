@@ -573,6 +573,14 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
             read,
             expected.collect(),
         );
+        // `starts` must report the same starts inside `head_form!`, with each line number
+        // increased by one.
+        let whole = text.trim_start_matches('\u{feff}');
+        let wrapped = moved(&format!("head_form! {{\n{whole}}}\n"), 0);
+        if wrapped.is_err() || wrapped != moved(whole, 1) {
+            let row = row + 1;
+            failed.push(format!("kind row {row} in a wrapper: read {wrapped:?}"));
+        }
     }
     let (text, expected) = FUNCTIONS;
     let read = starts(text).map(|read| read.into_iter().map(|start| (start.line, start.function)));
@@ -591,6 +599,16 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     }
     failed.extend(planted_trees());
     assert_eq!(failed, Vec::<String>::new());
+}
+
+fn moved(text: &str, by: usize) -> Result<Vec<String>, String> {
+    let read = starts(text)?.into_iter();
+    let moved = read.map(|start| {
+        let credit = start.credit.map(|credit| credit.to_string());
+        let line = start.line + by;
+        format!("{line} {} {} {credit:?}", start.function, start.token)
+    });
+    Ok(moved.collect())
 }
 
 fn differ<T: PartialEq + std::fmt::Debug>(

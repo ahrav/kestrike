@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 110] = [
+pub const KINDS: [(&str, &str); 111] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -802,6 +802,10 @@ pub const KINDS: [(&str, &str); 110] = [
         "head_form::other! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
         "3|spawn_quiet, 4|.status()",
     ),
+    (
+        "head_form! {\nuse std::process::Command as Run;\nuse libc::*;\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "2|Command as, 3|libc::*, 6|.status()|g",
+    ),
 ];
 
 /// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
@@ -813,7 +817,7 @@ pub const HEAD_FORM: &str = concat!(
 
 /// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
 /// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
-pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 11] = [
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 13] = [
     ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
     (
         "        $($tokens)*\n",
@@ -857,13 +861,60 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 11] = [
     ),
     (
         "pub(crate) use head_form;\n",
-        "pub(crate) use head_form;\n#[macro_use]\nmod inner {\n    macro_rules! head_form {\n        ($($tokens:tt)*) => {};\n    }\n}\n",
-        Err("2 definitions or renames of head_form at any depth"),
+        "pub(crate) use head_form;\n#[macro_use]\nmod inner {\n    #[macro_use]\n    mod deeper {\n        macro_rules! head_form {\n            ($($tokens:tt)*) => {};\n        }\n    }\n}\n",
+        Err("2 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
     ),
     (
         "macro_rules! head_form {\n",
         "#!/usr/bin/env rust-script\nmacro_rules! head_form {\n",
-        Ok("($($tokens:tt)*) => { $($tokens)* };"),
+        Err("expected square brackets"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use super::other as head_form;\n",
+        Err("2 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmod inner {\n    use super::{first as head_form, second as r#head_form};\n}\n",
+        Err("3 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+];
+
+/// Each row gives a source's relative path, its text, and whether `defining` lists it. The rows
+/// stand in path order. `Path::extension` returns `None` for the file named `.rs`.
+pub const DEFINING: [(&str, &str, bool); 7] = [
+    ("inner/.rs", "macro_rules! head_form {}\n", true),
+    (
+        "inner/aliased.rs",
+        "mod inner {\n    use super::other as r#head_form;\n}\n",
+        true,
+    ),
+    (
+        "inner/deep.rs",
+        "head_form! {\n    mod inner {\n        macro_rules! head_form {\n            () => {};\n        }\n    }\n}\n",
+        true,
+    ),
+    (
+        "inner/nested.rs",
+        "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n",
+        true,
+    ),
+    (
+        "inner/wrapped.rs",
+        "head_form! {\n    macro_rules! r#head_form {\n        () => {};\n    }\n}\n",
+        true,
+    ),
+    ("other.rs", "macro_rules! head_formed {}\n", false),
+    ("renamed.rs", "use super::other as head_form;\n", true),
+];
+
+/// `defining` returns an error for a source with an unmatched opening brace or a leading shebang.
+pub const UNREAD: [(&str, &str); 2] = [
+    ("inner/broken.rs", "fn a() {\n"),
+    (
+        "inner/shebang.rs",
+        "#!/usr/bin/env rust-script\nmacro_rules! head_form {}\n",
     ),
 ];
 
@@ -1069,7 +1120,7 @@ pub const FUNCTIONS: (&str, &[(usize, &str)]) = (
     ],
 );
 
-pub const REFUSED: [(&str, &str); 3] = [
+pub const REFUSED: [(&str, &str); 4] = [
     (
         "fn case() {\n    let = 1;\n}\n",
         "2:9: expected one of: identifier, `::`",
@@ -1081,5 +1132,9 @@ pub const REFUSED: [(&str, &str); 3] = [
     (
         "fn case() {\n    c.status(); \u{1}\n}\n",
         "2:17: cannot parse string into token stream",
+    ),
+    (
+        "#!/usr/bin/env rust-script\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1:3: expected square brackets",
     ),
 ];
