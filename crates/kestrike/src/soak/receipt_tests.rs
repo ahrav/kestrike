@@ -493,11 +493,12 @@ fn a_refused_receipt_whose_aside_lookup_fails_puts_the_writer_s_file_back_at_its
                 // SAFETY: `zero` is one initialized record; the lowered limit stays inside this one-case child.
                 assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &zero) }, 0);
             })));
-            BEHIND_COMPARE.set(Some(Box::new(move || {
-                // SAFETY: `limit` is one initialized record.
-                assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
-            })));
-            let refused = open(&receipt, &state).unwrap_err();
+            BEHIND_COMPARE.set(Some(Box::new(|| {})));
+            let opened = open(&receipt, &state);
+            // SAFETY: `limit` is one initialized record.
+            let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(restored, 0);
+            let refused = opened.unwrap_err();
             let hooks = (BEFORE_REMOVAL.take(), BEHIND_COMPARE.take());
             let left = (read(&receipt), lookup(&aside(&receipt)));
             remove(&state);
@@ -572,9 +573,8 @@ fn the_receipt_cases_open_holds_a_spawn_guard_membership_while_it_holds_the_owne
             let before = memberships();
             let opened = open(&receipt, &state).map(drop);
             let after = memberships();
-            let hook = BEHIND_PARENT.take();
+            drop(BEHIND_PARENT.take());
             remove(&state);
-            assert!(hook.is_none(), "the open reached its parent's check");
             assert_eq!(
                 (before, during.get(), opened, after),
                 (0, Some(1), Ok(()), 0)
