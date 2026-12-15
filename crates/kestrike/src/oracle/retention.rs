@@ -836,8 +836,8 @@ impl Member<'_> {
     /// Whether a use of the member rules out `publication` landing in
     /// `tenure`: a use that ended before the publication began or that
     /// belongs to an earlier tenure, or a use of `tenure` that
-    /// [`precedes`] orders before the publication or that the
-    /// publication's deadline contradicts ([`Member::contradicts`]).
+    /// [`precedes`] orders before the publication or that
+    /// [`Member::contradicts`] finds illegal once the publication lands.
     fn served(&self, publication: &Row, tenure: Tenure) -> bool {
         self.live.iter().any(|used| {
             self.used(used) && {
